@@ -1602,18 +1602,17 @@ def find(server, body):
         chats += [{"identity": name, "chat": row["chat"], "title": row["title"]} for row in life.world_chat.listing()
                   if row["chat"] != MAIN and wanted.casefold() in row["title"].casefold()]
         events += [{"identity": name, **row} for row in life.calendar.week(None, None, q=wanted)["entries"][:FIND_LIMIT]]
+    from harness_agent.runtime.life_chat import around
+
     space, needle = _commons_space(server), wanted.casefold()
     for room in space.list_rooms(actor_id="owner"):
         if not room.get("can_read", True):
             continue
         for row in space.read_room(room["id"], limit=1000, actor_id="owner")["messages"]:
-            text = " ".join(str(row.get("text") or "").split())
-            at = text.casefold().find(needle)
-            if at >= 0:
-                start = max(0, at - 24)
+            if (text := around(" ".join(str(row.get("text") or "").split()), needle)) is not None:
                 messages.append({"room": room["id"], "title": room.get("title") or room["id"], "id": row["id"],
                                  "time": row.get("time") or row.get("ts"), "mine": bool(row.get("from_owner")),
-                                 "name": row.get("name"), "text": ("…" if start else "") + text[start:at + len(needle) + 80]})
+                                 "name": row.get("name"), "text": text})
     messages.sort(key=lambda row: float(row.get("time") or 0), reverse=True)
     return {"messages": messages[:FIND_LIMIT], "events": events[:FIND_LIMIT], "chats": chats[:FIND_LIMIT]}
 

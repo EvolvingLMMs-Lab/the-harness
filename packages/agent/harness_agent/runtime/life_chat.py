@@ -20,8 +20,10 @@ What was said before the world had it is in files of an earlier version, or in a
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import hashlib
+import itertools
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -74,6 +76,20 @@ def _handed_over(content: dict[str, Any]) -> dict[str, Any]:
 
 def _on_one_line(text: Any) -> str:
     return " ".join(str(text or "").split())
+
+
+def around(text: str, needle: str) -> str | None:
+    """The part of a text around the first place that holds `needle`, whatever the case of the letters; None if it holds it nowhere. `needle` is
+    casefolded. A letter can become several by that (ß: ss), so the place is counted in the text as it is written."""
+    folded = text.casefold()
+    if (at := folded.find(needle)) < 0:
+        return None
+    first, last = at, at + len(needle)
+    if len(folded) != len(text):
+        ends = list(itertools.accumulate(len(letter.casefold()) for letter in text))  # where each letter ends in what is searched
+        first, last = bisect.bisect_right(ends, at), bisect.bisect_left(ends, last) + 1
+    start = max(0, first - 24)
+    return ("…" if start else "") + text[start:last + 80]
 
 
 def parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
@@ -588,11 +604,8 @@ class LifeChat:
         for place, _, own in self._messages(path, self._places(path, self._before(path) + 1, self._count(path), about)[:-SEARCHED - 1:-1]):
             if len(hits) == limit:
                 break
-            text = _on_one_line(blocks.text_of(own["content"]))
-            if (at := text.casefold().find(needle)) >= 0:
-                start = max(0, at - 24)
-                hits.append({"seq": place, "time": own["time"], "mine": own["sender"] == PERSON,
-                             "text": ("…" if start else "") + text[start:at + len(needle) + 80]})
+            if (text := around(_on_one_line(blocks.text_of(own["content"])), needle)) is not None:
+                hits.append({"seq": place, "time": own["time"], "mine": own["sender"] == PERSON, "text": text})
         return hits
 
     def has_any(self) -> bool:
