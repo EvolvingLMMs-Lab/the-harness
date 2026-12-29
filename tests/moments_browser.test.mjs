@@ -1,7 +1,6 @@
-// HARNESS_TEST_CHROME=/path/to/chrome node --test tests/moments_browser.test.mjs
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inChromium, skip } from './chromium_page.mjs'
+import { inChromium, skip } from './chromium.mjs'
 
 // Thirty posts of Ada and Bo in turn, one of the owner that Ada commented on, and a host that pages, filters and marks as the real one does.
 const fixture = (steps) => `<!doctype html><html lang="en"><meta charset="utf-8">

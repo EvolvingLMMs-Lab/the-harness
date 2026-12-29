@@ -18,6 +18,7 @@ for _sub in ("src", "packages/agent", "packages/app", "packages/external-agents"
 
 from harness_agent import host as agent_host
 from harness_agent.places.chats import Chats
+from harness_agent.memory import state
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.places.moments import MomentsStore
 from harness_agent.world.model import Remaining
@@ -62,6 +63,7 @@ class Pulse(unittest.TestCase):
             "chats": lambda: self.lives["echo"].chats.notify(),
             "life": lambda: setattr(self.lives["nova"], "busy", ["main"]),
             "consent": lambda: self.consent.update(echo=("b:0", 1)),
+            "accessories": lambda: (self.lives["echo"].identity.directory / state.ACCESSORIES).write_text("[]"),
             "moments": lambda: self.moments.publish(actor_id="nova", text="hello"),
             "commons": lambda: self.space.post_message("lounge", "hi", sender_id="nova", sender_name="Nova"),
         }

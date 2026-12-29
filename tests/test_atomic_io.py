@@ -7,7 +7,7 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-import helpers  # noqa: F401
+from helpers import SystemNamed
 from harness import config, core, model_list, providers, settings
 from harness.sdk import atomic_read_bytes, atomic_read_text, atomic_write
 from harness_agent import cli as agent_cli
@@ -28,7 +28,7 @@ class AtomicIOTests(unittest.TestCase):
                     raise PermissionError(13, "Permission denied", str(self_path))
                 return real_read_bytes(self_path)
 
-            with patch.object(core.os, "name", "nt"), \
+            with patch.object(core, "os", SystemNamed("nt")), \
                     patch.object(core.time, "sleep", lambda _s: None), \
                     patch.object(Path, "read_bytes", flaky_read):
                 self.assertEqual(atomic_read_text(path), "hello")
@@ -44,14 +44,14 @@ class AtomicIOTests(unittest.TestCase):
                 calls["n"] += 1
                 raise PermissionError(13, "Permission denied", str(self_path))
 
-            with patch.object(core.os, "name", "posix"), \
+            with patch.object(core, "os", SystemNamed("posix")), \
                     patch.object(Path, "read_bytes", always_denied):
                 with self.assertRaises(PermissionError):
                     atomic_read_bytes(path)
             self.assertEqual(calls["n"], 1)
 
             calls["n"] = 0
-            with patch.object(core.os, "name", "nt"), \
+            with patch.object(core, "os", SystemNamed("nt")), \
                     patch.object(core.time, "sleep", lambda _s: None), \
                     patch.object(Path, "read_bytes", always_denied):
                 with self.assertRaises(PermissionError):
@@ -88,7 +88,7 @@ class AtomicIOTests(unittest.TestCase):
                 target.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
                 raise PermissionError(13, "Permission denied", str(target))
 
-            with patch.object(providers.os, "name", "nt"), \
+            with patch.object(providers, "os", SystemNamed("nt")), \
                     patch.object(core, "atomic_write", side_effect=race_write):
                 resolved = providers.model_file(choice, directory, advanced)
             self.assertEqual(resolved, first)
@@ -139,7 +139,7 @@ class AtomicIOTests(unittest.TestCase):
                     raise PermissionError(13, "Permission denied", key)
                 return real_read_bytes(self_path)
 
-            with patch.object(core.os, "name", "nt"), \
+            with patch.object(core, "os", SystemNamed("nt")), \
                     patch.object(core.time, "sleep", lambda _s: None), \
                     patch.object(Path, "read_bytes", once_denied):
                 self.assertEqual(config.read_toml(toml_path)["main"]["model"], "demo")

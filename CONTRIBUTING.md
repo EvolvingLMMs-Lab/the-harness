@@ -70,17 +70,17 @@ A release gathers the notes: `python tools/release.py prepare` raises each compo
 Use `python tools/dev_check.py` (the single source of truth shared with `.github/workflows/checks.yml`) to run offline checks without manual `PYTHONPATH` or platform-specific syntax:
 
 ```bash
-# Run the full offline pre-PR check suite (lint, core, js, agent, clean packages, change notes)
-python tools/dev_check.py
-
-# Or run only the groups affected by your change
-python tools/dev_check.py --only lint core pr
+# Only what your change affects
+python tools/dev_check.py --only lint packages pr
+python tools/dev_check.py --only python --match test_packages 'test_world_agent_*'
 python tools/dev_check.py --only js
-python tools/dev_check.py --only agent packages
 python tools/dev_check.py --list
+
+# All that a pull request needs, but for the terminal (more than half an hour)
+python tools/dev_check.py
 ```
 
-When editing a specific package under `packages/<name>/`, you can also validate it directly with `python tools/check.py <name>`. See [docs/TESTING.md](docs/TESTING.md) for TUI, ConPTY, and documentation-site checks.
+A new test file is in the checks by where it is (`tests/`, `packages/<name>/tests/`); there is no list to add it to. When editing a specific package under `packages/<name>/`, you can also validate it directly with `python tools/check.py <name>`. See [docs/TESTING.md](docs/TESTING.md) for TUI, ConPTY, and documentation-site checks.
 
 The offline tests call no model, start no simulator, and download nothing. Some tests skip when a platform or optional environment is missing; a skip does not validate a change, so run the checks that cover your change where they can actually execute.
 

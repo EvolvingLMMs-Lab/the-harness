@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import helpers  # noqa: F401
+from helpers import SystemNamed
 from harness import onboarding
 from harness_external_agents import host as ext_host
 from harness_external_agents.acp import AcpSession
@@ -181,14 +181,14 @@ class AgentConfigOptionsTests(unittest.TestCase):
         for p in (cmd, node, js):
             p.write_text("", encoding="utf-8")
 
-        with patch.object(ext_host.os, "name", "nt"):
+        with patch.object(ext_host, "os", SystemNamed("nt")):
             self.assertEqual(ext_host._unwrap_windows_node_cmd(cmd), [str(node), str(js)])
             with patch("shutil.which", return_value=str(cmd)):
                 self.assertEqual(
                     ext_host.command({"argv": [str(cmd), "acp"]}),
                     [str(node.resolve()), str(js.resolve()), "acp"],
                 )
-        with patch.object(ext_host.os, "name", "posix"):
+        with patch.object(ext_host, "os", SystemNamed("posix")):
             self.assertIsNone(ext_host._unwrap_windows_node_cmd(cmd))
 
         # 2. Versioned layout (versions/<latest>/node.exe + index.js) picks newest version
@@ -200,7 +200,7 @@ class AgentConfigOptionsTests(unittest.TestCase):
             (d / "index.js").write_text("", encoding="utf-8")
         vcmd = vroot / "agent.cmd"
         vcmd.write_text("", encoding="utf-8")
-        with patch.object(ext_host.os, "name", "nt"):
+        with patch.object(ext_host, "os", SystemNamed("nt")):
             self.assertEqual(
                 ext_host._unwrap_windows_node_cmd(vcmd),
                 [str(vroot / "versions" / "2026.02.15" / "node.exe"),
@@ -212,7 +212,7 @@ class AgentConfigOptionsTests(unittest.TestCase):
         plain.mkdir()
         plain_cmd = plain / "tool.cmd"
         plain_cmd.write_text("", encoding="utf-8")
-        with patch.object(ext_host.os, "name", "nt"):
+        with patch.object(ext_host, "os", SystemNamed("nt")):
             self.assertIsNone(ext_host._unwrap_windows_node_cmd(plain_cmd))
 
         # 4. Proxy and NODE_COMPILE_CACHE vars are preserved in external agent env

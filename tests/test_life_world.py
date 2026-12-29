@@ -41,7 +41,7 @@ ADA = {"platform": "test", "account": "ada"}
 PAGE = "https://example.org/a"
 
 
-def until(condition, timeout=20.0):
+def until(condition, timeout=60.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if condition():

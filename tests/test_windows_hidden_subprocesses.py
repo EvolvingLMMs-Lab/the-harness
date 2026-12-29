@@ -401,10 +401,11 @@ class RuntimeSubprocessRegressionTests(unittest.TestCase):
 
     def test_harness_app_shell_focus_and_version_pass_create_no_window_stdlib_only(self):
         from harness_app import shell
+        from helpers import SystemNamed
 
-        with mock.patch.object(shell.os, "name", "nt"):
+        with mock.patch.object(shell, "os", SystemNamed("nt")):
             self.assertEqual(shell._hidden_window_kwargs(), {"creationflags": WIN32_CREATE_NO_WINDOW})
-        with mock.patch.object(shell.os, "name", "posix"):
+        with mock.patch.object(shell, "os", SystemNamed("posix")):
             self.assertEqual(shell._hidden_window_kwargs(), {})
 
         captured_focus: dict = {}
@@ -415,7 +416,7 @@ class RuntimeSubprocessRegressionTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
         with (
-            mock.patch.object(shell.os, "name", "nt"),
+            mock.patch.object(shell, "os", SystemNamed("nt")),
             mock.patch.object(shell, "find", return_value=Path("the-harness.exe")),
             mock.patch.object(shell.subprocess, "run", side_effect=fake_focus_run),
         ):
@@ -431,7 +432,7 @@ class RuntimeSubprocessRegressionTests(unittest.TestCase):
 
         shell._versions.clear()
         with (
-            mock.patch.object(shell.os, "name", "nt"),
+            mock.patch.object(shell, "os", SystemNamed("nt")),
             mock.patch.object(shell.subprocess, "run", side_effect=fake_ver_run),
         ):
             self.assertEqual(shell._version(Path("fake-harness.exe")), "0.88.0")

@@ -365,14 +365,14 @@ class MessageTests(WorkspaceCase):
                 return Reply([asked(message["content"]["about"], "execute", command="echo hi")])
             if len(calls) == 2:
                 return Reply([asked(CHAT, "send", participant=on_host(USER), content={"text": "done", "about": message["content"]["about"]})])
-            said["over"] = True
+            said["over"] = until(lambda: any(payload["busy"] for payload in handler.payloads), 60)  # the stream says it while the model executes
             return Reply()
 
         self.settled(self.ada)
         self.say("before")
         self.settled(self.ada)
-        self.ada.given_ask.answer = answer
         handler = Handler()
+        self.ada.given_ask.answer = answer
         thread = threading.Thread(target=host.api["stream"](self.server, {"identity": "ada", "about": path}), args=(handler,), daemon=True)
         thread.start()
         self.assertTrue(self.say("do it", about=path)["message_id"].endswith("/2"))
@@ -384,7 +384,6 @@ class MessageTests(WorkspaceCase):
                          [(2, "user", "do it", path), (3, "reply", "done", path)])
         self.assertEqual((shown["complete"], shown["newest_seq"], shown["meta"]["unread"], shown["about"]), (True, 4, 1, path))
         self.assertTrue(until(lambda: [row["text"] for payload in handler.payloads for row in payload["records"] if row["state"] != "sending"] == ["do it", "done"]))
-        self.assertTrue(any(payload["busy"] for payload in handler.payloads))
         self.assertEqual(self.ask("chat", about=other)["records"], [])
         self.assertEqual([row["text"] for row in self.ask("chat")["records"]], ["before", "do it", "done", "after"])
         self.assertTrue(until(lambda: self.ask("workspaces", workspace=path)["workspace"]["commands"][0]["state"] == "ended"))

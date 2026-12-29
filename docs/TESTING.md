@@ -1,29 +1,32 @@
 # Local testing before a pull request
 
-The public repository runs `.github/workflows/checks.yml` on pull requests and pushes to `main`. The `lint-and-tests` job runs on Linux with Python 3.11 and Node.js 24; the `terminal` job runs on macOS and Linux with Python 3.12, Node.js 24, tmux, and pinned UI dependencies. Tests do not require model keys, a simulator, or a foreground desktop.
+The public repository runs `.github/workflows/checks.yml` on pull requests and pushes to `main`. The required check `lint-and-tests` passes when all of these have: `static` (lint, package boundaries, change note), `python` (every Python test file, in parts, on Linux with Python 3.11 and on Windows with Python 3.12), `js-tests` (every `*.test.mjs`, with Chrome) and, when the desktop shell changed, `rust-check` (clippy and `cargo test`). The `terminal` jobs run the terminal chat's tests on Linux, macOS and Windows with Python 3.12 and its pinned libraries. Tests do not require model keys, a simulator, or a foreground desktop.
 
-Run the `lint-and-tests` checks from the repository root using the shared runner (`tools/dev_check.py`, which handles `PYTHONPATH` across Windows, macOS, and Linux automatically):
+A test is in the checks because of where its file is: `tests/test_*.py`, `packages/*/tests/test_*.py`, and `*.test.mjs` in `tests/`, `packages/*/tests/`, `plugins/*/tests/` or the desktop app's `static/js/`. There is no list to add it to. The names `tests/test_tui_*.py` and `tests/test_terminal_*.py` are the terminal chat's. `tests/test_other_strengths_agent.py` takes about an hour, so `.github/workflows/nightly.yml` runs it.
+
+Run the checks from the repository root with the runner that CI uses, `tools/dev_check.py`. It runs each Python test file in a process of its own, goes on after a failure, and ends with the files that failed and the tests that were skipped, with their reasons:
 
 ```bash
-# Run the full offline pre-PR suite (lint, core, js, agent, clean packages, change-note check)
-python tools/dev_check.py
+# The files your change affects
+python tools/dev_check.py --only python --match test_packages 'test_world_agent_*'
+python tools/dev_check.py --only js --match '*_browser'
 
-# Or run only the affected groups
-python tools/dev_check.py --only lint core
-python tools/dev_check.py --only js
-python tools/dev_check.py --only agent packages
-python tools/dev_check.py --only windows-core
+# Whole groups
+python tools/dev_check.py --only lint packages
+python tools/dev_check.py --only terminal
 python tools/dev_check.py --only pr --base origin/main
+
+# All that a pull request needs, but for the terminal (more than half an hour)
+python tools/dev_check.py
 ```
 
-Use `python tools/dev_check.py --list` to inspect every check group and test module shared with `.github/workflows/checks.yml`.
+Use `python tools/dev_check.py --list` to see the groups and the files in each.
 
 For the Windows-specific ConPTY checks, use Python 3.12 with
 `prompt-toolkit==3.0.52`, `rich` and `pywinpty==3.1.2`. On Windows, run:
 
 ```bash
-python -m unittest discover -s tests -p test_tui_resize.py -v
-python -m unittest discover -s tests -p test_tui_details.py -v
+python tools/dev_check.py --only terminal --match test_tui_resize test_tui_details
 ```
 
 On macOS and Linux, `test_tui_resize_tmux.py` starts the real Chat layout in a private tmux server, changes its terminal size, and checks scrollback, complete wide-character drafts and separator counts. Install tmux before running it; it never opens a foreground window. The `terminal` CI job also checks the installed wheel outside its checkout and the npm launcher's exit signals.
@@ -32,7 +35,7 @@ The resize checks launch the actual Chat layout in ConPTY, resize the console an
 inspect its native character buffer. They verify separator counts, draft input,
 transcript preservation and wide-character prompts without a model or desktop UI.
 
-Lint checks syntax and invalid control flow; it does not enforce formatting, unused imports, or undefined-name rules. The `lint-and-tests` job covers offline package management, the CLI entrypoint, model attribution headers, recovery and release-note contracts, desktop app frontend JS tests, and core Ghost Bot memory/Commons/unified-self contracts, plus PR change-note validation. The `terminal` job also verifies an installed wheel; the full suite, docs build, and live integrations remain outside CI.
+Lint checks syntax and invalid control flow; it does not enforce formatting, unused imports, or undefined-name rules. The `terminal` jobs also verify an installed wheel (Linux and macOS). Live integrations, and tests that skip on both Linux and Windows, remain outside CI.
 
 Authors and agents must still run the required checks for their change locally before opening a PR or pushing an update. Keep the actual results in the PR description; passing CI does not validate contracts outside its coverage.
 
@@ -53,14 +56,20 @@ checks need the corresponding platform and installed browser; a skip is not evid
 Checks must not download dependencies or make paid model calls. Real model acceptance
 runs are separate, explicitly scoped tasks with their own budget and provenance.
 
-The whole suite (`python -m unittest discover -s tests`) also covers the terminal chat
-and the npm launcher. Before running it, install the terminal libraries the chat pins
-(`harness.tui.LIBRARIES`), and have tmux and Node.js 18 or newer (the launcher's
-`engines.node`; CI runs Node.js 24) on the `PATH`, or name that Node.js in `HARNESS_TEST_NODE`:
+Some tests need more:
 
-```bash
-python -m pip install "prompt_toolkit==3.0.52" "rich==15.0.0"
-```
+- `packages/dingtalk/tests` need `packages/dingtalk/requirements.txt`. Two tests of `tests/test_views.py` need NumPy and Pillow.
+- The group `terminal` needs the libraries the chat pins (`python -m pip install -e ".[dev]"`),
+  on macOS and Linux tmux, on Windows `pywinpty==3.1.2`, and Node.js 18 or newer (the launcher's
+  `engines.node`; CI runs Node.js 24) on the `PATH` or named in `HARNESS_TEST_NODE`.
+- `tests/*_browser.test.mjs` need Chrome, installed or named in `HARNESS_TEST_CHROME`. With
+  `HARNESS_SCREENSHOT_DIR` set they keep pictures of the pages there.
+- `tests/test_documents.py` needs the libraries that read documents, in the interpreter that
+  `HARNESS_DOCUMENTS_PYTHON` names. With `packages/documents` on `PYTHONPATH` this installs them
+  as the package does itself, and prints that interpreter:
+  `python -c "import harness_documents; print(harness_documents.interpreter())"`
+
+Without what it needs a test is skipped, and the runner says so at the end; those of DingTalk fail.
 
 Tests set the model key they need themselves; run the suite with `OPENROUTER_API_KEY`
 unset so that none of them depends on a key of yours.
@@ -79,7 +88,7 @@ See [the documentation workflow](README.md) for the site's setup and preview.
 ## Required checks
 
 Run only checks for the affected modules and integration boundaries. Do not run the full
-suite. Public checks live in `tests/`; internal cross-package checks are maintained separately.
+suite. Internal cross-package checks are maintained separately.
 Installation and entrypoint changes require an installed wheel outside the checkout and
 representative actual task execution. Report scripted transport checks separately from model quality.
 
@@ -87,7 +96,7 @@ For documentation and generated-reference changes, also run these from `docs/`:
 
 ```bash
 deno task check
-deno task test:bundle
+deno task test
 deno task build
 deno task check:bundle
 ```
