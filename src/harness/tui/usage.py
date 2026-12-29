@@ -13,7 +13,7 @@ from ..words import word
 from . import settings as tui_settings, views
 
 RANGES = {"t": "today", "w": "week", "m": "month"}
-TABS = ("by_chat", "by_model", "by_task", "all")
+SPLITS = {"c": "by_chat", "o": "by_model", "k": "by_task"}
 BAR = 24
 DEFAULT_TOP = 10
 
@@ -72,6 +72,9 @@ def rows(answer: dict, label: str, *, tab: str = "all",
             day_cost_str = f"{_money(day_cost):>8}" if (budget_ok or day_cost > 0) else f"{'—':>8}"
             out.append(f"  {day['date']}  {bar} {day_cost_str}  {_calls(day.get('calls'))}")
 
+    ways = spending.splits(answer)
+    if tab != "all" and tab not in ways:  # nothing is told apart in it
+        tab = next(iter(ways), tab)
     sections = [
         ("by_chat", t("usage", "by chat"), "title"),
         ("by_model", t("usage", "by model"), "model"),
@@ -80,7 +83,7 @@ def rows(answer: dict, label: str, *, tab: str = "all",
     for name, title, key in sections:
         if tab != "all" and tab != name:
             continue
-        found = list(answer.get(name) or ()) if name == "by_model" else spending.with_rest(answer.get(name), answer)
+        found = ways.get(name, [])
         if name == "by_chat" and hide_deleted:
             found = [r for r in found if r.get("there") is not False]
         if not found:
@@ -142,7 +145,7 @@ async def usage_view(client, note, stretch: str = "today") -> None:
         picked = await views.browse(
             f"{t('usage', 'title')} · {active_identity or client.identity} · {label}",
             listed, headers=range(len(listed)),
-            keys={key: t("usage key", key) for key in "twmcokilfeda"},
+            keys={key: t("usage key", key) for key in "twmcokilfeda" if key not in SPLITS or SPLITS[key] in spending.splits(answer)},
             hint=views.hint_of(move=False),
         )
         if picked is None:
@@ -151,12 +154,8 @@ async def usage_view(client, note, stretch: str = "today") -> None:
         if cmd in RANGES:
             key = cmd
             limit = DEFAULT_TOP
-        elif cmd == "c":
-            tab, limit = "by_chat", DEFAULT_TOP
-        elif cmd == "o":
-            tab, limit = "by_model", DEFAULT_TOP
-        elif cmd == "k":
-            tab, limit = "by_task", DEFAULT_TOP
+        elif cmd in SPLITS:
+            tab, limit = SPLITS[cmd], DEFAULT_TOP
         elif cmd == "a":
             tab, limit = "all", DEFAULT_TOP
         elif cmd == "d":

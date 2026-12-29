@@ -270,11 +270,18 @@ def line(spent: dict) -> str:
 
 def with_rest(rows: list, span: dict) -> list:
     """The rows of one way to split a stretch (/api/agent/usage: by_chat, by_task), with what is in none of them in a last
-    one of the kind "other": every way adds up to the same. The app has the same (settings_logic.js, withRest)."""
+    one of the kind "other": every way adds up to the same. Where nothing is told apart it is no way to split it: no rows.
+    The app has the same (settings_logic.js, withRest)."""
     named, calls = [row for row in rows or () if row.get("kind") != "other"], span.get("calls") or {}
     totals = {"calls": calls.get("total"), "unknown_calls": calls.get("unknown"), **{key: span.get(key) for key in ("cost_usd", "plan_usd", "seconds")}}
     rest = {key: max(0, round((total or 0) - sum(row.get(key) or 0 for row in named), 6)) for key, total in totals.items()}
-    return [*named, {"kind": "other", **rest}] if rest["calls"] else named
+    return [*named, {"kind": "other", **rest}] if named and rest["calls"] else named
+
+
+def splits(span: dict) -> dict[str, list]:
+    """The ways to split a stretch in which something is told apart, each with its rows."""
+    ways = {"by_chat": with_rest(span.get("by_chat"), span), "by_model": list(span.get("by_model") or ()), "by_task": with_rest(span.get("by_task"), span)}
+    return {name: rows for name, rows in ways.items() if rows}
 
 
 def quota_rows(quota: dict) -> list[tuple[str, str]]:

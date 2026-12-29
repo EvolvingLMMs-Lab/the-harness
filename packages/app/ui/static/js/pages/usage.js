@@ -62,7 +62,11 @@ function quotaCard(quota) {
         + `<span>${name}${word('quota', 'limit')}${name ? ` ${esc(text.limit)}` : ''}</span></div>`
 }
 
-function rowLabel(u, r) {
+// The ways to split the calls in which something is told apart, and the one that is shown: the one that was chosen, or the first there is.
+const ways = (u) => [['chats', tt('按对话', 'By chat'), withRest(u.by_chat, u)], ['models', tt('按模型', 'By model'), u.by_model || []], ['tasks', tt('按任务', 'By type'), withRest(u.by_task, u)]].filter(([, , rows]) => rows.length)
+const shownOf = (found) => found.find(([name]) => name === tab) || found[0]
+
+function rowLabel(tab, r) {
     if (tab === 'chats' && r.chat) {
         const base = r.chat === 'main' ? word('branch', 'main') : (r.title || r.chat)
         return r.there === false ? `${base} ${tt('（已删）', '(deleted)')}` : base
@@ -71,23 +75,12 @@ function rowLabel(u, r) {
     return word('spent on', r.kind) + (r.title ? ` · ${r.title}` : '')
 }
 
-function renderBreakdown(u) {
-    const chats = withRest(u.by_chat, u)
-    const models = u.by_model || []
-    const tasks = withRest(u.by_task, u)
-    const raw = tab === 'chats' ? chats : tab === 'models' ? models : tasks
-    const result = filterUsageRows(raw, {
-        query,
-        sortBy,
-        hideDeleted: tab === 'chats' && hideDeleted,
-        limit,
-        labelOf: (r) => rowLabel(u, r),
-    })
-
+export function renderBreakdown(u) {
+    const found = ways(u)
+    if (!found.length) return ''
+    const [tab, , raw] = shownOf(found)
     const tabsHtml = `<div class="usage-tabs" role="tablist">`
-        + `<button type="button" role="tab" aria-selected="${tab === 'chats'}" data-act="usage-tab" data-arg="chats">${tt('按对话', 'By chat')} <span>${chats.length}</span></button>`
-        + `<button type="button" role="tab" aria-selected="${tab === 'models'}" data-act="usage-tab" data-arg="models">${tt('按模型', 'By model')} <span>${models.length}</span></button>`
-        + `<button type="button" role="tab" aria-selected="${tab === 'tasks'}" data-act="usage-tab" data-arg="tasks">${tt('按任务', 'By type')} <span>${tasks.length}</span></button>`
+        + found.map(([name, title, rows]) => `<button type="button" role="tab" aria-selected="${tab === name}" data-act="usage-tab" data-arg="${name}">${title} <span>${rows.length}</span></button>`).join('')
         + `</div>`
 
     const sortOptions = [
@@ -97,6 +90,7 @@ function renderBreakdown(u) {
         ...(tab === 'chats' ? [{ value: 'last', label: tt('按最近活跃', 'Most recent') }] : []),
     ]
     const curSort = sortOptions.find((o) => o.value === sortBy) || sortOptions[0]
+    const result = filterUsageRows(raw, { query, sortBy: curSort.value, hideDeleted: tab === 'chats' && hideDeleted, limit, labelOf: (r) => rowLabel(tab, r) })
     const toolbar = `<div class="usage-tools">`
         + `<input type="search" class="field usage-q" value="${esc(query)}" placeholder="${tt('筛选…', 'Filter…')}" aria-label="${tt('筛选', 'Filter')}">`
         + selectTriggerHtml({
@@ -113,7 +107,7 @@ function renderBreakdown(u) {
         : [tab === 'chats' ? tt('对话', 'Chat') : tt('类型', 'Type'), tt('调用', 'Calls'), tt('用时', 'Time'), tt('花费', 'Cost')]
 
     const bodyRows = result.rows.map((r) => {
-        const label = esc(rowLabel(u, r))
+        const label = esc(rowLabel(tab, r))
         const canOpen = tab === 'chats' && r.there !== false && r.chat && c && c.id === c.app.identity.id
         const firstCell = canOpen
             ? `<button type="button" class="usage-jump" data-act="usage-open-chat" data-arg="${esc(r.chat)}">${label}</button>`
@@ -199,7 +193,7 @@ export function wire(ctx, pane) {
 
 export function actions(app) {
     on('usage-range', (n) => { stretch = n.dataset.arg; limit = 10; return c.reload() })
-    on('usage-tab', (n) => { tab = n.dataset.arg; if (tab === 'models' && (sortBy === 'seconds' || sortBy === 'last')) sortBy = 'calls'; if (tab === 'tasks' && sortBy === 'last') sortBy = 'calls'; limit = 10; updateBreakdownOnly() })
+    on('usage-tab', (n) => { tab = n.dataset.arg; limit = 10; updateBreakdownOnly() })
     on('usage-more', () => { limit += 20; updateBreakdownOnly() })
     on('usage-open-chat', async (n) => { await app.openChat(n.dataset.arg) })
 }

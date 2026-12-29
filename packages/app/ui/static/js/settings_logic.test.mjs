@@ -169,10 +169,11 @@ test('every way to split what was used adds up to the same', async () => {
     const sum = (rows, key) => Number(rows.reduce((all, row) => all + row[key], 0).toFixed(6))
     const chats = [{ chat: 'main', calls: 4, unknown_calls: 0, cost_usd: 0.1, plan_usd: 0, seconds: 20 }]
     const tasks = [{ kind: 'task', id: 'a', calls: 3, unknown_calls: 0, cost_usd: 0.2, plan_usd: 0.5, seconds: 10 }, { kind: 'other', id: '', calls: 3, unknown_calls: 2, cost_usd: 0, plan_usd: 0.5, seconds: 20 }]
-    for (const rows of [withRest(chats, usage), withRest(tasks, usage), withRest([], usage)]) {
+    for (const rows of [withRest(chats, usage), withRest(tasks, usage)]) {
         assert.deepEqual(['calls', 'unknown_calls', 'cost_usd', 'plan_usd', 'seconds'].map((key) => sum(rows, key)), [10, 2, 0.3, 1, 50])
         assert.deepEqual(rows.map((row) => row.kind === 'other'), rows.map((_, n) => n === rows.length - 1))
     }
     assert.deepEqual(withRest(chats, { calls: { total: 4 }, cost_usd: 0.1, seconds: 20 }), chats) // nothing is left over
-    assert.deepEqual(withRest([], { calls: { total: 0 } }), [])
+    // Where nothing is told apart there is nothing to show: not one row that says "Other".
+    assert.deepEqual([withRest([], usage), withRest([tasks[1]], usage)], [[], []])
 })

@@ -12,6 +12,7 @@ from unittest import mock
 
 import helpers  # noqa: F401
 
+from harness import spending
 from harness.core import format as formats
 from harness.tui import agent as life_view, calendar, connectors, settings as tui_settings, usage, views, world
 from harness.texts import t
@@ -170,6 +171,19 @@ class UsageTests(unittest.TestCase):
         self.assertRegex(text, r"24-hour limit +\$2\nAvailable now +0% · \d\d:\d\d\nToday \$0\.50 · on its own \$0\.10")
         self.assertIn("Empty", text)
         self.assertNotIn("By day", text)
+
+    def test_a_way_to_split_it_in_which_nothing_is_told_apart_is_not_shown(self):
+        """As in the app (usage_page.test.mjs): the first that says something is shown instead, and no key leads to the others."""
+        answer = {"today": self.TODAY, "quota": self.QUOTA, "days": [{"date": "2026-11-26", "calls": 5, "cost_usd": 0.5}], "start": "2026-11-26", "end": "2026-11-26",
+                  "calls": {"total": 5, "priced": 5}, "cost_usd": 0.5, "by_chat": [], "by_task": [{"kind": "other", "id": "", "calls": 5, "cost_usd": 0.5}],
+                  "by_model": [{"model": "a-model", "basis": "reported", "calls": 5, "cost_usd": 0.5}]}
+        for tab in ("by_chat", "by_task", "all"):
+            text = "\n".join(usage.rows(answer, "Today", tab=tab))
+            self.assertIn("By model (1)", text)
+            self.assertNotRegex(text, "By chat|By task|Other")
+        self.assertEqual(list(spending.splits(answer)), ["by_model"])
+        answer["by_chat"] = [{"chat": "main", "there": True, "calls": 2, "cost_usd": 0.1}]
+        self.assertRegex("\n".join(usage.rows(answer, "Today", tab="by_chat")), r"By chat \(2\)\n  Main conversation .*\n  Other ")
 
     def test_the_numbers_of_the_route_by_day_chat_task_and_model(self):
         answer = {"today": self.TODAY, "start": "2026-11-20", "end": "2026-11-26", "cost_usd": 0.03, "plan_usd": 0.4,
