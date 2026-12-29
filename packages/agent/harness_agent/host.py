@@ -89,7 +89,7 @@ def dialogue(server, body):
     from harness_agent.runtime.world_outside import Held
 
     found = _life(server, body)
-    object = found.world_chat.sent_in(_one(body.get("session") or body.get("chat")) or MAIN)
+    object = found.world_chat.sent_in(_chat(body, "session", "chat"))
     text = body.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("say something to the agent")
@@ -496,9 +496,9 @@ def chats(server, body):
         if action == "model":
             found.choose_model(body.get("model"), body.get("effort"), body.get("model_options"))
         elif action == "rename":
-            found.world_chat.show(str(_one(body.get("chat"))), title=str(_one(body.get("title")) or ""))
+            found.world_chat.show(_chat(body), title=str(_one(body.get("title")) or ""))
         elif action == "hide":
-            found.world_chat.show(str(_one(body.get("chat"))), hidden=body.get("hidden") is not False)
+            found.world_chat.show(_chat(body), hidden=body.get("hidden") is not False)
         else:
             raise Problem(f"no chat action {action!r}", "the action is model, rename or hide", code="no_action")
     return {"identity": found.identity.id, "chats": found.world_chat.listing(_one(body.get("q")), _about(found, body))}
@@ -535,7 +535,7 @@ def chat(server, body):
       itself caused. The paging counts only them, and each keeps its number. Such a record has the path as `about`.
     `has_more`, `oldest_seq` and `newest_seq` are for paging; `complete` is true when no older ones remain."""
     found = _life(server, body)
-    name = _one(body.get("chat")) or MAIN
+    name = _chat(body)
     after = int(_one(body.get("after")) or 0)
     raw_before, raw_limit = _one(body.get("before")), _one(body.get("limit"))
     before = int(raw_before) if raw_before not in (None, "") else None
@@ -555,7 +555,7 @@ def stream(server, body):
     """GET {identity, chat, about?, after}: Server-Sent Events, each what `chat` gives: with the messages that are new, or with another state than
     before, whenever anything in it is another. A comment keeps the connection open while nothing is."""
     found = _life(server, body)
-    name = _one(body.get("chat")) or MAIN
+    name = _chat(body)
     cursor = int(_one(body.get("after")) or 0)
     found.world_chat.path(name)  # there is one
     about = _about(found, body)
@@ -603,7 +603,7 @@ def stream(server, body):
 
 def stop(server, body):
     """POST {chat, about?}: stop the wakes that go on for the conversation, or for its messages about an object: {stopped, stopping}."""
-    found, name = _life(server, body), _one(body.get("chat")) or MAIN
+    found, name = _life(server, body), _chat(body)
     about = _about(found, body)
     return {"chat": name, "stopped": found.world_chat.stop(name, about), "stopping": found.world_chat.stopping(name, about)}
 
@@ -693,7 +693,7 @@ def say(server, body):
     from harness_agent.runtime.world_outside import Held
 
     found, content = _life(server, body), body.get("content", body.get("text"))
-    object = found.world_chat.sent_in(_one(body.get("chat")) or MAIN)
+    object = found.world_chat.sent_in(_chat(body))
     if not content or isinstance(content, str) and not content.strip():
         raise ValueError("say something to the agent")
     besides = _said_besides(body) | ({} if (about := _about(found, body)) is None else {"about": about})
@@ -716,7 +716,7 @@ def attach(server, body):
         content = base64.b64decode(str(body.get("data") or ""), validate=True)
     except (binascii.Error, ValueError):
         raise Problem("the file did not arrive whole", "attach it again", code="attachment_data") from None
-    found.world_chat.sent_in(_one(body.get("chat")) or MAIN)
+    found.world_chat.sent_in(_chat(body))
     row = found.chats.attach(body.get("name"), content, body.get("type"))
     return {key: row[key] for key in ("id", "name", "mime", "type", "size", "url")} | {"uri": STORED + row["id"]}
 
@@ -727,7 +727,7 @@ api_limits = {"attach": 28 * 1024 * 1024, "take": 64 * 1024 * 1024}
 
 def opened(server, body):
     through = body.get("through")
-    _life(server, body).world_chat.opened(_one(body.get("chat")) or MAIN, None if through is None else int(through))
+    _life(server, body).world_chat.opened(_chat(body), None if through is None else int(through))
     return {"ok": True}
 
 
@@ -757,6 +757,18 @@ def places(server, body):
 
 def _one(value):
     return value[0] if isinstance(value, list) else value
+
+
+def _chat(body, *names: str) -> str:
+    """The conversation that a request names, the main one if it names none. A Problem if what stands there is no name."""
+    given = next((body[name] for name in names or ("chat",) if body.get(name) not in (None, "")), None)
+    if isinstance(given, list) and len(given) == 1:  # as an address has it
+        given = given[0]
+    if given is None:
+        return MAIN
+    if not isinstance(given, str) or not given.strip():
+        raise Problem(f"{given!r} is no conversation", "name it as the-harness agent chats lists it, or leave it out for the main one", code="bad_request")
+    return given
 
 
 PULSE_HOLD_SEC = 20.0
