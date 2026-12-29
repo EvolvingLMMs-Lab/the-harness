@@ -57,9 +57,11 @@ the-harness run "Rename the photos in ~/Pictures/trip by the date they were take
 | `--agents` | 这个对话打开子 agent（默认关闭，除非 `session.agents` 为 `on`） |
 
 ```bash
-version=$(the-harness run "What is the newest stable Python release? Answer with the version only." -p)
-the-harness run "Summarize the open issues of github.com/EvolvingLMMs-Lab/the-harness." --json > events.jsonl
+version=$(the-harness run "What is the newest stable Python release? Answer with the version only." -p --workspace browser)
+the-harness run "Summarize the open issues of github.com/EvolvingLMMs-Lab/the-harness." --json --workspace browser > events.jsonl
 ```
+
+脚本用 `--workspace` 指定任务在哪里工作：用了 `--json` 或没有终端时没有人可以询问，在默认的 `session.environment = "ask"` 下命令以退出状态 2 结束，标准输出什么都不写。
 
 每行 JSON 是一条 trace 记录，包含 `seq`、`time`、`event` 以及该类记录的字段：模型的请求和回复、每个程序及其结果、每次 skill 调用、agent 的消息、状态变化。[事件和 trace](/docs/zh-cn/reference/traces/) 列出了全部记录。这次运行和任何对话一样保存在 `~/.harness/conversations/` 下，所以 `the-harness replay` 可以再次显示它。
 
@@ -71,10 +73,10 @@ the-harness run "Summarize the open issues of github.com/EvolvingLMMs-Lab/the-ha
 ## 从另一个程序进行对话：harness run rpc
 
 ```bash
-the-harness run rpc
+the-harness run rpc --workspace browser
 ```
 
-`the-harness run rpc` 启动一个由标准输入上的 JSON 行驱动的新对话，并把记录作为 JSON 行写到标准输出。输入关闭或对话结束时，它就结束。RPC 不接受 `--continue` 或 `--session`；续接已有对话请使用单任务形式的 `the-harness run`。后台输出不会改变 `--continue` 选择的目标，脚本也可以用 `--session ID` 明确指定。
+`the-harness run rpc` 启动一个由标准输入上的 JSON 行驱动的新对话，并把记录作为 JSON 行写到标准输出。输入关闭或对话结束时，它就结束。这里没有人可以询问它在哪里工作，所以用 `--workspace` 指定：在默认的 `session.environment = "ask"` 下，不带它的第一条 `prompt` 得到一行 `error`，对话不会开始，命令继续等待下一行。RPC 不接受 `--continue` 或 `--session`；续接已有对话请使用单任务形式的 `the-harness run`。后台输出不会改变 `--continue` 选择的目标，脚本也可以用 `--session ID` 明确指定。
 
 | 输入（每行一个 JSON 对象） | |
 |---|---|
@@ -104,11 +106,14 @@ the-harness run rpc
 import json
 import subprocess
 
-agent = subprocess.Popen(["harness", "run", "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+agent = subprocess.Popen(["the-harness", "run", "rpc", "--workspace", "browser"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 agent.stdin.write(json.dumps({"type": "prompt", "text": "Find the opening hours of the city library."}) + "\n")
 agent.stdin.flush()
 for line in agent.stdout:
     message = json.loads(line)
+    if message["type"] == "error":                # a line it could not take: nothing started
+        raise SystemExit(message["message"])
     record = message.get("record", {})
     if record.get("event") == "agent_message":
         print(record["text"])

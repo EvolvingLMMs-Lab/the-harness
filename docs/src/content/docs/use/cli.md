@@ -73,9 +73,13 @@ and no terminal to ask in), and 130 on Ctrl-C.
 | `--agents` | sub-agents on for this conversation (they are off unless `session.agents` is `on`) |
 
 ```bash
-version=$(the-harness run "What is the newest stable Python release? Answer with the version only." -p)
-the-harness run "Summarize the open issues of github.com/EvolvingLMMs-Lab/the-harness." --json > events.jsonl
+version=$(the-harness run "What is the newest stable Python release? Answer with the version only." -p --workspace browser)
+the-harness run "Summarize the open issues of github.com/EvolvingLMMs-Lab/the-harness." --json --workspace browser > events.jsonl
 ```
+
+A script names where the task works with `--workspace`: with `--json`, or without a terminal,
+nobody is there to ask, and under the default `session.environment = "ask"` the command ends
+with status 2 and prints nothing to standard output.
 
 Each JSON line is a trace record, with `seq`, `time`, `event` and the fields of its kind:
 the model's requests and replies, each program and its result, each skill call, the
@@ -94,12 +98,14 @@ The model must be set up first: run `the-harness` once in a terminal (or `the-ha
 RPC starts a new conversation and rejects `--continue` and `--session`; use the single-task `the-harness run` form to continue an existing one. Background events do not change the implicit continuation target; scripts can select it explicitly with `--session ID`.
 
 ```bash
-the-harness run rpc
+the-harness run rpc --workspace browser
 ```
 
 `the-harness run rpc` runs one conversation driven by JSON lines on its standard input, and
 writes its records as JSON lines on its standard output. It ends when its input closes
-or the conversation ends.
+or the conversation ends. Nobody is there to ask where it works, so name it with
+`--workspace`: under the default `session.environment = "ask"` the first `prompt` without it
+is answered with an `error` line, no conversation starts, and the command waits for its next line.
 
 | In (one JSON object a line) | |
 |---|---|
@@ -129,11 +135,14 @@ A small driver in Python:
 import json
 import subprocess
 
-agent = subprocess.Popen(["harness", "run", "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+agent = subprocess.Popen(["the-harness", "run", "rpc", "--workspace", "browser"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 agent.stdin.write(json.dumps({"type": "prompt", "text": "Find the opening hours of the city library."}) + "\n")
 agent.stdin.flush()
 for line in agent.stdout:
     message = json.loads(line)
+    if message["type"] == "error":                # a line it could not take: nothing started
+        raise SystemExit(message["message"])
     record = message.get("record", {})
     if record.get("event") == "agent_message":
         print(record["text"])
