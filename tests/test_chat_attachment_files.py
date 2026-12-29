@@ -55,5 +55,17 @@ class AttachmentFileTests(unittest.TestCase):
         self.assertIn("notes.txt", str(refused.exception))
 
 
+    def test_a_long_name_is_kept_whole_with_its_type(self):
+        for name in ("📓" * 119 + ".txt", "字" * 251 + ".txt", "a" * 251 + ".txt"):
+            with self.subTest(len(name.encode())):
+                row = self.chats.attach(name, b"Hello", "application/octet-stream")
+                self.assertEqual((row["name"], row["mime"]), (name, "text/plain"))
+                self.assertTrue(row["file"].startswith(row["id"] + "-") and row["file"].endswith(".txt"), row["file"])
+                self.assertLessEqual(len(row["file"].encode()), 200)
+                self.assertEqual((self.served(row), self.chats.read(row["id"])), (b"Hello", b"Hello"))
+        with self.assertRaises(Problem) as refused:
+            self.chats.attach("a" * 256, b"Hello", "text/plain")
+        self.assertEqual(refused.exception.code, "name_too_long")
+
 if __name__ == "__main__":
     unittest.main()

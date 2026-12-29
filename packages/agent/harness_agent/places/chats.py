@@ -16,6 +16,18 @@ from harness_agent.memory.state import identifier, read, save
 
 MAIN = "main"
 ATTACHMENT_BYTES = 20 * 1024 * 1024
+NAME = 255  # characters of the name of an attachment, as many as a file system allows
+FILE_BYTES = 200  # of the name of the file it is kept in (a file system allows 255)
+
+
+def _file_name(id: str, name: str) -> str:
+    """The name of the file an attachment is kept in: its id, then as much of its name as fits in FILE_BYTES, with its extension;
+    as the App serves it, by a name that is one on every system."""
+    name = name.replace("\\", "_").replace("\x00", "_")
+    suffix = Path(name).suffix if len(Path(name).suffix.encode()) <= 32 else ""
+    stem = name[:len(name) - len(suffix)]
+    room = FILE_BYTES - len(f"{id}-{suffix}".encode())
+    return f"{id}-{stem.encode()[:room].decode(errors='ignore')}{suffix}"
 
 
 class Chats:
@@ -77,13 +89,16 @@ class Chats:
 
     def attach(self, name, content: bytes, kind="") -> dict:
         """Keep a file for a message of the main conversation: {id, name, mime, size, type, url}."""
-        name = Path(str(name or "file")).name[:120] or "file"
+        name = Path(str(name or "file")).name or "file"
+        if len(name) > NAME:
+            raise Problem(f"the name of the file has {len(name)} characters, and that of an attachment at most {NAME}",
+                          "rename the file, then attach it", code="name_too_long")
         if len(content) > ATTACHMENT_BYTES:
             raise Problem(f"{name} is larger than the {ATTACHMENT_BYTES // (1024 * 1024)} MB an attachment may be",
                           "attach a smaller file, or put it in a folder the agent works in", code="too_large")
         id, folder = "f" + uuid.uuid4().hex[:10], self._files(MAIN)
         folder.mkdir(parents=True, exist_ok=True)
-        file = f"{id}-{name}".replace("\\", "_").replace("\x00", "_")  # as the App serves it: by a name that is one on every system
+        file = _file_name(id, name)
         (folder / file).write_bytes(content)
         given = str(kind or "").split(";")[0].strip().lower()
         mime = given if given and given != "application/octet-stream" else mimetypes.guess_type(name)[0] or "application/octet-stream"
