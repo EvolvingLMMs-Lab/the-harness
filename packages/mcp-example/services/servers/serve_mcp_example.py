@@ -7,6 +7,7 @@ one tool, convert, between units of length, mass and angle (services/mcp-units.t
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import uuid
 
 
@@ -24,9 +25,18 @@ TOOLS = [{
 
 
 def convert(value, from_unit, to_unit):
-    if from_unit not in UNITS or to_unit not in UNITS or UNITS[from_unit][0] != UNITS[to_unit][0]:
+    """`value` in `to_unit`. ValueError says what is wrong with an argument: a value that is
+    not a JSON number (true and false are not), units that do not go together, a result
+    too large to be a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"value is a number, not {json.dumps(value)}")
+    units = [UNITS.get(unit) if isinstance(unit, str) else None for unit in (from_unit, to_unit)]
+    if None in units or units[0][0] != units[1][0]:
         raise ValueError(f"cannot convert {from_unit} to {to_unit}")
-    return float(value) * UNITS[from_unit][1] / UNITS[to_unit][1]
+    result = float(value) * units[0][1] / units[1][1]
+    if not math.isfinite(result):
+        raise ValueError(f"{value:g} {from_unit} is out of range in {to_unit}")
+    return result
 
 
 def answer(message):
