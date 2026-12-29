@@ -33,21 +33,32 @@ class Provider:
     # The request field of the output limit, when not max_tokens.
     max_tokens_key: str | None = None
     note: str = ""
+    key_like: str = ""   # how a key of this provider looks, for the field where it is typed
+    key_page: str = ""   # the provider's own page where a key is made
     extra: dict = field(default_factory=dict)
 
 
 PROVIDERS = {provider.id: provider for provider in (
     Provider("openrouter", "OpenRouter", None, "OPENROUTER_API_KEY",
-             backend="openrouter", note="one key for most models"),
+             backend="openrouter", note="one key for most models",
+             key_like="sk-or-v1-…", key_page="https://openrouter.ai/settings/keys"),
     Provider("openai", "OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEY",
-             max_tokens_key="max_completion_tokens"),
-    Provider("anthropic", "Anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
-    Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
-    Provider("xai", "xAI", "https://api.x.ai/v1", "XAI_API_KEY"),
-    Provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY"),
-    Provider("dashscope", "Qwen (DashScope)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "DASHSCOPE_API_KEY"),
-    Provider("zhipu", "Zhipu GLM", "https://open.bigmodel.cn/api/paas/v4", "ZHIPU_API_KEY"),
-    Provider("moonshot", "Moonshot Kimi", "https://api.moonshot.cn/v1", "MOONSHOT_API_KEY"),
+             max_tokens_key="max_completion_tokens",
+             key_like="sk-…", key_page="https://platform.openai.com/api-keys"),
+    Provider("anthropic", "Anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY",
+             key_like="sk-ant-…", key_page="https://platform.claude.com/settings/keys"),
+    Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY",
+             key_like="AIza…", key_page="https://aistudio.google.com/apikey"),
+    Provider("xai", "xAI", "https://api.x.ai/v1", "XAI_API_KEY",
+             key_like="xai-…", key_page="https://console.x.ai"),
+    Provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY",
+             key_like="sk-…", key_page="https://platform.deepseek.com/api_keys"),
+    Provider("dashscope", "Qwen (DashScope)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "DASHSCOPE_API_KEY",
+             key_like="sk-…", key_page="https://bailian.console.aliyun.com/?tab=model#/api-key"),
+    Provider("zhipu", "Zhipu GLM", "https://open.bigmodel.cn/api/paas/v4", "ZHIPU_API_KEY",
+             key_like="xxxxxxxx.xxxxxxxx", key_page="https://open.bigmodel.cn/usercenter/apikeys"),
+    Provider("moonshot", "Moonshot Kimi", "https://api.moonshot.cn/v1", "MOONSHOT_API_KEY",
+             key_like="sk-…", key_page="https://platform.moonshot.cn/console/api-keys"),
     Provider("ollama", "Ollama (this computer)", "http://localhost:11434/v1", None,
              note="no key; the model must be pulled in Ollama"),
     Provider("custom", "Custom (OpenAI-compatible)", None, "HARNESS_LLM_API_KEY",
@@ -63,14 +74,16 @@ class AgentCli:
     sign-in, which stays its own (nothing of it is read or kept here)."""
     id: str           # its adapter in the ACP Registry: the model entry's provider is acp:<id>
     name: str
+    account: str      # what its user knows the account by
     executable: str   # the command that is on the PATH when it is installed
     status: tuple     # the arguments with which it ends 0 when signed in; () when it has none
     plan: str         # whose plan a call counts against, as the user knows it
     sign_in: str      # how to sign in
     install: str      # what installs it: a command, or the page that says how
-    # Its adapter of the ACP Registry is the agent itself: it needs no command line on this
-    # computer, and its user signs in through it (the ways it offers over ACP).
+    # Its adapter of the ACP Registry is the agent itself, or brings it along: it needs no command
+    # line on this computer, and its user signs in through it (the ways it offers over ACP).
     standalone: bool = False
+    page: str = ""    # its maker's page to install it from, for one that is not
     # Optional direct ACP subcommand args (e.g. ("acp",) for `agy acp`) when the CLI speaks ACP natively.
     acp_args: tuple = ()
 
@@ -84,16 +97,16 @@ class AgentCli:
 # installed or not (one that is not says how to get it). Any other agent of the ACP Registry
 # is one row further (onboarding.more_agents).
 AGENTS = {agent.id: agent for agent in (
-    AgentCli("claude-acp", "Claude Code", "claude", ("auth", "status"), "your Claude plan",
-             "run claude and sign in (/login)", "https://code.claude.com/docs/en/setup"),
-    AgentCli("codex-acp", "Codex", "codex", ("login", "status"), "your ChatGPT plan",
-             "run codex login", "npm install -g @openai/codex"),
-    AgentCli("antigravity", "Antigravity CLI", "agy", (), "your Google AI plan",
+    AgentCli("claude-acp", "Claude Code", "Claude", "claude", ("auth", "status"), "your Claude plan",
+             "run claude and sign in (/login)", "https://code.claude.com/docs/en/setup", standalone=True),
+    AgentCli("codex-acp", "Codex", "ChatGPT", "codex", ("login", "status"), "your ChatGPT plan",
+             "run codex login", "npm install -g @openai/codex", standalone=True),
+    AgentCli("antigravity", "Antigravity CLI", "Gemini", "agy", (), "your Google AI plan",
              "run agy acp --login (or agy) and sign in with Google",
              "irm https://antigravity.google/cli/install.ps1 | iex" if os.name == "nt"
              else "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-             acp_args=("acp",)),
-    AgentCli("grok-build", "Grok", "grok", (), "your Grok plan",
+             acp_args=("acp",), page="https://antigravity.google/cli"),
+    AgentCli("grok-build", "Grok", "Grok", "grok", (), "your Grok plan",
              "run grok and sign in", "npm install -g @xai-official/grok", standalone=True),
 )}
 
@@ -500,7 +513,7 @@ def viewer_role(settings: dict, advanced: dict | None = None) -> dict | None:
 def described() -> list[dict]:
     """The providers as the page lists them."""
     return [{"id": provider.id, "name": provider.name, "base_url": provider.base_url, "key_env": provider.key_env,
-             "note": provider.note} for provider in PROVIDERS.values()]
+             "key_like": provider.key_like, "key_page": provider.key_page, "note": provider.note} for provider in PROVIDERS.values()]
 
 
 def ready(directory: Path) -> dict:

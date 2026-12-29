@@ -110,7 +110,7 @@ class OneWayTests(Alone):
             self.assertIn(said, found[0]["beginning"])
 
     def test_the_id_comes_from_the_name_by_one_rule(self):
-        for name, id in (("Code Ghost!", "code-ghost"), ("Code ghost", "code-ghost-2"), ("蓝蓝", "agent"), ("小赛", "agent-2"), ("-x-", "x")):
+        for name, id in (("Code Ghost!", "code-ghost"), ("Code ghost", "code-ghost-2"), ("蓝蓝", "lan-lan"), ("小赛", "xiao-sai"), ("Éva 小赛", "eva-xiao-sai"), ("-x-", "x"), ("🙂", "slightly-smiling-face"), ("!!", "agent")):
             with self.subTest(name):
                 self.assertEqual(host.identity_change(None, {"action": "new", "name": name})["identity"], id)
         self.assertEqual(self.run_new("--name", "Code Ghost")[0], 0)

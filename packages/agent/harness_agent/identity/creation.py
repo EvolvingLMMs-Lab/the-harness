@@ -6,26 +6,30 @@ agent from elsewhere (`take.py`). None of them has a field, a name or a rule of 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from harness_agent.identity import presets
+from harness_agent.identity.pinyin import READINGS
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError
 
 TITLE = {"zh": "新建伙伴", "en": "New partner"}
 
-# `kind` is how a frontend asks for it. A field that is `more` is not asked for at first: a frontend has it where one finds what else there is.
+# `kind` is how a frontend asks for it. A field that is `more` is not asked for at first: a frontend has it where one finds what else there is. `example`: what an
+# empty field can show of what is to be there.
 FIELDS: tuple[dict[str, Any], ...] = (
     {"id": "name", "kind": "text", "label": {"zh": "名字", "en": "Name"}, "required": True},
     {"id": "avatar", "kind": "avatar", "label": {"zh": "形象", "en": "Look"}, "options": list(presets.AVATAR_PRESETS)},
     {"id": "model", "kind": "model", "label": {"zh": "模型", "en": "Model"}},
-    {"id": "text", "kind": "persona", "label": {"zh": "人设", "en": "Persona"}},
+    {"id": "text", "kind": "persona", "label": {"zh": "人设", "en": "Persona"},
+     "example": {"zh": "说话简短，先说结论。熟悉前端，喜欢猫。", "en": "Brief, answers first. Knows front-end work and likes cats."}},
     {"id": "workspace", "kind": "folder", "label": {"zh": "工作区", "en": "Workspace"}},
     {"id": "id", "kind": "id", "label": {"zh": "ID", "en": "ID"}, "more": True},
     {"id": "limit", "kind": "money", "label": {"zh": "24 小时上限（US$）", "en": "24-hour limit (US$)"}, "more": True},
-    {"id": "work_directory", "kind": "folder", "label": {"zh": "工作目录", "en": "Work directory"}, "more": True},
+    {"id": "work_directory", "kind": "folder", "label": {"zh": "个人空间", "en": "Own folder"}, "more": True},
 )
 
 
@@ -35,9 +39,23 @@ def offered(root: Path | None = None) -> dict[str, Any]:
     return {"title": TITLE, "fields": list(FIELDS), "persona": [one | ({"value": owner} if one["id"] == "owner_name" and owner else {}) for one in presets.PERSONA]}
 
 
+def _read(character: str) -> str:
+    """A character in the letters a to z: itself, a letter without its accents, Chinese by its reading (each a word of its own), and any other by what Unicode calls it."""
+    if character.isascii():
+        return character
+    if reading := READINGS.get(character):
+        return f"-{reading}-"
+    if plain := unicodedata.normalize("NFKD", character).encode("ascii", "ignore").decode():
+        return plain
+    called = unicodedata.name(character, "").lower()
+    if " letter " in called:
+        return called.rpartition(" letter ")[2].partition(" with ")[0].rpartition(" ")[2]
+    return f"-{called.rpartition(' syllable ')[2]}-" if character.isalpha() or unicodedata.category(character) == "So" else "-"
+
+
 def id_from(name: str, root: Path | None = None) -> str:
-    """The id that an agent of this name gets when none is chosen: one that no other has."""
-    base = re.sub(r"[^a-z0-9_-]+", "-", str(name).lower()).strip("-_")[:48] or "agent"
+    """The id that an agent of this name gets when none is chosen: the name as it is read in the letters a to z, which no other has."""
+    base = re.sub(r"[^a-z0-9_]+", "-", "".join(map(_read, unicodedata.normalize("NFKC", str(name)).lower())))[:48].strip("-_") or "agent"
     found, number = base, 2
     while (state.agents_root(root) / found).exists():
         found, number = f"{base}-{number}", number + 1

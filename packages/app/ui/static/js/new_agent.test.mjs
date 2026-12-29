@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 globalThis.location ??= { search: '' }
 globalThis.navigator ??= { language: 'en' }
 const { language } = await import('./i18n.js')
-const { chosen, newAgentSteps, ownWords } = await import('./new_agent.js')
+const { chosen, newAgentSteps, ownWords, wrong } = await import('./new_agent.js')
 const { initialFace, wornBy } = await import('./partner_recipe.js')
 
 const here = new URL('.', import.meta.url)
@@ -21,6 +21,17 @@ test('what was chosen is sent under the names of the fields, and the look as wha
     const face = initialFace('claude', 'abcd')
     const draft = { name: ' Nova ', avatar: '', model: 'm1', text: 'Dry.\n', workspace: '', id: '', limit: '7', later: 'x' }
     assert.deepEqual(chosen(fields, draft, { face }), { action: 'new', lang: language(), name: 'Nova', model: 'm1', text: 'Dry.', limit: 7, later: 'x', accessories: wornBy(face) })
+})
+
+test('what cannot be is said while it is typed', () => {
+    const agents = [{ id: 'nova', name: '小薇' }]
+    const at = draft => wrong(fields, draft, agents)?.[0]
+    assert.equal(at({ name: ' 小薇 ' }), 'name')
+    assert.equal(at({ name: 'Other', id: 'no id' }), 'id')
+    assert.equal(at({ name: 'Other', id: 'Nova' }), 'id')
+    assert.equal(at({ name: 'Other', limit: '5000' }), 'limit')
+    assert.equal(at({ name: 'Other', id: 'other', limit: '7' }), undefined)
+    assert.equal(at({ name: '', id: '', limit: '' }), undefined)
 })
 
 test('another draft takes the place of the one before and not of what was typed', () => {

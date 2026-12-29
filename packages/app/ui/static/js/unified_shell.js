@@ -1,5 +1,6 @@
 import { tt, sectionName } from './i18n.js'
-import { menu, ic } from './ui.js'
+import { menu, ic, empty } from './ui.js'
+import { get } from './api.js'
 import { icon } from './icons.js'
 import { sashHtml } from './sash.js'
 import { keysOf } from './keys.js'
@@ -27,7 +28,7 @@ export function mountUnifiedShell(app, first = 'messages') {
     const work = document.createElement('div')
     work.className = 'ws-agent-slot'
     body.querySelector('.pg-side').append(work)
-    const messages = page('messages'), customize = page('customize'), moments = page('moments')
+    const messages = page('messages'), customize = page('customize'), moments = page('moments'), alone = page('alone')
     const toggle = ic('sidebar', tt('切换左栏', 'Toggle sidebar'), { act: 'side-toggle', keys: keysOf('sidebar') })
     customize.innerHTML = `<aside class="cust-nav-col"><div class="cust-nav-head">${toggle}
         <strong class="cust-nav-title">${tt('自定义', 'Customize')}</strong></div>
@@ -94,7 +95,14 @@ export function mountUnifiedShell(app, first = 'messages') {
             if (chat) return app.openChat(chat)
         } finally { switching = false }
     }
+    // Without a partner each page is this one, which has what is lacking: a partner, and a model for it.
+    async function drawAlone() {
+        const status = await get('/api/app')
+        alone.innerHTML = empty(tt('空', 'Empty'), '', `<div class="st-acts"><button type="button" class="btn" data-act="new-agent">${tt('新建伙伴', 'New partner')}</button>${
+            status?.llm?.ready === false ? `<button type="button" class="btn quiet" data-act="new-model">${tt('选择模型', 'Choose a model')}</button>` : ''}</div>`)
+    }
     function sync() {
+        if (root.classList.contains('no-agent')) drawAlone()
         mountPicker(work, app, { onSelect: id => switchTo(id, 'work') })
         mountPicker(customize.querySelector('.cust-agent-slot'), app, { onSelect: id => switchTo(id, 'customize') })
         if (current() === 'customize' && !opened && ['tree', 'memory'].includes(tab)) drawTab()

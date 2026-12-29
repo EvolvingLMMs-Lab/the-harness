@@ -101,18 +101,49 @@ class SourcesTests(Fresh):
         # what can be chosen as it is comes first: one whose command line is here, and one that
         # needs none (its adapter installs when it is chosen, and it is signed in to through it)
         self.assertEqual([(row["name"], row["installed"], row["standalone"]) for row in found],
-                         [("Grok", True, True), ("Claude Code", False, False),
-                          ("Codex", False, False), ("Antigravity CLI", False, False)])
+                         [("Grok", True, True), ("Claude Code", False, True),
+                          ("Codex", False, True), ("Antigravity CLI", False, False)])
         codex = found[2]
         self.assertEqual((codex["install"], codex["sign_in"], codex["signed_in"]),
                          ("npm install -g @openai/codex", "run codex login", None))
-        self.assertEqual([onboarding.usable(row) for row in found], [True, False, False, False])
+        self.assertEqual([onboarding.usable(row) for row in found], [True, True, True, False])
         # Chosen all the same, it says how to get it instead of being started.
         with mock.patch("shutil.which", return_value=None), self.assertRaises(Problem) as raised:
-            onboarding.tryout(self.directory, {"provider": "acp:codex-acp", "model": "default"})
-        self.assertEqual((raised.exception.code, raised.exception.fix),
-                         ("agent_missing", "install Codex (npm install -g @openai/codex), run codex login, "
-                                           "then choose it again"))
+            onboarding.tryout(self.directory, {"provider": "acp:antigravity", "model": "default"})
+        self.assertEqual(raised.exception.code, "agent_missing")
+        self.assertIn("install Antigravity CLI", raised.exception.fix)
+
+    def test_an_agent_is_here_with_its_adapter_and_is_signed_in_when_it_said_so(self):
+        connected = SimpleNamespace(agents=lambda: [{"kind": "acp", "id": "acp:codex-acp", "installed": True}, {"kind": "acp", "id": "acp:goose", "name": "Goose", "installed": True}])
+        self.addCleanup(onboarding._FOUND.clear)
+
+        def codex():
+            row = next(row for row in onboarding.agent_sources() if row["provider"] == "acp:codex-acp")
+            return row["account"], row["installed"], row["command"], row["signed_in"]
+
+        with mock.patch("shutil.which", return_value=None), mock.patch("harness.extensions.modules", return_value=[connected]):
+            self.assertEqual(codex(), ("ChatGPT", True, False, None))
+            onboarding._told("acp:codex-acp", True)
+            self.assertEqual(codex(), ("ChatGPT", True, False, True))
+            onboarding._told("acp:goose", False)
+            self.assertEqual([(row["name"], row["signed_in"]) for row in onboarding.agent_sources() if row["provider"] == "acp:goose"], [("Goose", False)])
+
+    def test_no_network_is_told_apart_from_no_sign_in(self):
+        entry = {"provider": "acp:claude-acp", "model": "default"}
+        for text in ("request to https://auth.example failed, reason: getaddrinfo ENOTFOUND auth.example", "<urlopen error [Errno 11001] getaddrinfo failed>", "TypeError: fetch failed"):
+            with self.subTest(text):
+                self.assertEqual(onboarding.refused(entry, "Claude Code", RuntimeError(text)).code, "network")
+        with mock.patch("harness.extensions.require"), mock.patch("harness.extensions.first", return_value=mock.Mock(side_effect=ValueError("the agent did not sign in: ECONNREFUSED"))), \
+                self.assertRaises(Problem) as raised:
+            onboarding.sign_in("acp:claude-acp", "plan")
+        self.assertEqual(raised.exception.code, "network")
+
+    def test_each_provider_with_a_key_says_what_its_key_is_like_and_where_it_is_made(self):
+        for provider in providers.described():
+            if provider["key_env"] and provider["id"] != "custom":
+                with self.subTest(provider["id"]):
+                    self.assertTrue(provider["key_like"])
+                    self.assertRegex(provider["key_page"], r"^https://")
 
     def test_an_agent_that_needs_no_command_line_is_made_ready_and_signed_in_to_through_itself(self):
         asked = []

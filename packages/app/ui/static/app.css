@@ -426,8 +426,6 @@ dialog.att-lightbox.is-image::backdrop { background: transparent; backdrop-filte
 .sb span { overflow: hidden; text-overflow: ellipsis; }
 button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); background: var(--ar-raise); }
 .pg-empty.start { display: flex; flex-direction: column; align-items: center; gap: 8px; font-family: var(--ar-body); }
-/* Without an agent there is nothing on any page yet but the making of one. */
-.app.no-agent :is(.rail-me, .rail-nav, .pg-side, .pg-side + .sash, .pg-bar, .pg-composer-dock) { display: none !important; }
 .pg-empty.start b { font: 500 var(--fs-20) var(--ar-display); color: var(--ar-fg); }
 .pg-empty.start > span { max-width: 460px; margin-bottom: 8px; font-size: var(--fs-13); }
 
@@ -666,15 +664,12 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 	margin: 0 -36px 12px; padding: 0 20px; max-width: none; background: var(--ar-bg); border-bottom: 1px solid var(--line-soft); font: 600 var(--fs-14) var(--ar-display);
 }
 .pg-settings .lt h2 { margin: 0; font: inherit; }
-/* signing in to an agent through the agent itself, under the failure that said it is not signed in */
-.signin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 8px; font-size: var(--fs-13); }
-.signin small { flex-basis: 100%; color: var(--ar-dim); }
 /* a source's kept model and its effort, under the sources of the first run */
 .dlg .kept { margin: 10px 0 2px; padding: 12px 14px; border: 1px solid var(--line-card); border-radius: var(--r-md); background: var(--ar-surface); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .dlg .kept .kh { display: flex; align-items: baseline; gap: 10px; font: 500 var(--fs-12) var(--ar-mono); color: var(--ar-dim); }
 .dlg .kept .kh button { margin-left: auto; font: 400 var(--fs-12) var(--ar-body); color: var(--ar-muted); text-decoration: underline; }
 /* once a source is kept, the other sources step back: its model and effort are what is left to choose */
-.dlg.is-kept .opt[data-i]:not(.on), .dlg.is-kept .opt-extra, .dlg.is-kept .opt-default, .dlg.is-kept .note { display: none; }
+.dlg.is-kept .opt[data-i]:not(.on), .dlg.is-kept .opt-extra, .dlg.is-kept .opt-default, .dlg.is-kept .src-more { display: none; }
 .dlg .opt-default { margin: 10px 0 2px; font-size: var(--fs-13); }
 .dlg .kept label { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--fs-13); min-width: 0; }
 .dlg .kept label > span { min-width: 78px; width: 78px; flex: none; color: var(--ar-muted); }
@@ -927,6 +922,29 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .dlg .eff-custom { display: flex; align-items: center; gap: 10px; margin: 4px 0 2px; font-size: var(--fs-13); color: var(--ar-muted); }
 .dlg .eff-custom > span { flex: none; min-width: 60px; }
 .dlg .eff-custom input.field { flex: 1; min-width: 0; font-family: var(--ar-mono); font-size: var(--fs-13); }
+/* the sources of a model (onboarding.js): the account, its program, and how it is with it; the buttons stay while the list scrolls */
+.dlg.model-setup { display: flex; flex-direction: column; }
+.dlg.model-setup > * { flex: none; }
+.dlg.model-setup > .src-list { flex: 0 1 auto; min-height: 90px; overflow-y: auto; margin: 0 -6px; padding: 2px 6px; }
+.dlg.is-kept > .src-list { min-height: 0; }
+.dlg .opt.src { display: flex; align-items: center; gap: 12px; min-height: 42px; }
+.dlg .src b { flex: 1; min-width: 0; }
+.dlg .src b small { margin: 0; font-family: var(--ar-body); }
+.src-state { flex: none; color: var(--ar-dim); font-size: var(--fs-12); }
+.src-state[data-state="ready"] { color: var(--ar-outcome-done); }
+.dlg .src-more { align-self: flex-start; margin-top: 4px; padding: 2px 0; color: var(--ar-muted); font: 500 var(--fs-13) var(--ar-body); }
+.src-more::after { content: "▾"; margin-left: 6px; }
+.src-more[aria-expanded="true"]::after { content: "▴"; }
+.src-more:hover { color: var(--ar-fg); }
+.dlg .src-ways { margin: 0 0 10px; }
+.dlg .src-key { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--ar-accent); font-size: var(--fs-13); text-decoration: none; }
+.dlg .src-key:hover { text-decoration: underline; }
+.src-said { font-size: var(--fs-13); color: var(--ar-muted); overflow-wrap: anywhere; }
+.src-said:not(:empty) { margin-top: 10px; }
+.src-said .fix { display: block; margin-top: 2px; font-size: var(--fs-12); }
+/* a question over the dialog that is open (ui.js confirmOver) */
+.dlg-over { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; background: var(--ar-scrim); }
+.dlg-over > .dlg { width: 360px; }
 .dlg .row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 .dlg .res { margin-right: auto; font: 400 var(--fs-13) var(--ar-mono); color: var(--ar-muted); min-width: 0; overflow-wrap: anywhere; }
 .btn { padding: 7px 16px; background: var(--ar-accent); color: var(--on-accent); font: 600 var(--fs-13) var(--ar-body); }

@@ -11,7 +11,7 @@ import { mountUnifiedShell } from './unified_shell.js'
 import { SHELL_PAGES, isPartnerPage } from './shell_logic.js'
 import { get, post, failed, onReach, unreachable, agent } from './api.js'
 import { esc, tt, when, setLanguage, onLanguageChange, SECTIONS, sectionName, word } from './i18n.js'
-import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
+import { $, ic, tips, toast, said, dialog, closeDialog, escapeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { sortIdentities } from './settings_logic.js'
 import { prefs, perIdentity, resolveRestoredChat } from './prefs.js'
@@ -562,7 +562,10 @@ app.kick = async () => {
 }
 
 let userNavigated = false
+// Without a partner the pages are there and have nothing to open.
+const alone = (page) => !app.identity.id && (settings.closeSettings(app), app.shell?.show(page), true)
 async function openChat(chat) {
+    if (alone('work')) return
     userNavigated = true
     if (!navJumping && navHistory[navIndex] !== chat) {
         navHistory.splice(navIndex + 1)
@@ -649,6 +652,7 @@ app.modelHint = async () => { await Promise.all([composer.loadSources({ found: t
 
 // ── the views ──
 function openCalendar(at = {}) {
+    if (alone('calendar')) return
     userNavigated = true
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
@@ -660,6 +664,7 @@ function openCalendar(at = {}) {
     return calendar.open(app).then(() => at.event && calendar.locate(at.event))
 }
 function openCommons(tab = null) {
+    if (alone('work')) return
     userNavigated = true
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
@@ -893,14 +898,18 @@ app.identityGone = async (id) => {
     return useIdentity((left.find((i) => i.current) || left[0]).id)
 }
 
-// An agent was made, or brought over: it is opened where the page is. The page of a computer that had none goes on with it.
+// An agent was made, or brought over: the conversation with it is open, with the caret where one writes. That of the workspace if
+// it was made there. The start of a computer that had none goes on with it.
 let firstAgent = null
-app.agentMade = async (id) => {
-    if (firstAgent) return firstAgent(id)
-    if (app.shell?.page === 'messages') {
+app.agentMade = (id) => (firstAgent || openMade)(id)
+async function openMade(id) {
+    if (app.shell.page !== 'work') {
         await app.reloadIdentities()
-        app.shell.openDirect(id)
-    } else await useIdentity(id)
+        return app.shell.openDirect(id)
+    }
+    if (app.identity.id === id) await openChat('main')
+    else await useIdentity(id)
+    composer.focus()
 }
 app.newIdentity = () => newAgent(app)
 
@@ -1328,7 +1337,7 @@ function shortcuts() {
     keys.onEscape(5, () => plugins.handleEscape())
     keys.onEscape(10, closePalette)
     keys.onEscape(20, () => closeMenu(true))
-    keys.onEscape(30, closeDialog)
+    keys.onEscape(30, escapeDialog)
     keys.onEscape(40, () => within('.pg-findbar') && thread.closeFind())
     keys.onEscape(46, () => sidebar.escape(app))
     keys.onEscape(50, () => thread.closeFind())
@@ -1372,16 +1381,16 @@ async function main() {
     await plugins.sync(app)
     let born = null
     if (!app.identity.id && Array.isArray(idRows)) {
-        app.view = 'chat'; app.shell.show('work')
+        app.view = 'messages'
         const made = new Promise((resolve) => { firstAgent = resolve })
         $('.app').classList.add('no-agent')
-        $('.pg-feed').innerHTML = `<div class="pg-empty start"><button type="button" class="b" data-act="new-agent">${icon('plus')}${tt(catalog?.title?.zh, catalog?.title?.en)}</button></div>`
+        app.refreshShell()
         on('new-agent', () => newAgent(app))
+        on('new-model', () => onboarding.modelDialog(app, { setDefault: true, after: () => app.modelHint() }))
         await onboarding.start(app)
         born = await made
         firstAgent = null
         $('.app').classList.remove('no-agent')
-        app.view = firstPage === 'messages' || firstPage === 'moments' ? firstPage : 'chat'; app.shell.show(firstPage)
         await loadIdentity()
     }
     if (!app.identity.id) {
@@ -1396,12 +1405,12 @@ async function main() {
     }
     follow()
     await tick()
-    if (!userNavigated) {
+    if (born) await openMade(born)
+    else if (!userNavigated) {
         const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), windows())
         if (!chat && (!view || view === 'messages' || view === 'moments')) {
             app.chat = initialChat
-            if (born && view !== 'moments') app.shell.openDirect(born)
-            else app.openSocial(view || 'messages')
+            app.openSocial(view || 'messages')
         } else await openChat(initialChat)
         if (view === 'calendar') openCalendar()
         else if (view === 'customize') openCustomizations('appearance')
