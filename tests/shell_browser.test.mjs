@@ -192,6 +192,71 @@ test('what is to stop is what went on when it was asked: what begins after that 
     `)), 'PASS')
 })
 
+test('an answer to a stop that comes late says nothing of what goes on by then, and one that fails can be asked again', { skip }, async () => {
+    assert.equal(await inChromium(shell(`
+        const now = { busy: true, stopping: false }, asked = []
+        let answer
+        answers['/api/agent/life'] = () => ({ busy: now.busy ? ['main'] : [], stopping: now.stopping ? ['main'] : [] })
+        answers['/api/agent/chat'] = () => ({ chat: 'main', meta: {}, records: [], has_more: false, state: 'running', problem: null, live: null, waiting: [], ...now })
+        answers['/api/agent/stop'] = (q, said) => { asked.push(said.chat); return new Promise((resolve, reject) => { answer = resolve; answer.fails = reject }) }
+        await choose('mika')
+        const button = $('.pg-compose .stop'), stops = () => button.classList.contains('is-stopping')
+        button.click()
+        check(stops(), 'it says so at once')
+        now.stopping = true
+        await settle(600)
+        check(stops(), 'it is to stop')
+        now.stopping = false // that is over, and a new message led to another, before the answer
+        await settle(600)
+        check(shown('.pg-compose .stop') && !stops(), 'the other goes on')
+        const seen = []
+        new MutationObserver(() => seen.push(stops())).observe(button, { attributes: true })
+        answer({ chat: 'main', stopped: true, stopping: true })
+        await settle(600)
+        check(!stops() && !seen.includes(true), 'and still does: ' + seen)
+        button.click()
+        check(stops() && asked.length === 2, 'and is asked to stop: ' + asked.length)
+        answer.fails(new Error('gone'))
+        await settle(600)
+        check(shown('.pg-compose .stop') && !stops(), 'it goes on, as that failed')
+        button.click()
+        check(stops() && asked.length === 3, 'and is asked again: ' + asked.length)
+    `)), 'PASS')
+})
+
+test('a read that comes after the stream said more does not bring back what went on before', { skip }, async () => {
+    assert.equal(await inChromium(shell(`
+        const state = (busy, stopping) => ({ chat: 'main', meta: {}, records: [], has_more: false, state: 'running', problem: null, live: null, waiting: [], busy, stopping })
+        const streams = []
+        window.EventSource = class {
+            static CLOSED = 2
+            readyState = 1
+            constructor() { streams.push(this) }
+            addEventListener(name, told) { this.tell = (what) => told({ data: JSON.stringify(what) }) }
+            close() {}
+        }
+        answers['/api/agent/life'] = () => ({ busy: ['main'], stopping: [] })
+        answers['/api/agent/chat'] = () => state(true, false)
+        answers['/api/agent/stop'] = () => ({ chat: 'main', stopped: true, stopping: true })
+        await choose('mika')
+        const button = $('.pg-compose .stop'), say = (...how) => streams.at(-1).tell(state(...how))
+        say(true, false)
+        await settle()
+        let read
+        answers['/api/agent/chat'] = () => new Promise((resolve) => { read = resolve })
+        button.click()
+        await settle()
+        check(read, 'it is read again after the answer')
+        say(true, true)
+        say(false, false)
+        await settle()
+        check(!shown('.pg-compose .stop'), 'it is over')
+        read(state(true, true))
+        await settle()
+        check(!shown('.pg-compose .stop'), 'and stays so')
+    `)), 'PASS')
+})
+
 test('the row of a workspace has the same menu under its button as under the right button', { skip }, async () => {
     assert.equal(await inChromium(shell(`
         answers['/api/agent/workspaces'] = () => ({ workspaces: [{ workspace: '/App/terminal/site', title: 'site', state: 'connected', place: { folder: 'C:/work/site' } }] })

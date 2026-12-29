@@ -324,6 +324,32 @@ class CompleteTests(Clocked):
         self.assertEqual(self.model.change(), {"limit": None, "left": 100, "next": None})
 
 
+class TokensTests(Clocked):
+    """How many tokens executions used, as whoever had the model execute reads it."""
+
+    def test_of_several_executions(self):
+        first = {"input_tokens": 100, "cached_tokens": 60, "output_tokens": 7, "cost_usd": 1, "context_tokens": 107, "context_window": 1000}
+        second = {"input_tokens": 200, "cached_tokens": 0, "cache_write_tokens": 50, "output_tokens": 3, "context_tokens": 250, "context_window": 1000}
+        self.assertEqual(module.tokens_of([first, second]), {"input_tokens": 300, "cached_tokens": 60, "cache_write_tokens": 50, "output_tokens": 10,
+                                                             "context_tokens": 250, "context_window": 1000, "context_share": 0.25})
+        self.assertEqual(module.tokens_of([module.tokens_of([first]), second]), module.tokens_of([first, second]))
+        self.assertEqual(module.tokens_of([first, {"cost_usd": 0.0}]), module.tokens_of([first]))  # the last one failed
+
+    def test_what_nobody_said_is_not_there(self):
+        for usage, found in (({}, {}), ({"cost_usd": 0.5, "seconds": 3}, {}), ({"input_tokens": 0, "output_tokens": 0}, {}), ({"input_tokens": 5, "output_tokens": 0}, {"input_tokens": 5, "output_tokens": 0}),
+                             ({"context_window": 1000}, {}), ({"context_tokens": 10}, {"context_tokens": 10})):
+            with self.subTest(usage):
+                self.assertEqual(module.tokens_of([usage]), found)
+
+    def test_an_execution_has_what_was_reported_of_it(self):
+        execution = self.model.begin(CHAT)
+        self.model.report(execution, {"context_tokens": 40, "context_window": 100})
+        self.assertEqual(module.tokens_of([execution.usage]), {"context_tokens": 40, "context_window": 100, "context_share": 0.4})
+        self.model.report(execution, {"input_tokens": 90, "output_tokens": 1}, finished=True)
+        self.model.report(execution, {"input_tokens": 7000}, finished=True)  # it is over
+        self.assertEqual(module.tokens_of([execution.usage]), {"input_tokens": 90, "output_tokens": 1, "context_tokens": 40, "context_window": 100, "context_share": 0.4})
+
+
 class WorldTests(Clocked):
     def test_the_model_is_no_object_of_the_world(self):
         with World(self.folder, clock=lambda: self.now, model=self.model) as world:

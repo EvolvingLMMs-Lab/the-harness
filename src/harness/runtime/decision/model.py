@@ -671,7 +671,8 @@ class ChatModel:
     @staticmethod
     def usage_of(body) -> dict:
         """What the provider says a request used: input_tokens (all of them; of these cached_tokens
-        read from its cache and cache_write_tokens written to it), output_tokens, cost_usd."""
+        read from its cache and cache_write_tokens written to it), output_tokens, cost_usd,
+        and where it says so context_tokens and context_window."""
         if not isinstance(body, dict) or body.get("error"):
             return {"cost_usd": 0.0}
         usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
@@ -679,7 +680,8 @@ class ChatModel:
         found = {"input_tokens": usage.get("prompt_tokens", usage.get("input_tokens")),
                  "output_tokens": usage.get("completion_tokens", usage.get("output_tokens")),
                  "cached_tokens": details.get("cached_tokens"), "cache_write_tokens": details.get("cache_write_tokens"),
-                 "cost_usd": usage.get("cost")}
+                 "cost_usd": usage.get("cost"),
+                 "context_tokens": usage.get("context_tokens"), "context_window": usage.get("context_window")}
         return {key: value for key, value in found.items() if value is not None}
 
     def close(self) -> None:
