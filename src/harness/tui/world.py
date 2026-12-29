@@ -4,17 +4,16 @@ records of its memory, the latest first (the host's behavior_tree, blackboard an
 import asyncio
 
 from .. import agent_text
+from ..texts import t
+from ..words import word
 from . import views
-
-MORE = "More…"
-HINT = "↑ ↓ move · Enter open · esc back"
 
 
 async def tree_view(client) -> None:
     found = await asyncio.to_thread(client.get, "behavior_tree")
     nodes, at = found.get("nodes") or [], 0
     while True:
-        picked = await views.browse(f"Behavior tree · {client.identity}", agent_text.tree_rows(found), current=at, empty="(empty)", hint=HINT)
+        picked = await views.browse(f"{word('object', 'behavior_tree')} · {client.identity}", agent_text.tree_rows(found), current=at)
         if picked is None:
             return
         if picked[1] is not None:
@@ -27,7 +26,8 @@ async def blackboard_view(client) -> None:
     at = 0
     while True:
         rows = agent_text.blackboard_rows(await asyncio.to_thread(client.get, "blackboard"))
-        picked = await views.browse(f"Blackboard · {client.identity}", rows, keys=["r"], current=min(at, max(len(rows) - 1, 0)), empty="(empty)", hint="↑ ↓ move · r read again · esc back")
+        picked = await views.browse(f"{word('object', 'blackboard')} · {client.identity}", rows, keys={"r": t("act", "refresh")}, current=min(at, max(len(rows) - 1, 0)),
+                                    hint=views.hint_of())
         if picked is None:
             return
         at = picked[1] or 0
@@ -44,13 +44,12 @@ async def memory_view(client) -> None:
 
     await more()
     while True:
-        rows = [agent_text.record_row(record) for record in records] + ([MORE] if before is not None else [])
-        picked = await views.browse(f"Memory · {client.identity}" + (f" · {text}" if text else ""), rows, keys=["/"], current=at, empty="(empty)",
-                                    hint="↑ ↓ move · Enter open · / search · esc back")
+        rows = [agent_text.record_row(record) for record in records] + ([t("memory", "more")] if before is not None else [])
+        picked = await views.browse(f"{word('object', 'memory')} · {client.identity}" + (f" · {text}" if text else ""), rows, keys={"/": t("act", "search")}, current=at)
         if picked is None:
             return
         if picked[0] == "/":
-            typed = await views.ask("Search", text, hint="Enter search · Esc cancel")
+            typed = await views.ask(t("memory", "search"), text, hint=views.hint_of("search", move=False, back="cancel"))
             if typed is not None:
                 text, before, at = typed.strip(), None, 0
                 records.clear()
@@ -62,4 +61,4 @@ async def memory_view(client) -> None:
         if at == len(records):
             await more()
         else:
-            await views.read(agent_text.last(records[at].get("record")) or "Record", "\n".join(agent_text.record_lines(records[at])))
+            await views.read(agent_text.last(records[at].get("record")) or t("memory", "record"), "\n".join(agent_text.record_lines(records[at])))

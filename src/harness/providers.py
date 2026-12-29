@@ -21,6 +21,7 @@ from urllib.error import HTTPError, URLError
 
 from .core import user_env
 from .core.http import open_url
+from .texts import t
 
 
 @dataclass(frozen=True)
@@ -233,17 +234,17 @@ def reach(settings: dict, key: str | None, timeout: float = 20.0) -> dict:
             body = json.load(response)
     except HTTPError as error:
         if error.code in (401, 403):
-            return {"ok": False, "detail": "refused"}
+            return {"ok": False, "detail": t("provider", "refused")}
         # Some endpoints have no model list; the key may still be right.
-        return {"ok": True, "detail": f"connected (the model list answered HTTP {error.code})"}
+        return {"ok": True, "detail": t("provider", "no list", code=error.code)}
     except (URLError, OSError, ValueError) as error:
-        return {"ok": False, "detail": f"unreachable: {error}"}
+        return {"ok": False, "detail": t("provider", "unreachable", error=error)}
     if PROVIDERS[settings["provider"]].backend == "openrouter":
         remaining = (body.get("data") or {}).get("limit_remaining")
-        return {"ok": True, "detail": None if remaining is None else f"${remaining:.2f} left"}
+        return {"ok": True, "detail": None if remaining is None else t("provider", "left", amount=f"{remaining:.2f}")}
     ids = [item.get("id") for item in body.get("data") or [] if isinstance(item, dict)]
     known = settings["model"] in ids if ids else None
-    return {"ok": True, "detail": None if known is not False else f"{settings['model']} is not in the provider's list",
+    return {"ok": True, "detail": None if known is not False else t("provider", "not listed", model=settings["model"]),
             "models": ids[:200]}
 
 

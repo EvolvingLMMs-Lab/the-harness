@@ -65,7 +65,7 @@ class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
         chat.note = lambda text, *_: notes.append(text)
         for name in ("clear", "new", "reset"):
             self.assertTrue(chat.run_command(name))
-        self.assertEqual(notes, ["An agent has one main conversation: /branch begins another from one of its messages, /workspaces opens a workspace"] * 3)
+        self.assertEqual(notes, ["An agent has one main conversation: /branch begins another from a message, /workspaces opens a workspace"] * 3)
         for name in (*SESSION, *OWN):
             chat.run_command(name)
         self.assertFalse([note for note in notes if "not for this conversation" in note])
@@ -74,7 +74,7 @@ class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
         def listed(chat, name):
             return next((words, note) for known, words, note in Completions(chat).commands(name) if known == name)
 
-        self.assertEqual([listed(opened(True), name) for name in ("approve", "deny")], [("[always]", "Allow what waits: this once, or always"), ("", "Refuse what waits")])
+        self.assertEqual([listed(opened(True), name) for name in ("approve", "deny")], [("[always]", "Allow what waits: once, or always"), ("", "Refuse what waits")])
         self.assertEqual([listed(opened(False), name)[0] for name in ("approve", "deny")], ["[app | session | always]", "[why]"])
         self.assertEqual([Completions(opened(identity)).words("approve") for identity in (True, False)], [["always"], ["app", "session", "always"]])
 
@@ -98,7 +98,7 @@ class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
         for identity in (True, False):
             chat = opened(identity)
             panel = "\n".join(line for column in chat.shortcuts() for line in column)
-            missing = [action for action, (context, _) in ACTIONS.items() if context in ("Global", "Chat") and action != "chat:newline"
+            missing = [action for action, context in ACTIONS.items() if context in ("Global", "Chat") and action != "chat:newline"
                        and (key := chat.keymap.key(action)) and not re.search(rf"(?:^|\s){re.escape(key)} ", panel, re.MULTILINE)]
             self.assertEqual(missing, ["app:toggleTimeline"] if identity else [])
             for room in (120, 80, 60, 40):

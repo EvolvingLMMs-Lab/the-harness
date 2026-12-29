@@ -319,12 +319,8 @@ const where = (s) => (s.transport === 'http' ? (() => { try { return new URL(s.u
 // What a server is now: [words, kind of mark]
 function mcpState(s) {
     const all = s.tools_all, on = s.tools_on
-    return {
-        off: [tt('已关闭', 'off'), 'off'], waiting: [tt('等待登录', 'waiting for sign-in'), 'prop'],
-        sign_in: [tt('需要登录', 'sign-in needed'), 'prop'], untested: [tt('未测试', 'not tested'), 'none'],
-        failed: [tt('连接失败', 'failed'), 'failed'],
-        ready: [on < all ? tt(`${on}/${all} 个工具`, `${on}/${all} tools`) : tt(`${all} 个工具`, `${all} tool${all === 1 ? '' : 's'}`), 'eff'],
-    }[s.state] || [s.state, 'none']
+    if (s.state === 'ready') return [word('server', 'tools', { count: on < all ? `${on}/${all}` : all }), 'eff']
+    return [word('server', s.state), { off: 'off', waiting: 'prop', sign_in: 'prop', failed: 'failed' }[s.state] || 'none']
 }
 // A connected server: its icon, its name and where it is, its state, its switch and its menu;
 // below, why it failed, or its tools, each with a switch.

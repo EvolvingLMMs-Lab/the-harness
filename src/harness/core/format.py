@@ -1,10 +1,15 @@
 """How every frontend shows money, time and long text (ui/static/format.js: the same money and
 time; `when` in ui/static/js/i18n.js): cost(0.0342) "$0.0342", duration(64.2) "64 s", clock(75)
-"1:15", timestamp(epoch or ISO), when(epoch) "17:59" or "Dec 21 17:59", number(0.126) "0.13"."""
+"1:15", timestamp(epoch or ISO), when(epoch) "17:59" or "Dec 21 17:59", number(0.126) "0.13"; and how much
+room a text takes in a terminal: cells("中文") 4, shorten and fit."""
 
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 import math
+import re
+import unicodedata
+
+from ..texts import t
 
 
 def _number(value) -> float | None:
@@ -19,7 +24,41 @@ def clip(text, limit: int) -> str:
 def clip_lines(text, lines: int = 20, width: int = 160) -> list[str]:
     """`text`'s first `lines` lines, each at most `width` characters, and how many more."""
     rows = str(text).rstrip().splitlines()
-    return [clip(row, width) for row in rows[:lines]] + ([f"… {len(rows) - lines} more lines"] if len(rows) > lines else [])
+    return [clip(row, width) for row in rows[:lines]] + ([t("lines", "more", count=len(rows) - lines)] if len(rows) > lines else [])
+
+
+def cells(text) -> int:
+    """How many columns of a terminal `text` takes: two for a Chinese character, none for an accent on the one before."""
+    return sum(0 if unicodedata.combining(one) else 2 if unicodedata.east_asian_width(one) in "WF" else 1 for one in str(text))
+
+
+def shorten(text, width: int) -> str:
+    """`text` in at most `width` columns of a terminal."""
+    text = str(text)
+    if cells(text) <= width:
+        return text
+    end, room = 0, width - 1
+    while (room := room - cells(text[end])) >= 0:
+        end += 1
+    return text[:end] + "…"
+
+
+def fit(text, width: int, right: bool = False) -> str:
+    """`text` in exactly `width` columns of a terminal, for a list in columns; `right`: at their end."""
+    text = shorten(text, width)
+    space = " " * (width - cells(text))
+    return space + text if right else text + space
+
+
+def wrap(text, width: int) -> list[str]:
+    """`text` in lines of at most `width` columns of a terminal, broken between words and between Chinese characters."""
+    rows = [""]
+    for piece in re.findall(r"[\u2e80-\uffef][，。、：；！？）”]*\s*|[^\s\u2e80-\uffef]+\s*|\s+", str(text)):
+        if rows[-1] and cells(rows[-1] + piece.rstrip()) > width:
+            rows[-1] = rows[-1].rstrip()
+            rows.append("")
+        rows[-1] += piece
+    return rows
 
 
 def cost(usd) -> str:
@@ -34,9 +73,9 @@ def duration(seconds, whole_until: int = 600) -> str:
         return ""
     seconds = max(seconds, 0.0)
     if seconds < 10:  # halves up, as JavaScript's Math.round
-        return f"{math.floor(seconds * 10 + 0.5) / 10:.1f} s"
+        return t("time", "seconds", n=f"{math.floor(seconds * 10 + 0.5) / 10:.1f}")
     if seconds < whole_until:
-        return f"{math.floor(seconds + 0.5)} s"
+        return t("time", "seconds", n=math.floor(seconds + 0.5))
     hours, rest = divmod(math.floor(seconds), 3600)
     return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
 
@@ -53,7 +92,9 @@ def timestamp(when) -> str:
         return ""
 
 
-MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+def month(number: int) -> str:
+    """The month as a date has it."""
+    return t("time", "months").split(",")[number - 1]
 
 
 def when(seconds, now: float | None = None) -> str:
@@ -64,8 +105,11 @@ def when(seconds, now: float | None = None) -> str:
     time, days = moment.strftime("%H:%M"), (moment.date() - today.date()).days
     if not days:
         return time
-    year = "" if moment.year == today.year else f", {moment.year}"
-    return f"{({-1: 'Yesterday', 1: 'Tomorrow'}).get(days) or f'{MONTHS[moment.month - 1]} {moment.day}{year}'} {time}"
+    if days in (-1, 1):
+        return f"{t('time', 'yesterday' if days < 0 else 'tomorrow')} {time}"
+    date = t("time", "date", month=month(moment.month), day=moment.day) if moment.year == today.year else \
+        t("time", "date of another year", year=moment.year, month=month(moment.month), day=moment.day)
+    return f"{date} {time}"
 
 
 def number(value) -> str:
