@@ -52,6 +52,11 @@ carries on by itself. The login item is the system's own:
 | macOS | a LaunchAgent, `~/Library/LaunchAgents/com.lmms-lab.harness.host.plist` |
 | Linux | a systemd user service, `harness-host.service` |
 
+With `HARNESS_DATA` or `HARNESS_HOME` set to other folders, the item is one of its own, with a
+short code of these folders after its name (`The Harness host 0a1b2c3d4e5f`,
+`com.lmms-lab.harness.host.0a1b2c3d4e5f.plist`, `harness-host-0a1b2c3d4e5f.service`). The
+commands and the settings below are about the item of the folders they run with.
+
 The tray menu's **Start at login** and the setting `agent.autostart` show whether that item
 exists and switch it. In a terminal:
 
@@ -176,4 +181,5 @@ Uninstall it the way your system removes apps (Windows: **Settings › Apps**; m
 from **Applications** to the Bin, or run `brew uninstall --cask the-harness`; Linux: `sudo apt remove the-harness` or delete the AppImage). On Windows this also removes the login item and the PATH entry. On macOS and Linux
 run `the-harness host uninstall` first to remove the login item, and on macOS choose **Uninstall
 'harness' command from PATH** first to remove the link. Your data stays in `~/.harness/`, as
-with `pip uninstall`.
+with `pip uninstall`. The login item of other folders is removed by
+`the-harness host uninstall` with the same `HARNESS_DATA` and `HARNESS_HOME`, before the app is.

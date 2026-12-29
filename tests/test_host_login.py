@@ -14,7 +14,7 @@ from unittest import mock
 
 import helpers  # noqa: F401  (puts the checkout on the path)
 from harness.host import login
-from harness import settings
+from harness import paths, settings
 
 
 class FakeSystem:
@@ -38,14 +38,15 @@ class FakeSystem:
         return [call for call in self.calls if call[:len(words)] == list(words)]
 
 
-class LoginItemTests(unittest.TestCase):
+class Faked(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.fake = FakeSystem()
         login._cache[:] = [0.0, None]
-        environment = {"APPDATA": str(self.root / "roaming"), "XDG_CONFIG_HOME": str(self.root / "config"),
+        environment = {"USERPROFILE": str(self.root / "home"), "HOME": str(self.root / "home"),
+                       "APPDATA": str(self.root / "roaming"), "XDG_CONFIG_HOME": str(self.root / "config"),
                        "USERNAME": "owner", "USERDOMAIN": "PC"}
         for patch in (mock.patch.object(login, "_run", self.fake),
                       mock.patch.object(login.Path, "home", return_value=self.root / "home"),
@@ -56,16 +57,20 @@ class LoginItemTests(unittest.TestCase):
                                                                        "run"])):
             patch.start()
             self.addCleanup(patch.stop)
+        for name in (paths.DATA_ENV, paths.HOME_ENV):
+            os.environ.pop(name, None)
 
     def on(self, name):
         return mock.patch.object(login, "system", return_value=name)
 
+
+class LoginItemTests(Faked):
     def test_windows_scheduled_task_at_logon(self):
         with self.on("windows"):
             made = login.install()
             self.assertEqual(made["kind"], "scheduled task")
             create = self.fake.ran("schtasks", "/Create")[0]
-            self.assertEqual(create[create.index("/TN") + 1], login.NAME)
+            self.assertEqual(create[create.index("/TN") + 1], "The Harness host")
             self.fake.answer(["schtasks", "/Query"], 0, '"\\The Harness host","N/A","Ready"\n')
             self.assertEqual(login.status()["on"], True)
             # Turned off in the system: off here too.
@@ -167,6 +172,121 @@ class LoginItemTests(unittest.TestCase):
                 login.autostart("yes")
 
 
+class Computer(FakeSystem):
+    """What the system keeps of login items, by their names: scheduled tasks (unless they are refused) and what
+    launchd and systemd were told to begin with the login."""
+
+    def __init__(self, *, refused=False):
+        super().__init__()
+        self.refused, self.kept = refused, {}
+
+    def __call__(self, command):
+        self.calls.append(list(command))
+        what, name, code, out = command[1], command[-1], 0, ""
+        if command[0] == "schtasks":
+            name = command[command.index("/TN") + 1]
+            if what == "/Create" and not self.refused:
+                self.kept[name] = Path(command[command.index("/XML") + 1]).read_text(encoding="utf-16")
+            elif what == "/Delete":
+                del self.kept[name]
+                return subprocess.CompletedProcess(command, 0, "", "")
+            code, out = int(name not in self.kept), f'"\\{name}","N/A","Ready"\n'
+        elif command[0] == "systemctl":
+            what = command[2]
+            if what == "enable":
+                self.kept[name] = "enabled"
+            elif what == "disable":
+                self.kept.pop(name, None)
+            elif what == "is-enabled":
+                out = self.kept.get(name, "not-found")
+        return subprocess.CompletedProcess(command, code, out, "")
+
+
+class FoldersTests(Faked):
+    """Each set of folders (HARNESS_DATA, HARNESS_HOME) has a login item of its own; no other is read or touched."""
+
+    def folders(self, data=None, home=None):
+        given = {name: str(folder) for name, folder in ((paths.DATA_ENV, data), (paths.HOME_ENV, home)) if folder}
+        login._cache[:] = [0.0, None]
+        return mock.patch.dict(os.environ, given)
+
+    def on_each(self, act):
+        """`act(computer)` on each system, and on Windows also where a task is refused."""
+        for name, refused in (("windows", False), ("windows", True), ("macos", False), ("linux", False)):
+            computer = Computer(refused=refused)
+            with self.subTest(name, refused=refused), self.on(name), mock.patch.object(login, "_run", computer), mock.patch.object(login, "_startup_approved", return_value=True):
+                act(computer)
+
+    def files(self):
+        return {str(file.relative_to(self.root)): file.read_bytes() for file in self.root.rglob("*") if file.is_file() and file.name != "shell-autostart-default"}
+
+    def test_another_folder_leaves_the_item_that_is_there_alone(self):
+        def act(computer):
+            login.install()
+            kept, files = dict(computer.kept), self.files()
+            self.assertEqual(len(kept) + len(files), 2 if login.system() == "linux" else 1)
+            with self.folders(self.root / "other", self.root / "other-home"):
+                self.assertFalse(login.status()["on"])
+                login.autostart(True)
+                self.assertTrue(login.status()["on"])
+                self.assertEqual((len(computer.kept), len(self.files())), (len(kept) * 2, len(files) * 2))
+                self.assertLessEqual(kept.items(), computer.kept.items())
+                self.assertLessEqual(files.items(), self.files().items())
+                login.autostart(False)
+                self.assertFalse(login.status()["on"])
+                self.assertEqual((computer.kept, self.files()), (kept, files))
+                login.install()
+            with self.folders():
+                self.assertTrue(login.status()["on"])
+                login.uninstall()
+                self.assertFalse(login.status()["on"])
+            with self.folders(self.root / "other", self.root / "other-home"):
+                self.assertTrue(login.status()["on"])
+                login.uninstall()
+            self.assertEqual((computer.kept, self.files()), ({}, {}))
+
+        self.on_each(act)
+
+    def test_the_names_are_by_the_folders_however_they_are_written(self):
+        def names(data=None, home=None):
+            with self.folders(data, home):
+                return login.task(), login.label(), login.unit()
+
+        usual = ("The Harness host", "com.lmms-lab.harness.host", "harness-host.service")
+        self.assertEqual(names(), usual)
+        # The app gives them to its terminal, and an item to what it starts, also where they are the usual ones.
+        self.assertEqual(names(paths.data(), paths.home()), usual)
+        self.assertEqual(names("~/.harness", "~/.cache/harness/"), usual)
+        other = names(self.root / "other")
+        for name, pattern in zip(other, (r"The Harness host [0-9a-f]{12}", r"com\.lmms-lab\.harness\.host\.[0-9a-f]{12}", r"harness-host-[0-9a-f]{12}\.service")):
+            self.assertRegex(name, f"^{pattern}$")
+        self.assertEqual(names(self.root / "here" / ".." / "other"), other)
+        if os.name == "nt":
+            self.assertEqual(names(str(self.root / "OTHER")), other)
+        self.assertEqual(len({usual, other, names(self.root / "another"), names(None, self.root / "other"), names(self.root / "other", self.root / "home")}), 5)
+
+    def test_one_that_is_on_is_not_written_again_when_it_is_said_to_be_on(self):
+        def act(computer):
+            login.install()
+            kept, files = dict(computer.kept), self.files()
+            with mock.patch.object(login, "command", return_value=["/elsewhere/python3", "-m", "harness.host.login", "run"]):
+                computer.calls.clear()
+                self.assertIs(login.autostart(True), True)
+                self.assertEqual((computer.kept, self.files()), (kept, files))
+                self.assertEqual([call for call in computer.calls if {"/Create", "/Change", "enable", "bootstrap", "daemon-reload"} & set(call)], [])
+                login.install()  # `host install`: that it is to be this one is said
+                self.assertNotEqual((computer.kept, self.files()), (kept, files))
+            login.uninstall()
+
+        self.on_each(act)
+
+    def test_one_that_was_turned_off_in_the_system_is_made_when_it_is_said_to_be_on(self):
+        with self.on("windows"):
+            self.fake.answer(["schtasks", "/Query"], 0, '"\\The Harness host","N/A","Disabled"\n')
+            login.autostart(True)
+        self.assertEqual(len(self.fake.ran("schtasks", "/Create")), 1)
+
+
 class CommandTests(unittest.TestCase):
     def test_launcher_given_by_the_shell(self):
         with mock.patch.dict(os.environ, {login.COMMAND_ENV: json.dumps(["/apps/The Harness.AppImage", "--host"]),
@@ -185,6 +305,14 @@ class CommandTests(unittest.TestCase):
             words = login.command()
         self.assertEqual(words[1:], ["-m", "harness.host.login", "run"])
         self.assertTrue((Path(login.directory()) / "harness" / "host" / "login.py").is_file())
+
+    def test_what_an_item_starts_has_the_folders_and_so_the_item_of_who_registered_it(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {paths.DATA_ENV: f"{folder}/x/../data", paths.HOME_ENV: f"{folder}/home"}):
+            words, named = login.command(), login.task()
+            given = {name: words[words.index(flag) + 1] for name, flag in ((paths.DATA_ENV, "--data"), (paths.HOME_ENV, "--home"))}
+            with mock.patch.dict(os.environ, given):
+                self.assertEqual(login.task(), named)
+        self.assertNotEqual(named, "The Harness host")
 
     def test_run_leaves_a_running_host_alone(self):
         with mock.patch("harness.host.read_address", return_value={"url": "x", "token": "y"}), \
