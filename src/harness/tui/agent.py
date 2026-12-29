@@ -297,7 +297,8 @@ class AgentChat:
         """What it does now: what its model writes and the step that it is at, or a command that goes on without the model."""
         found, step = self._executing or {}, self.steps.going_on()
         now = {"job": found.get("job"), "text": str(found.get("text") or ""), "reasoning": str(found.get("reasoning") or ""),
-               "since": found.get("since") or (step or {}).get("time"), "step": found.get("step") or step, "held": list(self.steps.held)} if found or step else None
+               "since": found.get("since") or (step or {}).get("time"), "step": found.get("step") or step, "held": list(self.steps.held),
+               "used": self.steps.used()} if found or step else None
         if now != self.live:
             self.live = now
             yield {"event": "live_now", "live": now, "agent_chat": self.chat}
@@ -583,12 +584,12 @@ def since(before: list, seen: list) -> list:
     """The records that came after those that were read before."""
     last = max((int(row.get("seq") or 0) for row in before), default=0)
     known = {one["step"] for row in before for one in row.get("steps") or ()}
-    ended = {row["work"]["work"] for row in before if "work" in row}
+    ended = {row["work"]["work"]: row["work"]["ended"] for row in before if "work" in row}
     out = []
     for row in seen:
         if row.get("steps"):
             row = {**row, "steps": [one for one in row["steps"] if one["step"] not in known]}
-        if row.get("steps") or int(row.get("seq") or 0) > last or "work" in row and row["work"]["work"] not in ended:
+        if row.get("steps") or int(row.get("seq") or 0) > last or "work" in row and row["work"]["ended"] > ended.get(row["work"]["work"], 0):
             out.append(row)
     return out
 

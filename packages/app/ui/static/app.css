@@ -425,6 +425,7 @@ dialog.att-lightbox.is-image::backdrop { background: transparent; backdrop-filte
 .pg-status-meta { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .pg-status-meta .grow { flex: 1; min-width: 4px; }
 .sb { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; height: 22px; padding: 0 6px; border-radius: var(--r-sm); color: inherit; white-space: nowrap; }
+.sb-context { flex: none; }
 .sb span { overflow: hidden; text-overflow: ellipsis; }
 button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); background: var(--ar-raise); }
 .pg-empty.start { display: flex; flex-direction: column; align-items: center; gap: 8px; font-family: var(--ar-body); }
@@ -1780,6 +1781,10 @@ button.ob:hover { text-decoration: underline; text-underline-offset: 2px; }
 .work-head > small { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-12); color: var(--ar-muted); }
 .work-steps { display: flex; flex-direction: column; margin-left: 5px; padding-left: 8px; border-left: 1px solid var(--line-card); }
 .work-steps > p.c-failed { margin: 0; padding: 3px 6px; font-size: var(--fs-12); color: var(--ar-outcome-failed); overflow-wrap: anywhere; }
+.work-used { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 3px 6px; font-size: var(--fs-12); color: var(--ar-muted); font-variant-numeric: tabular-nums; }
+.work-used > div { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.work-used dt { color: var(--ar-dim); }
+.work-used dd { margin: 0; }
 .did { min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 26px; }
 .did > button { font-size: var(--fs-12); line-height: 18px; }
 .did-i { display: inline-flex; flex: none; width: 14px; justify-content: center; color: var(--ar-dim); }

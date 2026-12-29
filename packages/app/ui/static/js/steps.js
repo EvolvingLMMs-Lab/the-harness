@@ -1,6 +1,6 @@
 // What the agent did for a conversation, step by step (/api/agent/steps): in the transcript a row for each time it did something, closed once that is over, with
 // a row for each step when it is opened, and for a step what came of it. What it says there is a message and no step.
-import { stepText, stepWords, stepsDone, tookText, workText } from './agent_text.js'
+import { isShown, stepText, stepWords, stepsDone, tookText, usedText, workText } from './agent_text.js'
 import { esc, tt, when, word } from './i18n.js'
 import { icon } from './icons.js'
 
@@ -14,8 +14,6 @@ const isOver = (work) => work.state !== IN_PROGRESS
 const waits = (step) => step.state === IN_PROGRESS || step.state === 'waiting'
 // Whether nothing can become of it any more.
 export const settled = (work) => isOver(work) && !work.steps.some(waits)
-// Whether there is something to say of it besides its messages.
-export const isShown = (work) => !!(stepsDone(work).length || work.not_recorded || !['done', IN_PROGRESS].includes(work.state))
 
 const recordOf = (step) => Number(step.step.split('.')[0])
 
@@ -85,6 +83,12 @@ export function nowHtml(live, stopping = false, cls = 'pe think') {
     return `<div class="${cls}${stopping ? ' stopping' : ''}" data-now role="status">${spinning}<span class="t">${esc(nowText(live, stopping))}</span>${stopping ? '' : timer(Number(live?.step ? live.step.time : live?.since) || 0)}</div>`
 }
 
+// What the model used for a work, under its steps.
+function usedHtml(work) {
+    const said = usedText(work.used)
+    return said.length ? `<dl class="work-used" data-step="used">${said.map(({ name, value }) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : ''
+}
+
 // One work. `live` is what goes on for the conversation; with `last` the last row of this work says what that does. With `told` a card below says why it
 // failed: what its model said is seen once it is opened.
 export function workHtml(work, opened = new Map(), { live = null, stopping = false, last = false, told = false } = {}) {
@@ -95,7 +99,7 @@ export function workHtml(work, opened = new Map(), { live = null, stopping = fal
         + `<button type="button" class="work-head" data-act="work-toggle" data-arg="${work.work}" aria-expanded="${open}">${icon('right', 12)}`
         + `${state ? `<b>${esc(state)}</b>` : ''}<span>${esc(text)}</span>${reason && !told ? `<small title="${esc(reason)}">${esc(reason)}</small>` : ''}</button>`
         + (!open ? '' : `<div class="work-steps">${from ? `<button type="button" class="did-earlier" data-act="work-all" data-arg="${work.work}" data-step="earlier">${esc(word('step', 'earlier', { count: from }))}</button>` : ''}`
-            + `${steps.slice(from).map((one) => stepHtml(one, opened)).join('')}${last ? nowHtml(live, stopping, 'did think') : ''}${reason && told ? `<p class="c-failed">${esc(reason)}</p>` : ''}</div>`)
+            + `${steps.slice(from).map((one) => stepHtml(one, opened)).join('')}${last ? nowHtml(live, stopping, 'did think') : ''}${reason && told ? `<p class="c-failed">${esc(reason)}</p>` : ''}${usedHtml(work)}</div>`)
         + `</div>`
 }
 

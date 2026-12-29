@@ -390,7 +390,7 @@ class WorkingTests(Driven):
         await self.press("a long task", ENTER)
         await self.until(lambda: chat.status == "RUNNING")
         await self.press(ESC)
-        await self.until(lambda: "  ⎿  Stopped" in self.printed and chat.status == "IDLE", 4)
+        await self.until(lambda: "  ⎿  Stopped · Worked for 0s" in self.printed and chat.status == "IDLE", 4)
         self.assertEqual(host.posted("stop"), [{"identity": "default", "chat": "main"}])
         self.assertFalse(chat.interrupted)
 
@@ -491,7 +491,7 @@ class WorkingTests(Driven):
         await self.press("a long task", ENTER)
         await self.until(lambda: chat.status == "RUNNING")
         await self.press(ESC)
-        await self.until(lambda: "  ⎿  Stopped" in self.printed)
+        await self.until(lambda: "  ⎿  Stopped · Worked for 0s" in self.printed)
         host.finish("what came later")
         await self.until(lambda: chat.status == "IDLE" and any("what came later" in line for line in self.printed))
         self.assertIs(chat.host, host)

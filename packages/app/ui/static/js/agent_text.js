@@ -13,6 +13,13 @@ export function numberText(value) {
     return String(Number(value.toFixed(2)))
 }
 
+// How many of something there are, in at most four characters up to a billion: 940, 12.4k, 124k, 1.2M.
+export function shortNumber(count) {
+    if (count < 1000) return String(Math.trunc(count))
+    const [size, unit] = count < 999500 ? [count / 1000, 'k'] : [count / 1000000, 'M']
+    return numberText(size < 99.95 ? Math.floor(size * 10 + 0.5) / 10 : Math.floor(size + 0.5)) + unit
+}
+
 // What an item is of: a signal, an event, or a quantity of the world.
 export function whatText(what) {
     const name = String(what || '')
@@ -286,6 +293,8 @@ export function stepWords(step) {
 
 // The steps of a work without what it said in the conversation, which is shown as a message.
 export const stepsDone = (work) => (work.steps || []).filter((one) => !('said' in one))
+// Whether there is something to say of a work besides its messages.
+export const isShown = (work) => !!(stepsDone(work).length || work.not_recorded || !['done', 'in progress'].includes(work.state))
 
 // How many steps of each kind there were, and how many that were asked for and not allowed, or not yet.
 export function countsText(work) {
@@ -298,8 +307,34 @@ export function countsText(work) {
     return KINDS.filter((kind) => counts[kind]).map((kind) => (Object.hasOwn(WORDS.steps, kind) ? word('steps', kind, { count: counts[kind] }) : `${word('object', kind)} ${counts[kind]}`)).join(' · ')
 }
 
-// A work in one line, {text, state, reason}: how long it took, how it ended if not as it should, and what it did.
+const tokens = (count) => word('used', count === 1 ? 'token' : 'tokens', { count: shortNumber(count) })
+
+// How many tokens went in and came out, all together; '' as long as one of the two is not known.
+export function tokensText(used) {
+    const { input_tokens: input, output_tokens: output } = used || {}
+    return input == null || output == null || !(input + output) ? '' : tokens(input + output)
+}
+
+// Which part of the window the context was; '' if nobody said how large that is.
+const shareText = ({ context_share: share }) => (share == null ? '' : share < 0.01 ? '<1%' : `${Math.floor(share * 100 + 0.5)}%`)
+
+// What the model used, as far as it is known, {name, value}: the tokens, which are added up, and the context, which is the last one.
+export function usedText(used) {
+    const given = used || {}, { context_tokens: context, context_window: window } = given
+    const kinds = ['input', 'cached', 'output'].filter((kind) => given[`${kind}_tokens`] && (kind !== 'cached' || given.input_tokens))
+    const total = kinds.map((kind) => word('used', kind, { count: shortNumber(given[`${kind}_tokens`]) })).join(' · ')
+    const size = !context ? '' : shareText(given) ? `${shortNumber(context)} / ${shortNumber(window)} · ${shareText(given)}` : tokens(context)
+    return [['total', total], ['at the end', size]].filter(([, value]) => value).map(([name, value]) => ({ name: word('used', name), value }))
+}
+
+// The context that the model had last in a conversation; '' if it is not known. While nothing is known of a work that goes on, that is the one before it.
+export function contextText(works) {
+    const used = works.findLast((one) => one.state !== 'in progress' || one.used?.context_tokens)?.used || {}
+    return used.context_tokens ? word('used', 'last context', { size: shareText(used) || tokens(used.context_tokens) }) : ''
+}
+
+// A work in one line, {text, state, reason}: how long it took, the tokens it used, how it ended if not as it should, and what it did.
 export function workText(work) {
     const took = work.ended == null ? '' : word('took', 'took', { time: tookText(work.ended - work.time) })
-    return { text: [took, countsText(work)].filter(Boolean).join(' · '), state: work.state === 'done' ? '' : word('result', work.state), reason: work.why === work.state ? '' : whyText(work) }
+    return { text: [took, tokensText(work.used), countsText(work)].filter(Boolean).join(' · '), state: work.state === 'done' ? '' : word('result', work.state), reason: work.why === work.state ? '' : whyText(work) }
 }

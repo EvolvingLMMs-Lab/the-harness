@@ -75,10 +75,11 @@ def fill(server):
 
 # ── what a partner did, step by step ──
 # "maker" calls programs and "outside" is an external agent with tools of its own. Whatever is said to them in the app, they do the same task, a step a
-# second; "steps 2000" makes them read as many files, "run <command>" execute it, "ask <command>" request it, and "fail" ends in an error.
+# second; "steps 2000" makes them read as many files, "run <command>" execute it, "ask <command>" request it, and "fail" ends in an error. With "no tokens"
+# in it they do not say what they used, and with "few tokens" only a part of that.
 WORKERS = [("maker", "Mika"), ("outside", "Otto")]
 PACE = {"seconds": 0.0}  # between two steps
-TOLD = ["Check the report", "steps 200", "fail", *(f"Again {n}" for n in range(1, 7))]  # what is said to them before the app is opened
+TOLD = ["Check the report", "steps 200", "fail", *(f"Again {n}" for n in range(1, 5)), "Again, no tokens", "Again, few tokens"]  # what is said to them before the app is opened
 CHECK = "import sys\nprint('collected 14 items')\n[print(f'test_{n} ... ok') for n in range(13)]\nsys.exit('AssertionError: 3 != 4' if sys.argv[1:] else 0)\n"
 
 
@@ -103,11 +104,22 @@ def workers(server, agent, lives):
     PACE["seconds"] = 1.0
 
 
+def said_last(life):
+    return next(blocks[0]["text"] for _, one in life.world_chat.latest(life.world_chat.path("main")) if "object" not in one["sender"] and (blocks := one["content"]["blocks"]))
+
+
 def asked_of(life, context):
     """What the person said last if that woke the model, None if something else did."""
     if not any("What caused this wake: external event chat/message" in entry.get("text", "") for entry in context if entry["from"] == "node"):
         return None
-    return next(blocks[0]["text"] for _, one in life.world_chat.latest(life.world_chat.path("main")) if "object" not in one["sender"] and (blocks := one["content"]["blocks"]))
+    return said_last(life)
+
+
+def used(worker, said, made, over):
+    """The tokens after so many steps. An external agent says at the end what went in and came out, and how large its context is all the time."""
+    found = {"input_tokens": 9000 + 2600 * made, "cached_tokens": 2400 * made, "cache_write_tokens": 600, "output_tokens": 130 * (made + 1), "context_tokens": 31000 + 900 * made, "context_window": 200000}
+    left_out = tuple(found) if "no tokens" in said else ("cached_tokens", "output_tokens", "context_window") if "few tokens" in said else ()
+    return {name: value for name, value in found.items() if name not in left_out and (over or worker == "maker" or name.startswith("context"))}
 
 
 def works(self, context, *, on_begin, call):
@@ -119,8 +131,9 @@ def works(self, context, *, on_begin, call):
     execution = model.begin(None, on_stop=stopped.set)
     on_begin(execution)
     call.asked()
+    said, made = asked_of(self, context), 0
     try:
-        if (said := asked_of(self, context)) is None:
+        if said is None:
             return Reply()
         work, own, many = self.identity.world_directory, OwnTools(call, self.identity.world_directory), re.search(r"steps (\d+)", said)
         person = {"platform": "harness", "account": "@user"}
@@ -164,11 +177,13 @@ def works(self, context, *, on_begin, call):
             if stopped.wait(PACE["seconds"] if not many else PACE["seconds"] / 50):
                 break
             step()
+            made += 1
+            model.report(execution, used(self.identity.id, said, made, False))
             if said == "fail":
                 raise ConnectionError("the provider closed the connection")
         return Reply(text="done")
     finally:
-        model.report(execution, {"cost_usd": 0.01}, finished=True)
+        model.report(execution, {**used(self.identity.id, said_last(self), made, True), "cost_usd": 0.01}, finished=True)
         self.identity.account().charge(SimpleNamespace(model="sample-model"), {"cost_usd": 0.01})
 
 

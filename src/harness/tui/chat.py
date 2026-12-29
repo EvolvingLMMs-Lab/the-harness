@@ -66,6 +66,7 @@ from ..host.sessions import ENDED, word
 from ..paths import data
 from ..problems import Problem, lines as problem_lines
 from .. import extensions, requests, spending
+from ..agent_text import context_text, tokens_text
 from harness.runtime.learning.active import progress_line
 from ..terminal import APPROVE_WORDS, all_commands, command, find, item_lines
 from ..words import word as called
@@ -260,10 +261,11 @@ class Chat(Commands):
             words = formats.clip(label, 100) if label else "Thinking…" if self.live and not self.live["text"] else "Working…"
             key = self.keymap.key("chat:cancel") if self.status == "RUNNING" else ""
             stop = f" · {key} to interrupt" if key else ""
+        used = tokens_text((self.live or {}).get("used"), self.lang)
         since = ((self.live or {}).get("step") or {}).get("time") or (self.live or {}).get("since") or self.since
         if since is None:
             since = self.since = now
-        return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({_elapsed(now - float(since))}{stop})")]
+        return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({' · '.join(filter(None, (_elapsed(now - float(since)), used)))}{stop})")]
 
     def _waits(self):
         """The messages that wait until the identity goes on, each on a line."""
@@ -310,9 +312,9 @@ class Chat(Commands):
 
     def _status(self):
         """The right of the line under the input: the conversation's state when it is not simply ready, then the
-        identity, the model, and what the identity spent and may spend."""
+        identity, the model, what the identity spent and may spend, and the context that the model had last."""
         status = self.status
-        state = None
+        state, context = None, ""
         if status == LOST:
             state = ("class:status.wait", "● not connected")
         elif status == "WAITING_FOR_CONFIRMATION" or self.ask is not None or self.requests or self.elsewhere:
@@ -325,6 +327,7 @@ class Chat(Commands):
             opts = getattr(self.conversation, "model_options", None) or self.model_options
             opts_label = ", ".join(f"{k}={v}" for k, v in opts.items()) if isinstance(opts, dict) and opts else None
             now = self.conversation.life
+            context = context_text(list(self.conversation.steps.works.values()), self.lang)
             parts = [self._identity_part(), life.state_text(now), title, self.model, effort, opts_label, *life.spend(now), life.presence_text(now)]
         else:
             # Learning the environment first: the line is cut at the terminal's width.
@@ -337,7 +340,13 @@ class Chat(Commands):
         # is left out.
         parts = [part for part in parts if part]
         room = self._columns() - get_cwidth("".join(text for _, text in self._hint())) - 3 - (get_cwidth(state[1]) if state else 0)
-        whole = sum(get_cwidth(part) + 3 for part in parts) - (0 if out else 3) <= room
+
+        def fits(parts):
+            return sum(get_cwidth(part) + 3 for part in parts) - (0 if out else 3) <= room
+
+        if context and fits([*parts, context]):  # the first that is left out
+            parts.append(context)
+        whole = fits(parts)
         for part in parts:
             between = 3 if out else 0
             if part == self.model and not whole:

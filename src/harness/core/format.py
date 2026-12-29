@@ -1,6 +1,7 @@
 """How every frontend shows money, time and long text (ui/static/format.js: the same money and
 time; `when` in ui/static/js/i18n.js): cost(0.0342) "$0.0342", duration(64.2) "64 s", clock(75)
-"1:15", timestamp(epoch or ISO), when(epoch) "17:59" or "Dec 21 17:59", number(0.126) "0.13"."""
+"1:15", timestamp(epoch or ISO), when(epoch) "17:59" or "Dec 21 17:59", number(0.126) "0.13",
+short(12430) "12.4k"."""
 
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -74,3 +75,11 @@ def number(value) -> str:
         return "" if value is None else str(value)
     shortened = f"{Decimal(value).quantize(Decimal('0.01'), ROUND_HALF_UP):f}".rstrip("0").rstrip(".")
     return "0" if shortened == "-0" else shortened
+
+
+def short(count) -> str:
+    """How many of something there are, in at most four characters up to a billion: 940, 12.4k, 124k, 1.2M."""
+    if count < 1000:
+        return str(int(count))
+    size, unit = (count / 1000, "k") if count < 999_500 else (count / 1_000_000, "M")
+    return f"{number(math.floor(size * 10 + 0.5) / 10 if size < 99.95 else math.floor(size + 0.5))}{unit}"

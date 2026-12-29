@@ -65,7 +65,7 @@ test('PR icon renders a non-empty SVG with a left-pointing merge arrow into the 
 })
 
 test('statusbar hides spend pill when budget_available is false (ACP)', () => {
-    const drawWithUsage = (usage) => {
+    const drawWithUsage = (usage, works = []) => {
         const meta = { _html: '', innerHTML: '' }
         const bar = {}
         globalThis.document = {
@@ -78,6 +78,8 @@ test('statusbar hides spend pill when budget_available is false (ACP)', () => {
         statusbar.draw({
             usage,
             workspaceStats: {},
+            chat: 'main',
+            works: new Map([['main', works]]),
         })
         return meta.innerHTML
     }
@@ -86,6 +88,10 @@ test('statusbar hides spend pill when budget_available is false (ACP)', () => {
 
     const acp = drawWithUsage({ budget_available: false, today: { cost_usd: 0.42, budget_available: false } })
     assert.ok(!acp.includes('$0.42'), `expected spend pill hidden for ACP, got: ${acp}`)
+
+    const work = { state: 'done', used: { context_tokens: 76000, context_window: 200000, context_share: 0.38 } }
+    assert.match(drawWithUsage({}, [work]), /<span>[^<]* 38%</)
+    assert.doesNotMatch(drawWithUsage({}, [work, { state: 'done' }]), /sb-context/) // nobody said it of the last one
 })
 
 test('app.css binds semantic tokens accurately for PRs, conflicts, and task dots', () => {

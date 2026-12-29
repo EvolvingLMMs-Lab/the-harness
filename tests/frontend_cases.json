@@ -225,7 +225,52 @@
   {"given": [{"work": 1, "time": 100.0, "ended": 112, "state": "failed", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "files": [{"path": "C:/w/a.md", "name": "a.md"}], "state": "done"}], "reason": "the line was cut", "not_recorded": 3}], "en": {"text": "Worked for 12s · Read 1 · Not recorded 3", "state": "Failed", "reason": "the line was cut"}, "zh": {"text": "用时 12 秒 · 读取 1 · 未记录 3", "state": "失败", "reason": "the line was cut"}},
   {"given": [{"work": 1, "time": 100.0, "ended": 112, "state": "interrupted", "steps": [{"path": "/App/chat", "program": "send", "arguments": {}, "state": "done", "said": "/App/chat/harness:@user/2"}]}], "en": {"text": "Worked for 12s", "state": "Interrupted", "reason": ""}, "zh": {"text": "用时 12 秒", "state": "中断", "reason": ""}},
   {"given": [{"work": 1, "time": 100.0, "ended": 112, "state": "done", "steps": [{"path": "/App/terminal", "program": "execute", "arguments": {"command": "ls"}, "state": "failed", "exit_code": 1}, {"path": "/App/terminal", "program": "request", "arguments": {"command": "rm a"}, "state": "refused"}, {"own_tool": "edit", "title": "Edit a.md", "state": "unanswered"}, {"own_tool": "execute", "title": "ls", "state": "cancelled"}, {"own_tool": "execute", "title": "ls", "state": "waiting"}]}], "en": {"text": "Worked for 12s · Ran 1 · Not done 4", "state": "", "reason": ""}, "zh": {"text": "用时 12 秒 · 执行 1 · 未执行 4", "state": "", "reason": ""}},
-  {"given": [{"work": 1, "time": 100.0, "ended": 101.0, "state": "failed", "steps": [{"path": "/App/chat", "program": "send", "arguments": {}, "state": "failed", "reason": "x", "why": "arguments"}, {"path": "/App/tasks", "program": "claim", "arguments": {}, "state": "done"}, {"path": "/App/chat", "program": "read", "arguments": {}, "state": "done"}], "reason": "x", "why": "failed"}], "en": {"text": "Worked for 1s · Messages 2 · Tasks 1", "state": "Failed", "reason": ""}, "zh": {"text": "用时 1 秒 · 消息 2 · 任务 1", "state": "失败", "reason": ""}}
+  {"given": [{"work": 1, "time": 100.0, "ended": 101.0, "state": "failed", "steps": [{"path": "/App/chat", "program": "send", "arguments": {}, "state": "failed", "reason": "x", "why": "arguments"}, {"path": "/App/tasks", "program": "claim", "arguments": {}, "state": "done"}, {"path": "/App/chat", "program": "read", "arguments": {}, "state": "done"}], "reason": "x", "why": "failed"}], "en": {"text": "Worked for 1s · Messages 2 · Tasks 1", "state": "Failed", "reason": ""}, "zh": {"text": "用时 1 秒 · 消息 2 · 任务 1", "state": "失败", "reason": ""}},
+  {"given": [{"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}}], "en": {"text": "Worked for 36s · 12.4k tokens · Read 1", "state": "", "reason": ""}, "zh": {"text": "用时 36 秒 · 12.4k token · 读取 1", "state": "", "reason": ""}},
+  {"given": [{"work": 1, "time": 100.0, "ended": null, "state": "in progress", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}}], "en": {"text": "12.4k tokens · Read 1", "state": "In progress", "reason": ""}, "zh": {"text": "12.4k token · 读取 1", "state": "进行中", "reason": ""}},
+  {"given": [{"work": 1, "time": 100.0, "ended": null, "state": "in progress", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"context_tokens": 5000}}], "en": {"text": "Read 1", "state": "In progress", "reason": ""}, "zh": {"text": "读取 1", "state": "进行中", "reason": ""}}
+ ],
+ "short number": [
+  {"given": [0], "en": "0", "zh": "0"},
+  {"given": [940], "en": "940", "zh": "940"},
+  {"given": [999], "en": "999", "zh": "999"},
+  {"given": [1000], "en": "1k", "zh": "1k"},
+  {"given": [1049], "en": "1k", "zh": "1k"},
+  {"given": [12430], "en": "12.4k", "zh": "12.4k"},
+  {"given": [99949], "en": "99.9k", "zh": "99.9k"},
+  {"given": [99950], "en": "100k", "zh": "100k"},
+  {"given": [123500], "en": "124k", "zh": "124k"},
+  {"given": [999499], "en": "999k", "zh": "999k"},
+  {"given": [999500], "en": "1M", "zh": "1M"},
+  {"given": [1250000], "en": "1.3M", "zh": "1.3M"},
+  {"given": [123400000], "en": "123M", "zh": "123M"}
+ ],
+ "tokens": [
+  {"given": [{"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}], "en": "12.4k tokens", "zh": "12.4k token"},
+  {"given": [{"input_tokens": 1, "output_tokens": 0}], "en": "1 token", "zh": "1 token"},
+  {"given": [{"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}], "en": "", "zh": ""},
+  {"given": [{"cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}], "en": "", "zh": ""},
+  {"given": [{"context_tokens": 5000}], "en": "", "zh": ""},
+  {"given": [{}], "en": "", "zh": ""},
+  {"given": [null], "en": "", "zh": ""}
+ ],
+ "used": [
+  {"given": [{"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}], "en": [{"name": "Tokens in total", "value": "Input 12k · of which cached 9.8k · Output 430"}, {"name": "Context at the end", "value": "76k / 200k · 38%"}], "zh": [{"name": "token 合计", "value": "输入 12k · 其中缓存 9.8k · 输出 430"}, {"name": "最后一次上下文", "value": "76k / 200k · 38%"}]},
+  {"given": [{"input_tokens": 12000, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000}], "en": [{"name": "Tokens in total", "value": "Input 12k · Output 430"}, {"name": "Context at the end", "value": "76k tokens"}], "zh": [{"name": "token 合计", "value": "输入 12k · 输出 430"}, {"name": "最后一次上下文", "value": "76k token"}]},
+  {"given": [{"cached_tokens": 5, "output_tokens": 430}], "en": [{"name": "Tokens in total", "value": "Output 430"}], "zh": [{"name": "token 合计", "value": "输出 430"}]},
+  {"given": [{"input_tokens": 12, "cached_tokens": 0, "output_tokens": 0}], "en": [{"name": "Tokens in total", "value": "Input 12"}], "zh": [{"name": "token 合计", "value": "输入 12"}]},
+  {"given": [{"context_tokens": 900, "context_window": 200000, "context_share": 0.0045}], "en": [{"name": "Context at the end", "value": "900 / 200k · <1%"}], "zh": [{"name": "最后一次上下文", "value": "900 / 200k · <1%"}]},
+  {"given": [{}], "en": [], "zh": []},
+  {"given": [null], "en": [], "zh": []}
+ ],
+ "context": [
+  {"given": [[{"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.9}}, {"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}}]], "en": "Last context 38%", "zh": "上次上下文 38%"},
+  {"given": [[{"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"context_tokens": 76000}}]], "en": "Last context 76k tokens", "zh": "上次上下文 76k token"},
+  {"given": [[{"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}}, {"work": 1, "time": 100.0, "ended": null, "state": "in progress", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}]}]], "en": "Last context 38%", "zh": "上次上下文 38%"},
+  {"given": [[{"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}}, {"work": 1, "time": 100.0, "ended": null, "state": "in progress", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.125}}]], "en": "Last context 13%", "zh": "上次上下文 13%"},
+  {"given": [[{"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}}, {"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}]}]], "en": "", "zh": ""},
+  {"given": [[{"work": 1, "time": 100.0, "ended": 136, "state": "done", "steps": [{"path": "/a.md", "program": "read", "arguments": {}, "state": "done"}], "used": {"input_tokens": 12000, "cached_tokens": 9800, "cache_write_tokens": 600, "output_tokens": 430}}]], "en": "", "zh": ""},
+  {"given": [[]], "en": "", "zh": ""}
  ],
  "took": [
   {"given": [0], "en": "0s", "zh": "0 秒"},

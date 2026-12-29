@@ -24,7 +24,7 @@ python .claude/skills/ui-review/scripts/host.py
 
 After a short wait it prints an address and serves this checkout from a throwaway folder, with no model calls and none of the user's data. Stand-ins that are not signed in take the place of the external agents (Claude Code, Codex and the others): none is started or installed. Files under `ui/static` are read from disk, so a reload shows an edit. Stop it with Ctrl+C. If you end the process instead, remove the folder it printed.
 
-It holds what usually breaks: a one-letter name and a very long one, text without spaces, markup in names and messages, an empty chat, 600 messages in one chat, a room of everybody and a room of two. Two partners, Mika and Otto, work on whatever you say to them, a step a second: Mika calls programs, Otto is an external agent with tools of its own, "steps 2000" makes either take that many, "run" and a command has it executed, "ask" and a command has it requested, and "fail" ends in an error. Add the value your change makes likely to the script, not to the page.
+It holds what usually breaks: a one-letter name and a very long one, text without spaces, markup in names and messages, an empty chat, 600 messages in one chat, a room of everybody and a room of two. Two partners, Mika and Otto, work on whatever you say to them, a step a second: Mika calls programs, Otto is an external agent with tools of its own, "steps 2000" makes either take that many, "run" and a command has it executed, "ask" and a command has it requested, "fail" ends in an error, and with "no tokens" or "few tokens" in it they do not say what they used, or only a part. Add the value your change makes likely to the script, not to the page.
 
 ## 3. Go through every state
 

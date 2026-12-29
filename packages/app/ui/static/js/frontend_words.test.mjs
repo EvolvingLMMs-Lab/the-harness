@@ -32,6 +32,7 @@ const SAID = {
     workspace: workspaces.stateOf, command: workspaces.became, task: stateLabel,
     quota: quotaText, 'typed quota': typed, content: contentOf,
     step: text.stepText, 'step words': text.stepWords, work: text.workText, took: text.tookText,
+    'short number': text.shortNumber, tokens: text.tokensText, used: text.usedText, context: text.contextText,
     // What a program does has one name, on the page of the behavior tree and among the steps.
     does: (path, program) => { const { verb } = text.stepText({ path, program, arguments: {} }), [{ name }] = text.callsText({ kind: 'call', path, program }); assert.equal(name, verb); return name },
 }

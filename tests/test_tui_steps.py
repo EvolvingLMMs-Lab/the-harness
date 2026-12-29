@@ -71,7 +71,7 @@ class StepsTests(unittest.TestCase):
         steps.read({"chat": "main"})
         given = steps.next()
         self.assertEqual(printed(given), ["● Read 2", "● Run npm test", "  ⎿  Exit 1 · 1 failed", "● Read 3.md", "  ⎿  12 lines", "● Read 4.md", "  ⎿  there is no such file",
-                                          "● Run npm test", "  ⎿  3 lines"])
+                                          "● Run npm test", "  ⎿  3 lines", "  ⎿  Worked for 20s · Read 4 · Ran 2"])
         self.assertEqual({style for record in given for line, style in life_view.lines(record) if "4.md" in line or "Exit 1" in line}, {"red"})
         self.assertEqual(printed(given, "zh")[:3], ["● 读取 2", "● 执行 npm test", "  ⎿  退出码 1 · 1 failed"])
         self.assertEqual(steps.next(), [])
@@ -86,27 +86,39 @@ class StepsTests(unittest.TestCase):
         host.works = [work([read(0), read(1), read(2), run(3, "make"), run(4, "ls", asked=f"{T}#7", state="refused")], "stopped")]
         steps.read({"chat": "main"})
         self.assertEqual({name: host.asked[-1].get(name) for name in ("record", "work", "after")}, {"record": "4", "work": "4", "after": "4.2"})
-        self.assertEqual(printed(steps.next()), ["● Run make", "  ⎿  Exit 0", "● Run ls", "  ⎿  Refused", "  ⎿  Stopped"])
+        self.assertEqual(printed(steps.next()), ["● Run make", "  ⎿  Exit 0", "● Run ls", "  ⎿  Refused", "  ⎿  Stopped · Worked for 20s · Read 3 · Ran 1 · Not done 1"])
         self.assertEqual((steps.going_on(), steps.asked()), (None, {(T, 7)}))
         steps.read({"chat": "main"})
         self.assertEqual((host.asked[-1].get("record"), steps.next()), ("5", []))
 
     def test_a_work_that_is_over_without_a_step_is_followed_by_others(self):
-        for state, end in (("stopped", "  ⎿  Stopped"), ("failed", "  ⎿  Failed")):
+        for state, end in (("stopped", "  ⎿  Stopped · Worked for 20s"), ("failed", "  ⎿  Failed · Worked for 20s")):
             with self.subTest(state=state):
                 host, steps = self.reader(work([], state))
                 steps.read({"chat": "main"})
                 self.assertEqual(printed(steps.next()), [end])
                 host.works = [{**work([run(0, "make")], "done"), "work": 5}]
                 steps.read({"chat": "main"})
-                self.assertEqual((host.asked[-1].get("record"), printed(steps.next())), ("5", ["● Run make", "  ⎿  Exit 0"]))
+                self.assertEqual((host.asked[-1].get("record"), printed(steps.next())), ("5", ["● Run make", "  ⎿  Exit 0", "  ⎿  Worked for 20s · Ran 1"]))
 
     def test_of_what_was_before_the_last_steps_are_given(self):
         _, steps = self.reader(work([run(at, f"c{at}") for at in range(250)], "failed", reason="no connection"))
         steps.read({"chat": "main"})
         shown = printed(steps.next(view.SHOWN))
-        self.assertEqual((shown[0], shown[1], shown[-1], len(shown)), ("  150 earlier steps", "● Run c150", "  ⎿  Failed · no connection", 202))
+        self.assertEqual((shown[0], shown[1], shown[-1], len(shown)), ("  150 earlier steps", "● Run c150", "  ⎿  Failed · Worked for 20s · Ran 250 · no connection", 202))
         self.assertEqual(steps.next(), [])
+
+    def test_a_work_that_is_over_says_how_long_it_took_and_what_it_used_and_does_so_again_when_it_went_on(self):
+        host, steps = self.reader(work([run(0, "make")], used={"input_tokens": 900, "output_tokens": 100}), {**work([said(1, 2)], "done"), "work": 5})
+        steps.read({"chat": "main"})
+        self.assertEqual((printed(steps.next()), steps.used()), (["● Run make", "  ⎿  Exit 0"], {"input_tokens": 900, "output_tokens": 100}))
+        host.works = [work([run(0, "make")], "done", used={"input_tokens": 11000, "output_tokens": 1430})]
+        steps.read({"chat": "main"})
+        self.assertEqual((printed(steps.next(), "zh"), steps.used()), (["  ⎿  用时 20 秒 · 12.4k token · 执行 1"], None))  # the one that only said something has none
+        steps.read({"chat": "main"})
+        self.assertEqual(steps.next(), [])
+        steps.works[4] = {**work([run(0, "make"), run(1, "ls")], "done", used={"input_tokens": 20000, "output_tokens": 2000}), "ended": 130.0}
+        self.assertEqual(printed(steps.next())[-1], "  ⎿  Worked for 30s · 22k tokens · Ran 2")
 
 
 class ConversationTests(unittest.TestCase):
@@ -187,6 +199,31 @@ class ConversationTests(unittest.TestCase):
         chat._transcript_records = conversation.transcript_records()
         text = chat.transcript_text()
         self.assertEqual((text.count("Stopped"), text.index("Stopped") < text.index("go on")), (1, True))
+
+    def test_the_transcript_has_what_a_work_used(self):
+        used = {"input_tokens": 12000, "cached_tokens": 9800, "output_tokens": 430, "context_tokens": 76000, "context_window": 200000, "context_share": 0.38}
+        host = Host(work([run(0, "make")], "done", used=used))
+        conversation = self.conversation(host)
+        seen = conversation._apply({}, [0])
+        chat = bare_chat(conversation=conversation, lang="en", seen=list(seen))
+        host.works = [{**work([run(0, "make")], "done", used={**used, "output_tokens": 2430}), "ended": 130.0}]  # it went on since
+        chat._transcript_records = conversation.transcript_records()
+        text = chat.transcript_text()
+        for line in ("⎿  Worked for 30s · 14.4k tokens", "Tokens in total: Input 12k · of which cached 9.8k · Output 2.4k", "Context at the end: 76k / 200k · 38%"):
+            self.assertIn(line.removeprefix("⎿  "), text)
+        self.assertEqual(text.count("Worked for"), 1)
+
+    def test_what_is_used_grows_while_it_works_and_the_status_line_has_the_context_if_there_is_room(self):
+        used = {"input_tokens": 3000, "output_tokens": 200, "context_tokens": 3200, "context_window": 10000, "context_share": 0.32}
+        conversation = self.conversation(Host(work([run(0, "make", state="in progress", exit_code=None)], used=used)))
+        list(conversation._apply({"busy": True, "live": {"job": "wake", "since": 100.0, "work": 4, "made": 0}}, [0]))
+        chat = bare_chat(conversation=conversation, status="RUNNING", identity={"id": "ada", "name": "Ada"}, live=conversation.live, lang="en", model="vendor/a-model-with-a-long-name", model_options=None, requests=[], elsewhere=0)
+        self.assertIn(" · 3.2k tokens", "".join(text for _, text in chat._working()))
+        full = "Ada (ada) · vendor/a-model-with-a-long-name"
+        for columns, shown in ((120, f"{full} · Last context 32%"), (80, full)):
+            with self.subTest(columns=columns):
+                chat._columns = lambda columns=columns: columns
+                self.assertEqual("".join(text for _, text in chat._status()).strip(), shown)
 
 
 if __name__ == "__main__":

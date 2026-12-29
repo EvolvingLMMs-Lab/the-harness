@@ -59,6 +59,18 @@ test('a file is opened by its name, with what became of it, and nothing takes th
     assert.doesNotMatch(html, /<pre/)
 })
 
+test('how many tokens were used is beside the time, and opened what they were and the context of the last request', () => {
+    const used = { input_tokens: 12000, cached_tokens: 9800, output_tokens: 430, context_tokens: 76000, context_window: 200000, context_share: 0.38 }, opened = new Map([['work 1', true]])
+    assert.match(workHtml(work(1, [step('1.0')], { used })), /Worked for 5s · 12\.4k tokens · Ran 1</)
+    assert.doesNotMatch(workHtml(work(1, [step('1.0')], { used })), /work-used/)
+    const html = workHtml(work(1, [step('1.0')], { used }), opened)
+    assert.match(html, /data-step="1.0".*<dt>Tokens in total<\/dt><dd>Input 12k · of which cached 9.8k · Output 430<\/dd>.*<dt>Context at the end<\/dt><dd>76k \/ 200k · 38%<\/dd>/)
+    assert.doesNotMatch(workHtml(work(1, [step('1.0')]), opened), /work-used|token/) // nobody said it
+    const goesOn = workHtml(work(1, [step('1.0')], { state: 'in progress', ended: null, used: { context_tokens: 5000 } }))
+    assert.match(goesOn, /<dt>Context at the end<\/dt><dd>5k tokens</)
+    assert.doesNotMatch(goesOn, /in total/)
+})
+
 test('of very many steps the last ones are drawn first', () => {
     const many = work(1, Array.from({ length: 2500 }, (_, n) => step(`1.${n}`))), count = (html) => html.match(/data-step="1\./g).length
     assert.equal(count(workHtml(many, new Map([['work 1', true]]))), 100)

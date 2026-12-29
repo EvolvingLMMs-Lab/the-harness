@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 
-from .core.format import number, when
+from .core.format import number, short, when
 from .words import KINDS, OWN_TOOLS, PROGRAMS, WORDS, word
 
 EXTERNAL, CLOCK, TIME_OF_DAY = "external event ", "clock", "time of day"
@@ -349,18 +349,54 @@ def steps_done(work: dict) -> list[dict]:
     return [one for one in work.get("steps") or () if "said" not in one]
 
 
+def is_shown(work: dict) -> bool:
+    """Whether there is something to say of a work besides its messages."""
+    return bool(steps_done(work) or work.get("not_recorded") or work["state"] not in ("done", "in progress"))
+
+
 def counts_text(work: dict, language: str = "en") -> str:
     """How many steps of each kind there were, and how many that were asked for and not allowed, or not yet."""
     kinds = ["not done" if one.get("state") in ("waiting", "refused", "unanswered", "cancelled") else step_text(one)["kind"] for one in steps_done(work)] + ["not recorded"] * (work.get("not_recorded") or 0)
     return " · ".join(word("steps", kind, language, count=kinds.count(kind)) if kind in WORDS["steps"] else f"{word('object', kind, language)} {kinds.count(kind)}" for kind in KINDS if kind in kinds)
 
 
+def _tokens(count: int, language: str) -> str:
+    return word("used", "token" if count == 1 else "tokens", language, count=short(count))
+
+
+def tokens_text(used, language: str = "en") -> str:
+    """How many tokens went in and came out, all together; "" as long as one of the two is not known."""
+    known = [(used or {}).get(name) for name in ("input_tokens", "output_tokens")]
+    return "" if None in known or not sum(known) else _tokens(sum(known), language)
+
+
+def _share(used: dict) -> str:
+    """Which part of the window the context was; "" if nobody said how large that is."""
+    share = used.get("context_share")
+    return "" if share is None else "<1%" if share < 0.01 else f"{math.floor(share * 100 + 0.5)}%"
+
+
+def used_text(used, language: str = "en") -> list[dict]:
+    """What the model used, as far as it is known, {name, value}: the tokens, which are added up, and the context, which is the last one."""
+    used = used or {}
+    kinds = [kind for kind in ("input", "cached", "output") if used.get(f"{kind}_tokens") and (kind != "cached" or used.get("input_tokens"))]
+    total, context = " · ".join(word("used", kind, language, count=short(used[f"{kind}_tokens"])) for kind in kinds), used.get("context_tokens")
+    size = "" if not context else f"{short(context)} / {short(used['context_window'])} · {_share(used)}" if _share(used) else _tokens(context, language)
+    return [{"name": word("used", name, language), "value": value} for name, value in (("total", total), ("at the end", size)) if value]
+
+
+def context_text(works, language: str = "en") -> str:
+    """The context that the model had last in a conversation; "" if it is not known. While nothing is known of a work that goes on, that is the one before it."""
+    used = next((one.get("used") or {} for one in reversed(works) if one["state"] != "in progress" or (one.get("used") or {}).get("context_tokens")), {})
+    return word("used", "last context", language, size=_share(used) or _tokens(used["context_tokens"], language)) if used.get("context_tokens") else ""
+
+
 def work_text(work: dict, language: str = "en") -> dict:
-    """A work in one line, {text, state, reason}: how long it took, how it ended if not as it should, and what it did."""
+    """A work in one line, {text, state, reason}: how long it took, the tokens it used, how it ended if not as it should, and what it did."""
     over = work.get("ended") is not None
     state = "" if work["state"] == "done" else word("result", work["state"], language)
     took = word("took", "took", language, time=took_text(work["ended"] - work["time"], language)) if over else ""
-    return {"text": " · ".join(filter(None, (took, counts_text(work, language)))), "state": state, "reason": "" if work.get("why") == work["state"] else why_text(work, language)}
+    return {"text": " · ".join(filter(None, (took, tokens_text(work.get("used"), language), counts_text(work, language)))), "state": state, "reason": "" if work.get("why") == work["state"] else why_text(work, language)}
 
 
 # -- what is said to it ----------------------------------------------------------------------

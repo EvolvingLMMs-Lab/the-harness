@@ -12,6 +12,7 @@ import unittest
 import helpers  # noqa: F401
 
 from harness import agent_text, requests, spending, words, workspaces
+from harness.core.format import short
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = json.loads(Path(__file__).with_name("frontend_cases.json").read_text(encoding="utf-8"))
@@ -40,11 +41,12 @@ SAID = {
     "workspace": workspaces.state_of, "command": workspaces.became, "task": lambda state: words.word("task", state),
     "quota": quota, "typed quota": typed, "content": agent_text.content_of,
     "step": agent_text.step_text, "step words": agent_text.step_words, "work": agent_text.work_text, "took": agent_text.took_text,
+    "short number": lambda count, language="en": short(count), "tokens": agent_text.tokens_text, "used": agent_text.used_text, "context": agent_text.context_text,
     "does": lambda path, program, language="en": agent_text.step_text({"path": path, "program": program, "arguments": {}}, language)["verb"],
 }
 # Those that are said in both languages outside the app: what a page of settings shows, the state in the status line, and what it did.
 IN_CHINESE = {"life": lambda *given: agent_text.life_text(*given, language="zh"), "quota": lambda row: quota(row, True),
-              **{name: lambda *given, say=SAID[name]: say(*given, language="zh") for name in ("step", "work", "took", "does")}}
+              **{name: lambda *given, say=SAID[name]: say(*given, language="zh") for name in ("step", "work", "took", "short number", "tokens", "used", "context", "does")}}
 
 
 class FrontendWordsTests(unittest.TestCase):

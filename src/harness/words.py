@@ -190,6 +190,12 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "working": ("工作中", "Working"), "copy": ("复制原始记录", "Copy raw record"),
         "earlier": ("前面 {count} 步", "{count} earlier steps"), "left out": ("省略 {count} 个字符", "{count} characters left out"),
     },
+    # What the model used for a work: all its wakes together, and the context that the last one had.
+    "used": {
+        "token": ("{count} token", "{count} token"), "tokens": ("{count} token", "{count} tokens"),
+        "total": ("token 合计", "Tokens in total"), "input": ("输入 {count}", "Input {count}"), "cached": ("其中缓存 {count}", "of which cached {count}"), "output": ("输出 {count}", "Output {count}"),
+        "at the end": ("最后一次上下文", "Context at the end"), "last context": ("上次上下文 {size}", "Last context {size}"),
+    },
     "alone": {"run": ("执行命令", "Run command"), "open": ("打开网页", "Open page")},
     # A branch of the conversation.
     "branch": {"from": ("分支自 {title}", "Branched from {title}"), "main": ("主对话", "Main conversation")},

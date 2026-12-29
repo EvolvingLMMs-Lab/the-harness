@@ -2,14 +2,14 @@
 
     Steps            the works of one conversation as they come. read() asks the host what became of them, next() gives what is to be
                      printed since the last time, going_on() the step that it is at.
-    lines(record)    a record as styled lines: a step, several reads one after the other in one line, or how a work ended
-    details(record)  each step of a record with all that is known of it, for the transcript viewer
+    lines(record)    a record as styled lines: a step, several reads one after the other in one line, or a work that is over
+    details(record)  each step of a record with all that is known of it, or what a work used, for the transcript viewer
 
 What is printed stays as it is, so a step is a record only when it is over. The words are those of the desktop app (agent_text.py)."""
 import json
 import math
 
-from ..agent_text import step_text, step_words, steps_done, took_text, work_text
+from ..agent_text import is_shown, step_text, step_words, steps_done, took_text, used_text, work_text
 from ..core import format as formats
 from ..words import word
 
@@ -37,7 +37,7 @@ class Steps:
         self.whole = False  # whether each step is read with all that is known of it, for the transcript
         self.works = {}  # by the number, as the host gave them last
         self.held = []  # the reads that are given once something else follows, or the work is over
-        self._told = set()  # the steps that were given, and of a work that did not end as it should how it did
+        self._told = set()  # the steps that were given, and the works with when they were over
 
     def _get(self, at, **asked) -> list[dict]:
         works, before = [], None
@@ -84,6 +84,10 @@ class Steps:
         """The last step that is not over, None if there is none."""
         return next((one for work in reversed(self.works.values()) for one in reversed(work["steps"]) if one["state"] == IN_PROGRESS), None)
 
+    def used(self) -> dict | None:
+        """What the model used up to now for the work that goes on, None if none does or nothing is known."""
+        return next((work.get("used") for work in reversed(self.works.values()) if work["state"] == IN_PROGRESS), None)
+
     def next(self, shown: int | None = None) -> list[dict]:
         """The records of what is over and was not given yet, the earliest first; with `shown` at most so many steps of a work, the last ones."""
         self.held = []
@@ -119,7 +123,7 @@ class Steps:
             self._told.difference_update(one["step"] for one in self.held)
             return
         yield from flush()
-        if work["state"] not in (IN_PROGRESS, "done") and (end := (work["work"], work["state"])) not in self._told:
+        if work["state"] != IN_PROGRESS and is_shown(work) and (end := (work["work"], work["ended"])) not in self._told:  # it can go on once more, by a command that is over
             self._told.add(end)
             yield {"event": "work", "time": max(time, work["ended"] or 0), "work": work}
 
@@ -144,18 +148,18 @@ def lines(record, language: str = "en") -> list:
     if "earlier" in record:
         return [(f"  {word('step', 'earlier', language, count=record['earlier'])}", "dim")]
     if record["event"] == "work":
-        said = work_text(record["work"], language)
-        failed = record["work"]["state"] == "failed"
-        return [(f"  ⎿  {formats.clip(' · '.join(filter(None, (said['state'], said['reason']))), WIDTH)}", "red" if failed else "yellow")]
+        said, state = work_text(record["work"], language), record["work"]["state"]
+        return [(f"  ⎿  {' · '.join(filter(None, (said['state'], said['text'], formats.clip(said['reason'], WIDTH))))}", {"failed": "red", "done": "dim"}.get(state, "yellow"))]
     steps = record["steps"]
     outcome, style = "" if len(steps) > 1 else step_text(steps[0], language)["outcome"], STYLES.get(steps[0]["state"])
     return [(f"● {_together(steps, language)}", style or "")] + ([(f"  ⎿  {formats.clip(outcome, WIDTH)}", style or "dim")] if outcome else [])
 
 
 def details(record, language: str = "en") -> list:
-    """(when it began, its first line, the lines under it) of each step, or of how a work ended."""
+    """(when it began, its first line, the lines under it) of each step, or of a work that is over."""
     if "steps" not in record:
-        said = [record["work"]["reason"]] if record.get("work", {}).get("why") else []
+        work = record.get("work") or {}
+        said = [*([work["reason"]] if work.get("why") else []), *(f"{one['name']}: {one['value']}" for one in used_text(work.get("used"), language))]
         return [(record["time"], line.strip().removeprefix("⎿  "), said) for line, _ in lines(record, language)]
     return [(one.get("time") or record["time"], *_detail(one, record, language)) for one in record["steps"]]
 
