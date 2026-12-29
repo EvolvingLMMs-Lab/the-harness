@@ -55,7 +55,6 @@ auto_install = "official"          # install the packages a task needs, from the
 | `[environments]` | when an agent may take another environment into its conversation ([Permissions and privacy](/docs/configure/permissions/#another-environment)) |
 | `[computer]` | the computer kind highlighted first, the monitor, the screenshot size, how many conversations work at once |
 | `[physical]`, `[privacy]` | the mouse and keyboard, and what the model learns about your windows ([Permissions and privacy](/docs/configure/permissions/)) |
-| `[personal]` | what the agent should know about you, in your words |
 | `[data]` | how long conversations are kept |
 
 

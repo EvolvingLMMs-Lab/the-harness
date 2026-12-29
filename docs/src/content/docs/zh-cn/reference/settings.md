@@ -52,7 +52,7 @@ app = "code"
 
 | 设置 | 生效时间 |
 |---|---|
-| `model`、`approvals`、`limits`、`personal`、`search`，以及决定一次对话的 `computer` 键（`mode`、`monitor`、`max_side`、`step_limit`、浏览器和虚拟机相关的键） | 下一次对话开始时；正在运行的对话保持它开始时的值 |
+| `model`、`approvals`、`limits`、`search`，以及决定一次对话的 `computer` 键（`mode`、`monitor`、`max_side`、`step_limit`、浏览器和虚拟机相关的键） | 下一次对话开始时；正在运行的对话保持它开始时的值 |
 | `computer.workspaces`、`computer.chromes`、`computer.displays`、`workspace.workers` | 立即：工作区池随之调整 |
 | `physical`、`privacy` | 立即：每次修改后 worker 都会重新读取 |
 | `general` | 在 app 的页面上立即生效；`open_browser` 在下次 app 启动时生效 |
@@ -187,13 +187,6 @@ agent 何时可以使用你真实的鼠标和键盘。发送给后台窗口的�
 |---|---|---|
 | `privacy.level` | 级别，从最严到最松：`none`、`presence`、`apps`、`titles`（默认 `presence`） | 没有规则另作规定时的级别：`none` 什么都不知道，连有其他窗口在前面都不知道；`presence` 只知道有其他窗口在前面；`apps` 还知道每个其他窗口的应用；`titles` 还知道它们的标题。在 desktop 工作区中，截图仍然显示你的屏幕 |
 | `privacy.rules` | 最多 200 条规则的列表（默认无） | 每条规则 `{level, session, agent, workspace, app, window}` 在其范围匹配时设定一个级别：一个会话、一个 agent、一种工作区（`desktop`、`apps`、`display`）、一个应用（进程名，或 glob）、一个窗口（标题的一部分，或 glob）。匹配的规则中最具体的生效：先看范围数量多少，再看范围更窄（窗口、应用、工作区、agent、会话），最后看规则更靠后 |
-
-## personal
-
-| 键 | 取值（默认值） | 作用 |
-|---|---|---|
-| `personal.about` | 文本，最多 4000 个字符（默认为空） | agent 应该了解的关于你的信息；加入每一次新对话 |
-| `personal.instructions` | 文本，最多 4000 个字符（默认为空） | 你希望 agent 如何工作；以你的原话加入每一次新对话 |
 
 ## agent
 

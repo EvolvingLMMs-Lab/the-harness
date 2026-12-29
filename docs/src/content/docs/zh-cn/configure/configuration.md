@@ -51,7 +51,6 @@ auto_install = "official"          # install the packages a task needs, from the
 | `[environments]` | agent 什么时候可以在对话中取用另一个环境（[权限与隐私](/docs/zh-cn/configure/permissions/#取用另一个环境)） |
 | `[computer]` | 首先高亮的电脑环境、显示器、截图尺寸、同时工作的对话数 |
 | `[physical]`、`[privacy]` | 鼠标和键盘，以及模型能了解到你的窗口的哪些信息（[权限和隐私](/docs/zh-cn/configure/permissions/)） |
-| `[personal]` | agent 应当了解的关于你的信息，用你自己的话写 |
 | `[data]` | 对话保留多久 |
 
 ## 对话在哪里工作

@@ -58,7 +58,7 @@ The packages you installed and the projects you trusted are kept under `[package
 
 | Settings | Take effect |
 |---|---|
-| `model`, `approvals`, `limits`, `personal`, `search`, and `computer` keys that shape a conversation (`mode`, `monitor`, `max_side`, `step_limit`, the browser and virtual machine keys) | when the next conversation starts; a conversation that runs keeps the values it started with |
+| `model`, `approvals`, `limits`, `search`, and `computer` keys that shape a conversation (`mode`, `monitor`, `max_side`, `step_limit`, the browser and virtual machine keys) | when the next conversation starts; a conversation that runs keeps the values it started with |
 | `computer.workspaces`, `computer.chromes`, `computer.displays`, `workspace.workers` | at once: the pool of workspaces follows them |
 | `physical`, `privacy` | at once: the workers read them each time they change |
 | `general` | on the app's page at once; `open_browser` the next time the app starts |
@@ -196,13 +196,6 @@ everything.
 |---|---|---|
 | `privacy.level` | levels, strictest first: `none`, `presence`, `apps`, `titles` (default `presence`) | the level where no rule says otherwise: `none` nothing, not even that another window is in front; `presence` only that another window is in front; `apps` the app of each other window too; `titles` their titles too. In the desktop workspace its screenshots still show your screen |
 | `privacy.rules` | a list of at most 200 rules (default none) | each rule `{level, session, agent, workspace, app, window}` sets a level where its scopes match: a session, an agent, a workspace kind (`desktop`, `apps`, `display`), an app (its process name, or a glob), a window (part of its title, or a glob). The most specific matching rule wins: more scopes first, then the narrower scope (window, app, workspace, agent, session), then the later rule |
-
-## personal
-
-| Key | Values (default) | What it does |
-|---|---|---|
-| `personal.about` | text, at most 4000 characters (default empty) | what the agent should know about you; added to every new conversation |
-| `personal.instructions` | text, at most 4000 characters (default empty) | how you want the agent to work; added to every new conversation, in your words |
 
 ## agent
 
