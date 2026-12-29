@@ -29,7 +29,7 @@ HOLE = re.compile(r"{(\w+)}")
 CHINESE = re.compile(r"[一-鿿]")
 
 # What stays as it is in a Chinese sentence: names, keys, what is typed.
-KEPT = set("""ACP AGENTS.md API Agent Alacritty App Apple Backspace CLAUDE.md Cmd Code Ctrl Cursor EDITOR End Enter Esc Escape GNOME Ghostty Harness Home ID JSON Key
+KEPT = set("""ACP AGENTS.md API Agent Alacritty App Apple Backspace Bot CLAUDE.md Cmd Code Ctrl Cursor EDITOR End Enter Esc Escape GNOME Ghost Ghostty Harness Home ID JSON Key
     Keyboard Kitty MCP Meta Node.js Open Option PgDn PgUp Preferences Python Registry Shift Shortcuts Tab Terminal The VS VSCode VTE Warp WezTerm Windows Windsurf Zed
     alt always ask auto app bindings cmd ctrl esc https iTerm id json macOS nodejs.org null on plan readline session.agents session.environment shell shift tmux tmux.conf tokens vi wechat wq
     DOLLARS HH LEVEL MM NAME REQUEST default fill harness limit month value week agent backup doctor eval file full host identity install stop the-harness update""".split())
