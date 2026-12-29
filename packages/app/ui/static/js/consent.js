@@ -123,7 +123,7 @@ const wholeText = (one) => (isCommand(one) ? [one.arguments.command, ...(one.opt
     : Object.entries(one.arguments).map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)).map(exact).join('\n')
 const byText = (one, name) => (one.by?.path === '/Agent' ? name : one.by?.path || '')
 
-function card(id, one, name) {
+function card(id, one, name = '') {
     const { seconds } = one.arguments, held = heldFor(id, one), open = rule(id, one.object, one.program), why = failureOf(id, one)
     // The model asks for a permission itself, for a tool of its own: the answers are the options that it gives.
     const asked = one.options, title = asked ? tt('请求许可', 'Permission request') : isCommand(one) ? tt('执行命令', 'Run command') : programText(one.program)
@@ -154,6 +154,9 @@ function answered(id, one, name) {
     })
 }
 
+// What waits for the person, each as its card, for a place that has said whose they are: {request, html}.
+export const cards = (id) => waiting(id).map((request) => ({ request, html: card(id, request) }))
+
 // The rows of an identity's requests, of one object or of all: {time, html, object, command: the number of what was executed}, those that wait at the end.
 export function rows(id, name, object = null) {
     const { requests, answered: over } = of(id), here = (one) => !object || one.object === object
@@ -175,10 +178,10 @@ async function readOutput(id, one) {
 export function keepFocus(root) {
     const at = typeof document === 'undefined' ? null : document.activeElement, row = at?.closest?.('[data-ask]')
     if (!row || !root.contains?.(row)) return () => {}
-    const { ask } = row.dataset, { act } = at.dataset
+    const { ask, identity } = row.dataset, { act } = at.dataset
     return () => {
         if (root.contains(document.activeElement)) return
-        const now = [...root.querySelectorAll('[data-ask]')].find((el) => el.dataset.ask === ask)
+        const now = [...root.querySelectorAll('[data-ask]')].find((el) => el.dataset.ask === ask && el.dataset.identity === identity)
         const target = now?.querySelector(`[data-act="${act}"]`) || now?.querySelector('button, pre')
         target?.focus({ preventScroll: true })
     }

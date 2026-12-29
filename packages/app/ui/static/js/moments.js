@@ -69,7 +69,7 @@ async function fitted(file) {
 export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     const publishing = tt('发布', 'Publish')
     const prompt = tt('此刻想记点什么…', 'What’s on your mind?')
-    host.innerHTML = `<section class="mom-canvas" aria-label="${esc(tt('朋友圈', 'Moments'))}">
+    host.innerHTML = `<section class="mom-canvas" aria-label="${esc(tt('动态', 'Moments'))}">
         <div class="mom-stream-col">
             <div data-mom-top></div>
             <section class="mom-compose">
@@ -315,7 +315,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         else onUnread?.(0)
         notice.textContent = ''
         if (!connected) {
-            notice.textContent = unavailable ? tt('朋友圈服务未连接', 'Moments service unavailable')
+            notice.textContent = unavailable ? tt('动态服务未连接', 'Moments service unavailable')
                 : tt('动态加载失败', 'Could not load moments')
             const retry = document.createElement('button')
             retry.type = 'button'

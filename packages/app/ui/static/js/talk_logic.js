@@ -146,7 +146,7 @@ export function unread(t) {
 }
 
 export function unreadTotal(threads) {
-    return listed(threads).reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)) + (t.asks || 0), 0)
+    return listed(threads).reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)), 0)
 }
 
 // The rows of a conversation with those of what was requested (`asks`: {time, key, html}) by time. While there are earlier messages (`more`), none

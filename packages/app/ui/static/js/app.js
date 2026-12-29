@@ -42,6 +42,7 @@ import { isWorkspace, commandsStamp, nameOf, ordered, stateText, whereOf } from 
 import { byMessage, draftOf, draftText, isDraft } from './branches.js'
 import * as plugins from './plugins.js'
 import * as consent from './consent.js'
+import { label as inboxLabel } from './inbox.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
 // list and the life; of usage and the models.
@@ -1159,6 +1160,7 @@ function commands() {
     return [
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
         { title: tt('在当前对话中查找', 'Find in this chat'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
+        { title: inboxLabel(), group: go, icon: 'inbox', also: 'approvals requests 待批准', run: () => app.shell?.inbox() },
         { title: tt('搜索对话', 'Search chats'), group: act, icon: 'search', keys: keys.keysOf('search-chats'), run: () => sidebar.search(app) },
         { title: tt('切换模型…', 'Switch model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...buildViewCommands({
