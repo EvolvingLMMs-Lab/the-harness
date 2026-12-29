@@ -42,7 +42,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: the version of what this package creates in a world, the App and the Agent with all that they contain. With each change of that this is one more, and `upgrade` says
 # how what there was becomes what is created now.
 BROUGHT = "brought"
-VERSION = 11
+VERSION = 12
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. One in which nothing is to be done takes some milliseconds and writes nothing.
 CLOCK_INTERVAL = 1.0

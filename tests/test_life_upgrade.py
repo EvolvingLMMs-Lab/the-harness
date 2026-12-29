@@ -12,7 +12,7 @@ from harness_agent.agent.context import EXECUTED, TICKS
 from harness_agent.app import exchanged
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import life_world
-from harness_agent.world import CLOCK_EVENT, World
+from harness_agent.world import CLOCK_EVENT, World, signals
 
 from earlier_worlds import BEFORE_TICKS, FILES, FIRST, STORED, WITH_ACCESSORIES, WITH_GROWN, lay
 from test_life_chat import USER, on_host
@@ -197,6 +197,36 @@ class KeptTests(UpgradeCase):
                 life.close()
                 with mock.patch.object(World, "upgrading", side_effect=AssertionError):
                     self.assertEqual(self.everything(self.opened(None, f"of-{version}")), there)
+
+    def test_what_is_new_comes_to_the_last_node_however_hard_that_was_to_trigger(self):
+        """The least signal there is, of an object that was not there, wakes the model."""
+        for version, threshold in ((FIRST, 50.0), (WITH_GROWN, 50.0), (WITH_GROWN, None)):
+            with self.subTest(version, threshold=threshold):
+                life = self.opened(version, id := f"of-{version}-{int(threshold or 0)}")
+                life.close()
+                self.as_an_earlier_version_left_it(life.identity, threshold)
+                life = self.life(id)
+                self.settled(life)
+                life.given_ask.asked.clear()
+                with mock.patch.object(signals, "received", lambda whole, distance: whole if distance == 0 else signals.LEAST_RECEIVED):
+                    with life._world_lock, life.world._changing():
+                        life.world._create(life.world.resolve("/App"), "new", {})
+                    self.settled(life)
+                self.assertEqual(sum("/App/new" in text for text in life.given_ask.texts()), 1)
+
+    def as_an_earlier_version_left_it(self, identity, threshold):
+        """The version before nodes knew whether they are the last. The last has this threshold, or the one it had."""
+        with closing(sqlite3.connect(identity.world_storage / "agent.db")) as db, db:
+            for key, text in db.execute("SELECT rowid, content FROM objects").fetchall():
+                own = json.loads(text)
+                if initial.BROUGHT in own:
+                    own[initial.BROUGHT] = 11
+                elif own.get("kind") == nodes.LEAF and nodes.wakes(own) and own["condition"][0]["item"] == nodes.CAUSE:
+                    own.pop(nodes.HANDLES_REST, None)
+                    own["condition"][0]["threshold"] = threshold or own["condition"][0]["threshold"]
+                else:
+                    continue
+                db.execute("UPDATE objects SET content = ? WHERE rowid = ?", (json.dumps(own), key))
 
     def test_cut_short_the_world_is_as_it_was(self):
         for version in STORED:
