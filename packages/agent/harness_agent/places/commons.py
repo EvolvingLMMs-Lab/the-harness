@@ -1491,8 +1491,10 @@ class CommonsSpace:
         members: list[str] | tuple[str, ...] | set[str] | None = None,
     ) -> dict[str, Any]:
         norm_room = str(room or "").strip()
-        clean_title = str(title or "").strip()[:120]
-        effective_title = clean_title or (norm_room[:120] if (norm_room and not norm_room.isascii()) else "")
+        clean_title = str(title or "").strip()
+        effective_title = clean_title or (norm_room if (norm_room and not norm_room.isascii()) else "")
+        if len(effective_title) > 120:  # refused whole: a cut title can split a character and match another room's
+            raise ValueError(f"room title is {len(effective_title)} characters, more than the 120 a room title may have")
         slug = slugify_room(norm_room)
         eff_creator = str(creator_id or actor_id or "").strip() or None
         eff_actor = actor_id if actor_id is not None else creator_id

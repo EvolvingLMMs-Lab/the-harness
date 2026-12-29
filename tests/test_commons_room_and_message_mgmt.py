@@ -294,6 +294,26 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
                 space.post_message(DEFAULT_ROOM, long, sender_id="a", sender_name="A")
         self.assertEqual([m["text"] for m in space.read_room(DEFAULT_ROOM, actor_id="owner")["messages"]], [most])
 
+    def test_07_a_room_title_over_the_limit_is_refused_whole_and_never_cut(self):
+        space = CommonsSpace(self.root / "commons")
+        server = _StubServer(space)
+        most = "字" * 117 + "🇨🇳" + "1"
+        made = agent_host.commons(server, {"action": "create_room", "room": "v1", "title": most})
+        self.assertEqual((made["room"]["id"], made["room"]["title"]), ("v1", most))
+
+        for room, title in (("v2", "v" + most), ("v3", "v" + "字" * 117 + "🇨🇳" + "2")):
+            with self.assertRaises(Problem) as ctx:
+                agent_host.commons(server, {"action": "create_room", "room": room, "title": title})
+            self.assertEqual(ctx.exception.code, "bad_room")
+            self.assertIn(f"{len(title)} characters", str(ctx.exception))
+            # A room named only in another script is titled by its name: the same limit holds for it.
+            with self.assertRaisesRegex(ValueError, "121 characters"):
+                space.create_room("字" * 121, creator_id="a")
+        self.assertEqual(
+            sorted((r["id"], r["title"]) for r in space.list_rooms(actor_id="owner") if r["id"] != DEFAULT_ROOM),
+            [("v1", most)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
