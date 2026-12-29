@@ -30,7 +30,9 @@ export function wayTo(root, path) {
 }
 
 export const hasLearned = (node) => !!node.learned || contained(node).some(hasLearned)
-const size = (node) => contained(node).reduce((sum, one) => sum + 1 + size(one), 0)
+const goesOn = (node) => !!node.running || contained(node).some(goesOn)
+const size = (node) => together(contained(node))
+const together = (nodes) => nodes.reduce((sum, one) => sum + 1 + size(one), 0)
 const learnedOnly = (root, focus) => focus === 'learned' && hasLearned(root)
 const keptIn = (node, depth, only) => (only && depth >= 1 ? contained(node).filter(hasLearned) : contained(node))
 
@@ -54,8 +56,8 @@ export function foldedAtFirst(root, { focus = 'all', budget = 18 } = {}) {
     return folded
 }
 
-// The tree as it is shown. Each node has `hidden`, how many are folded in it, and `others`, how many that the tree began with are left out of it.
-// `found` are the paths that a search or a selection has to show, whatever is folded.
+// The tree as it is shown. Each node has `hidden`, how many are folded in it, `others`, how many that the tree began with are left out of it, and `running` also if one of these is.
+// `found` are the paths that a search has to show, whatever is folded.
 export function project(root, { focus = 'all', folded = new Set(), opened = new Set(), found = new Set() } = {}) {
     if (!root) return null
     const only = learnedOnly(root, focus), shown = new Set()
@@ -64,12 +66,14 @@ export function project(root, { focus = 'all', folded = new Set(), opened = new 
         const all = contained(node)
         const here = only && depth >= 1 && !opened.has(node.node) ? all.filter((one) => hasLearned(one) || shown.has(one.node)) : all
         const isFolded = here.length > 0 && folded.has(node.node) && !here.some((one) => shown.has(one.node))
+        const hidden = isFolded ? here : [], others = all.filter((one) => !here.includes(one))
         return {
             ...node,
             nodes: isFolded ? [] : here.map((one) => go(one, depth + 1)),
             folded: isFolded,
-            hidden: isFolded ? here.reduce((sum, one) => sum + 1 + size(one), 0) : 0,
-            others: all.filter((one) => !here.includes(one)).reduce((sum, one) => sum + 1 + size(one), 0),
+            hidden: together(hidden),
+            running: !!node.running || [...hidden, ...others].some(goesOn),
+            others: together(others),
             opened: only && depth >= 1 && opened.has(node.node) && all.some((one) => !hasLearned(one)),
             faint: only && !node.learned,
         }

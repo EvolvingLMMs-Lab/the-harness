@@ -71,17 +71,46 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "remaining quota": ("剩余额度", "Remaining quota"),
     },
     "tree": {
-        "cause": ("任何到达项", "Whatever arrived"), "external event": ("外部事件", "External event"), "no object": ("无对象", "no object"), "or": ("或", "or"),
-        "not above": ("不高于", "not above"), "not below": ("不低于", "not below"), "leaf": ("叶", "Leaf"),
-        "root": ("行为树", "Behavior tree"), "Selector": ("选择", "Selector"), "Sequence": ("顺序", "Sequence"), "Parallel": ("并行", "Parallel"), "context": ("写入上下文", "Write to the context"),
+        "cause": ("任何到达项", "Whatever arrived"), "external event": ("外部事件", "External event"), "no object": ("无对象", "no object"), "or": ("或", "or"), "any": ("任一", "any"),
+        "not above": ("不高于", "not above"), "not below": ("不低于", "not below"), "strength": ("强度", "strength"), "leaf": ("叶", "Leaf"),
+        "root": ("行为树", "Behavior tree"), "Selector": ("选择", "Selector"), "Sequence": ("顺序", "Sequence"), "Parallel": ("并行", "Parallel"), "context": ("写入上下文", "Add to context"),
         "wake": ("唤醒模型", "Wake the model"), "call": ("调用", "Call"), "nothing": ("无操作", "Nothing"), "own tool": ("自带工具", "Own tool"),
-        "rewritten": ("已改写", "Rewritten"), "rewrite": ("改写 {count} 次", "{count} rewrite"), "rewrites": ("改写 {count} 次", "{count} rewrites"), "this tick": ("本次处理", "This tick"),
+        "learned": ("成长", "Learned"), "rewritten": ("已改写", "Rewritten"), "rewrite": ("改写 {count} 次", "{count} rewrite"), "rewrites": ("改写 {count} 次", "{count} rewrites"), "this tick": ("本次处理", "This tick"),
     },
-    # The programs of the Agent that write to the context of a wake, by which a node says what the model is given.
+    # What an object that the Agent or the App contains is called, by its name there.
+    "object": {
+        "chat": ("消息", "Messages"), "group_chat": ("群聊", "Group chats"), "browser": ("浏览器", "Browser"), "terminal": ("终端", "Terminal"), "moments": ("动态", "Moments"),
+        "calendar": ("日历", "Calendar"), "showcase": ("作品", "Showcase"), "tasks": ("任务", "Tasks"), "memory": ("记忆", "Memory"), "behavior_tree": ("行为树", "Behavior tree"),
+        "blackboard": ("黑板", "Blackboard"),
+    },
+    # What happened outside, as the App says it: `<object>/<kind>`.
+    "event": {
+        "chat/message": ("来了消息", "Message arrived"), "chat/changed": ("消息有改动", "Message changed"), "chat/kept": ("补来以前的消息", "Earlier messages arrived"),
+        "chat/sent": ("消息已发出", "Message sent"), "chat/not sent": ("消息没有发出", "Message not sent"),
+        "group_chat/message": ("群里来了消息", "Group message arrived"), "group_chat/joined": ("已加入群", "Joined a group"),
+        "moments/post": ("有新动态", "New moment"), "moments/comment": ("有新评论", "New comment"), "moments/like": ("有人点赞", "New like"),
+        "calendar/create": ("新建了日程", "Event created"), "calendar/change": ("日程有改动", "Event changed"), "calendar/remove": ("日程已移除", "Event removed"),
+        "tasks/create": ("新建了任务", "Task created"), "tasks/claim": ("任务已领取", "Task claimed"), "tasks/told": ("任务有变化", "Task changed"),
+        "browser/opened": ("网页已打开", "Page opened"), "browser/not opened": ("网页没有打开", "Page not opened"), "browser/new item": ("订阅有更新", "New item in a subscription"),
+        "terminal/ended": ("命令已结束", "Command ended"), "terminal/failed": ("命令没有完成", "Command failed"),
+    },
+    # What a call is given, by the name of it.
+    "given": {
+        "text": ("内容", "Text"), "content": ("内容", "Content"), "title": ("标题", "Title"), "to": ("给", "To"), "time": ("时间", "Time"), "record": ("记忆", "Memory"),
+        "command": ("命令", "Command"), "query": ("搜索", "Search"), "url": ("网址", "URL"), "object": ("对象", "Object"), "node": ("节点", "Node"),
+    },
+    # What a call of a node does: a program of the Agent itself, or `<object>/<program>`.
     "step": {
-        "write_facts": ("写入当前情况", "Write the facts"), "write_programs": ("写入可用程序", "Write the programs"), "write_container": ("写入所在会话", "Write what contains it"),
-        "write_records": ("写入相关记忆", "Write the records"), "write_wakes": ("写入其他唤醒", "Write the other wakes"), "write_cause": ("写入起因", "Write the cause"),
-        "write_came": ("写入到达内容", "Write what came"), "write_record": ("写入固定记忆", "Write a record"), "call_in_order": ("依次调用", "Calls in order"),
+        "write_facts": ("写入当前情况", "Add the facts"), "write_programs": ("写入可用程序", "Add the programs"), "write_container": ("写入所在位置", "Add where it is"),
+        "write_records": ("写入相关记忆", "Add memories"), "write_wakes": ("写入其他唤醒", "Add other wakes"), "write_cause": ("写入起因", "Add the cause"),
+        "write_came": ("写入到达内容", "Add what came"), "write_record": ("写入固定记忆", "Add a memory"), "write": ("写入文字", "Add a text"), "move": ("移动到", "Go to"),
+        "chat/send": ("发消息", "Send a message"), "group_chat/send": ("发群消息", "Send to a group"), "moments/send": ("发动态", "Post a moment"),
+        "moments/comment": ("评论动态", "Comment on a moment"), "moments/like": ("点赞", "Like a moment"),
+        "calendar/create": ("新建日程", "Create an event"), "calendar/change": ("修改日程", "Change an event"), "calendar/remove": ("移除日程", "Remove an event"),
+        "tasks/create": ("新建任务", "Create a task"), "tasks/claim": ("领取任务", "Claim a task"), "showcase/publish": ("发布作品", "Publish a work"),
+        "terminal/execute": ("执行命令", "Run a command"), "browser/open": ("打开网页", "Open a page"), "browser/search": ("搜索网页", "Search the web"),
+        "memory/create": ("记下", "Remember"), "memory/find": ("查找记忆", "Search memory"),
+        "behavior_tree/add": ("新增节点", "Add a node"), "behavior_tree/change": ("修改节点", "Change a node"), "behavior_tree/remove": ("移除节点", "Remove a node"),
     },
     "result": {
         "done": ("完成", "Done"), "failed": ("失败", "Failed"), "stopped": ("已停止", "Stopped"), "not begun": ("未开始", "Not begun"), "interrupted": ("中断", "Interrupted"),

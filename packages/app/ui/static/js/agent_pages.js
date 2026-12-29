@@ -21,10 +21,12 @@ export function reader(read) {
     }
 }
 
+// Whether something else is there now.
 export function put(box, html) {
-    if (box._html === html) return
+    if (box._html === html) return false
     box._html = html
     box.innerHTML = html
+    return true
 }
 
 const part = (name, summary, inside) => `<details data-part="${name}"><summary>${icon('right', 12)}${esc(summary)}</summary>${inside}</details>`

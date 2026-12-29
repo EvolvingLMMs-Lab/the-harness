@@ -127,7 +127,7 @@ export function mountUnifiedShell(app, first = 'messages') {
     }
     app.refreshShell = sync
     app.shell = {
-        show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, refreshTab: () => opened?.refresh?.(),
+        show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, refreshTab: () => opened?.refresh?.(), escape: () => !!opened?.escape?.(),
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
         openWork, screenshot: talk.screenshot, inbox: () => rail.inbox.toggle(),

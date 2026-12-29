@@ -1270,14 +1270,20 @@ def behavior_tree(server, body):
 
 def behavior_tree_changes(server, body):
     """GET {identity, before?, limit?}: {identity, changes, before}: how the behavior tree changed, the latest first: {number, time, program: "plant" | "grow" | "add" | "change" |
-    "remove", by: the path of the object that did it, nodes: the paths of those it is about, given: the arguments}. Of a long argument only the beginning is there.
+    "remove", nodes: the paths of those it is about, given: the arguments}. Of a long argument only the beginning is there.
     `before` is what to give for those that follow, None if there are none."""
     try:
         before, limit = (int(value) if (value := _one(body.get(name))) not in (None, "") else None for name in ("before", "limit"))
     except ValueError:
         raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
+    from harness_agent.agent.behavior_tree import FIRST_NODES
+
     found = _life(server, body)
     changes, before = found.tree_changes(TREE, before, min(max(limit or 30, 1), 100))
+    for one in changes:
+        if one["program"] == "plant":
+            _, now = _read_there(server, body, TREE, "read")
+            one["nodes"] = [node["node"] for node in now if node["node"].removeprefix(TREE) in FIRST_NODES]
     return {"identity": found.identity.id, "changes": changes, "before": before}
 
 

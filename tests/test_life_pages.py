@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import unittest
 from unittest import mock
 
@@ -84,8 +85,9 @@ class PagesTests(AgentCase):
             self.assertEqual(one["triggers"], len([row for row in self.ask("memory", node=one["node"], limit=100)["records"]]), one["node"])
             self.assertNotIn("running", one)
         self.assertGreater(sum(one["triggers"] for one in shown["nodes"]), sum(one["triggers"] for one in first["nodes"]))
-        self.assertEqual((changes[0]["program"], changes[0]["by"], changes[0]["nodes"]), ("grow", "/Agent", new))
-        self.assertEqual(changes[-1]["program"], "plant")
+        self.assertEqual((changes[0]["program"], changes[0]["nodes"]), ("grow", new))
+        self.assertEqual((changes[-1]["program"], set(changes[-1]["nodes"])), ("plant", {one["node"] for one in shown["nodes"] if not one["learned"]}))
+        self.assertTrue(all(one["nodes"] for one in changes))  # not that nothing grew
         self.assertEqual([one["number"] for one in changes], sorted((one["number"] for one in changes), reverse=True))
         page = self.ask("behavior_tree_changes", limit=["1"])
         self.assertEqual((page["changes"], page["before"]), (changes[:1], changes[0]["number"]))
@@ -93,6 +95,24 @@ class PagesTests(AgentCase):
         with self.assertRaises(Problem):
             self.ask("behavior_tree_changes", limit="many")
         self.assertEqual(self.everything(self.ada), still)
+
+    def test_a_node_is_running_until_what_it_led_to_is_over(self):
+        begun, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def waits(_context, _call, _stopped):
+            begun.set()
+            go.wait(60)
+            return Reply()
+
+        self.ada.given_ask.answer = waits
+        self.say("hello")
+        self.assertTrue(begun.wait(60))
+        running = [one for one in self.ask("behavior_tree")["nodes"] if one.get("running")]
+        self.assertEqual([one["action"]["kind"] for one in running], ["wake"])
+        go.set()
+        self.settled(self.ada)
+        self.assertFalse([one for one in self.ask("behavior_tree")["nodes"] if "running" in one])
 
     def test_the_blackboard(self):
         self.say("hello")

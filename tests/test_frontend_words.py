@@ -31,7 +31,7 @@ def typed(text):
 
 
 SAID = {
-    "judgment": agent_text.judgment_text, "value": agent_text.value_text, "action": agent_text.action_text, "call": agent_text.call_text,
+    "judgment": agent_text.judgment_text, "value": agent_text.value_text, "call": agent_text.call_text,
     "rewrites": agent_text.rewrites_text, "result": agent_text.result_text, "life": agent_text.life_text, "channel": agent_text.channel_state, "messages": agent_text.messages_text,
     "participant": lambda by: agent_text.participant_text(by, "Ada", IDENTITIES), "cost": requests.cost,
     "always": lambda program: requests.always_text({"program": program}), "program": requests.program_text, "exact": requests.exact, "where": requests.where_text,
@@ -52,6 +52,13 @@ class FrontendWordsTests(unittest.TestCase):
                     self.assertEqual(SAID[kind](*row["given"]), row["en"])
                     if kind in IN_CHINESE:
                         self.assertEqual(IN_CHINESE[kind](*row["given"]), row["zh"])
+
+    def test_a_node_does_a_call_a_wake_with_the_calls_before_it_or_nothing(self):
+        call = {"path": "/App/chat", "program": "send", "arguments": {"text": "hi", "n": 2, "to": {"a": [1]}}}
+        for action, said in ((call | {"kind": "call"}, {"name": "Call", "calls": ['/App/chat send(text: hi, n: 2, to: {"a":[1]})']}),
+                             ({"kind": "wake", "before": [{"path": "/Agent", "program": "move", "arguments": {}}]}, {"name": "Wake the model", "calls": ["/Agent move"]}),
+                             ({"kind": "nothing"}, {"name": "Nothing", "calls": []})):
+            self.assertEqual(agent_text.action_text(action), said)
 
     def test_the_words_of_the_app_are_those_that_are_declared(self):
         found = subprocess.run([sys.executable, str(ROOT / "tools" / "words.py"), "--check"], capture_output=True, text=True, encoding="utf-8")

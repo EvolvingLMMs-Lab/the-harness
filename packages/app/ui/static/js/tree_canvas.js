@@ -37,54 +37,68 @@ function callsOf({ action }) {
     return Array.isArray(calls) ? calls.length : 0
 }
 
-const pill = (cls, attrs, x, y, width, height, text) => `<g class="${cls}" ${attrs} transform="translate(${round(x)}, ${round(y)})">`
-    + `<rect x="${-width / 2}" y="${-height / 2}" width="${width}" height="${height}" rx="${height / 2}"/><text y="3.2" text-anchor="middle">${esc(text)}</text></g>`
 const round = (value) => Math.round(value * 10) / 10
+// A few signs on a plate at a node, wide enough for them.
+function plate(cls, attrs, x, y, { least, sign, around, height, corner = height / 2 }, text) {
+    const width = Math.max(least, Math.round(text.length * sign + around))
+    return `<g class="${cls}"${attrs} transform="translate(${round(x)}, ${round(y)})"><rect x="${-width / 2}" y="${-height / 2}" width="${width}" height="${height}" rx="${corner}"/>`
+        + `<text y="3.2" text-anchor="middle">${esc(text)}</text></g>`
+}
+const CALLS = { least: 24, sign: 6.4, around: 10, height: 13, corner: 3.5 }, FOLD = { least: 19, sign: 6.8, around: 10, height: 18 }, OTHERS = { least: 52, sign: 6.8, around: 14, height: 17 }
 
-function nodeSvg({ path, node, depth, x, y }, mode, { selected, way, matches, changed }) {
+function nodeSvg({ path, node, depth, x, y }, mode, { selected, matches, changed }) {
+    const on = selected ? selected === path : !depth
     const contains = node.kind !== 'leaf', size = depth ? contains ? SIZE.contains : SIZE.does : SIZE.root
     const name = nodeName(node, depth), calls = callsOf(node)
     const above = mode === 'up' && depth > 0 && !node.nodes.length && !node.others && !node.opened
     const nameY = above ? -(size + 14) : size + (calls ? 25 : 18)
     const cls = ['st-node', `is-${signOf(node)}`, contains ? 'is-comp' : 'is-leaf', depth ? '' : 'is-root', node.faint && depth ? 'faint' : '', node.running ? 'run' : '',
-        selected === path ? 'on' : '', matches && !matches.has(path) && selected !== path && !changed.has(path) ? 'muted' : ''].filter(Boolean).join(' ')
+        on ? 'on' : '', matches && !matches.has(path) && !on && !changed.has(path) ? 'muted' : ''].filter(Boolean).join(' ')
     const parts = [
-        `<title>${esc([name, path, node.triggers ? tt(`触发 ${node.triggers} 次`, `${node.triggers} triggers`) : ''].filter(Boolean).join(' · '))}</title>`,
+        `<title>${esc([name, path].join(' · '))}</title>`,
         changed.has(path) ? `<circle class="st-changed" r="${size + 5}"/>` : '',
         node.folded ? `<circle class="st-fold-ring" r="${size + 4.5}"/>` : '',
         shape(contains, size),
         SIGNS[signOf(node)],
         (node.condition || []).length ? `<rect class="st-gate" x="${-size - 3.5}" y="${-size - 3.5}" width="7.5" height="7.5" rx="1.4" transform="rotate(45 ${-size} ${-size})"/>` : '',
         node.learned ? `<circle class="st-learned" cy="${-size - 5.5}" r="2.3"/>` : '',
-        calls ? pill('st-calls', '', 0, size + 2, Math.max(24, Math.round(`+${calls}`.length * 6.4 + 10)), 13, `+${calls}`) : '',
+        calls ? plate('st-calls', '', 0, size + 2, CALLS, `+${calls}`) : '',
     ]
-    const button = (what, label) => `data-bt-${what}="${esc(path)}" role="button" aria-label="${esc(label)}"`
-    if (node.folded) parts.push(pill('st-fold is-folded', button('fold', tt(`展开 ${node.hidden} 个子节点`, `Expand ${node.hidden} nodes`)), size + 2, -size - 2, Math.max(19, Math.round(`${node.hidden}`.length * 6.8 + 10)), 18, `${node.hidden}`))
-    else if (depth && node.nodes.length) parts.push(pill('st-fold', button('fold', tt('收拢分支', 'Collapse branch')), size + 2, -size - 2, 18, 18, '−'))
+    const button = (what, label) => ` data-bt-${what}="${esc(path)}" tabindex="0" role="button" aria-label="${esc(label)}"`
+    if (node.folded) parts.push(plate('st-fold is-folded', button('fold', tt(`展开 ${node.hidden} 个子节点`, `Expand ${node.hidden} nodes`)), size + 2, -size - 2, FOLD, `${node.hidden}`))
+    else if (depth && node.nodes.length) parts.push(plate('st-fold', button('fold', tt('收拢分支', 'Collapse branch')), size + 2, -size - 2, FOLD, '−'))
     if (!node.folded && (node.others || node.opened)) {
         const text = node.opened ? tt('收起底座', 'Hide core') : tt(`+${node.others} 底座`, `+${node.others} core`)
-        parts.push(pill('st-others', button('others', text), 0, nameY + 17, Math.max(52, Math.round(text.length * 6.8 + 14)), 17, text))
+        parts.push(plate('st-others', button('others', text), 0, nameY + 17, OTHERS, text))
     }
     parts.push(`<text class="st-name" y="${nameY}" text-anchor="middle">${esc(short(name))}</text>`)
-    return `<g class="${cls}" transform="translate(${x}, ${y})" data-bt-node="${esc(path)}" tabindex="0" role="button" aria-label="${esc(name)}"${way.has(path) ? ' data-way' : ''}>${parts.join('')}</g>`
+    return `<g class="${cls}" transform="translate(${x}, ${y})" data-bt-node="${esc(path)}" tabindex="0" role="button" aria-label="${esc(name)}">${parts.join('')}</g>`
 }
 
-// `way`: the paths from the root to the selected node; `matches`: what a search found, null without one; `changed`: what a change of the tree was about.
+// `selected`: the root without one; `way`: the paths from the root to it; `matches`: what a search found, null without one; `changed`: what a change of the tree was about.
 export function treeSvg(shown, state) {
     const { way, matches } = state, running = new Set()
     for (const { path, node } of shown.nodes) if (node.running) for (let at = path; shown.at.has(at); at = at.slice(0, at.lastIndexOf('/'))) running.add(at)
     const lines = shown.lines.map(({ from, to, d, order, orderX, orderY }) => {
-        const cls = ['st-line', running.has(to) ? 'run' : way.has(from) && way.has(to) ? 'way' : '', shown.at.get(to).node.faint ? 'faint' : '',
+        const cls = ['st-line', running.has(to) ? 'run' : way.has(to) ? 'way' : '', shown.at.get(to).node.faint ? 'faint' : '',
             matches && !matches.has(from) && !matches.has(to) ? 'muted' : ''].filter(Boolean).join(' ')
         return `<path class="${cls}" d="${d}"/>` + (order ? `<text class="st-order" x="${orderX}" y="${orderY}" text-anchor="middle">${order}</text>` : '')
     })
-    return `<svg class="st-svg" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="${esc(tt('行为树', 'Behavior tree'))}"><g data-bt-view>`
+    return `<svg class="st-svg" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="${esc(tt('行为树', 'Behavior tree'))}"><g class="st-view">`
         + `<g>${lines.join('')}</g><g>${shown.nodes.map((one) => nodeSvg(one, shown.mode, state)).join('')}</g></g></svg>`
 }
 
 // ── the camera ──
 const LEAST = .22, MOST = 3
-const within = (scale) => Math.max(LEAST, Math.min(MOST, scale))
+const READABLE = .16 // from here on there is room for the names; of a tree that is only seen as a whole when it is smaller, they are left out
+
+// The camera that shows a drawing as a whole. In a low stage it stays above the buttons at the bottom.
+const LOW = 360, BUTTONS = 44
+export function fitted(shown, { width, height }) {
+    const low = height < LOW, free = low ? height - BUTTONS : height
+    const scale = Math.min(1, (width - 48) / shown.width, (free - (low ? 24 : 64)) / shown.height)
+    return { scale, x: (width - shown.width * scale) / 2, y: (free - shown.height * scale) / 2 }
+}
 
 // The camera that keeps a node where it is on the screen when the tree is placed anew.
 export function kept(before, after, camera, path) {
@@ -105,47 +119,52 @@ function apart(view, size) {
     }
 }
 
-// Moves and scales the drawing in `stage`. The camera stays the same while drawings change: `look` takes the next one.
+// Moves and scales the drawing in `stage`. A tree that is seen as a whole stays so, whatever room there is for it; one that the person moved stays where it is.
 export function cameraOf(stage, { onScale, onSelect, onFold, onBackground }) {
     const camera = { scale: 1, x: 0, y: 0 }
-    let view = null, shown = null, sized = 0
-    const room = () => { const { width, height } = stage.getBoundingClientRect(); return { width: Math.max(320, width), height: Math.max(260, height) } }
+    let view = null, shown = null, sized = 0, whole = true, before = null, from = null, clicked = null
+    const room = () => { const { width, height } = stage.getBoundingClientRect(); return { width: Math.max(320, width), height: Math.max(200, height) } }
     const apply = () => {
         view.setAttribute('transform', `translate(${camera.x.toFixed(1)} ${camera.y.toFixed(1)}) scale(${camera.scale.toFixed(3)})`)
         onScale(camera.scale)
         const size = Math.max(11, 11 / camera.scale) // names can be read also when the whole tree is in view
+        stage.classList.toggle('is-far', camera.scale < READABLE)
         if (size === sized) return
         sized = size
         view.style.setProperty('--st-name', `${size.toFixed(2)}px`)
         apart(view, size)
     }
+    const to = (next) => { Object.assign(camera, next); apply() }
     const fit = () => {
+        whole = true
+        before = null
+        to(fitted(shown, room()))
+    }
+    const inView = () => {
         const { width, height } = room()
-        camera.scale = Math.max(LEAST, Math.min(1, (width - 48) / shown.width, (height - 64) / shown.height))
-        camera.x = (width - shown.width * camera.scale) / 2
-        camera.y = (height - shown.height * camera.scale) / 2
-        apply()
+        return camera.x >= 0 && camera.y >= 0 && camera.x + shown.width * camera.scale <= width && camera.y + shown.height * camera.scale <= height
     }
+    const byHand = (next) => { whole = false; before = null; to(next) }
     const zoom = (scale, at = { x: room().width / 2, y: room().height / 2 }) => {
-        const next = within(scale), ratio = next / camera.scale
-        Object.assign(camera, { scale: next, x: at.x - (at.x - camera.x) * ratio, y: at.y - (at.y - camera.y) * ratio })
-        apply()
+        const next = Math.max(Math.min(LEAST, camera.scale), Math.min(MOST, scale)), ratio = next / camera.scale
+        byHand({ scale: next, x: at.x - (at.x - camera.x) * ratio, y: at.y - (at.y - camera.y) * ratio })
     }
-    let from = null
-    const over = (event, what) => event.target.closest?.(`[data-bt-${what}]`)
+    new ResizeObserver(() => { if (shown && whole) fit() }).observe(stage)
+
+    const over = (event, what) => event.target.closest(`[data-bt-${what}]`)
     function wire(svg) {
         svg.onpointerdown = (e) => {
             if (e.button || over(e, 'node')) return
-            from = { x: e.clientX - camera.x, y: e.clientY - camera.y, moved: false, startX: e.clientX, startY: e.clientY }
-            stage.classList.add('panning')
+            from = { x: e.clientX, y: e.clientY, camera: { ...camera }, moved: false }
             svg.setPointerCapture(e.pointerId)
         }
         svg.onpointermove = (e) => {
             if (!from) return
-            from.moved ||= Math.hypot(e.clientX - from.startX, e.clientY - from.startY) > 3
-            camera.x = e.clientX - from.x
-            camera.y = e.clientY - from.y
-            apply()
+            const x = e.clientX - from.x, y = e.clientY - from.y
+            from.moved ||= Math.hypot(x, y) > 3
+            if (!from.moved) return
+            stage.classList.add('panning')
+            byHand({ x: from.camera.x + x, y: from.camera.y + y })
         }
         svg.onpointerup = svg.onpointercancel = (e) => {
             const click = from && !from.moved && e.type === 'pointerup'
@@ -153,40 +172,54 @@ export function cameraOf(stage, { onScale, onSelect, onFold, onBackground }) {
             stage.classList.remove('panning')
             if (click) onBackground()
         }
-        svg.onclick = (e) => { const node = !over(e, 'fold') && !over(e, 'others') && over(e, 'node'); if (node && e.detail < 2) onSelect(node.dataset.btNode) }
-        svg.ondblclick = (e) => { const path = over(e, 'node')?.dataset.btNode, one = shown.at.get(path); if (one?.depth && (one.node.nodes.length || one.node.folded)) onFold(path) }
+        svg.onclick = (e) => {
+            if (e.detail > 1) return
+            clicked = over(e, 'fold') || over(e, 'others') ? null : over(e, 'node')?.dataset.btNode
+            if (clicked) onSelect(clicked)
+        }
+        svg.ondblclick = () => { const one = shown.at.get(clicked); if (one?.depth && (one.node.nodes.length || one.node.folded)) onFold(clicked) } // the first click may have moved it
         svg.onwheel = (e) => {
             e.preventDefault()
             const { left, top } = svg.getBoundingClientRect()
             zoom(camera.scale * (e.deltaY < 0 ? 1.14 : .88), { x: e.clientX - left, y: e.clientY - top })
         }
         svg.onkeydown = (e) => {
-            const node = over(e, 'node')
-            if (!node || (e.key !== 'Enter' && e.key !== ' ')) return
+            if (e.key !== 'Enter' && e.key !== ' ') return
             e.preventDefault()
-            onSelect(node.dataset.btNode)
+            e.target.dispatchEvent(new MouseEvent('click', { bubbles: true }))
         }
     }
     return {
-        camera, fit, zoom,
-        // The next drawing: seen as the last one was, with a node `at` the same place, or as a whole.
-        look(next, { at = null, whole = false } = {}) {
-            const svg = stage.querySelector('.st-svg'), before = shown
+        fit, zoom,
+        by: (ratio) => zoom(camera.scale * ratio),
+        // The next drawing: the node `at` stays where it is, or else what was seen as a whole is so again and the root of any other stays.
+        look(next, { at = null, anew = false } = {}) {
+            const svg = stage.querySelector('.st-svg'), last = shown
             shown = next
-            view = svg.querySelector('[data-bt-view]')
+            view = svg.querySelector('.st-view')
             sized = 0
             wire(svg)
-            const same = before && before.mode === next.mode && Math.abs(before.width - next.width) < 40 && Math.abs(before.height - next.height) < 40
-            const stays = whole || !before ? null : (at && kept(before, next, camera, at)) || (same ? camera : null)
+            const stays = !anew && last && (at || !whole) ? kept(last, next, camera, at || next.nodes[0].path) : null
             if (!stays) return fit()
-            Object.assign(camera, stays)
-            apply()
+            to(stays)
+            if (at) whole = inView()
         },
+        // Brings a node into view, and `back` to what was seen before.
+        show(path) {
+            const one = shown.at.get(path), { width, height } = room(), edge = 60
+            if (whole || !one) return
+            const into = (at, most) => Math.max(edge, Math.min(most - edge, at)) - at
+            const x = into(camera.x + one.x * camera.scale, width), y = into(camera.y + one.y * camera.scale, height)
+            if (!x && !y) return
+            before ??= { ...camera }
+            to({ x: camera.x + x, y: camera.y + y })
+        },
+        back() { if (before) to(before); before = null },
     }
 }
 
 // ── the picture that is saved ──
-const PAINT = ['fill', 'fill-opacity', 'stroke', 'stroke-opacity', 'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'font-size', 'font-weight', 'letter-spacing',
+const PAINT = ['fill', 'fill-opacity', 'stroke', 'stroke-opacity', 'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'filter', 'font-size', 'font-weight',
     'text-anchor', 'paint-order']
 
 export function pictureSize({ x, y, width, height }) {
@@ -197,7 +230,7 @@ export function pictureSize({ x, y, width, height }) {
 
 // The whole drawing as it is now, folded or marked, whatever part of it is in view.
 export function picture(svg, background) {
-    const { x, y, width, height, scale } = pictureSize(svg.querySelector('[data-bt-view]').getBBox())
+    const { x, y, width, height, scale } = pictureSize(svg.querySelector('.st-view').getBBox())
     const copy = svg.cloneNode(true), drawn = svg.querySelectorAll('*')
     copy.querySelectorAll('*').forEach((node, number) => {
         const style = getComputedStyle(drawn[number])
