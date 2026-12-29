@@ -77,12 +77,18 @@ def shift(a, b, threshold=THRESHOLD) -> tuple:
 
 def _regions(moved, delta, min_pixels, cell=8, limit=20) -> list:
     """The connected changed areas, found on a grid of cell x cell pixels (a cell counts
-    when a quarter of it changed): [{"box", "pixels", "mean"}], largest first."""
+    when a quarter of it changed; the cells at the right and bottom edges are what is left
+    of the frame, a quarter of that): [{"box", "pixels", "mean"}], largest first."""
     height, width = moved.shape
-    rows, cols = height // cell, width // cell
+    rows, cols = -(-height // cell), -(-width // cell)
     if not rows or not cols:
         return []
-    grid = moved[:rows * cell, :cols * cell].reshape(rows, cell, cols, cell).mean(axis=(1, 3)) >= 0.25
+    inside = np.zeros((rows * cell, cols * cell), dtype=bool)
+    inside[:height, :width] = True
+    padded = np.zeros_like(inside)
+    padded[:height, :width] = moved
+    counted = [part.reshape(rows, cell, cols, cell).sum(axis=(1, 3)) for part in (padded, inside)]
+    grid = counted[0] / counted[1] >= 0.25
     seen = np.zeros_like(grid)
     found = []
     for start in zip(*np.nonzero(grid)):
@@ -98,7 +104,8 @@ def _regions(moved, delta, min_pixels, cell=8, limit=20) -> list:
                     seen[nr, nc] = True
                     stack.append((nr, nc))
         rs, cs = [r for r, _ in cells], [c for _, c in cells]
-        y0, y1, x0, x1 = min(rs) * cell, (max(rs) + 1) * cell, min(cs) * cell, (max(cs) + 1) * cell
+        y0, y1 = min(rs) * cell, min((max(rs) + 1) * cell, height)
+        x0, x1 = min(cs) * cell, min((max(cs) + 1) * cell, width)
         pixels = int(moved[y0:y1, x0:x1].sum())
         if pixels >= min_pixels:
             found.append({"box": [int(x0), int(y0), int(x1), int(y1)], "pixels": pixels,
