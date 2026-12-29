@@ -168,6 +168,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/terminal-check
+      - name: Test the desktop app in a real browser
+        if: ${{ !cancelled() }}
+        env:
+          HARNESS_TEST_CHROME: /usr/bin/google-chrome
+        run: python tools/dev_check.py --only browser
 
   terminal-macos:
     name: terminal (macos-latest)
