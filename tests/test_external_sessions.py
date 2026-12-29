@@ -78,12 +78,81 @@ for line in sys.stdin:
 """
 
 
+# It says what it will do, calls a tool, then answers; asked again, it lists what it said before.
+TOOL_PEER = """
+import json, sys
+def send(**message):
+    print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+
+def update(**value):
+    send(method="session/update", params={"sessionId": "session-1", "update": value})
+
+def say(text, kind="agent_message_chunk"):
+    update(sessionUpdate=kind, content={"type": "text", "text": text})
+
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message.get("method")
+    if method == "initialize":
+        send(id=message["id"], result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True}})
+    elif method == "session/new":
+        send(id=message["id"], result={"sessionId": "session-1"})
+    elif method == "session/load":
+        say("newest?", "user_message_chunk")
+        say("I will check the list.")
+        say("3.15.3")
+        send(id=message["id"], result={})
+    elif method == "session/prompt":
+        say("I will check")
+        say(" the list.")
+        update(sessionUpdate="tool_call", toolCallId="search-1", title="search", status="pending")
+        update(sessionUpdate="tool_call_update", toolCallId="search-1", status="completed")
+        say("3.15.3")
+        send(id=message["id"], result={"stopReason": "end_turn"})
+"""
+
+
 class AcpClientTests(unittest.TestCase):
     def wait_for(self, condition):
         deadline = time.monotonic() + 5
         while not condition():
             self.assertLess(time.monotonic(), deadline, "timed out waiting for the ACP peer")
             time.sleep(0.01)
+
+    def test_what_it_says_before_a_tool_is_a_message_of_its_own(self):
+        """The turn's last message is its answer (the-harness run -p prints it), without what
+        it said it would do before the tool."""
+        from harness.sdk import read_records
+        from harness.transcript import answer_of
+
+        def rows(trace):
+            return [(row["event"], row.get("text", row.get("name"))) for row in read_records(trace)
+                    if row["event"] in ("user_message", "agent_message", "span_start", "external_history_snapshot")]
+
+        with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",
+                                                               return_value=Path(temporary)):
+            directory = Path(temporary)
+            command = [sys.executable, "-u", "-c", TOOL_PEER]
+            session = AcpSession(directory / "trace", "acp:test", directory, command)
+            try:
+                session.start("newest?", ())
+                self.wait_for(lambda: session.status == "IDLE")
+                said = [("user_message", "newest?"), ("agent_message", "I will check the list."),
+                        ("span_start", "search"), ("agent_message", "3.15.3")]
+                self.assertEqual(rows(directory / "trace"), said)
+                answers = [answer_of(row) for row in read_records(directory / "trace")]
+                self.assertEqual([text for text in answers if text][-1], "3.15.3")
+                metadata = dict(session.session_metadata)
+            finally:
+                session.close()
+            # Opened again, what the agent lists of the turn is what the trace has: nothing is added.
+            again = AcpSession(directory / "trace", "acp:test", directory, command, restore=metadata)
+            try:
+                again.start("", ())
+                self.wait_for(lambda: again.status == "IDLE")
+                self.assertEqual(rows(directory / "trace"), said)
+            finally:
+                again.close()
 
     def test_cancel_invalidates_original_approval_before_replacement_turn(self):
         with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",

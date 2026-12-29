@@ -580,18 +580,31 @@ class AcpSession(Session):
         answered.wait()
         return choice[0] == "allow", "" if choice[0] else "nobody answered"
 
+    def _said(self):
+        """What it said since its last message is a message: before a tool it calls (what it
+        says it will do is not part of its answer) and at the turn's end."""
+        if self.reply_chunks:
+            self.trace.emit("agent_message", text="".join(self.reply_chunks))
+            self.reply_chunks.clear()
+
     def _merge_replay(self):
         if not self.replay:
             return
-        history = []
-        for item in self.replay:
-            event = "user_message" if item["role"] == "user" else "agent_message"
-            if history and history[-1][0] == event:
-                history[-1] = event, history[-1][1] + item["text"]
-            else:
-                history.append((event, item["text"]))
-        previous = [(row["event"], row["text"]) for row in read_records(self.directory)
-                    if row.get("event") in ("user_message", "agent_message") and isinstance(row.get("text"), str)]
+
+        def joined(rows):
+            # The agent lists a turn's text without its tools: one message for each side's run of them.
+            history = []
+            for event, text in rows:
+                if history and history[-1][0] == event:
+                    history[-1] = event, history[-1][1] + text
+                else:
+                    history.append((event, text))
+            return history
+
+        history = joined(("user_message" if item["role"] == "user" else "agent_message", item["text"])
+                         for item in self.replay)
+        previous = joined((row["event"], row["text"]) for row in read_records(self.directory)
+                          if row.get("event") in ("user_message", "agent_message") and isinstance(row.get("text"), str))
         if len(self.replay) < 256 and history[:len(previous)] == previous:
             for event, text in history[len(previous):]:
                 self.trace.emit(event, text=text, replay=True)
@@ -720,8 +733,7 @@ class AcpSession(Session):
                 for span in self.tools.values():
                     self.trace.emit("span_end", id=span, status="interrupted")
                 self.tools.clear()
-                if self.reply_chunks:
-                    self.trace.emit("agent_message", text="".join(self.reply_chunks))
+                self._said()
                 self.trace.emit("external_turn_end", stop_reason=answer.get("stopReason"))
                 used = answer.get("usage") or {}
                 self._report(used, finished=True)
@@ -897,6 +909,8 @@ class AcpSession(Session):
         elif kind == "tool_call" and self.active is not None:
             identifier = value.get("toolCallId")
             if identifier and identifier not in self.tools:
+                if "".join(self.reply_chunks).strip():
+                    self._said()
                 span = self.tools[identifier] = f"acp-{self.turn}-{identifier}"
                 self.trace.emit("span_start", id=span, lane="program", name=str(value.get("title") or "external tool"))
                 if value.get("status") in ("completed", "failed"):
