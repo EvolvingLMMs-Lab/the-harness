@@ -210,29 +210,31 @@ class Records:
 
     def naming(self, items: Iterable[Any]) -> list[Point]:
         """The situations in which there is what one of these items names, in the order they were."""
-        return [self._points[tick] for tick in sorted({tick for item in items for each in _each(item) for name in _names(each) for rows in self._named(name).values() for _, tick in rows})]
+        return [self._points[tick] for tick in sorted({tick for rows in self.look_up(items) for row in rows.values() for _, tick in row})]
+
+    def look_up(self, items: Iterable[Any]) -> list[Rows]:
+        """The rows of all that these items name. What is not kept yet is found by going through the situations once, so whoever asks for one after another looks all of them up before."""
+        names = [name for item in items for each in _each(item) for name in _names(each)]
+        if new := {name: defaultdict(list) for name in names if name not in self._rows}:
+            for tick, point in self._points.items():
+                for found, row in self._places(tick, new):
+                    found[point.outcome].append(row)
+            for rows in new.values():
+                for found in rows.values():
+                    found.sort()
+            self._rows |= new
+        return [self._rows[name] for name in names]
 
     def _ticks(self, condition: list[dict[str, Any]], but: Outcome | None) -> Iterator[int]:
         least: list[list[tuple[float, int]]] | None = None
         for place, judgment in enumerate(condition):
-            passing = [part for item in _each(judgment["item"]) for name in _names(item) for outcome, rows in self._named(name).items()
+            passing = [part for named in self.look_up([judgment["item"]]) for outcome, rows in named.items()
                        if (but is None or outcome != but) and (part := _passing(rows, judgment))]
             if least is None or sum(map(len, passing)) < sum(map(len, least)):
                 least, others = passing, [*condition[:place], *condition[place + 1:]]
         for tick in {tick for part in least or () for _, tick in part}:
             if not others or nodes.holds(others, self._points[tick].situation()):
                 yield tick
-
-    def _named(self, name: Name) -> Rows:
-        if name not in self._rows:
-            rows = {name: defaultdict(list)}
-            for tick, point in self._points.items():
-                for found, row in self._places(tick, rows):
-                    found[point.outcome].append(row)
-            for found in rows[name].values():
-                found.sort()
-            self._rows |= rows
-        return self._rows[name]
 
     def _places(self, tick: int, among: dict[Name, Rows]) -> Iterator[tuple[Rows, tuple[float, int]]]:
         """Where a situation is entered, among some names."""

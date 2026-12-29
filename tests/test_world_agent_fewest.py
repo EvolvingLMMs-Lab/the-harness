@@ -128,6 +128,31 @@ class FewestTests(unittest.TestCase):
             low, high = bounds(False, unknown)
             self.assertTrue(middle - 2.1 < low < middle < high < middle + 2.1, (low, high))
 
+    def test_each_situation_is_gone_through_once_however_much_is_in_it(self):
+        """Each of very many things that came at once has a node of its own, and each of these looks at all that is recorded."""
+        asked, counts = nodes.asked, []
+        for many in (10, 1000):
+            items = tuple((situation.RECEIVED, f"/{number}", 1.0, None) for number in range(many))
+            for others in (0, 3):
+                points = [Point((*recorded(number, None, of_most(60), quota).items, *items), {"/n": Did(outcome, record=number)}, number)
+                          for number, (quota, outcome) in enumerate([(90, CHANGED_NOTHING), *[(20, CHANGED)] * others, (50, None)])]
+                with mock.patch.object(nodes, "asked", side_effect=asked) as counted:
+                    condition = growth._Apart.of(points, growth._Does(CHANGED_NOTHING), HAD).condition([points[0].situation()], lambda _name: 0.5)
+                self.assertEqual(self.directions(condition), [(ARRIVED, NOT_BELOW), *([(QUOTA, NOT_BELOW)] if others else [])])
+                counts.append(counted.call_count)
+        self.assertEqual(counts[:2], counts[2:])
+
+    def test_another_thing_that_came_is_the_same_if_an_earlier_record_does_not_say_its_id(self):
+        def point(number, outcome, id, strength):
+            return Point((*recorded(number, None, of_most(60)).items, (ARRIVED, "/App/browser", of_most(strength), id)), {"/n": Did(outcome, record=number)}, number)
+
+        for id, expected in ((None, 45), ("1", 45), ("2", None)):  # with another id it was not there
+            points = [point(1, CHANGED_NOTHING, "1", 50), point(2, CHANGED, id, 40)]
+            [_, judgment] = growth._Apart.of(points, growth._Does(CHANGED_NOTHING), HAD).condition([points[0].situation()], lambda _name: 0.5)
+            self.assertEqual(judgment["item"], {"what": ARRIVED, "object": "/App/browser", "id": "1"})
+            if expected is not None:
+                self.assertAlmostEqual(judgment["threshold"], of_most(expected))
+
     def test_one_of_the_clock_stays_between_the_two_however_often_it_is_triggered(self):
         for mine, others, direction in ((1100.0, 1000.0, NOT_BELOW), (1000.0, 1100.0, NOT_ABOVE)):
             [[_, judgment]] = self.conditions([(of_most(60), 50, mine)], [(of_most(60), 50, others)])

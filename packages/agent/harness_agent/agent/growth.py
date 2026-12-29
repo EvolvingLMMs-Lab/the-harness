@@ -114,8 +114,11 @@ def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable
         return [{"item": item, "direction": thresholds.NOT_BELOW, "threshold": thresholds.inherited(
             source["threshold"], nodes.kind_of(source), kind, world.drawn(f"{wake.record} {name}"), [one["value"] for one in ones])}]
 
+    records.look_up(map(situation.itself, left))
+    there = [(node, reach, _what_came(node.condition)) for node, reach in reaches(tree.root) if node.kind == nodes.LEAF and node is not tree.last]
+
     def again_for(alone: list[Situation], action: dict[str, Any] | None, own: Outcome | None) -> dict[str, Any] | None:
-        return there_again(world, wake, tree, records, alone, action, own, made, determined_by, failed)
+        return there_again(world, wake, tree, there, records, alone, action, own, made, determined_by, failed)
 
     grows, again = [], []
     if repeats:
@@ -204,7 +207,7 @@ def _clock(now: dict[str, Any]) -> float:
     return situation.found(now, situation.CLOCK)[0]["value"]
 
 
-def there_again(world: World, wake: Wake, tree: Tree, records: Records, alone: list[Situation], action: dict[str, Any] | None, own: Outcome | None, made: Callable[[], set[str]],
+def there_again(world: World, wake: Wake, tree: Tree, there: list[tuple[Node, Reach, list[Any]]], records: Records, alone: list[Situation], action: dict[str, Any] | None, own: Outcome | None, made: Callable[[], set[str]],
                 determined_by: Callable[[str], tuple[int, Condition] | None], failed: Collection[str]) -> dict[str, Any] | None:
     """The leaf of the tree that is determined anew in place of one that would grow, by its path as the `node`, with its `condition` then; the first in the
     order they are walked, None if there is none. `alone` are the situations it is for, each as if nothing else had come. It is one for which all of this is so:
@@ -212,11 +215,13 @@ def there_again(world: World, wake: Wake, tree: Tree, records: Records, alone: l
     - it judges what came in each of them, and does not hold;
     - it grew, and not only for one time: its path is in `made()`. Or somebody wrote it so that it held for these situations at that moment;
     - one condition holds for them, for that from which it grew, and for all in which it was triggered and did what it does, and for none in which another thing was to be done.
-    `determined_by` gives for the path of a node the last execution by which it got a condition by itself, and that condition. What it held for then is what it grew from."""
-    source, last = wake.condition[0], tree.last
-    for node, reach in reaches(tree.root):
-        is_so = node.kind == nodes.LEAF and (node.action == action if action is not None else node.wakes and node.rewritten is not None)
-        if not is_so or node is last or node.path in failed or not (items := _what_came(node.condition)) or not all(any(nodes.asked(item, now) for item in items) for now in alone):
+    `there` are the leaves but the last node, in that order, each with its reach and the items by which it judges what came. `determined_by` gives for the path of a node the last execution by which it got a condition by itself, and that condition. What it held for then is what it grew from."""
+    source, came = wake.condition[0], [one for now in alone for one in situation.came(now)]
+    for node, reach, items in there:
+        if not any(item == nodes.CAUSE or item.get("object") in (None, one["object"]) for item in items for one in came):  # as nearly all are for another object
+            continue
+        is_so = node.action == action if action is not None else node.wakes and node.rewritten is not None
+        if not is_so or node.path in failed or not all(any(nodes.asked(item, now) for item in items) for now in alone):
             continue
         above = _above(node, reach)
         if not all(above.holds(now) for now in alone) or all(nodes.holds(node.condition, now) for now in alone):
@@ -556,7 +561,6 @@ class _Apart:
         self._first = list(self._items)
         self._there = {_side(judgment): judgment for judgment in self.had}
         self._judged = {name for name, _ in self._there}
-        self._left_out: dict[Side, tuple[list[float | None], list[float | None]]] = {}
         self._all = (1 << len(self.others)) - 1
 
     def groups(self, mine: list[Situation]) -> list[list[int]] | None:
@@ -595,26 +599,31 @@ class _Apart:
 
     def _box(self, now: Situation) -> Box:
         values = {name: [one["value"] for one in nodes.asked(self._items[name], now)] for name in self._first}
-        for one in now["items"]:
+        for one in now["items"] if self.others else ():  # else nothing is to be kept apart, and no other judgment is needed
             item = situation.itself(one) if situation.arrives(one["what"]) else {"what": one["what"], "object": one["object"]}
             if one["value"] is not None and (name := _item_name(item)) not in self._first:
                 self._items.setdefault(name, item)
                 values.setdefault(name, []).append(one["value"])
         return {(name, direction): _hardest(direction)(found) for name, found in values.items() if found for direction in thresholds.DIRECTIONS}
 
-    def _reached(self, side: Side) -> tuple[list[float | None], list[float | None]]:
-        """The value by which a judgment of this side holds for each of the others, None if there is none, and for each of those that are not known."""
-        if side not in self._left_out:
-            def reached(now: Situation) -> float | None:
-                values = [one["value"] for one in nodes.asked(self._items[side[0]], now)]
-                return _hardest(side[1])(values) if values else None
+    @functools.cached_property
+    def _boxes(self) -> list[Box]:
+        """Of each of the others. There can be very many items in one, and as many judgments to look at, so each is gone through only once."""
+        return list(map(self._box, self.others))
 
-            self._left_out[side] = list(map(reached, self.others)), list(map(reached, self.unknown))
-        return self._left_out[side]
+    def _reached(self, side: Side) -> list[float | None]:
+        """The value by which a judgment of this side holds for each of the others, None if there is none."""
+        name, direction = side
+        item = self._items[name]
+        if name in self._first or item.get("id") is None:
+            return [box.get(side) for box in self._boxes]
+        of_an_earlier = _item_name({"what": item["what"], "object": item["object"]}), direction  # its id is not known (`situation.found`)
+        found = ([box[one] for one in (side, of_an_earlier) if one in box] for box in self._boxes)
+        return [_hardest(direction)(values) if values else None for values in found]
 
     def _leaves_out(self, side: Side, holds: Callable[[float], bool]) -> int:
         """Which of the others a judgment leaves out, a bit for each."""
-        return sum(1 << place for place, value in enumerate(self._reached(side)[0]) if value is None or not holds(value))
+        return sum(1 << place for place, value in enumerate(self._reached(side)) if value is None or not holds(value))
 
     def _sides(self, box: Box, clock: bool) -> dict[Side, int]:
         """What each judgment can leave out that holds for a box."""
@@ -642,7 +651,7 @@ class _Apart:
 
         def width(side: Side) -> float:
             """How far apart it keeps them, as a share of the range of the value."""
-            beyond = [value for value in self._reached(side)[0] if value is not None and (value < box[side] if side[1] == thresholds.NOT_BELOW else value > box[side])]
+            beyond = [value for value in self._reached(side) if value is not None and (value < box[side] if side[1] == thresholds.NOT_BELOW else value > box[side])]
             whole = situation.greatest(self._what(side))
             return min((abs(box[side] - value) for value in beyond), default=whole) / whole
 
@@ -691,7 +700,8 @@ class _Apart:
         name, direction = side
         judgment = {"item": self._items[name], "direction": direction}
         kind, is_low = nodes.kind_of(judgment), direction == thresholds.NOT_BELOW
-        beyond = [value for values in self._reached(side) for value in values if value is not None and (value < last if is_low else value > last)]
+        found = [*self._reached(side), *_nearest(judgment, self.unknown)]
+        beyond = [value for value in found if value is not None and (value < last if is_low else value > last)]
         next_one = (max if is_low else min)(beyond) if beyond else None
         number = draw(_name(judgment))
         if kind[0] == situation.CLOCK:
@@ -732,6 +742,9 @@ def _what_came(condition: Condition) -> list[Any]:
 
 
 def _item_name(item: Any) -> str:
+    """The same for items that are the same."""
+    if item != nodes.CAUSE and item.keys() <= {"what", "object", "id"}:  # as nearly all are
+        return f"{item['what']}\n{item.get('object')}\n{item.get('id')}"
     return json.dumps(item, sort_keys=True)
 
 
