@@ -43,55 +43,76 @@ const STATE = { connected: 'eff', connecting: 'prop', 'not connected': 'failed',
 const kindOf = (name) => [...kinds, ...servers].find((k) => k.kind === name)
 const isOff = (a) => ['disconnected', 'not connected'].includes(a.state)
 
+// A server of tools is connected to an agent as a channel is, and is listed apart from them.
+const isServer = (kind) => servers.some((k) => k.kind === kind) || String(kind).startsWith('mcp-')
+export const accountsProblem = () => problem(failed.get('/api/agent/channels'), { title: tt('读不到连接', 'Failed to load connections'), retry: 'settings' })
+
+// The accounts that an agent has, its MCP servers or its channels, each with its state; `plain`: without what can be done with it.
+export function accountRows(ctx, ch, { mcp = false, retired = false, plain = false } = {}) {
+    c = ctx
+    kinds = ch.kinds || []
+    servers = ch.mcp || []
+    return (ch.channels || []).filter((a) => isServer(a.kind) === mcp).map((a) => {
+        const k = kindOf(a.kind) || {}, off = a.state === 'connected' && !a.online, name = words(a.name || k.name) || a.kind
+        return row({ title: esc(a.title || a.account), sub: esc([...new Set([name === (a.title || a.account) ? a.account : name, a.called, a.problem || (a.state === 'connected' ? '' : a.reason)])].filter(Boolean).join(' · ')),
+            marks: mark(channelState(a), off ? 'prop' : STATE[a.state] || 'prop'),
+            actions: retired || plain ? '' : (isOff(a) ? act(tt('连接…', 'Connect…'), 'channel-connect', a.account) : a.state === 'connecting' ? act(tt('登录…', 'Log in…'), 'channel-login', a.account) : '')
+                + (a.speaks ? act(tt('谁能进来…', 'Who comes in…'), 'channel-who', a.account) : '')
+                + ic('more', tt('更多', 'More'), { act: 'channel-more', attrs: `data-arg="${esc(a.account)}" data-off="${isOff(a) ? 1 : ''}" data-fields="${(k.fields || []).some((f) => !f.at_first) ? 1 : ''}" data-title="${esc(a.title || a.account)}"` }) })
+    }).join('')
+}
+
+// Connects the agent to one of the servers that this computer has, or goes where they are added to it.
+export const mcpButton = () => `<div class="btns"><button type="button" class="b" data-act="${servers.length ? 'channel-add-mcp' : 'settings-jump'}" data-arg="mcp">${icon('plus', 14)}${tt('添加 MCP 服务…', 'Add an MCP server…')}</button></div>`
+
+// What somebody who waits to be admitted said, folded when it is long.
+const LONG = 200
+export function saidHtml(one) {
+    const lines = (one.words || []).map((said) => `<p>${one.group ? `<b>${esc(said.name || '')}</b> ` : ''}${esc(said.text)}</p>`).join('')
+    const text = (one.words || []).map((said) => said.text || '').join('\n')
+    if (!lines) return ''
+    return text.length <= LONG && text.split('\n').length <= 4 ? `<div class="ch-said">${lines}</div>`
+        : `<details class="fold ch-said"><summary><span>${esc(text)}</span><i>${tt('展开', 'Show all')}</i><i>${tt('收起', 'Show less')}</i></summary>${lines}</details>`
+}
+
 function renderChannelsHtml(ctx, ch, { retired = false } = {}) {
-    kinds = (ch && ch.kinds) || []
-    servers = (ch && ch.mcp) || []
-    if (!ch) return problem(failed.get('/api/agent/channels'), { title: tt('无法加载渠道列表', 'Failed to load channels'), retry: 'settings' })
-    const accounts = ch.channels || []
-    const asking = accounts.flatMap((a) => (a.asking || []).map((one) => ({ ...one, account: a.account, title: a.title || a.account })))
-    const broken = Object.entries(ch.problems || {})
-    let channels = broken.map(([kind, why]) => row({ title: esc(kind), sub: esc(why), marks: mark(tt('清单解析失败', 'invalid manifest'), 'failed') })).join('')
+    if (!ch) return accountsProblem()
+    const rows = accountRows(ctx, ch, { retired }), broken = Object.entries(ch.problems || {})
+    const asking = (ch.channels || []).flatMap((a) => (a.asking || []).map((one) => ({ ...one, account: a.account, title: a.title || a.account })))
+    const channels = broken.map(([kind, why]) => row({ title: esc(kind), sub: esc(why), marks: mark(tt('清单解析失败', 'invalid manifest'), 'failed') })).join('')
         + asking.map((one) => row({ title: esc(one.name), sub: esc([one.title, one.group ? tt('群', 'group') : '', messagesText(one.said), when(one.time)].filter(Boolean).join(' · ')),
             marks: mark(word('channel', 'waiting'), 'prop'), actions: retired ? '' : act(word('comes in', 'admit'), 'channel-admit', one.account, { more: `data-request="${esc(one.request)}"` }) + act(word('comes in', 'refuse'), 'channel-refuse', one.account, { more: `data-request="${esc(one.request)}"` }),
-            more: (one.words || []).length ? `<div class="ld ch-said">${one.words.map((said) => `<p>${one.group ? `<b>${esc(said.name || '')}</b> ` : ''}${esc(said.text)}</p>`).join('')}</div>` : '' })).join('')
-        + accounts.map((a) => {
-            const k = kindOf(a.kind) || {}, off = a.state === 'connected' && !a.online, name = words(a.name || k.name) || a.kind
-            return row({ title: esc(a.title || a.account), sub: esc([...new Set([name === (a.title || a.account) ? a.account : name, a.called, a.problem || (a.state === 'connected' ? '' : a.reason)])].filter(Boolean).join(' · ')),
-                marks: mark(channelState(a), off ? 'prop' : STATE[a.state] || 'prop'),
-                actions: retired ? '' : (isOff(a) ? act(tt('连接…', 'Connect…'), 'channel-connect', a.account) : a.state === 'connecting' ? act(tt('登录…', 'Log in…'), 'channel-login', a.account) : '')
-                    + (a.speaks ? act(tt('谁能进来…', 'Who comes in…'), 'channel-who', a.account) : '')
-                    + ic('more', tt('更多', 'More'), { act: 'channel-more', attrs: `data-arg="${esc(a.account)}" data-off="${isOff(a) ? 1 : ''}" data-fields="${(k.fields || []).some((f) => !f.at_first) ? 1 : ''}" data-title="${esc(a.title || a.account)}"` }) })
-        }).join('')
-    if (!accounts.length && !broken.length) {
-        channels = kinds.length || servers.length ? empty(tt('暂无已连接渠道', 'No channels connected'), '')
-            : empty(tt('尚未安装渠道扩展包', 'No channel packages installed'), '', retired ? '' : `<div class="st-acts"><button type="button" class="b" data-act="settings-jump" data-arg="packages">${tt('去扩展包…', 'Go to Packages…')}</button></div>`)
+            more: saidHtml(one) })).join('')
+        + rows
+    if (!kinds.length && !rows && !broken.length) {
+        return channels + empty(tt('空', 'Empty'), '', retired ? '' : `<div class="st-acts"><button type="button" class="b" data-act="settings-jump" data-arg="packages">${tt('安装渠道…', 'Install a channel…')}</button></div>`)
     }
-    if ((kinds.length || servers.length) && !retired) channels += `<div class="btns"><button type="button" class="b" data-act="channel-add">${icon('plus', 14)}${tt('添加渠道…', 'Add a channel…')}</button></div>`
-    return channels
+    return (channels || empty(tt('空', 'Empty')))
+        + (kinds.length && !retired ? `<div class="btns"><button type="button" class="b" data-act="channel-add">${icon('plus', 14)}${tt('添加渠道…', 'Add a channel…')}</button></div>` : '')
 }
 
 function renderAcpHtml(acp) {
     const agents = (acp && acp.agents) || []
-    return !acp ? problem(failed.get('/api/app/acp'), { title: tt('无法加载外部代理', 'Failed to load external agents'), retry: 'settings' })
+    return !acp ? problem(failed.get('/api/app/acp'), { title: tt('读不到外部 Agent', 'Failed to load external agents'), retry: 'settings' })
         : (agents.length ? agents.map((a) => {
             const ver = a.update_available && a.installed_version && a.version ? `${a.installed_version} → ${a.version}` : (a.installed_version || a.version || '')
             const canUpdate = a.state === 'connected' && a.source !== 'custom' && Boolean(a.installed_version || a.version)
-            return row({ title: esc(a.name || a.id), sub: esc([a.id, ver, a.signed_in === false ? tt(`未登录：${a.sign_in}`, `not signed in: ${a.sign_in}`) : a.plan ? tt(`用${a.plan === 'your Claude plan' ? '你的 Claude 订阅' : a.plan === 'your ChatGPT plan' ? '你的 ChatGPT 订阅' : a.plan}`, `uses ${a.plan}`) : ''].filter(Boolean).join(' · ')),
-                marks: mark({ connected: tt('已连接', 'connected'), found: tt('本机已安装', 'installed'), available: tt('目录可用', 'in registry') }[a.state] || a.state, a.state === 'connected' ? 'eff' : 'prop')
+            return row({ title: esc(a.name || a.id), sub: esc([a.id, ver, a.signed_in === false ? tt('', a.sign_in) : ''].filter(Boolean).join(' · ')),
+                marks: mark({ connected: tt('已连接', 'connected'), found: tt('本机已安装', 'installed'), available: tt('可添加', 'can be added') }[a.state] || a.state, a.state === 'connected' ? 'eff' : 'prop')
                     + (a.signed_in === true ? mark(tt('已登录', 'signed in'), 'eff') : a.signed_in === false ? mark(tt('未登录', 'not signed in'), 'prop') : '')
                     + (a.update_available ? mark(tt('可更新', 'update available'), 'prop') : ''),
-                actions: `<button type="button" class="lb" data-act="acp-test" data-arg="${esc(a.id)}" data-tip="${tt('测试：会用一次这个工具的订阅额度', 'Test: uses your plan in this tool once')}">${tt('测试', 'Test')}</button>`
+                actions: `<button type="button" class="lb" data-act="acp-test" data-arg="${esc(a.id)}">${tt('测试', 'Test')}</button>`
                     + (canUpdate ? act(tt('更新', 'Update'), 'acp-update', a.id) : '')
                     + (a.source === 'found' ? '' : act(tt('移除', 'Remove'), 'acp-remove', a.id, { danger: true })) })
         }).join('')
-            : empty(tt('暂无外部代理', 'No external agents'), ''))
-        + `<div class="btns"><button type="button" class="b" data-act="acp-add">${icon('plus', 14)}${tt('添加外部 agent…', 'Add an external agent…')}</button></div>`
+            : empty(tt('空', 'Empty')))
+        + `<div class="btns"><button type="button" class="b" data-act="acp-add">${icon('plus', 14)}${tt('添加外部 Agent…', 'Add an external agent…')}</button></div>`
 }
 
 export async function drawAcpSection(ctx) {
     c = ctx
     const acp = await ctx.get('/api/app/acp')
-    return `<div class="lg">${tt('外部 agent（ACP）', 'External agents (ACP)')}</div>${renderAcpHtml(acp)}`
+    return `<div class="lg">${tt('外部 Agent', 'External agents')}</div>${renderAcpHtml(acp)}`
 }
 
 export async function drawChannelsPage(ctx) {
@@ -99,7 +120,7 @@ export async function drawChannelsPage(ctx) {
     const identRow = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
     const retired = !!(identRow && identRow.moved)
     const ch = await ctx.get('/api/agent/channels', { identity: ctx.id })
-    return `<div class="lg">${tt('渠道', 'Channels')}</div>${renderChannelsHtml(ctx, ch, { retired })}`
+    return renderChannelsHtml(ctx, ch, { retired })
 }
 
 export async function draw(ctx) {
@@ -149,20 +170,16 @@ function values(d, fields) {
     return out
 }
 
-// What can be added, in a menu: the kinds of the packages and the servers of tools.
-function addMenu(n) {
-    const item = (kind) => ({ label: words(kind.name) || kind.kind, run: () => add(kind) })
-    menu(n, [...(kinds.length ? [{ head: tt('渠道', 'Channels') }, ...kinds.map(item)] : []), ...(servers.length ? [{ head: tt('MCP 服务', 'MCP servers') }, ...servers.map(item)] : [])],
-        { label: tt('添加渠道', 'Add a channel'), filter: kinds.length + servers.length > 8 ? tt('搜索', 'Search') : '' })
-}
+// What can be added, in a menu: the kinds of channels of the packages, or the servers of tools.
+const addMenu = (list, label) => (n) => menu(n, list().map((kind) => ({ label: words(kind.name) || kind.kind, run: () => add(kind) })), { label: label(), filter: list().length > 8 ? tt('搜索', 'Search') : '' })
 
 // Connect an account of a kind, or one that is there and is not connected: what the kind asks for, and then its login.
 async function add(k, a = null) {
     const title = esc(a ? a.title || a.account : words(k.name) || k.kind), fields = (k.fields || []).filter((f) => !a || (a.asks || []).includes(f.id))
-    const whoOpts = c.app.identities.map((i) => ({ value: String(i.id), label: `${i.name || i.id} (${i.id})` }))
+    const whoOpts = c.app.identities.map((i) => ({ value: String(i.id), label: i.name || i.id }))
     const curWho = whoOpts.find((o) => o.value === String(c.id)) || whoOpts[0]
-    const d = dialog(`<h5>${a ? tt('连接', 'Connect') : tt('添加渠道', 'Add a channel')} · ${title}</h5>`
-        + (a ? '' : `<label><span>${tt('归属身份', 'Identity')}</span>${selectTriggerHtml({ cls: 'field', value: curWho ? curWho.value : '', label: curWho ? curWho.label : '', attrs: `data-who data-select-choices="${esc(JSON.stringify(whoOpts))}"` })}</label>`)
+    const d = dialog(`<h5>${a ? tt('连接', 'Connect') : isServer(k.kind) ? tt('添加 MCP 服务', 'Add an MCP server') : tt('添加渠道', 'Add a channel')} · ${title}</h5>`
+        + (a ? '' : `<label><span>${tt('伙伴', 'Agent')}</span>${selectTriggerHtml({ cls: 'field', value: curWho ? curWho.value : '', label: curWho ? curWho.label : '', attrs: `data-who data-select-choices="${esc(JSON.stringify(whoOpts))}"` })}</label>`)
         + fields.map((f) => field(f, a ? (a.values || {})[f.id] : undefined)).join('') + foot(a ? tt('连接', 'Connect') : tt('添加', 'Add')))
     wireSelects(d)
     d.querySelector('[data-no]').onclick = closeDialog
@@ -219,10 +236,10 @@ async function whoDialog(name) {
     const object = a.object, hears = Object.fromEntries(Object.keys(WORDS.hears).map((one) => [one, word('hears', one)]))
     const choice = (what, label) => { const now = a.admission[what]; return `<label><span>${label}</span><button type="button" class="lb" data-way="${what}" aria-haspopup="menu">${esc(word('admission', now))}${icon('down', 12)}</button></label>` }
     const there = new Set(a.groups.map((g) => g.group)), others = (a.known_groups || []).filter((g) => !there.has(g.id))
-    const people = a.people.map((p, n) => `<div><span title="${esc(p.participant.account)}">${esc(p.name)}</span>${ic('close', tt(`不再放行 ${p.name}`, `Admit ${p.name} no more`), { attrs: `data-person="${n}"` })}</div>`).join('')
-    const groups = a.groups.map((g, n) => `<div><span title="${esc(g.group)}">${esc(g.name)}</span><button type="button" class="lb" data-hears="${n}" aria-haspopup="menu">${esc(hears[g.hears])}${icon('down', 12)}</button>${ic('close', tt(`不再放行 ${g.name}`, `Admit ${g.name} no more`), { attrs: `data-group="${n}"` })}</div>`).join('')
+    const people = a.people.map((p, n) => `<div><span title="${esc(p.participant.account)}">${esc(p.name)}</span>${ic('close', tt(`不再允许 ${p.name}`, `Admit ${p.name} no more`), { attrs: `data-person="${n}"` })}</div>`).join('')
+    const groups = a.groups.map((g, n) => `<div><span title="${esc(g.group)}">${esc(g.name)}</span><button type="button" class="lb" data-hears="${n}" aria-haspopup="menu">${esc(hears[g.hears])}${icon('down', 12)}</button>${ic('close', tt(`不再允许 ${g.name}`, `Admit ${g.name} no more`), { attrs: `data-group="${n}"` })}</div>`).join('')
     const d = dialog(`<h5>${word('comes in', 'title')} · ${esc(a.title || a.account)}</h5>${choice('people', word('comes in', 'people'))}<div class="ra-members">${people}</div>${choice('groups', word('comes in', 'groups'))}<div class="ra-members">${groups}</div>`
-        + (others.length ? `<div class="btns"><button type="button" class="b" data-more-groups aria-haspopup="menu">${icon('plus', 14)}${tt('放行一个群', 'Admit a group')}</button></div>` : '')
+        + (others.length ? `<div class="btns"><button type="button" class="b" data-more-groups aria-haspopup="menu">${icon('plus', 14)}${tt('允许一个群', 'Admit a group')}</button></div>` : '')
         + `<label class="check"><input type="checkbox" data-each${a.admission.each ? ' checked' : ''}><span>${word('comes in', 'each')}</span></label>`
         + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn" data-dismiss>${tt('关闭', 'Close')}</button></div>`)
     d.classList.add('ra-dialog')
@@ -244,7 +261,7 @@ function channelMore(n) {
     const { arg, off, fields, title } = n.dataset
     menu(n, [
         off ? null : { label: tt('测试', 'Test'), icon: 'retry', run: () => channelTest(arg) },
-        { label: tt('Agent 能做什么…', 'What the Agent may do…'), icon: 'shield', run: async () => { await readConsent(c.id); rulesDialog(c.id, `/App/${arg}`, title) } },
+        { label: tt('它能做什么…', 'What the Agent may do…'), icon: 'shield', run: async () => { await readConsent(c.id); rulesDialog(c.id, `/App/${arg}`, title) } },
         fields && !off ? { label: tt('设置…', 'Settings…'), icon: 'edit', run: () => channelSettings(arg) } : null,
         '-',
         off ? null : { label: tt('断开', 'Disconnect'), icon: 'log', run: () => channelDo('disconnect', arg) },
@@ -330,7 +347,7 @@ function card(e, at) {
 // The directory: the chosen ones by category (those that match, while searching), then the
 // registry's that match.
 function dirHtml() {
-    if (!dir) return problem(failed.get('/api/app/mcp_directory'), { title: tt('无法加载 MCP 目录', 'Failed to load the MCP directory'), retry: 'settings' })
+    if (!dir) return problem(failed.get('/api/app/mcp_directory'), { title: tt('读不到 MCP 目录', 'Failed to load the MCP directory'), retry: 'settings' })
     const words = mcpQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
     const hit = (e) => words.every((w) => [e.name, e.title, e.by, e.about, e.about_zh].join(' ').toLowerCase().includes(w))
     const chosen = dir.chosen.map((e, i) => [e, `c${i}`]).filter(([e]) => hit(e))
@@ -356,18 +373,17 @@ function dirHtml() {
 // installed list or directory grid, and adding by hand. The directory opens in place.
 function mcpBlock(mcp) {
     const servers = (mcp && mcp.servers) || []
-    const head = `<div class="lg">${tt('MCP 服务', 'MCP servers')}</div>`
     const bar = `<div class="mcp-bar"><input class="field" type="search" data-mcp-q value="${esc(mcpQuery)}" placeholder="${tt('搜索 MCP 服务', 'Search MCP servers')}" aria-label="${tt('搜索 MCP 服务', 'Search MCP servers')}">`
         + `<div class="seg" role="radiogroup" aria-label="${tt('显示', 'Show')}">${[['installed', tt(`已安装 ${servers.length}`, `Installed ${servers.length}`)], ['browse', tt('目录', 'Directory')]].map(([v, label]) => `<button type="button" role="radio" aria-checked="${mcpView === v}" data-mcp-view="${v}">${label}</button>`).join('')}</div>`
         + `<button type="button" class="b" data-act="mcp-add-menu">${icon('plus', 14)}${tt('添加', 'Add')}${icon('down', 12)}</button></div>`
-    if (mcpView === 'browse') return `${head}${bar}<div data-mcp-list>${dirHtml()}</div>`
+    if (mcpView === 'browse') return `${bar}<div data-mcp-list>${dirHtml()}</div>`
     const words = mcpQuery.trim().toLowerCase()
     const shown = servers.filter((s) => !words || [s.name, s.title, s.target].join(' ').toLowerCase().includes(words))
-    const list = !mcp ? problem(failed.get('/api/app/mcp'), { title: tt('无法加载 MCP 服务', 'Failed to load MCP servers'), retry: 'settings' })
+    const list = !mcp ? problem(failed.get('/api/app/mcp'), { title: tt('读不到 MCP 服务', 'Failed to load MCP servers'), retry: 'settings' })
         : shown.length ? shown.map(mcpRow).join('')
             : servers.length ? empty(tt('没有找到', 'Nothing found'), '')
-                : empty(tt('暂无已安装的 MCP 服务', 'No MCP servers installed'), '', `<div class="st-acts"><button type="button" class="b" data-act="mcp-browse">${tt('浏览目录', 'Browse the directory')}</button></div>`)
-    return `${head}${bar}<div data-mcp-list>${list}</div>`
+                : empty(tt('空', 'Empty'), '', `<div class="st-acts"><button type="button" class="b" data-act="mcp-browse">${tt('浏览目录', 'Browse the directory')}</button></div>`)
+    return `${bar}<div data-mcp-list>${list}</div>`
 }
 // Search as it is typed: the list below the field is drawn again, the field keeps its focus.
 function wirePage(pane) {
@@ -636,7 +652,7 @@ async function mcpEdit(name) {
     // A server of The Harness's own (Gmail, a mailbox): its title and its secrets, not how it runs.
     const own = !!s.builtin
     const d = dialog(`<h5>${tt('编辑', 'Edit')} · ${esc(s.title || s.name)}</h5>
-<label><span>${tt('显示名', 'Title')}</span><input class="field" data-title spellcheck="false" value="${esc(s.title || s.name)}"></label>
+<label><span>${tt('名字', 'Name')}</span><input class="field" data-title spellcheck="false" value="${esc(s.title || s.name)}"></label>
 ${own ? ((s.env || []).length ? kv('env', s.env, true) : '') : ways([['command', tt('命令', 'Command')], ['url', tt('地址', 'URL')]], s.transport === 'http' ? 'url' : 'command') + mcpFields(s)}` + foot(tt('保存并测试', 'Save and test')))
     let way = s.transport === 'http' ? 'url' : 'command'
     if (!own) radios(d.querySelector('[role="radiogroup"]'), (b) => { way = b.dataset.way; d.querySelector('[data-command]').hidden = way !== 'command'; d.querySelector('[data-url]').hidden = way !== 'url' })
@@ -654,13 +670,13 @@ ${own ? ((s.env || []).length ? kv('env', s.env, true) : '') : ways([['command',
 
 // ── external agents ──
 async function acpAdd() {
-    const d = dialog(`<h5>${tt('添加外部 agent', 'Add an external agent')}</h5>
-<div role="radiogroup" aria-label="${tt('来源方式', 'Source')}" class="seg wide"><button type="button" role="radio" aria-checked="true" autofocus data-way="registry">${tt('从 ACP 公开目录里选', 'From the ACP directory')}</button><button type="button" role="radio" aria-checked="false" data-way="custom">${tt('自己填启动命令', 'A command of my own')}</button></div>
+    const d = dialog(`<h5>${tt('添加外部 Agent', 'Add an external agent')}</h5>
+<div role="radiogroup" aria-label="${tt('来源方式', 'Source')}" class="seg wide"><button type="button" role="radio" aria-checked="true" autofocus data-way="registry">${tt('从目录里选', 'From the directory')}</button><button type="button" role="radio" aria-checked="false" data-way="custom">${tt('自己填命令', 'A command of my own')}</button></div>
 <div data-registry><div data-list><span class="spin"></span>${tt('正在加载目录…', 'Loading directory…')}</div></div>
 <div data-custom hidden><label><span>${tt('名字', 'Name')}</span><input class="field" data-name spellcheck="false"></label>
 <label><span>${tt('启动命令', 'Command')}</span><input class="field" data-line spellcheck="false" placeholder="my-agent --acp"></label>
 <label><span>${tt('环境变量名', 'Environment names')}</span><input class="field" data-env spellcheck="false" placeholder="MY_AGENT_HOME"></label>
-<p class="note fh">${tt('环境变量名，空格隔开', 'Names of environment variables, separated by spaces')}</p></div>
+<p class="note fh">${tt('空格隔开', 'Separated by spaces')}</p></div>
 ` + foot(tt('添加', 'Add')))
     let way = 'registry', chosen = null
     radios(d.querySelector('[role="radiogroup"]'), (b) => { way = b.dataset.way; d.querySelector('[data-registry]').hidden = way !== 'registry'; d.querySelector('[data-custom]').hidden = way !== 'custom' })
@@ -677,10 +693,10 @@ async function acpAdd() {
     if (!d.isConnected) return
     const box = d.querySelector('[data-list]')
     const rows = ((got && got.agents) || []).filter((a) => a.state === 'available')
-    if (!got) box.innerHTML = problem(failed.get('/api/app/acp'), { title: tt('无法加载公开目录', 'Failed to load directory') })
-    else if (!rows.length) box.innerHTML = empty(tt('目录中暂无未连接的代理', 'No unconnected agents in directory'))
+    if (!got) box.innerHTML = problem(failed.get('/api/app/acp'), { title: tt('读不到目录', 'Failed to load the directory') })
+    else if (!rows.length) box.innerHTML = empty(tt('空', 'Empty'))
     else {
-        box.innerHTML = `<input class="field" data-find placeholder="${tt('搜索代理', 'Search agents')}" aria-label="${tt('搜索代理', 'Search agents')}"><div class="picks" role="radiogroup">${rows.map((a) => `<button type="button" class="opt" role="radio" aria-checked="false" data-id="${esc(a.id)}"><b>${esc(a.name || a.id)}</b><small>${esc([a.id, a.version].filter(Boolean).join(' · '))}</small></button>`).join('')}</div>`
+        box.innerHTML = `<input class="field" data-find placeholder="${tt('搜索', 'Search')}" aria-label="${tt('搜索', 'Search')}"><div class="picks" role="radiogroup">${rows.map((a) => `<button type="button" class="opt" role="radio" aria-checked="false" data-id="${esc(a.id)}"><b>${esc(a.name || a.id)}</b><small>${esc([a.id, a.version].filter(Boolean).join(' · '))}</small></button>`).join('')}</div>`
         // the list under the keyboard: Down from the search goes into it, the arrows choose, Enter adds the chosen one
         const group = radios(box.querySelector('.picks'), (b) => { chosen = b.dataset.id }, { enter: true })
         const find = box.querySelector('[data-find]')
@@ -703,7 +719,8 @@ export function wire(ctx, pane) {
 }
 
 export function actions() {
-    on('channel-add', (n) => addMenu(n))
+    on('channel-add', addMenu(() => kinds, () => tt('添加渠道', 'Add a channel')))
+    on('channel-add-mcp', addMenu(() => servers, () => tt('添加 MCP 服务', 'Add an MCP server')))
     on('channel-connect', async (n) => { const a = await account(n.dataset.arg); return a && add(kindOf(a.kind) || { kind: a.kind }, a) })
     on('channel-login', (n) => login(n.dataset.arg))
     on('channel-who', (n) => whoDialog(n.dataset.arg))
@@ -759,7 +776,7 @@ export function actions() {
         return c.reload()
     })
     on('acp-remove', async (n) => {
-        if (!(await confirm({ title: tt(`移除外部 agent ${n.dataset.arg}？`, `Remove the external agent ${n.dataset.arg}?`), text: tt('选了它的对话不再能用。它自己和它的登录不动。', 'Chats that use it stop working. The agent itself and its sign-in are not touched.'), yes: tt('移除', 'Remove'), danger: true }))) return
+        if (!(await confirm({ title: tt(`移除外部 Agent ${n.dataset.arg}？`, `Remove the external agent ${n.dataset.arg}?`), text: tt('选了它的对话不再能用。它自己和它的登录不动。', 'Chats that use it stop working. The agent itself and its sign-in are not touched.'), yes: tt('移除', 'Remove'), danger: true }))) return
         const r = await post('/api/app/acp', { action: 'remove', id: n.dataset.arg })
         if (!r.ok) return said(r)
         clearOfferedCache(n.dataset.arg)

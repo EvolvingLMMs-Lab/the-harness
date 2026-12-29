@@ -63,7 +63,7 @@
 .ps-options span { display: block; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: var(--r-md) }
 .ps-options small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-11); line-height: 18px }
 .ps-options img { width: 100%; display: block }
-.ps-options[data-tab=eyes] img { transform: scale(2); transform-origin: 50% 56% }
+.ps-options[data-tab=eyes] img { transform: scale(3.4); transform-origin: 50% 60% }
 .ps-options[data-tab=wear] img { transform: scale(1.8); transform-origin: 50% 100% }
 .ps-colors { border-top: 1px solid var(--ps-line); padding-top: 8px }
 .ps-colors nav i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 4px; border: 1px solid var(--ps-line) }

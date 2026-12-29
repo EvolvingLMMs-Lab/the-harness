@@ -5,7 +5,7 @@ import test from 'node:test'
 globalThis.location ??= { search: '' }
 globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} }
 globalThis.document ??= { documentElement: {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => ({ dataset: {}, classList: { add() {} }, setAttribute() {} }), body: { append() {} } }
-const { drawChannelsPage } = await import('./pages/connectors.js')
+const { accountRows, drawChannelsPage, mcpButton, saidHtml } = await import('./pages/connectors.js')
 const { setLanguage } = await import('./i18n.js')
 setLanguage('en')
 
@@ -32,7 +32,23 @@ test('who asks to come in is shown with what they said, and is let in or refused
     assert.ok(!(await page({ kinds: [FAR], channels: [account('a', { asking })] }, { moved: true })).includes('data-act="channel-'))
 })
 
-test('a server of tools can be added where no channel is installed', async () => {
-    assert.ok((await page({ kinds: [], mcp: [{ what: 'mcp-notes', title: 'Notes', inputs: [] }], channels: [] })).includes('data-act="channel-add"'))
-    assert.ok(!(await page({ kinds: [], mcp: [], channels: [] })).includes('data-act="channel-add"'))
+test('the channels page has only channels, and a server of tools is among the tools', async () => {
+    const answer = { kinds: [FAR], mcp: [{ kind: 'mcp-notes', name: 'Notes', fields: [] }], channels: [account('far'), account('notes', { kind: 'mcp-notes', name: 'Notes' }), account('gone', { kind: 'mcp-gone', name: null })] }
+    const names = (html) => html.split('class="li"').slice(1).map((row) => row.match(/<b>([^<]*)</)[1])
+    assert.deepEqual(names(await page(answer)), ['far'])
+    const ctx = { id: 'ada', app: { identities: [] } }
+    assert.deepEqual(names(accountRows(ctx, answer, { mcp: true })), ['notes', 'gone'])
+    assert.match(mcpButton(), /data-act="channel-add-mcp"/)
+    assert.ok(!(await page({ kinds: [], mcp: answer.mcp, channels: [] })).includes('data-act="channel-add'))
+    assert.match(mcpButton(), /data-act="channel-add-mcp"/)
+    accountRows(ctx, { ...answer, mcp: [] }, { mcp: true })
+    assert.match(mcpButton(), /data-act="settings-jump" data-arg="mcp"/) // none on this computer: they are added there first
+})
+
+test('what somebody said before they came in is text, folded when it is long', () => {
+    const one = (text) => ({ words: [{ name: 'Lin', text }], group: null })
+    assert.doesNotMatch(saidHtml(one('hi')), /<details|<code/)
+    assert.match(saidHtml(one('long '.repeat(100))), /<details class="fold/)
+    assert.match(saidHtml(one('a\n'.repeat(9))), /<details class="fold/)
+    assert.equal(saidHtml({ words: [] }), '')
 })

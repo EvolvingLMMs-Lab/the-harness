@@ -1,4 +1,4 @@
-// Settings › Usage (Identity): KPI strip with what is left of the model's quota,
+// Customize › Usage: what was paid and what a plan covered, with what is left of the model's quota,
 // daily activity chart, and tabbed breakdown (By chat / By model / By type) with search,
 // sorting, hide-deleted filter, Top-N pagination, and click-to-open chat navigation.
 import { esc, tt, usd, formatDuration, modelName, word } from '../i18n.js'
@@ -23,9 +23,14 @@ const took = (seconds, calls = 0) => formatDuration(seconds, { calls })
 function costCell(r) {
     if (r.cost_usd > 0) return money(r.cost_usd) + (r.plan_usd > 0 ? `<small>+${money(r.plan_usd)}</small>` : '')
     if (r.plan_usd > 0 || r.basis === 'plan') return mark(tt('订阅', 'plan'), 'eff') + (r.plan_usd > 0 ? `<small>${money(r.plan_usd)}</small>` : '')
-    if (r.basis === 'local') return mark(tt('本地', 'local'), 'none')
-    return `<span class="dim">—</span>`
+    if (r.unknown_calls || r.basis === 'unpriced') return mark(tt('价格未知', 'price unknown'), 'prop')
+    return r.calls ? mark(tt('本地', 'local'), 'none') : '<span class="dim">—</span>'
 }
+
+// The calls by who pays: none of those on this computer, and it is not known for some of the others.
+const PAID = () => [['priced', tt('计费', 'Priced')], ['plan', tt('订阅内', 'In plan')], ['local', tt('本地', 'Local')], ['unknown', tt('价格未知', 'Price unknown')]]
+const callsBy = (of) => ({ priced: of('priced') || 0, plan: of('plan') || 0, unknown: of('unknown') || 0, local: (of('unpriced') || 0) - (of('unknown') || 0) })
+export const paidText = (calls) => { const by = callsBy((kind) => calls[kind]); return PAID().filter(([kind]) => by[kind]).map(([kind, name]) => `${by[kind]} ${name}`) }
 
 function bars(days) {
     const top = Math.max(1, ...days.map((d) => d.calls || 0))
@@ -33,18 +38,17 @@ function bars(days) {
     const every = Math.ceil(days.length / 7)
     return `<div class="chart">`
         + `<div class="legend"><span>${tt('每日调用', 'Daily calls')}</span>`
-        + `<span><i class="b-priced"></i>${tt('计费', 'Priced')}</span>`
-        + `<span><i class="b-unpriced"></i>${tt('免费/本地', 'Unpriced')}</span>`
-        + `<span><i class="b-plan"></i>${tt('订阅内', 'Plan')}</span></div>`
+        + PAID().map(([kind, name]) => `<span><i class="b-${kind}"></i>${name}</span>`).join('') + `</div>`
         + `<div class="bars${many ? ' many' : ''}" role="img" aria-label="${tt('每日调用分布', 'Daily calls')}">`
         + `<span class="top">${top}</span>`
         + days.map((d, i) => {
             const total = d.calls || 0
             const h = total ? Math.max(4, Math.round((total / top) * 100)) : 0
             const seg = (n, cls) => (n ? `<i class="${cls}" style="flex:${n}"></i>` : '')
-            const tip = `${day(d.date)} · ${total}${d.cost_usd > 0 ? ` · ${money(d.cost_usd)}` : ''}${d.plan_calls ? ` · ${tt(`${d.plan_calls} 订阅`, `${d.plan_calls} plan`)}` : ''}`
+            const by = callsBy((kind) => d[`${kind}_calls`])
+            const tip = [day(d.date), total, d.cost_usd > 0 ? money(d.cost_usd) : '', ...PAID().filter(([kind]) => by[kind]).map(([kind, name]) => `${by[kind]} ${name}`)].filter((one) => one !== '').join(' · ')
             const show = !many || i === 0 || i === days.length - 1 || i % every === 0
-            return `<div class="col" title="${esc(tip)}"><div class="track"><div class="stack" style="height:${h}%">${seg(d.priced_calls, 'b-priced')}${seg(d.unpriced_calls, 'b-unpriced')}${seg(d.plan_calls, 'b-plan')}</div></div><span${show ? '' : ' class="skip"'}>${esc(day(d.date))}</span></div>`
+            return `<div class="col" title="${esc(tip)}"><div class="track"><div class="stack" style="height:${h}%">${PAID().map(([kind]) => seg(by[kind], `b-${kind}`)).join('')}</div></div><span${show ? '' : ' class="skip"'}>${esc(day(d.date))}</span></div>`
         }).join('') + `</div></div>`
 }
 
@@ -124,7 +128,7 @@ function renderBreakdown(u) {
     const tableHtml = result.rows.length
         ? `<table class="ut"><thead><tr>${headCols.map((h, i) => `<th${i ? ' class="num"' : ''}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${bodyRows}</tbody></table>`
         + (result.more > 0 ? `<div class="usage-more"><button type="button" class="b" data-act="usage-more">${tt(`显示更多（剩余 ${result.more} 项）`, `Show more (${result.more} remaining)`)}</button></div>` : '')
-        : empty(query ? tt('没有匹配项', 'No matching items') : tt('暂无记录', 'No entries'))
+        : empty(query ? tt('没有找到', 'Nothing found') : tt('空', 'Empty'))
 
     return `<div class="usage-breakdown" data-breakdown>${tabsHtml}${toolbar}${tableHtml}</div>`
 }
@@ -139,22 +143,19 @@ export async function draw(ctx) {
     const totalCostHtml = !budgetAvailable && !(Number(u.cost_usd) > 0)
         ? `<b class="dim">${tt('不可用', 'Unavailable')}</b>`
         : `<b>${money(u.cost_usd)}</b>`
-    const split = [
-        calls.priced ? tt(`${calls.priced} 计费`, `${calls.priced} priced`) : '',
-        calls.plan ? tt(`${calls.plan} 订阅`, `${calls.plan} plan`) : '',
-        calls.unpriced ? tt(`${calls.unpriced} 免费/本地`, `${calls.unpriced} unpriced`) : '',
-    ].filter(Boolean).join(' · ')
+    const tile = (value, name, more = []) => `<div class="kpi">${value}<span>${name}</span>${more.length ? `<ul>${more.map((one) => `<li>${esc(one)}</li>`).join('')}</ul>` : ''}</div>`
     const ranges = [['today', tt('今天', 'Today')], ['week', tt('近 7 天', 'Last 7 days')], ['month', tt('近 30 天', 'Last 30 days')]]
     return `<div class="uhead">`
         + `<span class="span">${u.start && u.end && u.start !== u.end ? `${esc(day(u.start))} – ${esc(day(u.end))}` : esc(day(u.start || ''))}</span>`
         + `<div class="seg" role="radiogroup" aria-label="${tt('时间范围', 'Time range')}">${ranges.map(([k, l]) => `<button type="button" role="radio" aria-checked="${stretch === k}" data-act="usage-range" data-arg="${k}">${esc(l)}</button>`).join('')}</div></div>`
         + `<div class="kpi-grid">`
-        + `<div class="kpi">${totalCostHtml}<span>${tt('总花费', 'Total cost')}${u.plan_usd > 0 ? ` · ${tt(`订阅折算 ${money(u.plan_usd)}`, `plan list ${money(u.plan_usd)}`)}` : ''}</span></div>`
-        + `<div class="kpi"><b>${calls.total || 0}</b><span>${tt('模型调用', 'Model calls')}${split ? ` · ${esc(split)}` : ''}</span></div>`
-        + `<div class="kpi"><b>${esc(took(u.seconds, calls.total))}</b><span>${tt('模型用时', 'Model time')}</span></div>`
+        + tile(totalCostHtml, tt('已花费', 'Spent'), calls.unknown ? [tt(`另有 ${calls.unknown} 次价格未知`, `and ${calls.unknown} of unknown price`)] : [])
+        + (calls.plan ? tile(`<b>${money(u.plan_usd)}</b>`, tt('订阅内，不另收费', 'In plan, not charged')) : '')
+        + tile(`<b>${calls.total || 0}</b>`, tt('模型调用', 'Model calls'), paidText(calls))
+        + tile(`<b>${esc(took(u.seconds, calls.total))}</b>`, tt('模型用时', 'Model time'))
         + quotaCard(u.quota)
         + `</div>`
-        + (days.length ? bars(days) + renderBreakdown(u) : empty(tt('这段时间暂无模型调用', 'No model calls in this range')))
+        + (days.length ? bars(days) + renderBreakdown(u) : empty(tt('空', 'Empty')))
 }
 
 function updateBreakdownOnly() {

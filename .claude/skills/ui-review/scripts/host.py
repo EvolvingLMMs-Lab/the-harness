@@ -25,6 +25,9 @@ SAID = ["好", "https://example.com/workspaces/acme/projects/q3-launch/docs/" + 
         "```python\n" + "value = " + " + ".join(f"term_{n}" for n in range(60)) + "\n```", "👍"]
 
 
+PERSONAS = {"long": "\n\n".join([SAID[4][:300], "- 一\n- 二", SAID[1], "<b>Dry</b> & short."]), "empty": ""}
+
+
 def fill(server):
     import harness_agent.host as agent
     from harness_agent.app import exchanged
@@ -32,7 +35,7 @@ def fill(server):
 
     presets.save_owner_profile("Alex")
     for name, title in PEOPLE:
-        agent.identity_change(server, {"action": "new", "id": name, "name": title, "text": title})
+        agent.identity_change(server, {"action": "new", "id": name, "name": title, "text": PERSONAS.get(name, title)})
     lives = server.background["agent"]
     person, now = {"platform": "harness", "account": "@user"}, time.time()
     for name, count in (("long", 600), ("solid", 14), ("markup", 14), ("j", 1)):
@@ -58,6 +61,8 @@ def fill(server):
     for account, number in (("j", 9), ("@user", 10), ("solid", 11)):
         tasks(account, "long", "tasks", "claim", object=f"/App/tasks/{number}")
     connected(lives.life("long"), exchanged)
+    remembered(server, agent, lives.life("long"))
+    spent(lives.life("long").identity.account())
     for room, title, members in (("two", "J", ["owner", "j"]), ("many", LONG * 2, ["owner", *(p for p, _ in PEOPLE)])):
         agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members})
 
@@ -66,14 +71,41 @@ def connected(life, exchanged):
     """Accounts on platforms, in every state, one with much said there and people who wait to be let in. Nothing is behind them."""
     things = {"things": {"chat": {"in": None}}, "messages": {"send": True, "reply": True, "private": "private:", "kind": "chat"},
               "programs": {"chat": {"react": {"verb": "x.react", "effect": "change", "about": "", "takes": {}}}, "": {"send_a_letter_to_an_address": {"verb": "x.letter", "effect": "send", "about": "", "takes": {"to": {"required": True, "about": "who"}}}}}}
-    for name, title, state, reason in (("far", "Far", "connected", None), ("solid", SOLID, "not connected", "a participant has to give: " + SOLID), ("gone", LONG, "disconnected", None)):
+    for name, title, state, reason, what in (("far", "Far", "connected", None, "telegram"), ("solid", SOLID, "not connected", "a participant has to give: " + SOLID, "telegram"), ("gone", LONG, "disconnected", None, "telegram"),
+                                             ("notes", LONG, "connected", None, "mcp-notes"), ("files", "Files", "not connected", "a participant has to give: API_KEY", "mcp-files")):
         life.world_event(exchanged("App", "adopted", content={
-            "name": name, "what": "telegram", "title": title, "declared": things, "state": state, "reason": reason, "settings": {}, "account": SOLID, "connected_by": {"platform": "harness", "account": "@user"},
+            "name": name, "what": what, "title": title, "declared": things, "state": state, "reason": reason, "settings": {}, "account": SOLID, "connected_by": {"platform": "harness", "account": "@user"},
             "consenting": [{"platform": "harness", "account": "@user"}], "admission": {"people": "ask first", "groups": "ask first"},
             "admitted": {"people": ["lin", SOLID], "groups": [{"group": "group:tea"}, {"group": f"group:{LONG}", "hears": "addressed"}]}}), wait=60)
     for n, (account, name) in enumerate((("lin", "Lin"), ("kai", LONG), ("x", "<b>x</b>"), ("lin", "Lin"), ("kai", LONG), (SOLID, SOLID))):
         life.world_event(exchanged("far", "message", participant={"platform": "far", "account": account}, content={
             "in": [{"kind": "chat", "id": f"private:{account}", "name": name}], "person": {"platform": "far", "account": account}, "title": name, "message": {"text": SAID[n % len(SAID)], "entry": {"data": {"name": name}}}}), wait=60)
+
+
+def remembered(server, agent, life):
+    """What it wrote down, each in a wake of its own, as its model would."""
+    from world_entries import StandIn, asked
+    from harness_agent.agent.wake import Reply
+
+    life.given_ask = model = StandIn(life)
+    for text in ("主人叫 Alex，周五下午不开会。", SAID[4], SAID[1], "<b>Bold</b> & **stars**"):
+        model.answer = lambda context, *_: Reply([asked("/Agent/memory", "create", text=text)] if all(one["from"] == "node" for one in context) else [])
+        agent.api["say"](server, {"identity": life.identity.id, "text": text[:40]})
+        until = time.time() + 30
+        while time.time() < until and not life.world_gives("/Agent/memory", "find", kind="text", text=text)["records"]:
+            time.sleep(0.1)
+    life.given_ask = None
+
+
+def spent(account):
+    """Calls of every kind there is: paid, under a plan, on this computer, and of a price that nobody knows."""
+    from types import SimpleNamespace as Chat
+
+    paid, plan = Chat(model="vendor/" + "a-model-with-a-long-name-" * 3, base_url=None), Chat(model="default", plan=True, base_url=None)
+    here, far = Chat(model="llama", base_url="http://127.0.0.1:1/v1"), Chat(model="far", base_url="https://api.example.com/v1")
+    for chat, usage, times in ((paid, {"cost_usd": 0.0123, "seconds": 3}, 12), (plan, {"cost_usd": 0.4, "seconds": 9}, 1234), (here, {"seconds": 2}, 7), (far, {"seconds": 5}, 30)):
+        for n in range(times):
+            account.charge(chat, usage, {"kind": "chat", "id": "main"} if n % 2 else {"kind": "learning", "id": "x", "title": LONG})
 
 
 def main():
@@ -87,7 +119,7 @@ def main():
             if name.startswith("HARNESS_") or name.endswith(("_API_KEY", "_TOKEN")):
                 del os.environ[name]
         os.environ.update(HARNESS_HOME=f"{folder}/home", HARNESS_DATA=f"{folder}/data", HOME=folder, USERPROFILE=folder)
-        sys.path[:0] = [str(ROOT / "src"), *(str(p) for p in (ROOT / "packages").iterdir() if p.is_dir())]
+        sys.path[:0] = [str(ROOT / "src"), *(str(p) for p in (ROOT / "packages").iterdir() if p.is_dir()), str(ROOT / "tests")]
 
         import harness
         from harness.host import login
@@ -99,6 +131,8 @@ def main():
 
         # The partners stay still: no model is asked. Nothing here has to survive a power cut either.
         def no_model(self, context, *, on_begin, call):
+            if self.given_ask is not None:
+                return self.given_ask(context, on_begin=on_begin, call=call)
             raise SpendingLimit("no model is asked here")
 
         Life._ask = no_model

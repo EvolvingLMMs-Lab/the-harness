@@ -96,6 +96,16 @@ function plainValue(value, name = '') {
     return numberText(value)
 }
 
+// What a trigger is called: what came, or that nothing did but the clock went on.
+export const triggerName = (came) => listed(came.map((one) => one.name)) || word('item', 'clock event')
+
+// What was done in it, in the words for the calls of a node, each once. What an external agent did by its own tools has the one name for them, and where the model
+// went before it did something is not said.
+export const doneText = (calls) => listed((calls || []).map((call) => {
+    if (!call || typeof call !== 'object' || call.program === 'move') return ''
+    return call.own_tool ? word('tree', 'own tool') : call.path ? callsText({ kind: 'call', ...call })[0].name : ''
+}).filter(Boolean))
+
 // The calls of an action, each {name, path: of an object inside the one that the name says, else '', given: [{name, value}]}.
 export function callsText(action) {
     const calls = action?.kind === 'wake' ? action.before || [] : action?.kind !== 'call' ? [] : action.program === 'call_in_order' ? action.arguments?.calls || [] : [action]

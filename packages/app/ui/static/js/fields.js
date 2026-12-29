@@ -12,12 +12,13 @@ import { count } from './rules.js'
 // of a choice; `tag`: a word beside the title (whom the setting is for); `long`: a text of
 // several lines.
 // `choices`: [{value, label}] where the page knows what can be chosen (the models of a list).
-export function settingRow({ name, spec = {}, value, title, only, choices, tag = '', long = false, step }) {
+// `follows`: of a map of switches, those that are on by following a setting of the computer, with what that one is.
+export function settingRow({ name, spec = {}, value, title, only, choices, tag = '', long = false, step, follows = {} }) {
     const type = spec.type || spec.kind || (typeof value === 'boolean' ? 'bool' : typeof value === 'number' ? 'float' : value === undefined ? '' : 'text')
     if (!type) return '' // a setting this host does not have
     const label = settingTitle(name, spec, title)
     const hint = settingHint(spec)
-    if (type === 'map' && spec.labels) return switchRows(name, spec, value)
+    if (type === 'map' && spec.labels) return switchRows(name, spec, value, follows)
     const id = `sr-${name}`.replace(/[^A-Za-z0-9_-]/g, '-')
     const offered = choices || choicesOf(spec, only)
     const range = (type === 'int' || type === 'float') && Array.isArray(spec.bounds) ? spec.bounds : []
@@ -35,7 +36,9 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
             attrs: `aria-labelledby="${id}" data-select data-choices="${esc(payload)}"`,
         })
     } else if (type === 'int' || type === 'float') {
-        control = `<input type="number" aria-labelledby="${id}" step="${esc(step ?? (type === 'int' ? 1 : 'any'))}"${limit('min', range[0])}${limit('max', range[1])}${placeholder} value="${esc(value ?? '')}">`
+        // What 0 means is what the empty field says.
+        const means = range[0] === 0 && placeholder ? ' data-zero' : ''
+        control = `<input type="number" aria-labelledby="${id}"${means} step="${esc(step ?? (type === 'int' ? 1 : 'any'))}"${limit('min', range[0])}${limit('max', range[1])}${placeholder} value="${esc(means && Number(value) === 0 ? '' : value ?? '')}">`
     } else if (type === 'rules') control = `<span class="ro" data-count>${esc(count((value || []).length))}</span><button type="button" class="b" data-rules aria-describedby="${id}">${tt('编辑…', 'Edit…')}</button>`
     else if (type === 'map') {
         const entries = (value && typeof value === 'object' && !Array.isArray(value))
@@ -51,9 +54,14 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
 }
 
 // A map of switches: a row for each that the host names. One that is not in the map is on, and one that the host does not name is kept.
-function switchRows(name, spec, value) {
+function switchRows(name, spec, value, follows) {
+    const control = (key, words, on) => {
+        if (!(key in follows)) return toggle(on, said(words))
+        const choices = [{ value: 'on', label: tt(`跟随默认（${follows[key]}）`, `Follow default (${follows[key]})`) }, { value: '', label: tt('关', 'Off') }]
+        return selectTriggerHtml({ value: on ? 'on' : '', label: choices[on ? 0 : 1].label, attrs: `aria-label="${esc(said(words))}" data-select data-choices="${esc(JSON.stringify(choices))}"` })
+    }
     return Object.entries(spec.labels).map(([key, words]) => `<div class="sr" data-name="${esc(name)}" data-type="switch" data-switch="${esc(key)}" data-map="${esc(JSON.stringify(value || {}))}">`
-        + `<div><b>${esc(said(words))}</b></div><div class="ctl">${toggle((value || {})[key] !== false, said(words))}</div></div>`).join('')
+        + `<div><b>${esc(said(words))}</b></div><div class="ctl">${control(key, words, (value || {})[key] !== false)}</div></div>`).join('')
 }
 
 // save(name, value) → the result of the request ({ok} or {ok: false, error, fix});
@@ -96,7 +104,7 @@ export function wireSettings(pane, save, rules) {
                 value: selBtn.dataset.value || '',
                 align: 'end',
                 onChange: (val, prev) => {
-                    lock(selBtn, save(name, val).then((r) => {
+                    lock(selBtn, (type === 'switch' ? switchTo(!!val) : save(name, val)).then((r) => {
                         if (!done(r)) ctrl.setValue(prev, { silent: true })
                     }))
                 },
@@ -109,11 +117,13 @@ export function wireSettings(pane, save, rules) {
         i.onchange = () => {
             let v = i.value
             if (type === 'int' || type === 'float') {
-                v = type === 'int' ? parseInt(i.value, 10) : parseFloat(i.value)
-                if (Number.isNaN(v)) { i.value = i.dataset.was; done({ ok: false, error: tt('请输入数字。', 'Enter a number.') }); return }
+                // A field that holds no number reads as empty too: what the browser says of it tells the two apart.
+                v = i.dataset.zero !== undefined && i.value === '' && !i.validity?.badInput ? 0 : type === 'int' ? parseInt(i.value, 10) : parseFloat(i.value)
+                if (Number.isNaN(v)) { i.value = ''; i.value = i.dataset.was; done({ ok: false, error: tt('请输入数字。', 'Enter a number.') }); return }
             }
             lock(i, save(name, v).then((r) => {
                 if (!done(r)) { i.value = i.dataset.was; return }
+                if (v === 0 && i.dataset.zero !== undefined) i.value = ''
                 i.dataset.was = i.value
             }))
         }

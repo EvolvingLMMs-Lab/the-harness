@@ -1,10 +1,10 @@
 // The memory of an agent, on its page of Customize. The host says when something changed (`refresh`).
 import { esc, tt, when, word } from './i18n.js'
 import { agent, failed } from './api.js'
-import { empty, loading, mark, problem } from './ui.js'
+import { empty, loading, mark, problem, radios } from './ui.js'
 import { icon } from './icons.js'
 import { pageHeader } from './page-header.js'
-import { readRecords, recordText, withLatest } from './agent_text.js'
+import { doneText, objectText, readRecords, recordText, triggerName, withLatest } from './agent_text.js'
 
 const SEARCH_MS = 250
 
@@ -29,55 +29,76 @@ export function put(box, html) {
     return true
 }
 
-const part = (name, summary, inside) => `<details data-part="${name}"><summary>${icon('right', 12)}${esc(summary)}</summary>${inside}</details>`
-
 const cameHtml = ({ name, object, value }, named = true) => `${named || !object ? `${esc(name)} ` : ''}${object ? `<code>${esc(object)}</code> ` : ''}<span class="ag-num">${esc(value)}</span>`
 
 const callHtml = ({ text, output, failed: why }) => `<li><code>${esc(text)}</code>${why ? `<span class="c-failed">${esc(why)}</span>` : ''}`
     + `${output ? `<pre tabindex="0">${esc(output)}</pre>` : ''}</li>`
 
-export function recordHtml(record) {
-    const { trigger, by, text, came, result } = recordText(record)
-    const state = !trigger ? '' : result ? mark(result.state, result.tone) + (result.due ? mark(result.due, 'none') : '') : mark(word('result', 'in progress'), 'prop')
-    const names = [...new Set(came.map((one) => one.name))]
-    const arrived = came.length > 1
-        ? part('came', `${names.join(tt('、', ', '))} · ${came.length}`, `<ul class="ag-calls">${came.map((one) => `<li>${cameHtml(one, names.length > 1)}</li>`).join('')}</ul>`)
-        : came.map((one) => `<p>${cameHtml(one)}</p>`).join('')
-    const calls = result && result.calls.length
-        ? part('calls', tt(`${result.calls.length} 次调用`, `${result.calls.length} call${result.calls.length === 1 ? '' : 's'}`), `<ol class="ag-calls">${result.calls.map(callHtml).join('')}</ol>`) : ''
-    return `<li class="ag-rec" data-record="${esc(record.record)}"><time title="${esc(new Date(record.time * 1000).toLocaleString())}">${esc(when(record.time, { day: false }))}</time><div>`
-        + `<div class="ag-rec-head">${trigger ? `<code>${esc(by)}</code>` : `<b>${esc(by)}</b>`}${state}</div>`
-        + (text ? `<p>${esc(text)}</p>` : '') + arrived + (result && result.reason ? `<p class="c-failed">${esc(result.reason)}</p>` : '') + calls + `</div></li>`
+const part = (name, inside) => `<h4>${esc(name)}</h4>${inside}`
+const objectOf = (path) => `<span title="${esc(path)}">${esc(objectText(path))}</span>`
+
+// What the model wrote down. Opened: what it is about, and the time it was written in (`made`: undefined while that is read, null if it is not known).
+export function rememberedHtml(record, { open = false, made } = {}) {
+    const about = (record.about || []).filter((path) => path !== record.record)
+    return recordRow(record, open, `<span class="ag-said">${esc(record.text)}</span>`, () =>
+        (about.length ? part(tt('和什么有关', 'About'), `<p class="ag-about">${about.map(objectOf).join('')}</p>`) : '')
+        + part(tt('哪次写的', 'Written during'), made === undefined ? loading() : made === null ? '<p>—</p>' : `<p class="ag-exp">${experience(made, true)}</p>`))
+}
+
+// One trigger in a line: what came, what was done then, and what became of it.
+function experience(record, dated = false) {
+    const { came, result } = recordText(record), done = doneText(record.result?.calls)
+    return `<b>${esc(triggerName(came))}</b>${came.length === 1 && came[0].object ? objectOf(came[0].object) : came.length > 1 ? `<span class="ag-num">${came.length}</span>` : ''}`
+        + (done ? `<span class="ag-did">${esc(done)}</span>` : '')
+        + (result ? mark(result.state, result.tone) : mark(word('result', 'in progress'), 'prop')) + (dated ? `<time>${esc(when(record.time))}</time>` : '')
+}
+
+// What it went through. Opened: each thing that came, with its path, and each call as it was made.
+export function experienceHtml(record, { open = false } = {}) {
+    return recordRow(record, open, experience(record), () => {
+        const { by, came, result } = recordText(record), names = new Set(came.map((one) => one.name))
+        return (result?.reason ? `<p class="c-failed">${esc(result.reason)}</p>` : '')
+            + (came.length ? part(tt('到达', 'Came'), `<ul class="ag-calls">${came.map((one) => `<li>${cameHtml(one, names.size > 1)}</li>`).join('')}</ul>`) : '')
+            + (result?.calls.length ? part(tt(`${result.calls.length} 次调用`, `${result.calls.length} call${result.calls.length === 1 ? '' : 's'}`), `<ol class="ag-calls">${result.calls.map(callHtml).join('')}</ol>`) : '')
+            + part(tt('节点', 'Node'), `<code>${esc(by)}</code>`)
+    })
+}
+
+function recordRow(record, open, head, inside) {
+    return `<li class="ag-rec${open ? ' on' : ''}" data-record="${esc(record.record)}"><button type="button" aria-expanded="${open}" data-ag-open="${esc(record.record)}">`
+        + `<time title="${esc(new Date(record.time * 1000).toLocaleString())}">${esc(when(record.time, { day: false }))}</time><span class="ag-line">${head}</span>${icon('right', 12)}</button>`
+        + `${open ? `<div class="ag-in">${inside()}</div>` : ''}</li>`
 }
 
 const dayOf = (time) => { const d = new Date(time * 1000); return tt(`${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`, d.toLocaleDateString('en', { year: 'numeric', month: 'short', day: 'numeric' })) }
 
-export function recordsHtml(records) {
+export function recordsHtml(records, { open = new Set(), made = new Map() } = {}) {
     let day = ''
     return records.map((record) => {
-        const now = dayOf(record.time), head = now === day ? '' : `<li class="ag-day">${esc(now)}</li>`
+        const now = dayOf(record.time), head = now === day ? '' : `<li class="ag-day">${esc(now)}</li>`, how = { open: open.has(record.record), made: made.get(record.record) }
         day = now
-        return head + recordHtml(record)
+        return head + ('text' in record ? rememberedHtml(record, how) : experienceHtml(record, how))
     }).join('')
 }
+
+const KINDS = () => [['text', tt('记住的', 'Remembered')], ['trigger', tt('经历', 'History')]]
 
 export function mountMemory(app, host) {
     const id = app.identity.id
     host.innerHTML = `<div class="ag-page">${pageHeader(tt('记忆', 'Memory'))}`
-        + `<div class="ag-tools"><input class="field" type="search" placeholder="${tt('搜索记忆…', 'Search memory…')}" aria-label="${tt('搜索记忆', 'Search memory')}"></div>`
+        + `<div class="ag-tools"><div class="seg" role="radiogroup" aria-label="${tt('记忆', 'Memory')}">${KINDS().map(([kind, name], n) => `<button type="button" role="radio" aria-checked="${!n}" data-kind="${kind}">${name}</button>`).join('')}</div>`
+        + `<input class="field" type="search" placeholder="${tt('搜索记忆…', 'Search memory…')}" aria-label="${tt('搜索记忆', 'Search memory')}"></div>`
         + `<div class="cu-body ag-body" tabindex="-1">${loading()}</div></div>`
-    const root = host.firstElementChild, body = root.querySelector('.ag-body'), field = root.querySelector('input')
-    let records = null, before = null, text = '', asked = 0, more = false, wait = null
+    const root = host.firstElementChild, body = root.querySelector('.ag-body'), field = root.querySelector('input'), kinds = root.querySelector('.seg')
+    const open = new Set(), made = new Map()
+    let records = null, before = null, text = '', kind = 'text', asked = 0, more = false, wait = null
     const wanted = (mine) => root.isConnected && mine === asked
-    const read = (mine, from) => readRecords((at) => agent.memory(id, { text, before: at }), from, () => wanted(mine))
+    const read = (mine, from) => readRecords((at) => agent.memory(id, { kind, text, before: at }), from, () => wanted(mine))
     function draw() {
-        const key = (node) => `${node.closest('[data-record]').dataset.record} ${node.dataset.part}`
-        const open = new Set([...body.querySelectorAll('details[open]')].map(key))
-        const top = body.scrollTop
-        put(body, records.length ? `<ol class="ag-records">${recordsHtml(records)}</ol>`
+        const top = body.scrollTop, at = document.activeElement?.closest?.('[data-ag-open]')?.dataset.agOpen
+        if (put(body, records.length ? `<ol class="ag-records">${recordsHtml(records, { open, made })}</ol>`
             + (before == null ? '' : `<div class="ag-more"><button type="button" class="b"${more ? ' disabled' : ''}>${more ? '<span class="spin"></span>' : ''}${tt('更早', 'Earlier')}</button></div>`)
-            : empty(text ? tt('没有匹配的记录', 'No matching records') : tt('空', 'Empty'), ''))
-        for (const node of body.querySelectorAll('details')) if (open.has(key(node))) node.open = true
+            : empty(text ? tt('没有找到', 'Nothing found') : tt('空', 'Empty'), '')) && at) body.querySelector(`[data-ag-open="${CSS.escape(at)}"]`)?.focus({ preventScroll: true })
         body.scrollTop = top
         const button = body.querySelector('.ag-more button')
         if (button) button.onclick = earlier
@@ -106,17 +127,33 @@ export function mountMemory(app, host) {
         }
         draw()
     }
+    function again() {
+        asked += 1
+        records = before = null
+        more = false
+        put(body, loading())
+        refresh()
+    }
+    body.onclick = async (e) => {
+        const path = e.target.closest('[data-ag-open]')?.dataset.agOpen
+        if (!path) return
+        if (!open.delete(path)) open.add(path)
+        draw()
+        if (kind !== 'text' || !open.has(path) || made.has(path)) return
+        const got = await agent.memory(id, { record: path })
+        if (got) made.set(path, got.made_in)
+        else open.delete(path)
+        if (root.isConnected && records) draw()
+    }
     body.onscroll = () => { if (records && body.scrollHeight - body.scrollTop - body.clientHeight < 200) earlier() }
+    radios(kinds, (button) => {
+        if (button.dataset.kind === kind) return
+        kind = button.dataset.kind
+        again()
+    })
     field.oninput = () => {
         clearTimeout(wait)
-        wait = setTimeout(() => {
-            text = field.value.trim()
-            asked += 1
-            records = before = null
-            more = false
-            put(body, loading())
-            refresh()
-        }, SEARCH_MS)
+        wait = setTimeout(() => { text = field.value.trim(); again() }, SEARCH_MS)
     }
     refresh()
     return { refresh }

@@ -306,7 +306,7 @@ def identity_change(server, body):
     if action == "use":
         state.use(name)
     elif action == "rename":
-        Identity(name, create=False).rename(body.get("name"))
+        _rename(Identity(name, create=False), body.get("name"))
     elif action == "delete":
         _close_life(server, name)
         state.delete(name)
@@ -314,6 +314,18 @@ def identity_change(server, body):
     else:
         raise Problem(f"no action {action!r} for identities", "the actions are new, use, rename and delete", code="no_action")
     return Agent.list()
+
+
+def _rename(identity: Identity, given) -> None:
+    """A name that a person gives an agent: one line, which no other agent here has."""
+    name = str(given or "").strip()
+    if not name:
+        raise Problem("Enter a name", code="name_empty", zh="填一个名字")
+    if len(name) > 200 or "\n" in name:
+        raise Problem("A name is one line of at most 200 characters", code="name_long", zh="名字只能有一行，最多 200 个字")
+    if any(one["id"] != identity.id and one["name"].casefold() == name.casefold() for one in Agent.list()):
+        raise Problem(f"Another agent is called {name}. Enter another name", code="name_taken", zh=f"已经有一个伙伴叫“{name}”，换一个名字")
+    identity.rename(name)
 
 
 def _look(target: Identity, *, clear: bool, avatar_preset, avatar_bytes, avatar_source) -> None:
@@ -388,10 +400,10 @@ def usage(server, body):
     for source in span.pop("by_source"):
         if source["kind"] == "chat":
             by_chat.append({"chat": source["id"], "there": source["id"] == MAIN, "title": titles.get(source["id"], source["id"]),
-                            **{key: source[key] for key in ("cost_usd", "plan_usd", "calls", "seconds", "last")}})
+                            **{key: source[key] for key in ("cost_usd", "plan_usd", "calls", "unknown_calls", "seconds", "last")}})
         else:
             by_task.append({"title": source.get("title") or titles.get(source["id"]),
-                            **{key: source[key] for key in ("kind", "id", "whose", "cost_usd", "plan_usd", "calls", "seconds", "last")}})
+                            **{key: source[key] for key in ("kind", "id", "whose", "cost_usd", "plan_usd", "calls", "unknown_calls", "seconds", "last")}})
     today = {**account.day(), "budget_available": budget_ok}
     return {"identity": identity.id, "budget_available": budget_ok, **span, "by_chat": by_chat, "by_task": by_task,
             "today": today, "quota": quota, **({"week": account.week()} if _one(body.get("week")) else {})}
@@ -806,10 +818,9 @@ def settings(server, body):
             _set(found, section, key, body.get("value"))
         except ValueError as error:
             spec = (settings_schema.get(section) or {}).get(key)
-            raise Problem(str(error), "" if spec is None else
-                          ("it is set for the whole computer (Settings, or the-harness config set without --identity)"
-                           if spec.scope != "identity" else "give a value of its kind, or null for the global one"),
-                          code="no_setting" if spec is None else "global_setting" if spec.scope != "identity"
+            raise Problem(str(error), "" if spec is None or spec.scope == "identity" else
+                          "it is set for the whole computer (Settings, or the-harness config set without --identity)",
+                          zh=getattr(error, "zh", ""), code="no_setting" if spec is None else "global_setting" if spec.scope != "identity"
                           else "setting_value") from None
     schema = {f"{section}.{key}": describe_setting(section, key, spec) for section, keys in settings_schema.items()
               for key, spec in keys.items() if spec.scope == "identity"}
@@ -1311,14 +1322,24 @@ def blackboard(server, body):
 
 
 def memory(server, body):
-    """GET {identity, text?, node?, before?, limit?}: {identity, records, before}: the records of the memory, the latest first. A record is
+    """GET {identity, text?, node?, kind?, before?, limit?}: {identity, records, before}: the records of the memory, the latest first. A record is
     {record: its path, time} with the text of one that the model made, or with {node, tick, cause: {what, object, value, each?}, result} of a trigger;
-    the value is None if it was the clock event, and the result is None until it is over. `text`: only those that hold it. `before` is what to give for those that follow, None if there are none."""
-    asked = {name: value for name in ("text", "node") if (value := _one(body.get(name)))}
+    the value is None if it was the clock event, and the result is None until it is over. `text`: only those that hold it. `kind`: "text" for only those that the model made,
+    "trigger" for only those of triggers. `before` is what to give for those that follow, None if there are none. An agent that did not begin yet has no records.
+    GET {identity, record: the path of one that the model made}: {identity, record, made_in}: the record of the trigger that led to it, None if that is not known."""
+    if path := _one(body.get("record")):
+        found = _life(server, body)
+        made_in = found.memory_made_in(path)
+        return {"identity": found.identity.id, "record": path,
+                "made_in": None if made_in is None else {"record": made_in} | _read_there(server, body, made_in, "read", brief=True)[1]}
+    asked = {name: value for name in ("text", "node", "kind") if (value := _one(body.get(name)))}
     try:
         asked |= {name: int(value) for name in ("before", "limit") if (value := _one(body.get(name))) not in (None, "")}
     except ValueError:
         raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
+    found = _life(server, body)
+    if found.world is not None and found._content_there("/Agent/memory") is None:
+        return {"identity": found.identity.id, "records": [], "before": None}
     identity, read = _read_there(server, body, "/Agent/memory", "find", **asked)
     return {"identity": identity, **read}
 

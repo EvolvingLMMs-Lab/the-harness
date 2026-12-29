@@ -21,9 +21,9 @@ const tagKey = 'harness.desktop.moduleTags', planKey = 'harness.desktop.modulePr
 export function mountModules(app, host) {
     const tags = readPref(tagKey), plans = readPref(planKey)
     const state = { local: true, changed: false, query: '', tag: '', kind: '' }
-    const label = tt('搜索名称、用途或能力', 'Search packages and capabilities')
+    const label = tt('搜索', 'Search')
     const installedLabel = tt('已安装', 'Installed'), availableLabel = tt('可获取', 'Available')
-    const addLabel = tt('添加模块', 'Add module'), tagLabel = tt('标签', 'Tags')
+    const addLabel = tt('添加', 'Add'), tagLabel = tt('标签', 'Tags')
     const scheme = tt('方案', 'Presets'), reset = tt('清除筛选', 'Clear filters')
     const enable = tt('启用', 'Enable'), disable = tt('停用', 'Disable')
     const all = tt('全部', 'All'), custom = tt('文件夹、压缩包网址或 github:OWNER/REPO', 'Folder, archive URL or github:OWNER/REPO')
@@ -34,13 +34,16 @@ export function mountModules(app, host) {
     host.innerHTML = `<section class="mw-workbench">
       <div class="mw-topbar">
         ${ic('sidebar', tt('切换侧栏', 'Toggle sidebar'), { act: 'side-toggle', cls: 'msg-head-toggle' })}
+        <h1>${tt('模块', 'Modules')}</h1>
         <div class="mw-mode">${button('local', installedLabel)}${button('available', availableLabel)}</div>
         <label class="mw-query">${icon('search', 14)}<input type="search" aria-label="${label}" placeholder="${label}"></label>
+        <div class="mw-tools">
         ${button('filter', icon('filter', 14), 'aria-label="' + tt('筛选类型', 'Filter type') + '"')}
         ${button('tag', tagLabel)}
         ${button('changed', tt('已改动', 'Changed'))}
         ${button('plan', scheme + icon('down', 12))}
         ${button('add', icon('plus', 15) + '<span>' + addLabel + '</span>', 'aria-label="' + addLabel + '"')}
+        </div>
       </div>
       <form class="mw-add" hidden>
         <input name="source" aria-label="${custom}" spellcheck="false" required placeholder="${custom}">
@@ -61,11 +64,12 @@ export function mountModules(app, host) {
     const query = find('.mw-query input'), notice = find('.mw-notice')
     const localRows = () => rows.filter(p => p.local)
     const current = () => rows.find(p => p.name === selected)
+    const kindOf = p => p.module ? tt('模块', 'Modules') : tt('扩展包', 'Packages')
     function group(p) {
         if (p.local && p.problem) return tt('未加载', 'Not loaded')
         if (p.local && !p.enabled) return tt('已停用', 'Disabled')
-        if (!p.local) return p.module ? tt('可安装模块', 'Modules') : tt('可安装扩展', 'Extensions')
-        return p.module ? tt('行为模块 · 运行中', 'Modules · Active') : tt('能力扩展 · 运行中', 'Extensions · Active')
+        if (!p.local) return kindOf(p)
+        return kindOf(p) + tt(' · 运行中', ' · Active')
     }
     function paint() {
         rows = packageRows(installed, registry, tags, issues)
@@ -80,6 +84,7 @@ export function mountModules(app, host) {
         op('plan').disabled = !ready || busy || !localRows().some(p => p.mutable)
         op('add').disabled = busy
         find('.mw-add [type=submit]').disabled = busy
+        notice.setAttribute('role', error && !busy && !loading ? 'alert' : 'status')
         notice.textContent = busy ? tt('正在处理…', 'Working…') : loading ? tt('加载中…', 'Loading…') : error
         if (!busy && !loading && error) notice.insertAdjacentHTML('beforeend', button('retry', tt('重试', 'Retry')))
         const groups = new Map()
@@ -101,8 +106,7 @@ export function mountModules(app, host) {
     function showDetails(p) {
         if (!p) {
             const filtering = !!(state.query || state.tag || state.kind || state.changed)
-            const text = loading || error ? '' : filtering ? tt('没有匹配项', 'No matches') :
-                state.local ? tt('尚未安装模块', 'No installed packages') : tt('目录中没有其他模块', 'No other packages in the registry')
+            const text = loading || error ? '' : filtering ? tt('没有找到', 'Nothing found') : tt('空', 'Empty')
             detail.innerHTML = `<div class="mw-empty">${text}${filtering ? button('clear', reset) : ''}</div>`
             return
         }
@@ -140,8 +144,8 @@ export function mountModules(app, host) {
         ready = Array.isArray(stateData?.packages)
         installed = ready ? stateData.packages : []
         issues = runtime?.problems || {}
-        if (!ready) error = failed.get(api)?.error || tt('模块加载失败', 'Cannot load packages')
-        else if (!state.local && (!directory || directory.error)) error = directory?.error || tt('目录加载失败', 'Could not load registry')
+        if (!ready) error = failed.get(api)?.error || tt('读不到已安装的模块', 'Cannot load the installed modules')
+        else if (!state.local && (!directory || directory.error)) error = directory?.error || failed.get(api + '/search')?.error || tt('读不到可获取的模块', 'Cannot load the available modules')
         if (!state.local) registry = ready && !error ? directory.results || [] : []
         loading = false
         paint()
@@ -181,7 +185,7 @@ export function mountModules(app, host) {
         if (!source) return
         change(async () => {
             const result = await installSource(source, post, (found, problems) => confirm({
-                title: tt('安装目录以外的包？', 'Install from outside the registry?'),
+                title: tt('安装来自别处的扩展包？', 'Install a package from elsewhere?'),
                 text: [source, ...found.map(p => (p.shown?.lines || [p.name]).join(' · ')),
                     ...problems.map(p => p.problem || p.error || String(p)),
                     tt('它包含未经审查的代码，安装后会在此设备上运行。', 'Unreviewed code will run on this device.'),
@@ -265,7 +269,7 @@ export function mountModules(app, host) {
             case 'available': return selectLocal(false)
             case 'changed': state.changed = !state.changed; return paint()
             case 'filter': return menu(hit, [
-                ['', all], ['module', tt('模块', 'Modules')], ['extension', tt('扩展', 'Extensions')],
+                ['', all], ['module', kindOf({ module: true })], ['package', kindOf({})],
             ].map(([kind, label]) => ({ label, checked: state.kind === kind, run: () => { state.kind = kind; paint() } })))
             case 'tag': {
                 const pool = rows.filter(r => r.local === state.local)
@@ -309,7 +313,7 @@ export function mountModules(app, host) {
                 p.updateable && { label: tt('更新', 'Update'), icon: 'retry', run: () => change(() => post(api + '/update', { names: [p.name] })) },
                 { label: tt('卸载', 'Remove'), danger: true, icon: 'trash', run: async () => {
                     if (await confirm({ title: tt('卸载 ', 'Remove ') + p.name + '?',
-                        text: tt('该包提供的环境、技能或通道将不再可用，保留数据。', 'Its environments, skills or channels will be unavailable. Data is kept.'),
+                        text: tt('它的工作区、技能和渠道将不能再用，数据保留。', 'Its workspaces, skills and channels will be unavailable. Data is kept.'),
                         yes: tt('卸载', 'Remove'), danger: true })) change(() => post(api + '/remove', { name: p.name }))
                 } },
             ], { align: 'end' })

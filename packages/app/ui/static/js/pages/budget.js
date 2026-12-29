@@ -1,32 +1,21 @@
-// Settings › Budget (Identity): the 24-hour limit of the model and what is left of it, the pause of its
-// world, and its workspaces.
+// Customize › Budget: the 24-hour limit of the model and what is left of it, and the pause of the partner.
 import { esc, tt, word } from '../i18n.js'
-import { get, post, agent } from '../api.js'
-import { on, press, confirm, toggle, flash, row, mark, act, empty, lock } from '../ui.js'
+import { get, post, failed } from '../api.js'
+import { press, confirm, toggle, flash, lock, problem } from '../ui.js'
 import { quotaText, quotaLimit } from '../settings_logic.js'
-import { stateOf, whereOf } from '../workspaces.js'
 import { QUOTA_DOLLARS } from '../words.js'
 
 export const identity = true
-let c = null
-let rows = []
-
 const LIMIT = () => word('quota', 'limit')
 const [LEAST, MOST] = QUOTA_DOLLARS
 
-// What of the quota changes by itself or by a change: the row below the limit.
-function quotaRows(quota) {
-    const text = quotaText(quota)
-    const line = (name, value, more = '') => `<div class="sr"><div><b>${name}</b></div><div class="ctl"><span class="ro">${esc(value)}</span>${more}</div></div>`
-    const fill = quota.limit == null ? '' : `<button type="button" class="b" data-quota-fill>${word('quota', 'fill')}</button>`
-    return line(word('quota', 'left'), text.left, fill)
-}
+// What of the quota changes by itself or by a change: the row below the limit. Nothing is left of no limit.
+const quotaRows = (quota) => (quota.limit == null ? '' : `<div class="sr"><div><b>${word('quota', 'left')}</b></div><div class="ctl"><span class="ro">${esc(quotaText(quota).left)}</span>`
+    + `<button type="button" class="b" data-quota-fill>${word('quota', 'fill')}</button></div></div>`)
 
-function quotaSection(quota) {
-    const head = `<div class="lg">${tt('模型额度', 'Model quota')}</div>`
-    if (!quota) return head + `<div class="sr"><div><b>${LIMIT()}</b></div><div class="ctl">${mark(tt('状态未知', 'Unknown'), 'none')}${act(tt('重试', 'Retry'), 'settings', 'budget')}</div></div>`
-    return head
-        + `<div class="sr" data-quota><div><b>${LIMIT()} (US$)</b></div><div class="ctl">`
+export function quotaSection(quota) {
+    if (!quota) return problem(failed.get('/api/agent/usage'), { title: tt('无法加载额度', 'Failed to load the budget'), retry: 'settings' })
+    return `<div class="sr" data-quota><div><b>${LIMIT()} (US$)</b></div><div class="ctl">`
         + `<input type="number" min="${LEAST}" max="${MOST}" step="1" data-quota-limit value="${quota.limit ?? ''}" placeholder="${word('quota', 'none')}" aria-label="${LIMIT()} (US$)"></div></div>`
         + `<div data-quota-left>${quotaRows(quota)}</div>`
 }
@@ -58,32 +47,17 @@ function wireQuota(ctx, pane) {
     wireFill()
 }
 
+export function pauseSection(life) {
+    if (typeof life?.paused !== 'boolean') return problem(failed.get('/api/agent/life'), { title: tt('无法加载运行状态', 'Failed to load whether it runs'), retry: 'settings' })
+    return `<div class="sr" data-life><div><b>${word('pause', 'pause')}</b></div><div class="ctl">${toggle(life.paused, word('pause', 'pause'))}</div></div>`
+}
+
 export async function draw(ctx) {
-    c = ctx
-    const [life, usage, got] = await Promise.all([
+    const [life, usage] = await Promise.all([
         get('/api/agent/life', { identity: ctx.id }),
         get('/api/agent/usage', { identity: ctx.id }),
-        agent.workspaces(ctx.id),
     ])
-    const control = (attr, label, checked) => {
-        const value = typeof checked === 'boolean' ? toggle(checked, label)
-            : mark(tt('状态未知', 'Unknown'), 'none') + act(tt('重试', 'Retry'), 'settings', 'budget')
-        return `<div class="sr" ${attr}><div><b>${label}</b></div><div class="ctl">${value}</div></div>`
-    }
-    rows = (got && got.workspaces) || []
-    return ``
-        + quotaSection(usage && usage.quota)
-        + `<div class="lg">${tt('运行控制', 'Activity controls')}</div>`
-        + control('data-life', tt('暂停此身份', 'Pause this identity'), life?.paused)
-        + `<div class="lg">${tt('工作区', 'Workspaces')}</div>`
-        + (rows.length ? rows.map((w) => row({
-            title: esc(w.title),
-            sub: esc(whereOf(w)),
-            marks: mark(stateOf(w), w.state === 'disconnected' ? 'prop' : 'eff'),
-            actions: w.state === 'disconnected' ? act(tt('连接', 'Connect'), 'workspaces-connect', w.workspace) : act(tt('断开', 'Disconnect'), 'workspaces-disconnect', w.workspace),
-        })).join('')
-            : empty(tt('空', 'Empty'), ''))
-        + `<div class="btns"><button type="button" class="b" data-act="workspaces-folder">${tt('打开文件夹…', 'Open folder…')}</button><button type="button" class="b" data-act="workspaces-ssh">${tt('连接 SSH…', 'Connect SSH…')}</button></div>`
+    return quotaSection(usage?.quota) + pauseSection(life)
 }
 
 export function wire(ctx, pane) {
@@ -95,7 +69,7 @@ export function wire(ctx, pane) {
             return lock(t, (async () => {
                 if (pause && !await confirm({ title: word('pause', 'ask'),
                     text: word('pause', 'cost'),
-                    yes: word('pause', 'pause') })) return
+                    yes: word('pause', 'pause'), danger: true })) return
                 const r = await post(pause ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
                 if (!r.ok) return flash(t.parentElement, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
                 const checked = r.data.paused
@@ -106,13 +80,4 @@ export function wire(ctx, pane) {
             })())
         }
     }
-}
-
-export function actions() {
-    const at = () => ({ identity: c.id, onOpened: () => c.reload() })
-    const of = (n) => rows.find((w) => w.workspace === n.dataset.arg)
-    on('workspaces-folder', () => c.app.openWorkspaceFolder(at()))
-    on('workspaces-ssh', () => c.app.openWorkspaceSsh(at()))
-    on('workspaces-connect', (n) => c.app.reconnectWorkspace(of(n), at()))
-    on('workspaces-disconnect', async (n) => { await c.app.disconnectWorkspace(of(n), { identity: c.id }); c.reload() })
 }

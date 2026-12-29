@@ -7,36 +7,49 @@ globalThis.location ??= { search: '' }
 globalThis.document ??= { documentElement: { lang: 'en' }, querySelector: () => null, querySelectorAll: () => [] }
 
 const { setLanguage } = await import('./i18n.js')
-const { recordHtml, recordsHtml } = await import('./agent_pages.js')
+const { experienceHtml, recordsHtml, rememberedHtml } = await import('./agent_pages.js')
 const samples = JSON.parse(readFileSync(new URL('../../../../../tests/agent_page_samples.json', import.meta.url), 'utf8'))
 setLanguage('en')
 
 const words = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
 
-test('a record says each thing that came', () => {
+const line = (html) => words(html.match(/<button[\s\S]*?<\/button>/)[0])
+
+test('what it went through is a line in plain words, and the paths are inside it', () => {
+    for (const { memory } of Object.values(samples)) for (const record of memory?.records.filter((one) => one.node) || []) {
+        const closed = experienceHtml(record)
+        assert.doesNotMatch(words(closed), /\/(App|Agent)\//)
+        assert.ok(experienceHtml(record, { open: true }).includes(`<code>${record.node}</code>`))
+    }
+    assert.match(line(experienceHtml(samples.own.memory.records[1])), /Message arrived Messages.* Create a task Done$/)
+})
+
+test('a line says what came by its name in the tables, in both languages', () => {
+    const record = samples.together.memory.records.find((one) => one.cause?.each?.length > 8), { length } = record.cause.each
+    assert.match(line(experienceHtml(record)), new RegExp(`Signal that arrived ${length} `))
+    setLanguage('zh')
+    try {
+        assert.match(line(experienceHtml(record)), new RegExp(`到达的信号 ${length} 完成`))
+        assert.match(line(experienceHtml({ record: '/Agent/memory/9', node: '/Agent/behavior_tree/1/1', time: 1, result: null })), /时钟事件 进行中$/)
+    } finally { setLanguage('en') }
+})
+
+test('opened, it says each thing that came', () => {
     const one = samples.together.memory.records.find((record) => record.cause && record.cause.each && record.cause.each.length > 8)
-    const html = recordHtml(one)
-    assert.match(words(html), new RegExp(`Signal that arrived · ${one.cause.each.length} `))
+    const html = experienceHtml(one, { open: true })
     for (const { object } of one.cause.each) assert.ok(html.includes(`<code>${object}</code>`), object)
-    assert.match(words(recordHtml(samples.own.memory.records[0])), /Done in a wake that goes on \/App\/tasks\/9 [\d.]+/)
+    assert.match(words(experienceHtml(samples.own.memory.records[0], { open: true })), /Done in a wake that goes on Tasks\/9 Done Came \/App\/tasks\/9 [\d.]+/)
 })
 
 test('what an earlier version recorded with one cause is shown with that one', () => {
-    assert.match(words(recordHtml(samples.earlier.memory.records[0])), /Signal that arrived \/App\/chat 60\.25/)
-})
-
-test('a record of a node that is gone names it', () => {
-    const there = new Set(samples.rewritten.behavior_tree.nodes.map((one) => one.node))
-    const gone = samples.rewritten.memory.records.filter((one) => one.node && !there.has(one.node))
-    assert.ok(gone.length)
-    const html = recordsHtml(samples.rewritten.memory.records)
-    for (const { node } of gone) assert.ok(html.includes(`<code>${node}</code>`))
-    assert.doesNotMatch(html, /undefined|null|\[object/)
+    const { records } = samples.earlier.memory
+    assert.match(words(experienceHtml(records[0], { open: true })), /\/App\/chat 60\.25/)
 })
 
 test('what an external agent did by its own tools is in the record, with what came of it', () => {
     const record = samples.external.memory.records.find((one) => one.result && one.result.calls.some((call) => call.own_tool))
-    const html = recordHtml(record), calls = html.match(/<ol class="ag-calls">([\s\S]*)<\/ol>/)[1].split('</li>').slice(0, -1).map(words)
+    assert.match(line(experienceHtml(record)), /Own tool, Remember/)
+    const html = experienceHtml(record, { open: true }), calls = html.match(/<ol class="ag-calls">([\s\S]*)<\/ol>/)[1].split('</li>').slice(0, -1).map(words)
     assert.equal(calls.length, record.result.calls.length)
     const [read, called, edited, executed, failed, unanswered, none] = calls
     assert.match(read, /^Own tool · Read notes\.md · \S+notes\.md # Notes - &lt;b&gt;one&lt;\/b&gt; - two$/)
@@ -48,6 +61,17 @@ test('what an external agent did by its own tools is in the record, with what ca
     assert.equal(none, '{ the arguments of the tool are no JSON')
 })
 
+test('what it remembered is its words; opened, what it is about and when it was written', () => {
+    const { records } = samples.external.memory, one = records.find((record) => record.text), made = records.find((record) => record.result?.calls.some((call) => call.result === one.record))
+    assert.equal(line(rememberedHtml(one)).replace(/^\S+ /, ''), one.text)
+    const html = rememberedHtml(one, { open: true, made }), text = words(html)
+    assert.match(text, /About Messages\/harness:@user\/1 Terminal plan\.md notes\.md Written during /)
+    assert.doesNotMatch(text, /Memory\/7/) // that it is itself says nothing
+    assert.match(text, /Written during .* Done /)
+    assert.match(words(rememberedHtml(one, { open: true, made: null })), /Written during —$/)
+    assert.match(rememberedHtml(one, { open: true }), /class="spin"/)
+})
+
 test('no sample is shown with something that is no text', () => {
-    for (const { memory } of Object.values(samples)) if (memory) assert.doesNotMatch(recordsHtml(memory.records), /undefined|\[object|NaN|>null|null null/)
+    for (const { memory } of Object.values(samples)) if (memory) assert.doesNotMatch(recordsHtml(memory.records, { open: new Set(memory.records.map((one) => one.record)) }), /undefined|\[object|NaN|>null|null null/)
 })

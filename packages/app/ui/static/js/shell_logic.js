@@ -1,3 +1,5 @@
+import { tt } from './i18n.js'
+
 // These positions also drive the shortcut registry and the rail.
 export const SHELL_PAGES = [
     ['messages', '消息', 'Messages'], ['work', '工作区', 'Workspace'],
@@ -8,14 +10,16 @@ export const SHELL_PAGES = [
 // What a partner is made of, each on its own page of Customize. A page with no name of its own is a
 // settings page, named by sectionName. The Settings overlay holds the rest: the pages of this computer.
 export const CUSTOMIZE_TABS = [
-    ['appearance', 'image', '形象装扮', 'Appearance'], ['profile', 'user'],
+    ['appearance', 'image', '形象', 'Look'], ['profile', 'user'],
     null,
     ['tree', 'branch', '行为树', 'Behavior tree'], ['memory', 'archive', '记忆', 'Memory'],
     null,
-    ['modules', 'plugins', '模块', 'Modules'], ['channels', 'chat'], ['budget', 'clock'], ['usage', 'chart'],
+    ['tools', 'shield'], ['modules', 'plugins', '模块', 'Modules'], ['channels', 'chat'], ['budget', 'clock'], ['usage', 'chart'],
 ]
 const PARTNER_PAGES = CUSTOMIZE_TABS.filter(t => t && !t[2]).map(t => t[0])
 export const isPartnerPage = id => PARTNER_PAGES.includes(id)
+// Where a page is: with those of a partner, or with those of this computer.
+export const placeName = id => isPartnerPage(id) ? tt('自定义', 'Customize') : tt('设置', 'Settings')
 
 // Special scopes have no identity id. Even a partner named "all" remains addressable.
 export function pickerRows(identities, calendar, labels) {

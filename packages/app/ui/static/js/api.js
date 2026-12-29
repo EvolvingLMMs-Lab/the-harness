@@ -4,7 +4,7 @@
 // host's {error, fix, log}: what went wrong, what to do, where the log is), so that the
 // page says it instead of showing that part empty. A host that does not answer at all is told
 // to whoever listens (onReach): the frame then says so and keeps asking.
-import { tt } from './i18n.js'
+import { language, tt } from './i18n.js'
 import { at } from './workspaces.js'
 
 const KEY = 'harness.token'
@@ -40,7 +40,9 @@ function problem(status, data, fallback) {
             fix: tt('前端版本高于后台服务，请更新 The Harness 并重启服务。', 'The UI is newer than the host. Update The Harness and restart the service.') }
     }
     const fix = said.fix || (status === 401 ? tt('用 the-harness app 打印的地址重新打开（地址里带着会话密钥）。', 'Open the address the-harness app prints again (it carries the session key).') : '')
-    return { status, error: said.error || fallback, fix, log: said.log || '', code: said.code || '' }
+    // The host says it in English, and in Chinese where it can. A Chinese page has no English sentence after a Chinese one.
+    const chinese = language() === 'zh' && said.error_zh
+    return { status, error: chinese || said.error || fallback, fix: chinese ? '' : fix, log: said.log || '', code: said.code || '' }
 }
 
 // Whether the host answers at all: null, or the problem of the request that found it gone.
