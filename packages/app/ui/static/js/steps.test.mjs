@@ -17,12 +17,12 @@ test('what is over is closed, what goes on is open, and what the person opened o
     assert.match(workHtml(over), /aria-expanded="false".*Worked for 5s · Ran 1</)
     assert.doesNotMatch(workHtml(over), /data-step/)
     assert.match(workHtml(goesOn), /aria-expanded="true".*In progress.*data-step="2.0"/)
-    assert.match(workHtml(over, { 'work 1': true }), /data-step="1.0"/)
-    assert.doesNotMatch(workHtml(goesOn, { 'work 2': false }), /data-step/)
+    assert.match(workHtml(over, new Map([['work 1', true]])), /data-step="1.0"/)
+    assert.doesNotMatch(workHtml(goesOn, new Map([['work 2', false]])), /data-step/)
 })
 
 test('there is no row where nothing was done, but one where it was stopped or failed', () => {
-    const shown = (one) => rows([one], {}).map((row) => row.html({}))
+    const shown = (one) => rows([one], new Map()).map((row) => row.html({}))
     assert.deepEqual(shown(work(1, [])), [])
     assert.deepEqual(shown(work(1, [said])), []) // it only said something
     assert.match(shown(work(1, [], { state: 'stopped' }))[0], /<b>Stopped<\/b>/)
@@ -32,7 +32,7 @@ test('there is no row where nothing was done, but one where it was stopped or fa
 
 test('a step says what it was about and why it failed, and opened what came of it', () => {
     const wrong = step('1.0', { state: 'failed', exit_code: 2, reason: 'no <such> file', arguments: { command: 'ls <x>' } })
-    const html = (known, more = {}) => workHtml(work(1, [wrong]), { 'work 1': true, ...(known && { 'step 1.0': known }), ...more })
+    const html = (known, more = {}) => workHtml(work(1, [wrong]), new Map(Object.entries({ 'work 1': true, ...(known && { 'step 1.0': known }), ...more })))
     assert.match(html(), /class="did failed".*<code>ls &lt;x&gt;<\/code>.*Exit 2 · no &lt;such&gt; file/)
     assert.doesNotMatch(html(), /did-more/)
     assert.match(html({}), /did-more"><p><span class="spin">/)
@@ -45,7 +45,7 @@ test('a step says what it was about and why it failed, and opened what came of i
     assert.match(long, /data-act="step-copy" data-arg="1.0"/)
 
     const refused = step('1.0', { path: '/none.md', program: 'read', arguments: {}, files: [{ path: 'C:/w/none.md', name: 'none.md' }], state: 'failed', exit_code: null, reason: "no object '/none.md'", why: 'no file' })
-    const opened = workHtml(work(1, [refused]), { 'work 1': true, 'step 1.0': { ...refused, record: {} } })
+    const opened = workHtml(work(1, [refused]), new Map([['work 1', true], ['step 1.0', { ...refused, record: {} }]]))
     assert.match(opened, /did-o">File does not exist</)
     assert.doesNotMatch(opened, /no object/) // that is in the raw record
     assert.doesNotMatch(opened, /open-file/) // there is none to open
@@ -53,7 +53,7 @@ test('a step says what it was about and why it failed, and opened what came of i
 
 test('a file is opened by its name, with what became of it, and nothing takes the place of what changed in it', () => {
     const files = [{ path: 'C:\\w\\a "b".md', name: 'a "b".md', change: 'created' }], edit = step('1.0', { path: '/', program: 'write', arguments: { text: 'x' }, files })
-    const html = workHtml(work(1, [edit]), { 'work 1': true, 'step 1.0': { ...edit, record: {} } })
+    const html = workHtml(work(1, [edit]), new Map([['work 1', true], ['step 1.0', { ...edit, record: {} }]]))
     assert.match(html, /data-act="open-file" data-path="C:\\w\\a &quot;b&quot;\.md"/)
     assert.match(html, /<small>Create<\/small>/)
     assert.doesNotMatch(html, /<pre/)
@@ -61,9 +61,9 @@ test('a file is opened by its name, with what became of it, and nothing takes th
 
 test('of very many steps the last ones are drawn first', () => {
     const many = work(1, Array.from({ length: 2500 }, (_, n) => step(`1.${n}`))), count = (html) => html.match(/data-step="1\./g).length
-    assert.equal(count(workHtml(many, { 'work 1': true })), 100)
-    assert.match(workHtml(many, { 'work 1': true }), /data-act="work-all" data-arg="1"[^>]*>2400 earlier steps/)
-    assert.equal(count(workHtml(many, { 'work 1': true, 'all 1': true })), 2500)
+    assert.equal(count(workHtml(many, new Map([['work 1', true]]))), 100)
+    assert.match(workHtml(many, new Map([['work 1', true]])), /data-act="work-all" data-arg="1"[^>]*>2400 earlier steps/)
+    assert.equal(count(workHtml(many, new Map([['work 1', true], ['all 1', true]]))), 2500)
 })
 
 test('only what can have changed is asked for, and put in its place', () => {

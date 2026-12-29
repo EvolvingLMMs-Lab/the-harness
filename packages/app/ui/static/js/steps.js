@@ -40,9 +40,9 @@ export function withGiven(works, given, { record = Infinity } = {}) {
 }
 
 // ── drawing ──
-// `opened`, of a conversation: by "work <number>" whether the person opened or closed it, by "all <number>" whether all its steps are drawn,
+// `opened`, a Map of a conversation: by "work <number>" whether the person opened or closed it, by "all <number>" whether all its steps are drawn,
 // by "step <name>" null or all that is known of the step ({} until it is read, or its `problem`), by "whole <name>" whether all of what it gave is seen.
-const isOpen = (work, opened) => opened[`work ${work.work}`] ?? !isOver(work)
+const isOpen = (work, opened) => opened.get(`work ${work.work}`) ?? !isOver(work)
 const timer = (since) => (since ? `<span class="tk" data-since="${since}"></span>` : '')
 const spinning = '<span class="spin"></span>'
 
@@ -51,7 +51,7 @@ function resultHtml(step, known, opened) {
     if (!known.record) return `<p>${spinning}</p>`
     const { kind, failed } = stepText(step), files = step.why === 'no file' ? [] : step.files || []
     const text = [stepWords(known), kind === 'edit' ? '' : known.output || ''].filter(Boolean).join('\n\n').replace(/\s+$/, '')
-    const lines = text ? text.split('\n') : [], whole = opened[`whole ${step.step}`] || lines.length <= FOLDED
+    const lines = text ? text.split('\n') : [], whole = opened.get(`whole ${step.step}`) || lines.length <= FOLDED
     const shown = whole ? lines : kind === 'execute' ? lines.slice(-FOLDED) : lines.slice(0, FOLDED) // what a command came to is at its end
     const took = known.seconds >= 0.05 ? tookText(known.seconds) : '', code = known.exit_code == null ? '' : word('command', 'ended', { code: known.exit_code })
     const about = [known.time ? when(known.time) : '', took, failed ? '' : code].filter(Boolean).join(' · ')
@@ -66,7 +66,7 @@ function resultHtml(step, known, opened) {
 }
 
 function stepHtml(step, opened) {
-    const { kind, verb, object, outcome, failed } = stepText(step), known = opened[`step ${step.step}`], id = esc(step.step)
+    const { kind, verb, object, outcome, failed } = stepText(step), known = opened.get(`step ${step.step}`), id = esc(step.step)
     const command = kind === 'execute' && known && (step.arguments?.command || step.input?.command), about = typeof command === 'string' ? command : object
     return `<div class="did${known ? ' open' : ''}${failed ? ' failed' : ''}" data-step="${id}">`
         + `<button type="button" data-act="step-toggle" data-arg="${id}" aria-expanded="${!!known}" title="${esc([verb, object].filter(Boolean).join(' '))}">`
@@ -83,10 +83,10 @@ export function nowHtml(live, stopping = false, cls = 'pe think') {
 }
 
 // One work. `live` is what goes on for the conversation; with `last` the last row of this work says what that does.
-export function workHtml(work, opened = {}, { live = null, stopping = false, last = false } = {}) {
+export function workHtml(work, opened = new Map(), { live = null, stopping = false, last = false } = {}) {
     const open = isOpen(work, opened), { text, state, reason } = workText(work), bad = work.state === 'failed'
     const steps = stepsDone(work).filter((one) => !(live?.step && one.step === live.step.step))
-    const from = !open || opened[`all ${work.work}`] ? 0 : Math.max(0, steps.length - SHOWN)
+    const from = !open || opened.get(`all ${work.work}`) ? 0 : Math.max(0, steps.length - SHOWN)
     return `<div class="pe work${open ? ' open' : ''}${bad ? ' failed' : ''}" data-work="${work.work}">`
         + `<button type="button" class="work-head" data-act="work-toggle" data-arg="${work.work}" aria-expanded="${open}">${icon('right', 12)}`
         + `${state ? `<b>${esc(state)}</b>` : ''}<span>${esc(text)}</span>${reason ? `<small title="${esc(reason)}">${esc(reason)}</small>` : ''}</button>`

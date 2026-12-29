@@ -207,7 +207,7 @@ setLanguage('en')
 function makeApp({ chat = 'main', records = [], pending = [], waiting = [], live = null, busy = false, life = {}, hasMore = false, meta = {} } = {}) {
     return {
         identity: { id: 'default', name: 'Nova' }, chat, view: 'chat', chats: [], meta: { [chat]: meta },
-        records: { [chat]: records }, pending: pending.length ? { [chat]: pending } : {}, waiting: { [chat]: waiting }, handoff: {}, works: {}, opened: {},
+        records: { [chat]: records }, pending: pending.length ? { [chat]: pending } : {}, waiting: { [chat]: waiting }, handoff: {}, works: new Map(), opened: new Map(),
         loaded: { [chat]: true }, hasMore: { [chat]: hasMore }, problems: {}, live: { [chat]: live },
         life, busy: () => busy, isStopping: () => false,
     }
@@ -244,12 +244,12 @@ test('while it goes on, what it did stays as it is and the last row turns; once 
     const step = (at, more = {}) => ({ step: `7.${at}`, path: '/notes.md', program: 'read', files: [{ path: '/w/notes.md', name: 'notes.md' }], state: 'done', lines: 3, ...more })
     const work = (state, steps) => ({ work: 7, time: 1001.5, ended: state === 'in progress' ? null : 1009, state, steps })
     const app = makeApp({ chat: 'steps', records: [said(1, 'user')], busy: true, live: { since: 1001, work: 7 } })
-    app.works.steps = [work('in progress', [step(0)])]
+    app.works.set('steps', [work('in progress', [step(0)])])
     draw(app)
     const row = feed.querySelector('[data-work="7"]'), first = feed.querySelector('[data-step="7.0"]'), turning = feed.querySelector('[data-now]')
     assert.equal(feed.querySelectorAll('[data-now]').length, 1)
     assert.equal(turning.parentElement.parentElement, row)
-    app.works.steps = [work('in progress', [step(0), step(1), step(2, { state: 'in progress', time: 1003 })])]
+    app.works.set('steps', [work('in progress', [step(0), step(1), step(2, { state: 'in progress', time: 1003 })])])
     app.live.steps = { since: 1001, work: 7, step: step(2, { state: 'in progress', time: 1003 }) }
     draw(app)
     assert.equal(feed.querySelector('[data-work="7"]'), row)
@@ -263,11 +263,11 @@ test('while it goes on, what it did stays as it is and the last row turns; once 
     assert.equal(feed.querySelectorAll('[data-now]').length, 1)
     app.busy = () => false
     app.live.steps = null
-    app.works.steps = [work('done', [step(0), step(1), step(2)])]
+    app.works.set('steps', [work('done', [step(0), step(1), step(2)])])
     draw(app)
     assert.equal(row.querySelector('.work-steps'), null)
     assert.match(row.textContent, /Worked for 7\.5s · Read 3/)
-    app.opened.steps = { 'work 7': true }
+    app.opened.set('steps', new Map([['work 7', true]]))
     draw(app)
     assert.equal(row.querySelector('.work-steps').children.length, 3)
 })

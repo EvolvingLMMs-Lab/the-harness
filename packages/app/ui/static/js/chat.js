@@ -146,7 +146,7 @@ export function renderFeed(records, given) {
     const rows = [], shown = records.filter(isMessageRecord), line = lineAt(shown.map((r) => r.seq), branched, ctx.earlier)
     const branchLine = () => rows.push(`<div class="pe branch-line"><button type="button" data-act="branch-origin">${icon('branch', 12)}<span>${esc(fromLabel(branched))}</span></button></div>`)
     const from = ctx.earlier && shown.length ? shown[0].time : 0
-    const works = steps.rows(ctx.works || [], ctx.opened || {}), asked = steps.requested(ctx.works || [])
+    const works = steps.rows(ctx.works || [], ctx.opened || new Map()), asked = steps.requested(ctx.works || [])
     const between = [...works, ...(ctx.asks || []).filter((one) => one.time === Infinity || !asked.has(one.key))]
         .filter((one) => one.time >= from).sort((a, b) => (a.time === b.time ? 0 : a.time - b.time))
     // What it does now is the last row of what it did, or a row of its own if something was said since.
