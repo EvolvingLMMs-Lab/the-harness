@@ -188,8 +188,7 @@ export function frameHtml() {
   <div class="pc-content">
     <div class="pc-head">
       <button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
-      <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">
-
+      <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">${ic('search', tt('搜索日历', 'Search calendar'), { act: 'cal-search', keys: '/', cls: 'pc-find-open' })}
       <span class="pc-views seg" role="radiogroup" aria-label="${tt('视图', 'View')}">${VIEWS.map(([k, z, e, key]) => `<button type="button" role="radio" aria-checked="${k === view}" data-act="cal-view" data-arg="${k}" data-tip="${tt(z + '视图', e + ' view')}" data-keys="${key.toUpperCase()}">${tt(z, e)}</button>`).join('')}</span>
       ${selectTriggerHtml({ cls: 'pc-views-sel', value: view, label: (() => { const cur = VIEWS.find(([k]) => k === view) || VIEWS[0]; return tt(cur[1], cur[2]) })(), attrs: `aria-label="${esc(tt('切换视图', 'Switch view'))}"` })}</div>
     <div class="pc-body">${loading()}</div>
@@ -218,6 +217,9 @@ function wireFrame(host) {
     }
     const find = host.querySelector('.pc-find')
     let asking = null
+    // Where there is no room for the field a button is there for it; the field is there while it is typed in or something is searched for.
+    find.onfocus = () => find.parentNode.classList.add('finding')
+    find.onblur = () => { if (!find.value && document.activeElement !== find) find.parentNode.classList.remove('finding') } // not when the window alone loses the keyboard
     find.oninput = () => { query = find.value.trim(); clearTimeout(asking); asking = setTimeout(search, 200) }
     const body = host.querySelector('.pc-body')
     wirePointer(body)
@@ -925,12 +927,23 @@ async function goTo() {
     return load()
 }
 
+function openFind() {
+    const find = $('.pc-find')
+    find.parentNode.classList.add('finding')
+    find.focus(); find.select()
+}
+function closeFind() {
+    const find = $('.pc-find')
+    find.value = ''; query = ''; found = null
+    find.blur()
+    find.parentNode.classList.remove('finding')
+}
 // Esc: the small box first, then the search.
 export function escape() {
     if (pop?._return) { pop._return(); return true }
     if (closePop(true)) return true
     const find = $('.pc-find')
-    if (find && (query || document.activeElement === find)) { find.value = ''; query = ''; found = null; find.blur(); draw(); return true }
+    if (find && (query || document.activeElement === find)) { closeFind(); $('.pc-find-open').focus(); draw(); return true }
     return false
 }
 // What each of the calendar's shortcuts (keys.js, where: 'calendar') does.
@@ -939,7 +952,7 @@ export const KEYS = {
     'cal-today': () => { anchor = startOfDay(new Date()); return load() },
     'cal-next': () => step(1), 'cal-previous': () => step(-1), 'cal-go': goTo, 'cal-create': create, 'cal-undo': undoLast,
     'cal-refresh': () => { found = null; return query && !broken ? search() : load() },
-    'cal-search': () => { const f = $('.pc-find'); f.focus(); f.select() },
+    'cal-search': openFind,
     'cal-open': () => { const node = chosen && nodeOf(chosen); if (node) card(chosen, node) },
     'cal-edit': () => {
         if (!chosen) return
@@ -958,7 +971,7 @@ let closedBy = null // the press that closed a small box: it does not also make 
 // The day of an entry, with its card open. `e`: one of the calendar shown, or one that the host found (whose is `identity`).
 export async function locate(e) {
     if (e.identity) e = { ...e, source: e.identity }
-    $('.pc-find').value = ''; query = ''
+    closeFind()
     if (source && source !== e.source) selectSource(e.source)
     await show('day', e.start * 1000)
     const selected = entries.find((x) => sameEntry(x, e))
@@ -980,6 +993,7 @@ export function actions(given, { blocked }) {
     on('cal-month-open', (n) => show('month', +n.dataset.arg))
     on('cal-goto', (n) => { anchor = startOfDay(new Date(+n.dataset.arg)); return load() })
     on('cal-refresh', KEYS['cal-refresh'])
+    on('cal-search', openFind)
     on('cal-hit', async (n) => {
         const e = found?.entries && entryOf(n)
         if (e) return locate(e)

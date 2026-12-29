@@ -216,10 +216,15 @@ const repeatedFixture = (steps) => `<!doctype html><html lang="en"><meta charset
 import * as calendar from '/js/calendar.js'
 import { setLanguage } from '/js/i18n.js'
 import { wireActions } from '/js/ui.js'
+import * as keys from '/js/keys.js'
 const $ = (s) => document.querySelector(s)
 const $$ = (s) => [...document.querySelectorAll(s)]
 const check = (condition, message) => { if (!condition) throw new Error(message) }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
+const waitFor = async (selector) => {
+    for (let i = 0; i < 20; i++) { if ($(selector)) return $(selector); await settle() }
+    throw new Error('Not found: ' + selector)
+}
 try {
     setLanguage('en')
     const identity = { id: 'a', name: 'Alpha' }, writes = []
@@ -232,7 +237,7 @@ try {
     window.fetch = async (url, init = {}) => {
         if (init.method === 'POST') { const said = JSON.parse(init.body); writes.push(said); return Response.json({ entries: within(said.from, said.to), result: { id: 'c1', repeat: 'daily' } }) }
         const { pathname, searchParams } = new URL(url, location.href)
-        return Response.json(pathname === '/api/agent/calendar' ? { entries: within(searchParams.get('from'), searchParams.get('to')) } : {})
+        return Response.json(pathname === '/api/agent/calendar' ? { entries: searchParams.has('q') ? entries.slice(0, 1) : within(searchParams.get('from'), searchParams.get('to')) } : {})
     }
     const app = { view: 'calendar', identity, doingText: () => '', identities: [identity] }
     calendar.actions(app, { blocked: () => false })
@@ -311,6 +316,41 @@ test('deleting an entry that repeats asks once and says that all of it goes, whe
         ways.schedule()
         await settle()
         check(!$('.dlg') && writes.length === 1 && writes[0].action === 'remove' && $('.toast button')?.textContent.includes('Undo'), 'one that does not repeat is deleted without a question')
+    `)
+    assert.equal(await inChromium(page), 'PASS')
+})
+
+test('where there is no room for the search field, a button opens it', { skip }, async () => {
+    const page = repeatedFixture(`
+        const find = $('.pc-find'), head = $('.pc-head'), there = (node) => !!node?.getClientRects().length
+        const press = (key) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+        keys.onEscape(55, calendar.escape)
+        keys.start({ blocked: () => false })
+        const wide = head.clientWidth
+        check(there(find) && find.offsetWidth >= 120 && !there($('.pc-find-open')), 'with room it is a field: ' + wide)
+        $('.app').style.width = '600px'
+        await settle()
+        const open = [...head.querySelectorAll('button')].find((b) => there(b) && b.getAttribute('aria-label') === 'Search calendar')
+        check(!there(find) && open?.querySelector('svg'), 'without, a button with an icon and a name: ' + head.clientWidth)
+        const title = $('.pc-head h2')
+        for (const [way, start] of Object.entries({ button: () => { open.focus(); open.click() }, key: () => { open.blur(); press('/') } })) {
+            start()
+            check(there(find) && document.activeElement === find && !there(open) && find.offsetWidth >= 120, way + ' opens the field, which has the keyboard')
+            press('Escape')
+            check(!there(find) && document.activeElement === open && there(title), way + ': Escape closes it, and the button has the keyboard')
+        }
+        open.click()
+        find.blur()
+        check(!there(find) && there(open), 'left empty it is a button again')
+        open.click()
+        find.value = 'Run'
+        find.dispatchEvent(new Event('input', { bubbles: true }))
+        find.blur()
+        await waitFor('.pc-found .hit')
+        check(there(find) && find.value === 'Run', 'it stays while something is searched for')
+        find.focus()
+        press('Escape')
+        check(!there(find) && there(open) && !$('.pc-found'), 'Escape ends the search')
     `)
     assert.equal(await inChromium(page), 'PASS')
 })
