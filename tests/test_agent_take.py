@@ -173,6 +173,24 @@ class Take(TestCase):
                     cards.write(self.root / "cut.png", name="Cut", avatar=cut)
         state.create("whole", avatar_bytes=whole)
 
+    def test_a_card_of_an_avatar_near_the_limit_is_adopted(self):
+        from harness_agent.identity import cards, take
+        from harness_agent.memory import state
+
+        def chunk(kind, content):
+            return struct.pack(">I", len(content)) + kind + content + struct.pack(">I", zlib.crc32(kind + content))
+        whole = png()
+        big = whole[:33] + chunk(b"zzZz", b"\0" * (2 * 1024 * 1024 - len(whole) - 12 - 100)) + whole[33:]  # 100 bytes under it
+        state.create("big", display="Birch", text="A patient hiking guide.", avatar_bytes=big)
+        written = take.share_card(state.Identity("big"), self.root / "big.png", confirm=lambda preview: True)
+        self.assertGreater(Path(written["sent"]).stat().st_size, 2 * 1024 * 1024)
+        adopted = state.Identity(take.adopt(written["sent"], id="pal", log=lambda text: None)["identity"])
+        self.assertEqual(adopted.name, "Birch")
+        avatar = (adopted.directory / "avatar.png").read_bytes()
+        self.assertEqual(avatar, big)  # the picture, without the card it was in
+        with self.assertRaisesRegex(ValueError, "without a character card"):
+            cards.read(adopted.directory / "avatar.png")
+
     def test_backup_restored_elsewhere_carries_on_and_wrong_passphrase_fails(self):
         from harness_agent.identity import take
         from harness_agent.sdk import Agent

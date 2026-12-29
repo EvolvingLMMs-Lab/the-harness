@@ -293,7 +293,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
     if _is_card(local):
         card = cards.read(local)
         identity = state.create(_new_id(id, card["name"], root), display=card["name"], text=cards.soul(card), root=root,
-                                avatar_bytes=None if card["avatar"] is None else Path(card["avatar"]).read_bytes())
+                                avatar_bytes=None if card["avatar"] is None else cards.without_card(Path(card["avatar"]).read_bytes()))
         return _told(identity, note | {"kind": "character card", "name": card["name"]})
     github = re.match(r"^github:([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?(?:#(.*))?$", text)
     spec = f"git:github.com/{github.group(1)}/{github.group(2)}" + (f"#{github.group(3)}" if github.group(3) else "") \
