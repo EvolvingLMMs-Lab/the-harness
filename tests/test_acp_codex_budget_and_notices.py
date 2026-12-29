@@ -154,6 +154,7 @@ class TestCodexBudgetAndAcpNotices(unittest.TestCase):
             },
         )
         self._env_patch.start()
+        os.environ.pop("CODEX_HOME", None)  # which would come before the home that a test gives
         self.addCleanup(self._env_patch.stop)
         self.addCleanup(self._tmp.cleanup)
 

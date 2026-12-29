@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -42,14 +43,16 @@ CTRL_C, CTRL_D, CTRL_J, CTRL_R, CTRL_S, CTRL_UNDERSCORE = "\x03", "\x04", "\n", 
 
 class Host:
     """A session host's /api/agent routes for one identity, in memory: the messages of its main
-    conversation, what it did and does now, and what waits while it is stopped."""
+    conversation, what it did and does now, and what waits while it is stopped. (`state` of a host is of the host itself.)"""
 
     url = "http://127.0.0.1:0"
 
     def __init__(self):
         self.records, self.waiting, self.live, self.busy = [], [], None, False
-        self.calls, self.state, self.works, self.quota, self.titles = [], "running", [], None, {}
+        self.calls, self.life, self.works, self.quota, self.titles = [], "running", [], None, {}
         self.stopping, self.takes_a_while = False, False  # what goes on is to stop; it does not stop at once
+        self.answers_stop, self.refuses_stop = threading.Event(), False  # the answer to a stop comes once this is set, long after it took effect
+        self.answers_stop.set()
 
     def record(self, event, **data):
         self.records.append({"seq": len(self.records) + 1, "event": event, "time": time.time(), **data})
@@ -60,7 +63,7 @@ class Host:
 
     def resume(self):
         """It goes on: what waited enters."""
-        self.state, waiting, self.waiting = "running", self.waiting, []
+        self.life, waiting, self.waiting = "running", self.waiting, []
         for row in waiting:
             self.record("user", text=row["text"], from_owner=True)
         self.busy = bool(waiting)
@@ -70,12 +73,12 @@ class Host:
         name, query = parts.path.rsplit("/", 1)[1], {key: value[0] for key, value in parse_qs(parts.query).items()}
         self.calls.append(("GET", name, query))
         if name == "life":
-            return {"busy": ["main"] if self.busy else [], "state": self.state, "problem": None, "spent_today": 0.12, "quota": self.quota}
+            return {"busy": ["main"] if self.busy else [], "state": self.life, "problem": None, "spent_today": 0.12, "quota": self.quota}
         if name == "chats":
             return {"chats": [{"chat": "main", "title": "Main conversation", "updated": 1.0}]}
         if name == "chat":
             return {"records": [row for row in self.records if row["seq"] > int(query.get("after") or 0)], "live": self.live,
-                    "busy": self.busy, "stopping": self.stopping, "state": self.state, "problem": None, "waiting": list(self.waiting)}
+                    "busy": self.busy, "stopping": self.stopping, "state": self.life, "problem": None, "waiting": list(self.waiting)}
         if name == "steps":
             return {"works": self.works, "before": None}
         raise RemoteError("no such route")
@@ -85,7 +88,7 @@ class Host:
         self.calls.append(("POST", name, body))
         if name == "say":
             text = "\n".join(block["text"] for block in body["content"] if block["type"] == "text")
-            if self.state != "running":
+            if self.life != "running":
                 self.waiting.append({"id": f"w{len(self.waiting)}", "text": text, "queued": time.time(), "files": []})
                 return {"chat": "main", "queued": self.waiting[-1]["id"]}
             self.record("user", text=text, from_owner=True)
@@ -95,9 +98,13 @@ class Host:
             return {"id": "att1", "uri": "attachment:att1", "name": body.get("name"), "mime": body.get("type")}
         if name == "opened":
             return {"ok": True}
+        if name == "stop" and self.refuses_stop:
+            raise RemoteError("the stop did not come through")
         if name == "stop" and self.takes_a_while:
             self.stopping = self.busy
-            return {"chat": "main", "stopped": self.busy, "stopping": self.busy}
+            answer = {"chat": "main", "stopped": self.busy, "stopping": self.busy}
+            self.answers_stop.wait(10)
+            return answer
         if name == "stop":
             stopped, self.busy, self.live = self.busy, False, None
             self.works = [{"work": 1, "time": time.time(), "ended": time.time(), "state": "stopped", "steps": []}] if stopped else []
@@ -157,7 +164,10 @@ class Driven(unittest.IsolatedAsyncioTestCase):
             self.sent = []
             self.chat.send = lambda text, files=(), **more: self.sent.append((text, list(files)))
             self.chat._open = lambda: None
-        self.running = asyncio.ensure_future(self.chat.app.run_async(pre_run=self.chat._begin))
+        # What the app throws where nobody waits for it would stop it with "Press ENTER to continue", and the keys that follow are lost.
+        self.thrown = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, what: self.thrown.append(what.get("exception") or what["message"]))
+        self.running = asyncio.ensure_future(self.chat.app.run_async(pre_run=self.chat._begin, set_exception_handler=False))
         await self.until(lambda: self.chat.app.is_running and self.chat.app.render_counter > 0)
         if host is not None:
             await self.until(lambda: self.chat.conversation is not None and self.chat.status != "starting")
@@ -170,6 +180,7 @@ class Driven(unittest.IsolatedAsyncioTestCase):
             if not self.running.done():
                 chat.app.exit()
             await asyncio.wait_for(self.running, 3)
+            self.assertEqual(self.thrown, [])
 
     async def press(self, *texts):
         for text in texts:
@@ -356,7 +367,7 @@ class WorkingTests(Driven):
 
     async def test_what_is_said_while_it_is_paused_waits_and_is_listed(self):
         host = Host()
-        host.state = "paused"
+        host.life = "paused"
         chat = await self.open(host)
         await self.press("first", ENTER)
         await self.until(lambda: len(chat.unsent) == 1)
@@ -377,9 +388,9 @@ class WorkingTests(Driven):
         await self.press("a long task", ENTER)
         await self.until(lambda: chat.status == "RUNNING")
         await self.press(ESC)
-        await self.until(lambda: "  ⎿  Stopped" in self.printed, 4)
+        await self.until(lambda: "  ⎿  Stopped" in self.printed and chat.status == "IDLE", 4)
         self.assertEqual(host.posted("stop"), [{"identity": "default", "chat": "main"}])
-        self.assertEqual((chat.status, chat.interrupted), ("IDLE", False))
+        self.assertFalse(chat.interrupted)
 
     async def test_what_begins_after_a_stop_goes_on_and_can_be_stopped(self):
         host = Host()
@@ -395,6 +406,82 @@ class WorkingTests(Driven):
         await self.until(lambda: len(host.posted("stop")) == 2, 4)
         host.busy = host.stopping = False
         await self.until(lambda: (chat.status, chat.interrupted) == ("IDLE", False), 4)
+
+    async def read_again(self, host):
+        """The conversation was read twice more: what the first of them said is on the screen."""
+        reads = lambda: sum(call[:2] == ("GET", "chat") for call in host.calls)
+        before = reads()
+        await self.until(lambda: reads() >= before + 3)
+
+    async def test_a_stop_that_returns_late_says_nothing_of_what_goes_on_by_then(self):
+        returns, returned, stop = threading.Event(), threading.Event(), life_view.AgentChat.stop
+        self.addCleanup(returns.set)
+
+        def late(conversation):
+            try:
+                return stop(conversation)
+            finally:
+                returns.wait(10)
+                returned.set()
+
+        host = Host()
+        host.takes_a_while = True
+        with mock.patch.object(life_view.AgentChat, "stop", late):
+            chat = await self.open(host)
+            await self.press("a long task", ENTER)
+            await self.until(lambda: chat.status == "RUNNING")
+            await self.press(ESC)
+            await self.until(lambda: host.stopping and chat.conversation.stopping)
+            host.busy = host.stopping = False
+            await self.until(lambda: (chat.status, chat.interrupted) == ("IDLE", False))
+            returns.set()
+            await self.until(returned.is_set)
+            await self.read_again(host)
+            self.assertEqual((chat.status, chat.interrupted), ("IDLE", False))
+
+    async def test_what_begins_before_a_stop_is_answered_goes_on_and_can_be_stopped(self):
+        host = Host()
+        host.takes_a_while = True
+        self.addCleanup(host.answers_stop.set)
+        chat = await self.open(host)
+        await self.press("a long task", ENTER)
+        await self.until(lambda: chat.status == "RUNNING")
+        host.answers_stop.clear()
+        await self.press(ESC)
+        await self.until(lambda: chat.conversation.stopping)
+        self.assertIn("Stopping", self.text(chat._working()))
+        host.stopping = False  # that is over, and a new message led to another
+        await self.until(lambda: "esc to interrupt" in self.text(chat._working()))
+        host.answers_stop.set()
+        await self.read_again(host)
+        self.assertIn("esc to interrupt", self.text(chat._working()))
+        await self.press(ESC)
+        await self.until(lambda: len(host.posted("stop")) == 2 and host.stopping)
+        host.busy = host.stopping = False
+        await self.until(lambda: (chat.status, chat.interrupted) == ("IDLE", False))
+
+    async def test_a_stop_whose_effect_was_over_before_it_was_seen_leaves_what_began_since(self):
+        host = Host()
+        chat = await self.open(host)
+        await self.press("a long task", ENTER)
+        await self.until(lambda: chat.status == "RUNNING")
+        with mock.patch.object(host, "post", side_effect=lambda path, body, timeout=None: {"chat": "main", "stopped": True, "stopping": True}):
+            await self.press(ESC)  # another goes on by the time that the conversation is read
+            await self.until(lambda: not chat.interrupted)
+        self.assertIn("esc to interrupt", self.text(chat._working()))
+
+    async def test_a_stop_that_fails_can_be_asked_for_again(self):
+        host = Host()
+        host.refuses_stop = True
+        chat = await self.open(host)
+        await self.press("a long task", ENTER)
+        await self.until(lambda: chat.status == "RUNNING")
+        await self.press(ESC)
+        await self.until(lambda: any("did not come through" in line for line in self.printed) and not chat.interrupted)
+        self.assertEqual(chat.status, "RUNNING")
+        host.refuses_stop = False
+        await self.press(ESC)
+        await self.until(lambda: (chat.status, chat.interrupted) == ("IDLE", False))
 
     async def test_what_comes_after_it_was_stopped_before_its_first_step_is_shown(self):
         host = Host()

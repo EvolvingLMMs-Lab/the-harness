@@ -1938,18 +1938,9 @@ class Chat(Commands):
         if conversation is None or self.interrupted:
             return
         if isinstance(conversation, life.AgentChat):
-            self.interrupted = True
-            generation = self.generation
+            self.interrupted = True  # until its next "agent_state"
             self.app.invalidate()
-
-            def stop():
-                stopping = False
-                try:
-                    stopping = conversation.stop()
-                finally:  # asked for, it is as the host says
-                    self._later(lambda: generation == self.generation and setattr(self, "interrupted", stopping))
-
-            self._background(stop)
+            self._background(conversation.stop)
         elif self.status == "RUNNING":
             self.interrupted = True
             self._background(conversation.pause)

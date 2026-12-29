@@ -99,7 +99,9 @@ class AgentChat:
         self.model_options = None
         self.meta = {}
         self.status = "IDLE"
-        self.stopping = False
+        self.stopping = False  # as the host said last; only `records` changes this
+        self._asked = None  # the last request to stop, until an "agent_state" says how it is since then
+        self._answered = False  # that was answered, or failed, before there was one
         self.life = {}
         self.agent = {}
         self.live = None  # what it does now
@@ -152,6 +154,8 @@ class AgentChat:
             threading.Thread(target=self._read_stream, args=(cursor, events, stop, gone, cancellation), daemon=True).start()
         try:
             while not stop.is_set():
+                if self._answered:
+                    yield from self._after_stop(cursor)
                 if self.look_now or time.monotonic() - looked >= LOOK:
                     looked, self.look_now = time.monotonic(), False
                     yield from self._read(stop, lambda: self._look(others))
@@ -324,8 +328,20 @@ class AgentChat:
             self.life = {**self.life, "state": payload["state"], "problem": payload.get("problem")}
         status, stopping = "RUNNING" if payload.get("busy") else "IDLE", bool(payload.get("busy") and payload.get("stopping"))
         if (status, stopping) != (self.status, self.stopping):
-            self.status, self.stopping = status, stopping
-            yield {"event": "agent_state", "status": status, "stopping": stopping, "agent_chat": self.chat}
+            yield self._is(status, stopping)
+
+    def _is(self, status: str, stopping: bool) -> dict:
+        self.status, self.stopping, self._asked = status, stopping, None
+        return {"event": "agent_state", "status": status, "stopping": stopping, "agent_chat": self.chat}
+
+    def _after_stop(self, cursor: list):
+        """How it is after a request to stop of which nothing was seen, also if that is as before: it failed, or another wake goes on already."""
+        self._answered = False
+        try:
+            now = self.client.get("chat", **self.at, after=cursor[0])
+        except Exception:  # noqa: BLE001 - it is as it was known; the chat goes on
+            now = {"busy": self.status == "RUNNING", "stopping": self.stopping}
+        yield self._is("RUNNING" if now.get("busy") else "IDLE", bool(now.get("busy") and now.get("stopping")))
 
     def _row(self, row: dict) -> dict:
         """A message; in the window of a workspace nothing says that it is about that."""
@@ -508,12 +524,16 @@ class AgentChat:
         """A page of its messages, the last ones or those before one: {records, oldest_seq, has_more}."""
         return self.client.get("chat", **self.at, before=before, limit=HISTORY)
 
-    def stop(self) -> bool:
-        """Stop what goes on for it; whether something that goes on is to stop."""
-        answer = self.client.post("stop", self.at)
-        self.stopping = bool(answer.get("stopping"))  # what begins after that is told as a change of it
-        self.nudge()
-        return self.stopping
+    def stop(self) -> None:
+        """Stop what goes on for it. What becomes of that is told by `records` alone, in an "agent_state" that always follows: the answer
+        can come after another state that was told since."""
+        self._asked = asked = object()
+        try:
+            self.client.post("stop", self.at)
+        finally:
+            if self._asked is asked:
+                self._answered = True
+            self.nudge()
 
     def rename(self, title: str) -> str:
         """Give a branch this title, "" for its first message again; the title that it has then."""
