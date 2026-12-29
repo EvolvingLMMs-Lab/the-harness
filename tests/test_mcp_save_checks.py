@@ -50,3 +50,16 @@ class SaveCheckTests(TestCase):
         self.assertIn("Added 2 MCP servers: good, last", out)
         self.assertIn("Not added bad: 'ftp://127.0.0.1/' is not an http(s) address", err)
         self.assertEqual([row["name"] for row in connectors.mcp_servers()], ["good", "last"])
+
+    def test_two_names_that_differ_only_by_case_or_punctuation_are_not_kept_as_one_secret(self):
+        problem = self.refused("mcp_value", connectors.mcp_add, "cases", command="files-server",
+                               env={"QA": "red", "qa": "blue"})
+        self.assertIn("QA and qa", problem.reason)
+        self.assertNotIn("blue", str(problem))
+        self.refused("mcp_value", connectors.mcp_add, "heads", url="https://mcp.example.com/mcp",
+                     headers={"X-QA": "red", "X_QA": "blue"})
+        self.assertEqual(connectors.mcp_servers(), [])
+        self.assertEqual(run("mcp", "add", "--env", "QA=red", "--env", "qa=blue", "cases", "--", "files-server")[0], 1)
+        connectors.mcp_add("cases", command="files-server", env={"QA": "red"})
+        self.refused("mcp_value", connectors.mcp_update, "cases", env={"QA": None, "qa": "blue"})
+        self.assertEqual(connectors.mcp_servers()[0]["env"], ["QA"])

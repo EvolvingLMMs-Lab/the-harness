@@ -204,11 +204,15 @@ def _secrets(record: dict, name: str, env, headers, credentials) -> None:
             raise Problem(f"an MCP server {'started by a command' if stdio else 'at an address'} takes "
                           f"{'environment variables' if stdio else 'headers'}, not {kind}",
                           "give environment variables to a command and headers to an address", code="mcp_target")
-        wanted[kind] = {}
+        wanted[kind], fields = {}, {}
         for key, value in dict(given).items():
             key, field = str(key).strip(), _field(str(key).strip())
             if not key:
                 continue
+            if fields.setdefault(field, key) != key:   # QA and qa, X-QA and X_QA: one placeholder, one value
+                raise Problem(f"{fields[field]} and {key} would be kept as one secret", "a server's "
+                              + ("variables" if kind == "env" else "headers") + " differ by more than case and "
+                              "punctuation: give one of them", code="mcp_value")
             if value in (None, ""):
                 if key not in old:
                     raise Problem(f"{key} has no value", f"give it as {key}=value" if kind == "env"
