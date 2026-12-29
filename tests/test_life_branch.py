@@ -255,6 +255,16 @@ class ModelTests(BranchCase):
 
 
 class StoppedTests(BranchCase):
+    def test_a_title_that_is_too_long_is_not_cut(self):
+        self.talked(("one", "two"))
+        branch = self.say("tea", chat=f"branch:{HERE}/2")["chat"]
+        self.ask("chats", action="rename", chat=branch, title="x" * 80)
+        with self.assertRaises(Problem) as refused:
+            self.ask("chats", action="rename", chat=branch, title="x" * 80 + " / KEEP")
+        self.assertEqual(refused.exception.code, "too_long")
+        self.assertIn("a title is at most 80 characters, and this one is 87", str(refused.exception))
+        self.assertEqual(self.rows()[branch]["title"], "x" * 80)
+
     def test_what_is_said_while_the_world_is_stopped(self):
         self.talked(("one", "two"), ("three", "four"))
         there = self.say("a", chat=f"branch:{HERE}/2")["chat"]

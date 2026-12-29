@@ -411,7 +411,9 @@ class LifeChat:
             if not path.startswith(f"{WITH_THE_PERSON}:") or self._file is None:
                 raise Problem("only a branch gets another name or is not shown", "the-harness agent chats lists the conversations", code="no_branch")
             if title is not None:
-                self._shown[path] = self._shown.get(path, {}) | {"title": _on_one_line(title)[:TITLE]}
+                if len(title := _on_one_line(title)) > TITLE:
+                    raise Problem(f"a title is at most {TITLE} characters, and this one is {len(title)}", "give it a shorter one", code="too_long")
+                self._shown[path] = self._shown.get(path, {}) | {"title": title}
             if hidden is not None:
                 self._shown[path] = self._shown.get(path, {}) | {"hidden": hidden}
             save(self._file.with_name(SHOWN), self._shown)
