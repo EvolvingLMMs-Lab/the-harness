@@ -1,5 +1,5 @@
 """How the behavior tree changes by itself: the node that grows from a wake, and the condition of a node that is determined anew when it no
-longer holds for what is recorded.
+longer holds for what is recorded, or judges an object that is gone.
 
 What is computed here only reads. The changes are made by programs of the behavior tree and of the node (`behavior_tree`).
 
@@ -33,6 +33,11 @@ Selector is not looked at: it is to handle all that no other does. What the trig
 another thing: by that a node can come to cover less. A Selector, a Sequence or a Parallel with a condition is not looked at itself: what they lead to is
 kept apart by the conditions of the nodes in them.
 
+A judgment that was added, as the condition was determined, can name an object that is removed later, such as the signal of a task. It would hold for nothing any more, and what the leaf does would end with that object. So
+the condition is determined once more without it, for all it held for in which the leaf was right (`without_what_is_gone`). What came and what somebody wrote into it stay, also if that object is gone. Nor is what
+is gone taken into any condition: what is recorded of it keeps nothing apart that is still to come. For a leaf that does nothing before one that wakes the model the time is no way to keep them apart, as
+when it grew; if there is no other it stays, and the model is woken.
+
 A leaf that wakes the model is one that somebody added. For that it is right if something changed, whatever it was, and wrong if nothing did (`_with_rests`). It becomes a Selector: before it, with the condition it had, there is a leaf that does nothing for each
 object of which nothing came. If it is in such a Selector already these are added there. What they handle is not looked at again for the one that wakes the model. One that judges nothing that came stays: what does nothing in its place would handle all that comes meanwhile.
 
@@ -57,6 +62,7 @@ CHOICES, REPLACEABLE, all of them here:
 - that what somebody wrote into a condition is never taken out, only moved or added to;
 - that a leaf which wakes the model is not split by when the situations were, neither by the clock nor by the time of day: once nothing was to be done, that would end what somebody meant to be there. It gets harder to trigger by
   the wakes for which the model was not due;
+- that it is looked at in each tick, before the tree is used, whether an object is gone that a node judges (`executions`), and not when an object is removed. It is the same for what is done, as nodes are triggered only in ticks;
 - that a node that was rewritten is known by the last record at that moment and what it covered then (`nodes.REWRITTEN`)."""
 
 from __future__ import annotations
@@ -72,7 +78,7 @@ from harness_agent.agent import behavior_tree, nodes, situation, thresholds
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Point, Records, may_be, outcome_of
 from harness_agent.agent.tick import FAILURE, SUCCESS, Node, Reach, Tree, handler, reaches, walk
 from harness_agent.agent.wake import DONE, Wake
-from harness_agent.world import Call, Execution, World, WorldObject
+from harness_agent.world import Call, Execution, World, WorldError, WorldObject
 
 MOMENT = 0.001  # seconds that a wake lasts at least, if the clock does not show that it lasted
 BEYOND = 86400.0  # seconds from a time that a judgment of the clock has to hold for to where it ends, if no other time is recorded there
@@ -96,7 +102,7 @@ def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable
     if not left:
         rests = None if situation.came(now) else _in_place_of_what_woke(world, wake, tree, records)
         return None if rests is None else _all_that_grows(tree, [rests])
-    made = functools.cache(made)
+    made, is_there = functools.cache(made), _is_there(world)
     repeats = wake.ended == DONE and bool(calls if wake.changed else not any("failed" in one for one in wake.made))
     if repeats and wake.changed:  # one that failed, and is what was to be done all the same
         same = [reach for node, reach in reaches(tree.root) if node.path in failed and node.action == nodes.repeating(calls)]
@@ -133,7 +139,7 @@ def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable
                 again.append(same)
                 continue
             condition = condition_for(ones, number)
-            apart = _Apart.of(records.naming(_what_came(condition)), does, condition)
+            apart = _Apart.of(records.naming(_what_came(condition)), does, condition, is_there=is_there)
             if (found := apart.condition(alone, _draws(world, f"{wake.record} {number}"))) is None and len({repr(situation.itself(one)) for one in ones}) > 1:
                 ahead += [[one] for one in ones]  # not one leaf for whichever of them comes; this goes on with each
                 continue
@@ -244,7 +250,7 @@ def there_again(world: World, wake: Wake, tree: Tree, there: list[tuple[Node, Re
                 eased.add(_side(judgment))
                 judgment = judgment | {"threshold": thresholds.inherited(by["threshold"], nodes.kind_of(by), kind, draw(f"again {_name(judgment)}"), _nearest(judgment, mine))}
             condition.append(judgment)
-        apart = _Apart.of(points, does, condition, node.rewritten, moved=lambda side: side not in eased)
+        apart = _Apart.of(points, does, condition, node.rewritten, moved=lambda side: side not in eased, is_there=_is_there(world))
         if (found := apart.condition(mine, draw)) is not None:
             return {"node": node.path, "condition": found}
     return None
@@ -389,12 +395,31 @@ def determined(world: World, tree: Tree, unit: Unit, records: Records, own: Outc
     # That all have the one outcome that the node has itself is found without looking at them.
     if not any(does.is_right(point) is False and not is_old(point) for point in unit.covered(records, but=own)):
         return None
+    return _anew(world, unit, records, does)
+
+
+def judging_what_is_gone(world: World, tree: Tree) -> list[Unit]:
+    """The units with a judgment that was added to the condition and names an object that is gone."""
+    is_there = _is_there(world)
+    with world.reading():
+        return [unit for unit in units(tree) if len(_without_what_is_gone(unit.node.condition, unit.node.rewritten, is_there)) < len(unit.node.condition)]
+
+
+def without_what_is_gone(world: World, tree: Tree, unit: Unit, records: Records, own: Outcome | None) -> Anew | Parts | None:
+    """What comes of a unit that judges what is gone, as its condition is determined anew without that; None if it stays, as nothing else keeps apart what it has to. `own` is as for `determined`."""
+    return _anew(world, unit, records, _Does.of(tree, unit.path, own, unit.path), in_time=not _is_before_what_wakes(tree, unit.node))
+
+
+def _anew(world: World, unit: Unit, records: Records, does: _Does, in_time: bool = True) -> Anew | Parts | None:
+    """One condition, or as many as it takes, for all situations that a unit covers and in which it was right. None if there is no such situation, or they cannot be kept apart from the others."""
+    node, is_there = unit.node, _is_there(world)
     mine = [point for point in unit.covered(records) if does.is_right(point)]
     if not mine:
         return None
-    items = _what_came(node.condition)
-    points = [point for point in (records.naming(items) if items else unit.covered(records)) if unit.above.holds(point.situation())]
-    apart = _Apart.of(points, does, node.condition, node.rewritten, moved=lambda _side: True)
+    left = _without_what_is_gone(node.condition, node.rewritten, is_there)
+    items = _what_came(left)
+    points = [point for point in (records.naming(items) if items else unit.having(left).covered(records)) if unit.above.holds(point.situation())]
+    apart = _Apart.of(points, does, node.condition, node.rewritten, in_time=in_time, moved=lambda _side: True, is_there=is_there)
     groups = apart.groups(mine_now := [point.situation() for point in mine])
     if groups is None:
         return None
@@ -406,11 +431,38 @@ def determined(world: World, tree: Tree, unit: Unit, records: Records, own: Outc
     for number, group in enumerate(groups):
         situations = [mine_now[place] for place in group]
         inherited = [_inherited(world, judgment, situations, f"{unit.path} {number} {place}") for place, judgment in enumerate(node.condition)]
-        found = _Apart.of(points, does, inherited, node.rewritten).condition(situations, _draws(world, f"{unit.path} {number}"))
+        found = _Apart.of(points, does, inherited, node.rewritten, in_time=in_time, is_there=is_there).condition(situations, _draws(world, f"{unit.path} {number}"))
         if found is None:
             return None
         parts.append(_leaf(found, node.action) | _as_rewritten(node))
     return Parts(unit.path, parts)
+
+
+def _is_before_what_wakes(tree: Tree, node: Node) -> bool:
+    """Whether a leaf that does nothing grew before one that wakes the model (`_with_rests`), or is a part of one that did."""
+    return node.action["kind"] == nodes.NOTHING and node.rewritten is None and any(
+        one.kind == nodes.SELECTOR and one is not tree.selector and one.children[-1].wakes and _is_in(node.path, tuple(child.path for child in one.children[:-1])) for one in tree.each() if one.children)
+
+
+def _is_there(world: World) -> Callable[[Any], bool]:
+    """Whether there is an object now at each path that an item names."""
+    @functools.cache
+    def is_at(path: str) -> bool:
+        try:
+            return world.resolve(path) is not None
+        except WorldError:
+            return False
+
+    return lambda item: all(is_at(one["object"]) for one in _items(item) if one.get("object") is not None)
+
+
+def _without_what_is_gone(condition: Condition, rewritten: dict[str, Any] | None, is_there: Callable[[Any], bool]) -> Condition:
+    """A condition without the judgments that were added to it and name an object that is gone. Added are all but what somebody wrote, or if it grew but the first for what came, which is what it grew for."""
+    if rewritten is not None:
+        own = set(map(_side, rewritten["covered"]["condition"]))
+    else:
+        own = set(map(_side, [judgment for judgment in condition if _what_came([judgment])][:1] or condition))
+    return [judgment for judgment in condition if _side(judgment) in own or is_there(judgment["item"])]
 
 
 def _as_rewritten(node: Node) -> dict[str, Any]:
@@ -442,7 +494,7 @@ def _with_rests(world: World, tree: Tree, unit: Unit, records: Records) -> Anew 
         return None
     selector = next(node for node in tree.each() if any(child.path == unit.path for child in node.children))
     within = selector.kind == nodes.SELECTOR and selector is not tree.selector and selector.children[-1].path == unit.path
-    leaves = []
+    leaves, is_there = [], _is_there(world)
     for name, found in vain.items():
         item = situation.itself(found[0][1])
         points = [point for point in records.naming([item]) if unit.above.holds(point.situation())]
@@ -454,9 +506,9 @@ def _with_rests(world: World, tree: Tree, unit: Unit, records: Records) -> Anew 
         for rests in selector.children[:-1] if within else ():
             if rests.kind == nodes.LEAF and rests.action["kind"] == nodes.NOTHING and rests.rewritten is None and item in _what_came(rests.condition):
                 mine = [point.situation() for point in records.done_by(rests.path)] + alone
-                if (condition := _Apart.of(points, replace(rests_do, path=rests.path), begins, in_time=False).condition(mine, draw)) is not None:
+                if (condition := _Apart.of(points, replace(rests_do, path=rests.path), begins, in_time=False, is_there=is_there).condition(mine, draw)) is not None:
                     return Anew(rests.path, condition)
-        apart = _Apart.of(points, rests_do, begins, in_time=False)
+        apart = _Apart.of(points, rests_do, begins, in_time=False, is_there=is_there)
         alone = [now for now in alone if apart.is_apart([now])]
         for number, group in enumerate(apart.groups(alone) or () if alone else ()):
             if (condition := apart.condition([alone[place] for place in group], _draws(world, f"{unit.path} {name} {number}"))) is not None:
@@ -499,7 +551,7 @@ Box = dict[Side, float]  # of some situations, for each side of what all of them
 @dataclass
 class _Apart:
     """What keeps some situations apart from others. `others` are those in which another thing was to be done, and `unknown` those of which that is not known. `had` is the condition that there is, or that is inherited; `came` are the items of which one has to be judged;
-    if `keeps`, all that there is stays. `in_time` is whether they can be kept apart by when they were, by the clock or the time of day. `moved` says of a judgment there is that it is put in the middle if it has to be somewhere else; any other begins there."""
+    if `keeps`, all that there is stays. `is_there` says of an item whether the object it names is there now; else nothing is kept apart by it. `in_time` is whether they can be kept apart by when they were, by the clock or the time of day. `moved` says of a judgment there is that it is put in the middle if it has to be somewhere else; any other begins there."""
 
     others: list[Situation]
     unknown: list[Situation]
@@ -508,17 +560,19 @@ class _Apart:
     keeps: bool
     in_time: bool
     moved: Callable[[Side], bool]
+    is_there: Callable[[Any], bool] = lambda _item: True
 
     @staticmethod
     def of(points: Iterable[Point], does: _Does, had: Condition, rewritten: dict[str, Any] | None = None, *, in_time: bool = True,
-           moved: Callable[[Side], bool] = lambda _side: False) -> _Apart:
-        """For a leaf that `does` this, from all that is recorded of what it is for."""
+           moved: Callable[[Side], bool] = lambda _side: False, is_there: Callable[[Any], bool] = lambda _item: True) -> _Apart:
+        """For a leaf that `does` this, from all that is recorded of what it is for. Of the condition there is, what was added and names what is gone is left out."""
         is_old, others, unknown = _is_old(rewritten), [], []
         for point in points:
             if not (right := does.is_right(point)):
                 (unknown if right is None or is_old(point) else others).append(point.situation())
+        had = _without_what_is_gone(had, rewritten, is_there)
         came = _what_came(had)
-        return _Apart(others, unknown, had, came, rewritten is not None or not came, in_time, moved)
+        return _Apart(others, unknown, had, came, rewritten is not None or not came, in_time, moved, is_there)
 
     def __post_init__(self) -> None:
         self._items = {_item_name(item): item for item in [*(judgment["item"] for judgment in self.had), *self.came]}
@@ -565,7 +619,7 @@ class _Apart:
         values = {name: [one["value"] for one in nodes.asked(self._items[name], now)] for name in self._first}
         for one in now["items"] if self.others else ():  # else nothing is to be kept apart, and no other judgment is needed
             item = situation.itself(one) if situation.arrives(one["what"]) else {"what": one["what"], "object": one["object"]}
-            if one["value"] is not None and (name := _item_name(item)) not in self._first:
+            if one["value"] is not None and (name := _item_name(item)) not in self._first and self.is_there(item):
                 self._items.setdefault(name, item)
                 values.setdefault(name, []).append(one["value"])
         return {(name, direction): _hardest(direction)(found) for name, found in values.items() if found for direction in thresholds.DIRECTIONS}
