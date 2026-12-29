@@ -17,7 +17,7 @@ Set these variables in the environment of the process serving the space. In chan
 | `EMAIL_USERNAME` | One full email address used for login and as the sender |
 | `EMAIL_PASSWORD` | Account or app password shared by both servers |
 
-Choose **Email** in the identity's channels. Specify the comma-separated IMAP folders to monitor and allow for actions (default `INBOX`) and an existing drafts folder (default `Drafts`). New mail is handed on whoever wrote it. The agent gets the mail of an address once you admit it (Settings › Channels, or `/channels` in the terminal chat), and that of a folder once you admit the folder. Attachments come with the mail and can be sent, up to 20 MB each.
+Choose **Email** in the identity's channels. Specify the comma-separated IMAP folders to monitor and allow for actions (default `INBOX`) and an existing drafts folder (default `Drafts`). New mail is handed on whoever wrote it. The agent gets the mail of an address once you admit it (Settings › Channels, or `/channels` in the terminal chat), and that of a folder once you admit the folder. Attachments come with the mail and can be sent, up to 20 MB each. Of a mail with attachments the first 30 MB are read: the agent is told which attachments of a larger one it did not get.
 
 For a standalone space, provide the owning identity's ASP public key and a private directory for the record.
 

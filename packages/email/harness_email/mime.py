@@ -68,11 +68,17 @@ def has_parts(raw: bytes) -> bool:
         return False
 
 
-def _files(message: EmailMessage) -> list[dict]:
-    """The attachments, as content blocks. One that is larger than a file may be, or cannot be read, is a text that says so."""
+def _files(message: EmailMessage, cut: bool = False) -> list[dict]:
+    """The attachments, as content blocks. One that is larger than a file may be, or cannot be read, is a text that says so,
+    and so is the one at which a mail that was `cut` ends: only its beginning is there."""
     found = []
-    for part in message.iter_attachments() if message.is_multipart() else ():
+    parts = list(message.iter_attachments()) if message.is_multipart() else []
+    ends = message.get_payload()[-1] if cut and message.is_multipart() and message.get_payload() else None
+    for part in parts:
         name = _safe_text(" ".join(str(part.get_filename() or "attachment").split()))[:120]
+        if part is ends:
+            found.append({"type": "text", "text": media.NOT_GOT.format(name=name, why="the mail is too large, and neither is what is attached after it")})
+            continue
         try:
             data = part.get_payload(decode=True) if not part.is_multipart() else part.get_payload(0).as_bytes()
         except _PARSE_ERRORS:
@@ -81,6 +87,8 @@ def _files(message: EmailMessage) -> list[dict]:
             found.append({"type": "text", "text": media.NOT_GOT.format(name=name, why="it is too large" if data else "it is empty or cannot be read")})
         else:
             found.append(media.block(media.File(name, part.get_content_type() if not part.is_multipart() else "message/rfc822", data)))
+    if cut and (not parts or parts[-1] is not ends):
+        found.append({"type": "text", "text": "The mail is too large: what is attached after its beginning was not got."})
     return found
 
 
@@ -104,8 +112,9 @@ def _only_other(message: EmailMessage, me: str) -> dict:
     return {"other": writers[0][0]} if addresses == {writers[0][0]} else {}
 
 
-def parse_message(raw: bytes, me: str = "") -> dict:
-    """Decode a possibly truncated IMAP fetch without following links or opening attachments."""
+def parse_message(raw: bytes, me: str = "", cut: bool = False) -> dict:
+    """Decode a possibly truncated IMAP fetch without following links or opening attachments. `cut`: more of the mail was
+    asked for than its preview, and still it is not whole."""
     try:
         message = BytesParser(policy=policy.default).parsebytes(raw)
     except _PARSE_ERRORS:
@@ -122,7 +131,7 @@ def parse_message(raw: bytes, me: str = "") -> dict:
     except _PARSE_ERRORS:
         body = ""
     try:
-        files = _files(message)
+        files = _files(message, cut)
     except _PARSE_ERRORS:
         files = []
     return {

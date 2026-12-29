@@ -314,9 +314,20 @@ class EmailTests(unittest.IsolatedAsyncioTestCase):
         await channel.poll_once()
         with patch("harness_email.mailbox.FETCH_BYTES", 2000):
             self.assertEqual(await self.told(channel, self.letter("long line\n" * 300, ("note.txt", b"seventeen bytes!!"))), ["note.txt"])
-            self.assertEqual(self.fetched[-2:], [2000, mailbox.WHOLE_BYTES])
+            self.assertEqual(self.fetched[-2:], [2000, mailbox.WHOLE_BYTES + 1])
             self.assertEqual(await self.told(channel, b"Subject: long\r\n\r\n" + b"long line\r\n" * 300), [])
             self.assertEqual(self.fetched[-1], 2000)  # a mail without parts has nothing attached: its beginning is enough
+
+    async def test_a_file_that_a_mail_is_too_large_for_is_said_and_not_given_in_part(self):
+        channel = self.channel()
+        await channel.poll_once()
+        raw = self.letter("See both", ("a.bin", bytes(3000)), ("b.bin", bytes(3000)), ("c.bin", b"c"))
+        with patch("harness_email.mailbox.FETCH_BYTES", 1000), patch("harness_email.mailbox.WHOLE_BYTES", raw.index(b"b.bin") + 2000):
+            first, second = await self.told(channel, raw)
+        self.assertEqual(first, "a.bin")
+        self.assertEqual(second, "The file b.bin was not got: the mail is too large, and neither is what is attached after it.")
+        with patch("harness_email.mailbox.FETCH_BYTES", 1000), patch("harness_email.mailbox.WHOLE_BYTES", len(raw)):
+            self.assertEqual(await self.told(channel, raw), ["a.bin", "b.bin", "c.bin"])  # a mail that just fits is whole
 
     async def test_what_is_said_in_a_private_chat_is_mailed_as_an_answer(self):
         channel = self.channel()

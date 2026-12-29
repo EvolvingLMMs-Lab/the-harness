@@ -64,7 +64,8 @@ def _fetch(client, folder, chat, validity, uid, *, me, body=False, files=False):
     raw = got(FETCH_BYTES)
     message = parse_message(raw, me)
     if files and len(raw) == FETCH_BYTES and has_parts(raw):  # it was cut, and something may be attached after the cut
-        message = parse_message(got(WHOLE_BYTES), me)
+        raw = got(WHOLE_BYTES + 1)
+        message = parse_message(raw[:WHOLE_BYTES], me, cut=len(raw) > WHOLE_BYTES)
     if not files:
         message.pop("files", None)
     if not body:
