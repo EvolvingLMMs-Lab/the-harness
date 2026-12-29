@@ -44,6 +44,10 @@ it refuses a value outside its bounds with the reason.
 
 The other `model` keys, its advanced settings, are listed under [model](#model) below.
 
+`model.provider`, `model.model` and `model.base_url` are written by the model choice, and
+`the-harness config get` and `set` do not take them: `the-harness model` chooses the model
+and `the-harness status` shows it.
+
 ## packages
 
 | Key | Values (default) | What it does |
@@ -219,7 +223,7 @@ The `agent` package's settings, one value for each identity, kept in its folder:
 | `access.capabilities` | `web_search`, `browser` (default: both on) | whether it may search the web and open pages |
 | `agent.autostart` | `true`, `false` (default `true`) | for all identities: start the session host at login; the value is whether the login item exists, and changing it installs or removes the item |
 
-Read and change any setting from the command line by its name, `section.key`:
+Read and change a setting from the command line by its name, `section.key` (the model's three keys above go through `the-harness model`):
 
 ```bash
 the-harness config show                    # every setting; the changed ones are marked

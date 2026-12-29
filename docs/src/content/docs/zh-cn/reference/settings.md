@@ -39,6 +39,8 @@ app = "code"
 
 其他 `model` 键，即它的高级设置，列在下面的 [model](#model) 中。
 
+`model.provider`、`model.model` 和 `model.base_url` 由模型选择写入，`the-harness config get` 和 `set` 不接受它们：用 `the-harness model` 选模型，用 `the-harness status` 查看。
+
 ## packages
 
 | 键 | 取值（默认值） | 作用 |
@@ -208,7 +210,7 @@ agent 何时可以使用你真实的鼠标和键盘。发送给后台窗口的�
 | `access.capabilities` | `web_search`、`browser`（默认都打开） | 它能不能搜索和打开网页 |
 | `agent.autostart` | `true`、`false`（默认 `true`） | 对所有身份：登录时启动会话宿主；它的值就是登录项是否存在，改它就是装上或移除登录项 |
 
-在命令行里用设置的名字 `section.key` 读取和修改任何一项：
+在命令行里用设置的名字 `section.key` 读取和修改一项（上面模型的三个键通过 `the-harness model` 修改）：
 
 ```bash
 the-harness config show                    # every setting; the changed ones are marked
