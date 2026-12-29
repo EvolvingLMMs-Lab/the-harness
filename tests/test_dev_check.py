@@ -6,6 +6,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from fnmatch import fnmatch
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -99,6 +100,18 @@ class ExecutionTests(unittest.TestCase):
         self.assertIn("this is why", said)
         self.assertRegex(said, r"tests/test_b\.py \.\.\. ok \(1 tests")
         self.assertRegex(said, r"1 of 2 test files passed\n  FAILED tests/test_a\.py")
+
+    def test_what_a_failure_wrote_is_shown_where_the_output_has_not_its_characters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "tests" / "test_a.py"
+            file.parent.mkdir()
+            file.write_text(self.case("self.fail('\u2500 \u4e2d\u6587')"), encoding="utf-8")
+            said = subprocess.run([sys.executable, "-c", "import sys; from pathlib import Path; import dev_check; root = Path(sys.argv[1]); "
+                                   "dev_check.ROOT = root; dev_check.python_test_files = lambda *_: ['tests/test_a.py']; sys.exit(dev_check.main(['--only', 'python']))", folder],
+                                  env={**os.environ, "PYTHONPATH": str(ROOT / "tools"), "PYTHONIOENCODING": "cp1252"}, capture_output=True, check=False)
+        self.assertEqual(said.returncode, 1, said.stderr)
+        self.assertIn("\u2500 \u4e2d\u6587", said.stdout.decode("utf-8"))
+        self.assertIn("0 of 1 test files passed", said.stdout.decode("utf-8"))
 
     def test_what_one_file_leaves_behind_is_not_there_for_the_next(self):
         code, said = self.executed({"tests/test_a.py": self.case("sys.left = os.environ['LEFT'] = 'x'"),

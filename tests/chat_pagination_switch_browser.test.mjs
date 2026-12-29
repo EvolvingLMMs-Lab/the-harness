@@ -32,6 +32,8 @@ const check = (cond, msg) => { if (!cond) throw new Error(msg) }
 const nextFrame = () => new Promise((r) => setTimeout(r, 40))
 
 try {
+    // A font that comes while the places are told breaks lines elsewhere, which moves what is below.
+    await Promise.all([...document.fonts].map((font) => font.load()))
     setLanguage('zh')
     const allRecords = []
     for (let i = 1; i <= 120; i++) {

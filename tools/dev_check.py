@@ -272,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {group}: {len(files)} test files", *files, sep="\n    ")
         return 0
 
+    for stream in (sys.stdout, sys.stderr):  # what a test wrote may have characters that the encoding of a pipe on Windows has not
+        stream.reconfigure(encoding="utf-8")
     groups = list(args.only) if args.only else [g for g in DEFAULT_GROUPS if not (args.no_pr and g == "pr")]
     failed = []
     for group in groups:
