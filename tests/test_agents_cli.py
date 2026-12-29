@@ -80,3 +80,13 @@ class AgentsCliTests(TestCase):
         self.assertNotIn("cloud:anthropic", rows)
         self.assertEqual(run("rm", "terminal:localterm")[0], 0)
         self.assertEqual(run("get", "terminal:localterm")[0], 1)
+
+    def test_the_test_that_add_suggests_is_of_the_agent_just_added(self):
+        status, out, _ = run("add", "codex-acp", "--", sys.executable, "-c", "pass")
+        self.assertEqual(status, 0)
+        suggested = out.split("the-harness agents test ")[1].split()[0]
+        self.assertEqual(connectors._agent_id(suggested), "acp:custom/codex-acp")
+        self.assertEqual(connectors._agent_id("codex-acp"), "acp:codex-acp")   # the short name is the registry's
+        with mock.patch.object(connectors, "_hook", return_value=lambda *args, **kwargs: None):
+            out = run("add", "gemini")[1]
+        self.assertIn("the-harness agents test gemini tries it", out)

@@ -144,8 +144,9 @@ def main(arguments=None):
             else:
                 name = args.name if action == "add" else args.id
                 found = connectors.agent_add(name, argv or None, env=getattr(args, "env", ()))
+                # A command of your own is named in full: its short name may be a registry agent's too.
                 print(f"Added {found['id']}" + ("" if argv else " (its adapter is installed)")
-                      + f": the-harness agents test {found['id'].removeprefix('acp:').removeprefix('custom/')} tries it")
+                      + f": the-harness agents test {found['id'] if argv else found['id'].removeprefix('acp:')} tries it")
         elif action in ("remove", "rm"):
             wanted = args.id if ":" in args.id else connectors._agent_id(args.id)
             host.agent_remove(wanted) if wanted.startswith(("terminal:", "cloud:")) else connectors.agent_remove(wanted)
