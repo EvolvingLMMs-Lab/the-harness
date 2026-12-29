@@ -192,6 +192,22 @@ class SharedLibraryTests(Temporary):
         with self.assertRaisesRegex(ValueError, "no entry"):
             ask("retire", why="Twice")
 
+    def test_a_share_that_stops_while_writing_keeps_the_earlier_archive(self):
+        library = self.learned()
+        packed = self.root / "site" / "my-app.tar.gz"
+        self.assertEqual(self.run_cli("share", str(library), str(packed), "--yes")[0], 0)
+        before = packed.read_bytes()
+
+        # Stopped (Ctrl+C, a kill) when the new archive is written but not yet in its place.
+        def stopped(*args, **kwargs):
+            self.assertEqual(packed.read_bytes(), before)
+            raise KeyboardInterrupt
+
+        with mock.patch("os.replace", stopped):
+            self.assertNotEqual(self.run_cli("share", str(library), str(packed), "--yes")[0], 0)
+        self.assertEqual(packed.read_bytes(), before)
+        self.assertEqual(sorted(path.name for path in packed.parent.iterdir()), ["my-app.tar.gz"])
+
     def test_library_show_of_what_is_not_there_fails(self):
         for argv in (("library", "show", "no_such"), ("library", "show", "no_such", "--json")):
             code, out, err = self.run_cli(*argv)

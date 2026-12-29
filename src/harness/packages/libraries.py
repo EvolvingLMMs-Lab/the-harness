@@ -30,7 +30,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from ..core import user_env
+from ..core import atomic_write, user_env
 from ..core.procs import hidden_window_kwargs
 from ..paths import home
 from ..runtime.learning.library import ADMISSIONS, INDEX, SECTIONS, TESTS, Library
@@ -426,8 +426,8 @@ def send(where: str, name: str, write, *, version: str | None = None, private: b
             packed = temporary / f"{name}.tar.gz"
             archive.build(folder, packed, prefix=name)
             if target["kind"] == "file":
-                Path(place).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(packed, place)
+                # (Whole or not at all: an archive stopped while written keeps the earlier one.)
+                atomic_write(place, packed.read_bytes())
                 preview["sent"] = str(Path(place).resolve())
             else:
                 scp = user_env.which("scp")
