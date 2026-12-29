@@ -172,25 +172,6 @@ class SampleTests(AgentCase):
         self.assertRegex(calls[5]["failed"], "^nobody answered in 0.2 seconds")
         self.kept("external", memory=memory)
 
-    def test_what_an_earlier_version_left(self):
-        """One item of the situation was said to have caused the tick, and a judgment could say of an item that it had to be that."""
-        self.say("hi")
-        self.settled(self.ada)
-        items = [situation.item("signal received", 41.5, "/App/tasks"), situation.item(situation.ARRIVED, 60.25, CHAT), situation.item(situation.ARRIVED, 70.5, "/App/calendar"),
-                 situation.item("clock", 1_766_600_000.0)]
-        with self.ada._world_lock, self.ada.world._changing():
-            world = self.ada.world
-            board, memory, node = map(world.resolve, ("/Agent/blackboard", "/Agent/memory", f"{SELECTOR}/2"))
-            world._change(board, world.content(board) | {"items": items, "cause": 1})
-            last = world.resolve(f"/Agent/memory/{world.content(memory)['records']}")
-            world._change(last, world.content(last) | {"situation": {"items": items, "cause": 1}})
-            own = world.content(node)
-            world._change(node, own | {"condition": [own["condition"][0] | {"item": {"what": situation.ARRIVED, "object": CHAT, "cause": True}}]})
-        shown = self.shown()
-        self.assertEqual(self.came(), [(situation.ARRIVED, CHAT)])
-        self.assertEqual(shown["memory"]["records"][0]["cause"], items[1])
-        self.kept("earlier", **shown)
-
 
 def judged(node):
     """The item of the first judgment of a node."""

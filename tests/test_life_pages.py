@@ -13,6 +13,7 @@ from unittest import mock
 from test_life_agent import CHAT, AgentCase  # first: it finds the packages
 from test_life_world import until
 
+from earlier_worlds import BEFORE_TICKS, lay
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.agent import Reply
@@ -259,16 +260,10 @@ class BeginningTests(AgentCase):
 
     def test_a_world_whose_app_has_no_names(self):
         """As one that began before the chat had them."""
-        life = self.begun_as("cy")
-        with life._world_lock, life.world._changing():
-            chat = life.world.resolve(CHAT)
-            own = life.world.content(chat)
-            for field in ("programs", "permissions"):
-                del own[field]["accounts"]
-            del own["accounts"]
-            life.world._change(chat, own)
-        self.assertNotIn("Participants call", self.facts_for(life))
-        life.identity.rename("Cyan")
+        lay(identity := Identity("cy"), BEFORE_TICKS)
+        identity.rename("Cyan")
+        life = self.service.life("cy")
+        self.settled(life)
         self.assertIn("by the name Cyan.", self.facts_for(life))
 
 

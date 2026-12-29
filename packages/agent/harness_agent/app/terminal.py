@@ -51,8 +51,8 @@ import re
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
-from harness_agent.app.consent import (AGENT, ASK, ASK_NO_MORE, PERMIT, RENEWED, answer, ask_no_more, asking, by_a_wake, closed, consented, counts, for_the_agent,
-                                       permitting, renew, requested, requesting)
+from harness_agent.app.consent import (AGENT, ASK, ASK_NO_MORE, PERMIT, answer, ask_no_more, asking, by_a_wake, closed, consented, counts, for_the_agent,
+                                       permitting, requested, requesting)
 from harness_agent.app.exchange import exchanged, participant_name
 
 NAME = "terminal"
@@ -117,7 +117,8 @@ def _terminal(app: str) -> dict[str, Any]:
         receive=(native("terminal.receive"), only(app))), NAME, app)
 
 
-def _workspace(fields: dict[str, Any], terminal: str, agent: str, consenting: list[dict[str, str]]) -> dict[str, Any]:
+def workspace(fields: dict[str, Any], terminal: str, agent: str, consenting: list[dict[str, str]]) -> dict[str, Any]:
+    """The initial content of a workspace with these `fields`, from the ids of the Terminal and of the Agent."""
     return consented(requested(having(
         execute=(native("terminal.workspace.execute"), for_the_agent(terminal, agent)), **{NOTE: (native(f"{WORKSPACE}.{NOTE}"), ANYONE)}, read=(native("terminal.workspace.read"), ANYONE),
         describe=(native("terminal.workspace.describe"), ANYONE), receive=(native("terminal.workspace.receive"), only(terminal))),
@@ -267,7 +268,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if kind == KEPT:
         name = workspace_name(content["place"])
-        me.create(name, _workspace({field: content[field] for field in (*HELD, "here") if field in content}, me.id(), me.id(AGENT), [content["creator"]]))
+        me.create(name, workspace({field: content[field] for field in (*HELD, "here") if field in content}, me.id(), me.id(AGENT), [content["creator"]]))
         return {"kind": kind, "object": mine(me, name)}
     path = me.given_path(value["object"])
     if path == me.path() and kind in (ENDED, FAILED):
@@ -316,7 +317,7 @@ def _connect(me: Any, participant: Any, content: dict[str, Any]) -> dict[str, An
     if me.path(mine(me, name)) is not None:
         return me.call(mine(me, name), "receive", {"kind": CONNECT, "content": content})
     now = me.time()
-    me.create(name, _workspace({"place": content["place"], "creator": participant, "time": now, "since": now, "last": 0, "commands": []}
+    me.create(name, workspace({"place": content["place"], "creator": participant, "time": now, "since": now, "last": 0, "commands": []}
                                | _of_place(content, now), me.id(), me.id(AGENT), [participant]))
     return {"kind": CONNECT, "object": mine(me, name)}
 
@@ -363,10 +364,6 @@ def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any]
     kind, content, own, now = arguments["kind"], arguments["content"], me.content(), me.time()
     if kind in (ENDED, FAILED):
         return _became(me, kind, content)
-    if kind == RENEWED:
-        renew(me, _workspace({}, me.id(mine(me, "..")), me.id(AGENT), [own["creator"]]), OPEN_THERE)
-        me.change({"here": content["here"]} | me.content())
-        return None
     if kind == INSTRUCTIONS:
         me.change(own | _instructions(content["text"], now))
         return None
@@ -377,12 +374,6 @@ def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any]
     changed = new["state"] != own["state"]
     me.change(new | ({"since": now} if changed else {}))
     return {"kind": kind, "object": me.path()} if changed else None
-
-
-def _renewed(me: Any, content: dict[str, Any]) -> None:
-    """The workspaces of a Terminal of an earlier version, too, get what one has now."""
-    for name in me.components():
-        me.call(mine(me, name), "receive", {"kind": RENEWED, "content": {"here": name in content.get("here", ())}})
 
 
 # What was given.
@@ -438,4 +429,4 @@ TERMINAL = Component(NAME, _terminal, "receive", {
     "terminal.workspace.read": _read_workspace,
     "terminal.workspace.describe": _describe,
     "terminal.workspace.receive": _receive_from_terminal,
-}, open=OPEN, renewed=_renewed, brought_in=("terminal.workspace.read",), at_first=("execute",))
+}, open=OPEN, brought_in=("terminal.workspace.read",), at_first=("execute",))

@@ -26,8 +26,8 @@ from typing import Any
 from harness_agent.app import admission, connected, given as gifts
 from harness_agent.app.admission import ASK_FIRST, GROUPS, PEOPLE
 from harness_agent.app.component import ANYONE, NOBODY, having, mine, native, takes
-from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, RENEWED, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, only_these, permitting,
-                                       receive_consent, renew, requested, requesting_any)
+from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, only_these, permitting,
+                                       receive_consent, requested, requesting_any)
 from harness_agent.app.connected import CONNECT, CONNECTED, CONNECTING, DISCONNECT, DISCONNECTED, NOT_CONNECTED
 from harness_agent.app.exchange import exchanged, is_participant, participant_name
 from harness_agent.world.backends import Native, WorldError
@@ -41,20 +41,6 @@ ACCESSORIES = "accessories"
 OPEN = (INSTALL, DISCONNECT, REMOVE)
 SHOWCASE = "showcase"
 INSTALLS = "installs"  # the program of the showcase that says what a work installs
-
-# The program `receive` that the App of an earlier version has in its content. What is here now takes its place there too.
-EARLIER_RECEIVE = """
-def run(me, arguments):
-    value = arguments["value"]
-    receive = me.content()["receive"]
-    component = value["component"]
-    if component not in receive:
-        raise ValueError(f"the App has no component {component!r}")
-    happened = me.call(component, receive[component], value)
-    if happened is not None:
-        return happened | {"component": component}
-"""
-
 
 def content(receive: Mapping[str, str], consenting: Iterable[dict[str, str]], agent: str | None = None) -> dict[str, Any]:
     """The initial content of the App. `agent` is the id of the Agent, None as long as there is none."""
@@ -105,10 +91,6 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return {"kind": kind, "object": _installed(me, {"connection": given["connection"], "settings": given.get("settings") or {}}, None, [])}
     if kind == DECIDED:
         return receive_consent(me, value)
-    if kind == RENEWED:
-        own = me.content()
-        renew(me, content(own["receive"], given[CONSENTING], me.id(AGENT)), OPEN)
-        return None
     if kind in ("sent", "not sent"):  # what became of having something removed outside
         return None
     raise ValueError(f"nothing of the kind {kind!r} happens to the App")
@@ -319,7 +301,7 @@ def _asker(me: Any, by: Any) -> Any:
 
 
 def natives() -> dict[str, Native]:
-    return {EARLIER_RECEIVE: _receive, f"{APP}.start": _start, f"{APP}.receive": _receive, f"{APP}.connections": _connections, f"{APP}.{INSTALL}": _install, f"{APP}.{DISCONNECT}": _disconnect,
+    return {f"{APP}.start": _start, f"{APP}.receive": _receive, f"{APP}.connections": _connections, f"{APP}.{INSTALL}": _install, f"{APP}.{DISCONNECT}": _disconnect,
             f"{APP}.{REMOVE}": _remove, f"{APP}.{PERMIT}": permitting(Permissions(OPEN)), f"{APP}.{REQUEST}": requesting_any(_check, _asker), f"{APP}.{CONSENT}": answer}
 
 

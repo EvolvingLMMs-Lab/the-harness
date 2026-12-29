@@ -1,5 +1,4 @@
-"""What participants decide on in an agent's world (`harness_agent.app.consent`), as the frontends have it, and how a world that began with an earlier
-version gets it.
+"""What participants decide on in an agent's world (`harness_agent.app.consent`), as the frontends have it.
 
 It is read from the contents of the objects, and nothing is executed for that. What the person decides goes the way of every participant
 (`Exchange.consent`).
@@ -13,18 +12,13 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.agent.accessories import WEAR
-from harness_agent.agent.initial import CREATE
-from harness_agent.agent.initial import PERMIT as PERMITTING
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, ObjectStore, exchanged, natives
 from harness_agent.app.connected import RULES
-from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, WAITING, who_may
-from harness_agent.app.initial_state import lacks
+from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, WAITING, who_may
 from harness_agent.app.installing import OPEN as OF_THE_APP
 from harness_agent.app.terminal import NAME as TERMINAL, OPEN_THERE, where_of
 from harness_agent.runtime.life_calendar import PERSON
-from harness_agent.runtime.life_terminal import is_here
-from harness_agent.world import EXTERNAL_EVENT, NoSuchObject, World, WorldError, WorldObject
+from harness_agent.world import NoSuchObject, WorldError, WorldObject
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
@@ -38,7 +32,6 @@ BECAME = ("number", "state", "exit_code", "reason")  # of the command that was e
 class LifeConsent:
     def __init__(self, life: Life) -> None:
         self._life = life
-        self.renewing = False  # the Agent does not go on yet
         self._failures: list[dict[str, Any]] = []  # of this process
         self._known: tuple[str, list[dict[str, Any]]] | None = None  # until the world changes: a stamp of what is shown, and the requests of it
 
@@ -158,35 +151,6 @@ class LifeConsent:
             return self._life.world.resolve(path).id
         except NoSuchObject:
             return None
-
-    def renew(self) -> None:
-        """A world that began with an earlier version gets what one has now, once: the App and every component change their own content for an external event that no
-        participant brings about. The Terminal is the last, and of that event alone the Agent is told if it lacks a program, which it then gives itself, with what it wore before there were objects for that.
-        It is called before the Agent goes on with anything, so there is no time in which it can call what is no longer allowed. If one of the events
-        does not enter, the world does not go on."""
-        life = self._life
-        world = life.world
-        lacking = [] if not lacks(world.content(world.resolve(f"/{APP}")), None) else [APP]
-        lacking += [component.name for component in COMPONENTS if lacks(world.content(world.resolve(f"/{APP}/{component.name}")), component)]
-        told = not {CREATE, WEAR, PERMITTING} <= set(world.content(world.resolve(f"/{AGENT}"))["programs"])
-        if told and TERMINAL not in lacking:
-            lacking.append(TERMINAL)  # the process ended before the Agent had been told
-        self.renewing = True
-        try:
-            for name in sorted(lacking, key=lambda name: name == TERMINAL):
-                self._renew(world, name, told)
-        finally:
-            self.renewing = False
-
-    @staticmethod
-    def _renew(world: World, name: str, told: bool) -> None:
-        content = {"consenting": [PERSON]}
-        if name == TERMINAL:
-            held = world.components(world.resolve(f"/{APP}/{name}"))
-            content |= {"told": told, "here": [step for step, obj in held if is_here(world.content(obj)["place"].get("ssh"))]}
-        occurred = world.event_occurred(EXTERNAL_EVENT, exchanged(name, RENEWED, content=content))
-        if not occurred.entered:  # no `ValueError`: the files are not damaged
-            raise RuntimeError(f"{name} did not get what it has in this version: {occurred.reason}")
 
 
 def _who_there(allowed: Any) -> str:

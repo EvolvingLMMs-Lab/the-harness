@@ -102,14 +102,14 @@ def shown(content: Mapping[str, Any]) -> dict[str, Any]:
 def create(me: Any, worn: Iterable[Mapping[str, Any]]) -> None:
     """The Agent creates each in itself, `{"name", "content"}`."""
     for one in worn:
-        me.create(one["name"], _worn(me, one["content"]))
+        me.create(one["name"], as_worn(me.id(), one["content"]))
 
 
-def _worn(me: Any, content: Mapping[str, Any]) -> dict[str, Any]:
-    """The content of what is worn: that others may not have it removed or passed on is only so while it is, so what its permissions said of that is kept."""
+def as_worn(agent: str, content: Mapping[str, Any]) -> dict[str, Any]:
+    """The content of what the Agent with this id wears: that others may not have it removed or passed on is only so while it is, so what its permissions said of that is kept."""
     own = given.to_give(content)
     permissions, closed = own.get("permissions") or default_permissions(), (given.WHOLE, given.REMOVE)
-    return own | {"permissions": permissions | dict.fromkeys(closed, only(me.id())), given.NOT_WORN: {name: permissions[name] for name in closed if name in permissions}}
+    return own | {"permissions": permissions | dict.fromkeys(closed, only(agent)), given.NOT_WORN: {name: permissions[name] for name in closed if name in permissions}}
 
 
 def _not_worn(content: Mapping[str, Any]) -> dict[str, Any]:
@@ -185,15 +185,7 @@ def _take_off(me: Any, arguments: dict[str, Any]) -> str | None:
     if not isinstance(held, dict):
         held = {}
     me.remove(name)
-    programs = {one: source for one, source in held.get("programs", {}).items() if isinstance(source, str)}  # those of an earlier version were none that the top level knows
-    return given.give(me, name, _not_worn(held | {"programs": programs}))
-
-
-@takes()
-def _read(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
-    """What one of an earlier version is read by."""
-    return {name: value for name, value in me.content().items() if name not in ("programs", "parameters", "permissions", "location", "waits")}
+    return given.give(me, name, _not_worn(held))
 
 
 FUNCTIONS: dict[str, Callable[..., Any]] = {WEAR: _wear, TAKE_OFF: _take_off}
-NATIVES = {"Agent.accessories.read": _read}

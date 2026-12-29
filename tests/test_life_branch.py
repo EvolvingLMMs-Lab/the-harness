@@ -14,9 +14,11 @@ from test_life_agent import AgentCase  # first: it finds the packages
 from test_life_chat import AGENT, PERSON, on_host
 from test_life_world import until
 
+from earlier_worlds import FIRST, lay
 from harness.sdk import Problem
 from harness_agent.agent import Reply
-from harness_agent.app.component import ANYONE, only
+from harness_agent.app.component import ANYONE
+from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.world_exchange import USER
 from test_world_agent_wake import calls_in, cause_in
@@ -302,24 +304,14 @@ class OtherWorldTests(BranchCase):
 
     def test_a_conversation_of_an_earlier_version(self):
         """Only the chat could send in it. The world goes on with one that the Agent can send in."""
-        self.say("hello")
-        self.settled(self.ada)
-        with self.ada._world_lock:  # nor had the chat what it has for that
-            world = self.ada.world
-            obj, there = world.resolve("/App/chat"), world.resolve(HERE)
-            own, conversation = world.content(obj), world.content(there)
-            conversation["permissions"]["send"] = only(obj.id)
-            with world._changing():
-                self.ada._world_storages[0].change(there.key, conversation | {field: {name: one for name, one in conversation[field].items() if name != "say"} for field in ("programs", "permissions")})
-                self.ada._world_storages[0].change(obj.key, own | {field: {name: one for name, one in own[field].items() if name != "inside"} for field in ("programs", "permissions")})
-        with self.assertRaisesRegex(Exception, "does not let"):
-            self.call(self.ada, HERE, "send", content="no")
-        self.service.close_life("ada")
-        self.ada = self.service.life("ada")
-        self.settled(self.ada)
-        self.assertEqual(self.content(self.ada, HERE)["permissions"]["send"], ANYONE)
-        self.settled_message(self.ada, self.call(self.ada, HERE, "send", content="yes"))
-        self.assertEqual(self.talk(self.ada, PERSON), [(on_host(USER), "hello", "received"), (AGENT, "yes", "sent")])
+        lay(Identity("cy"), FIRST)
+        life = self.service.life("cy")
+        self.settled(life)
+        self.assertEqual(self.content(life, HERE)["permissions"]["send"], ANYONE)
+        before = self.talk(life, PERSON)
+        self.assertEqual(before[:2], [(on_host(USER), "hello", "received"), (AGENT, "hello back", "sent")])
+        self.settled_message(life, self.call(life, HERE, "send", content="yes"))
+        self.assertEqual(self.talk(life, PERSON), [*before, (AGENT, "yes", "sent")])
 
 
 del AgentCase, BranchCase

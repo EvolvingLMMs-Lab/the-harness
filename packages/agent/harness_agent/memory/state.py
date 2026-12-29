@@ -598,9 +598,9 @@ class Identity:
             worn.append({"name": name, "content": {"title": name, "asset": one["asset"], "mount": one["mount"]}})
         return worn
 
-    def worn_so_far(self, brought: int) -> list[dict]:
-        """The same for a world with an Agent of an earlier version (`harness_agent.agent.initial.BROUGHT`): what it wore for which that has no objects."""
-        return _no_accessories(self._look_at_first()) if brought == 3 else self.worn_at_first()
+    def look_at_first(self) -> list[dict]:
+        """The same without accessories."""
+        return _no_accessories(self._look_at_first())
 
     def _look_at_first(self) -> list[dict]:
         """What was chosen for it, or what its id gives it. A picture that is no drawing of that is worn itself, over it, and so is a color that was chosen."""

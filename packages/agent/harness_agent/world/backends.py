@@ -28,8 +28,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from harness_agent.memory.state import STORAGE, is_storage
-from harness_agent.world import blocks
-from harness_agent.world.kept import TABLES, KeptFields, Step, joined, steps
+from harness_agent.world import blocks, layout
+from harness_agent.world.kept import KeptFields, Step, joined, steps
 
 _LOG = logging.getLogger(__name__)
 NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
@@ -120,15 +120,6 @@ def permitting(permissions: Any, program: str, creator: str | None) -> Any:
     if not isinstance(permissions, dict) or program in permissions or creator is None and permissions.get(ANY) == {ANY: True}:
         return permissions
     return permissions | {program: {ANY if creator is None else creator: True}}
-
-
-def earlier_permissions(written: Any) -> Any:
-    """The permissions of an object from before each was created with some. What its content did not say was allowed, and is."""
-    if written is None:
-        return default_permissions()
-    if not isinstance(written, dict):
-        return written
-    return {program: {ANY: True} | who if isinstance(who, dict) else who for program, who in written.items()} | default_permissions()
 
 
 def native_name(program: Any) -> str | None:
@@ -289,9 +280,8 @@ class WorldStore:
     their own are JSON, which can hold any text.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source; the field
-    `parameters` says by the same names what they take (`said_to_take`), and `permissions` who may call them. Each object is created with
-    permissions; those with an id up to the one kept in `earlier` were there before that was so, and `permissions` gives what holds for them. Their
-    contents stay as they are. The field `location` holds the object's current location, only
+    `parameters` says by the same names what they take (`said_to_take`), and `permissions` who may call them: each object is created with
+    permissions. The field `location` holds the object's current location, only
     while that is not its container; an object with a field `link` is a link to the object with that id. The
     field `startup` names the program to execute when the world begins with the object; `waits` holds the events
     the object waits for (`events`).
@@ -309,15 +299,14 @@ class WorldStore:
     after, so an object cannot contain itself through others or lack its container.
 
     The strength of every signal is here, whichever storage the object is in: a change of the world determines it or
-    does not in one place, and so does the upgrade of a world from before there were signals. It is inserted once, and nothing
-    here changes it. What the storages that are `shared` have no place for is here, too (`kept`).
+    does not in one place. It is inserted once, and nothing here changes it. What the storages that are `shared` have no place for is here, too (`kept`).
     """
 
     top = "0"
     shared = False
-    FORMAT = 13
-    # The formats that `add_signals`, `add_times`, `add_permissions`, `add_apart`, `add_kept` and `add_change_permissions` make the present one of.
-    UPGRADED = (7, 8, 9, 10, 11, 12)
+    LAYOUT = layout.WORLD
+    FORMAT = 14
+    UPGRADED = range(7, FORMAT)  # the formats that `upgrade` makes the present one of
     PAGE = 256
     APART = 32_768  # characters. CHOICE, REPLACEABLE: it is only how a content is stored
     PLACE = "$apart"  # the field that is in place of a text, with its digest, or of bytes, with these as text
@@ -333,56 +322,9 @@ class WorldStore:
             with self.transaction():
                 found = self._db.execute("PRAGMA user_version").fetchone()[0]
                 if found == 0:
-                    self._db.execute(
-                        """CREATE TABLE objects (
-                            id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                            container INTEGER REFERENCES objects(id),
-                            name      TEXT NOT NULL,
-                            content   TEXT NOT NULL,
-                            link      INTEGER NOT NULL DEFAULT 0, -- whether the content has the field `link`
-                            waits     INTEGER NOT NULL DEFAULT 0, -- and the field `waits`
-                            UNIQUE (container, name),
-                            CHECK ((id = 0) = (container IS NULL))
-                        )"""
-                    )
-                    self._db.execute("CREATE INDEX objects_in_order ON objects (container, id)")
-                    self._db.execute("CREATE INDEX links ON objects (id) WHERE link = 1")
-                    self._db.execute("CREATE INDEX waiting ON objects (id) WHERE waits = 1")
-                    self._db.execute("INSERT INTO objects (id, container, name, content) VALUES (0, NULL, '', '{}')")
-                    self._db.execute(
-                        """CREATE TABLE world (
-                            changes  INTEGER NOT NULL,
-                            begun    INTEGER NOT NULL,
-                            entrance TEXT  -- the object external events enter at
-                        )"""
-                    )
-                    self._db.execute("INSERT INTO world VALUES (0, 0, NULL)")
-                    self._db.execute("CREATE TABLE attached (object TEXT PRIMARY KEY, backend TEXT NOT NULL UNIQUE)")
-                    # The startups still to be executed: the id of the object and, as JSON, the program.
-                    self._db.execute("CREATE TABLE startups (object TEXT PRIMARY KEY, program TEXT NOT NULL)")
-                    self._db.execute(
-                        """CREATE TABLE executions (
-                            number  INTEGER PRIMARY KEY,
-                            object  TEXT NOT NULL,
-                            program TEXT NOT NULL,
-                            caller  TEXT, -- NULL when no object called
-                            time    REAL NOT NULL,
-                            record  TEXT NOT NULL
-                        )"""
-                    )
-                    self._db.execute("CREATE INDEX executions_of ON executions (object, number)")
-                    self._db.execute("CREATE INDEX executions_for ON executions (caller, number)")
-                    self._db.execute("CREATE INDEX executions_named ON executions (program, number)")
-                    self._db.execute("CREATE INDEX executions_of_named ON executions (object, program, number)")
-                    # The executions that have not ended: the value handed over with each, and whether it was taken.
-                    self._db.execute("CREATE TABLE unfinished (number INTEGER PRIMARY KEY REFERENCES executions (number), "
-                                     "value TEXT NOT NULL, handed_over INTEGER NOT NULL DEFAULT 0)")
-                    # What they changed after their program returned: each object once for each way.
-                    self._db.execute("CREATE TABLE changed_later (execution INTEGER NOT NULL, how TEXT NOT NULL, "
-                                     "object TEXT NOT NULL, path TEXT NOT NULL, UNIQUE (execution, object, how))")
-                    # A number is never given twice, so it tells one value from every other.
-                    self._db.execute("CREATE TABLE outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
-                    self._begin_format()
+                    layout.lay_out(self._db, self.LAYOUT)
+                    self._begin()
+                    self.set_format()
                     self._db.execute("COMMIT")
                 elif found != self.FORMAT and found not in self.UPGRADED:
                     raise OtherFormat(f"{file} has format {found}; this version reads format {self.FORMAT}")
@@ -390,102 +332,15 @@ class WorldStore:
             self._db.close()
             raise
 
-    def _begin_format(self) -> None:
-        """What a new file has besides the objects and what is executed."""
-        self.add_signals()
-        self.note_storage("")
-        self.add_permissions()
-        self.add_apart()
-        self.add_kept()
-        self.set_format()
-
-    # Signals. Every object that a change of the world created in a storage that is not shared has a row in `signals`. In `seen`
-    # are the objects of shared storages whose strength was computed. Those that are `noticed` the world knows to be there: the ones it created,
-    # and all of them while something waits for signals. `time` is when an object appeared, NULL if that is not known.
+    def _begin(self) -> None:
+        self.note_storage("")  # there is no object yet that has no strength
 
     def format(self) -> int:
         """The format of the file, which is still an earlier one if an earlier version wrote it."""
         return self._row("PRAGMA user_version")[0]
 
-    def add_signals(self) -> None:
-        self._db.execute("CREATE TABLE creations (seed TEXT NOT NULL, number INTEGER NOT NULL)")  # how many there were
-        self._db.execute("INSERT INTO creations VALUES (?, 0)", (os.urandom(32).hex(),))
-        self._db.execute(
-            """CREATE TABLE signals (
-                number    INTEGER PRIMARY KEY, -- which creation it was
-                object    TEXT NOT NULL UNIQUE,
-                container TEXT NOT NULL,
-                moved     INTEGER NOT NULL, -- whether the content has the field `location`
-                strength  REAL NOT NULL,
-                within    REAL, -- no signal of what was ever contained in the object is stronger; NULL if nothing was
-                time      REAL
-            )"""
-        )
-        self._db.execute("CREATE INDEX strongest_in ON signals (container, strength DESC, number DESC) WHERE moved = 0")
-        self._db.execute("CREATE INDEX strongest_within ON signals (container, within DESC, number DESC) WHERE within IS NOT NULL")
-        self._db.execute("CREATE INDEX moved ON signals (number) WHERE moved = 1")
-        self._db.execute("CREATE INDEX appeared_in ON signals (container, time)")
-        self._db.execute("CREATE TABLE seen (object TEXT PRIMARY KEY, strength REAL NOT NULL, time REAL, noticed INTEGER NOT NULL DEFAULT 1)")
-        self._db.execute("CREATE TABLE storages (name TEXT PRIMARY KEY)")  # those whose objects all were given a strength, or seen
-        # What arrived and has no program executed yet: the id of the object, what it waits for, and the value of the event.
-        self._db.execute("CREATE TABLE arrivals (number INTEGER PRIMARY KEY AUTOINCREMENT, object TEXT NOT NULL, wait TEXT NOT NULL, "
-                         "value TEXT NOT NULL)")
-
-    def add_times(self) -> None:
-        """Add to a file of format 8 when its objects appeared, as far as the records say it. The strengths stay as they are."""
-        for change in ("signals ADD COLUMN time REAL", "seen ADD COLUMN time REAL", "seen ADD COLUMN noticed INTEGER NOT NULL DEFAULT 1"):
-            self._db.execute(f"ALTER TABLE {change}")
-        self._db.execute("DROP TABLE noted")
-        self._db.execute("CREATE INDEX appeared_in ON signals (container, time)")
-        times = [(time, json.dumps(id)) for id, (time, _) in self.recorded_creations().items()]
-        for table in ("signals", "seen"):
-            self._db.executemany(f"UPDATE {table} SET time = ? WHERE object = ?", times)
-
-    def add_permissions(self) -> None:
-        """Add to a file of format 9 which objects were created without permissions, and that a record can be of an execution that failed.
-        No earlier version opens the file from then on, so none creates such an object any more."""
-        self._note_earlier()
-        self._db.execute("ALTER TABLE executions ADD COLUMN failed INTEGER NOT NULL DEFAULT 0")
-
-    def add_apart(self) -> None:
-        """Add to a file of format 10 the place for long texts. An earlier version would take a digest for what the content is, and does not open the file."""
-        self._add_place_apart()
-
-    def add_kept(self) -> None:
-        """Add to a file of format 11 the place for what files have no place for. Nothing is written of the files that are there. An earlier version would
-        take each of them for one without permissions and programs of its own."""
-        for table in TABLES:
-            self._db.execute(table)
-
-    def add_change_permissions(self) -> None:
-        """Give in a file of format 12 each file and directory of which something is kept, and that has the programs of any, the one that changes its
-        permissions. One of which nothing is kept has it already, and one with programs of its own keeps those. Nobody knows who created it."""
-        for number, text in self._db.execute("SELECT number, content FROM kept WHERE inside = 0").fetchall():
-            content = self.of_whole_text(text)
-            for kind, names in (("file", ("read", "write", "remove", READ_AS_TEXT)), ("directory", ("create", "remove"))):
-                if content.get("programs") == natives(kind, names):
-                    content |= {"programs": natives(kind, (*names, CHANGE_PERMISSIONS)),
-                                "permissions": permitting(content.get("permissions"), CHANGE_PERMISSIONS, None)}
-                    self._db.execute("UPDATE kept SET content = ? WHERE number = ?", (self.whole_text(content), number))
-                    break
-
     def set_format(self) -> None:
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
-
-    def _add_place_apart(self) -> None:
-        """`value` is JSON, as all text here that can be any."""
-        self._db.execute("CREATE TABLE IF NOT EXISTS apart (object INTEGER NOT NULL REFERENCES objects (id) ON DELETE CASCADE, digest TEXT NOT NULL, "
-                         "value TEXT NOT NULL, PRIMARY KEY (object, digest))")
-
-    def _note_earlier(self) -> None:
-        self._db.execute("CREATE TABLE earlier (last INTEGER NOT NULL)")
-        self._db.execute("INSERT INTO earlier SELECT MAX(id) FROM objects")
-
-    def _last_earlier(self) -> int | None:
-        """The highest id of an object that was there before each was created with permissions; None if all are from before."""
-        if self._row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'earlier'") is None:
-            return None
-        return self._row("SELECT last FROM earlier")[0]
 
     def commit_only(self) -> None:
         """End a transaction that is no change of the world."""
@@ -626,24 +481,17 @@ class WorldStore:
             if self.take_arrival(number):
                 self._db.execute("COMMIT")
 
-    # Of each wait for the clock with an interval the time up to which the world has looked for it. The table is there once there is something to keep.
-
-    def _keeps_reached(self) -> bool:
-        return self._row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reached'") is not None
-
     def keep_reached(self, object: str, wait: str, time: float) -> None:
-        self._db.execute("CREATE TABLE IF NOT EXISTS reached (object TEXT NOT NULL, wait TEXT NOT NULL, time REAL NOT NULL, PRIMARY KEY (object, wait))")
         self._db.execute("INSERT OR REPLACE INTO reached VALUES (?, ?, ?)", (json.dumps(object), wait, time))
 
     def reached(self, object: str, wait: str) -> float | None:
         with self._lock:
-            row = self._row("SELECT time FROM reached WHERE object = ? AND wait = ?", json.dumps(object), wait) if self._keeps_reached() else None
+            row = self._row("SELECT time FROM reached WHERE object = ? AND wait = ?", json.dumps(object), wait)
         return None if row is None else row[0]
 
     def forget_reached(self, objects: list[str], wait: str | None = None) -> None:
         """These objects are gone, or no longer have this wait."""
-        if self._keeps_reached():
-            self._db.executemany("DELETE FROM reached WHERE object = ? AND ? IN (wait, '')", [(json.dumps(id), wait or "") for id in objects])
+        self._db.executemany("DELETE FROM reached WHERE object = ? AND ? IN (wait, '')", [(json.dumps(id), wait or "") for id in objects])
 
     def recorded_creations(self) -> dict[str, tuple[float, int]]:
         """For each object that an execution created before its program returned the time of the execution, and its number."""
@@ -725,7 +573,11 @@ class WorldStore:
     def begin_world(self, startups: list[tuple[str, str]]) -> None:
         """The world has begun; what is left to do for it are these startups, each an object's id and a program."""
         self._db.execute("UPDATE world SET begun = 1")
-        self._db.executemany("INSERT INTO startups VALUES (?, ?)", [(id, json.dumps(name)) for id, name in startups])
+        for id, program in startups:
+            self.add_startup(id, program)
+
+    def add_startup(self, id: str, program: str) -> None:
+        self._db.execute("INSERT OR REPLACE INTO startups VALUES (?, ?)", (id, json.dumps(program)))
 
     def startups_left(self) -> list[tuple[str, str]]:
         with self._lock:
@@ -807,6 +659,10 @@ class WorldStore:
     def keep_unfinished(self, number: int, value: str) -> None:
         """This execution goes on."""
         self._db.execute("INSERT INTO unfinished (number, value) VALUES (?, ?)", (number, value))
+
+    def change_unfinished(self, number: int, value: str) -> None:
+        """An execution goes on with this value in place of the one it had."""
+        self._db.execute("UPDATE unfinished SET value = ? WHERE number = ?", (value, number))
 
     def forget_unfinished(self, number: int) -> None:
         """This execution has ended."""
@@ -960,8 +816,7 @@ class WorldStore:
         return found if isinstance(found, dict) else {}
 
     def permissions(self, key: str) -> Any:
-        written, last = self._kept(key)[0].get("permissions"), self._last_earlier()
-        return earlier_permissions(written) if last is None or int(key) <= last else written
+        return self._kept(key)[0].get("permissions")
 
     def location(self, key: str) -> str | None:
         return self._kept(key)[0].get("location")

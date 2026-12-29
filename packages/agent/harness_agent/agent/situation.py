@@ -1,15 +1,14 @@
 """What is on the blackboard: items, each a measured value. A situation is all of them at the time of a trigger.
 
 An item is `{"what": text, "object": path or None, "value": number}`. One that came has also the `id` of the object that it is about, which no other object ever has, also not one that is
-created at the same path later. In a record of an earlier version there is none. What it is of is one of three: a signal, an event that came
+created at the same path later. What it is of is one of three: a signal, an event that came
 into the world through the App, or a quantity of the world itself. What came to the Agent and has the tick walked is an external event
 or a signal that arrived (`arrives`). A clock event has it walked too, but is no item: it is no measured value, and in such a tick nothing came. What came by what the Agent does in a wake that is still in progress is an item of a kind of its own, `OWN`. Each of these is an item of its own, and is there only in the ticks that it is for: what one change of the
 world brings can be for several ticks (`executions`). A signal that arrived by the same change and is for another tick is there as one that is
 received, which is another item. All signals are of one location and as they are received there (`blackboard.received`). The strongest of them, but for those of the Agent itself and of what
 it contains, is always one more item.
 
-A situation is `{"items": [item, ...]}`, as the content of the blackboard is. In one of an earlier version there is also `cause`, the number of the only
-item that a condition could judge as what came. It is read as if nothing else had come then (`read`). And there the clock event was an item. It is still read, but is nothing that came."""
+A situation is `{"items": [item, ...]}`, as the content of the blackboard is."""
 
 from __future__ import annotations
 
@@ -76,24 +75,14 @@ def arrives(what: str) -> bool:
     return what in (ARRIVED, OWN) or what.startswith(EXTERNAL)
 
 
-def read(situation: dict[str, Any]) -> dict[str, Any]:
-    """A situation as it was recorded, in the way they are now. In one of an earlier version the clock says what the time of day was."""
-    items = situation["items"]
-    if situation.get("cause") is not None:
-        items = [one for number, one in enumerate(items) if number == situation["cause"] or not arrives(one["what"])]
-    if not any(one["what"] == TIME_OF_DAY for one in items):
-        items = [also for one in items for also in ([one, item(TIME_OF_DAY, time_of_day(one["value"]))] if one["what"] == CLOCK else [one])]
-    return {"items": items}
-
-
 def came(situation: dict[str, Any]) -> list[dict[str, Any]]:
     """The items that came, in the order they came."""
-    return [one for one in read(situation)["items"] if arrives(one["what"])]
+    return [one for one in situation["items"] if arrives(one["what"])]
 
 
 def causes(situation: dict[str, Any]) -> list[dict[str, Any]]:
     """What had the tick walked: the items that came, or if nothing did the clock event, which has no value."""
-    return came(situation) or [next((one for one in situation["items"] if one["what"] == CLOCK_EVENT), item(CLOCK_EVENT, None))]
+    return came(situation) or [item(CLOCK_EVENT, None)]
 
 
 def alone(situation: dict[str, Any], came: dict[str, Any]) -> dict[str, Any]:
@@ -122,8 +111,8 @@ def known(what: Any) -> bool:
 
 def found(situation: dict[str, Any], what: str, object: str | None = None, inside: str | None = None, id: str | None = None, no_object: bool = False) -> list[dict[str, Any]]:
     """The items of this about an object, about any that is contained `inside` one, about none with `no_object`, or whatever they are about if nothing of that is given. With an `id`
-    the object has to have that one; of an item without one that is not known, and then the path says which it is."""
-    return [one for one in situation["items"] if one["what"] == what and object in (None, one["object"]) and (id is None or one.get("id") in (None, id))
+    the object has to have that one."""
+    return [one for one in situation["items"] if one["what"] == what and object in (None, one["object"]) and (id is None or one.get("id") == id)
             and (not no_object or one["object"] is None) and (inside is None or one["object"] is not None and container(one["object"]) == inside)]
 
 

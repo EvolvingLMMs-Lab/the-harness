@@ -84,7 +84,7 @@ class LifeTerminal:
     def _row(path: str, own: dict[str, Any]) -> dict[str, Any]:
         commands = own["commands"]
         return {"workspace": path} | {name: own[name] for name in KNOWN} | {
-            "here": _on_this_computer(own), "running": sum(one["state"] == STARTED for one in commands), "last_command": commands[-1]["time"] if commands else None}
+            "here": own["here"], "running": sum(one["state"] == STARTED for one in commands), "last_command": commands[-1]["time"] if commands else None}
 
     def row(self, workspace: Any) -> dict[str, Any]:
         """The workspace at a path. A Problem if there is none."""
@@ -282,7 +282,7 @@ def is_here(machine: dict[str, Any] | None) -> bool:
 
 
 def _on_this_computer(own: dict[str, Any]) -> bool:
-    """Whether the folder of a workspace is on this computer. One of an earlier version does not say it."""
+    """Whether the folder of a workspace is on this computer. In the files of an earlier version it can be that it is not said."""
     return own["here"] if "here" in own else is_here(own["place"].get("ssh"))
 
 

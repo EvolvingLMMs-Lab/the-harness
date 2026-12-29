@@ -52,7 +52,6 @@ MOVED = "moved"
 NOW_IN = "now_in"  # the name of the link to where a conversation goes on
 BRANCHED_FROM = "branched_from"  # the name of the link to the message that a conversation branches from
 _INSIDE = "inside"  # the program of the chat that is for what it contains
-_RENEWED = "renewed"
 
 PARTICIPANT = {"participant": '{"platform": text, "account": text}'}
 SENT_TO = {"participant": PARTICIPANT["participant"] + "; it is sent in the conversation with that one which is no branch, if there is no `object`"}
@@ -65,7 +64,8 @@ def _chat(app: str) -> dict[str, Any]:
         receive=(native("chat.receive"), only(app)), **{_INSIDE: (native(f"chat.{_INSIDE}"), ANYONE)}, **admission.programs(NAME, app))
 
 
-def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
+def conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
+    """The initial content of a conversation with a participant. `chat` is the id of the chat."""
     return {"participant": participant, "messages": 0} | having(
         send=(native("chat.conversation.send"), ANYONE), say=(native("chat.conversation.say"), only(chat)), read=(native("chat.conversation.read"), ANYONE),
         receive=(native("chat.conversation.receive"), only(chat)), keep=(native("chat.conversation.keep"), only(chat)))
@@ -73,7 +73,7 @@ def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
 
 def new_conversation(participant: dict[str, str], chat: str) -> tuple[str, dict[str, Any]]:
     """The name and the content of a conversation with a participant in which nothing was said, for the initial state. `chat` is the id of the chat."""
-    return participant_name(participant), _conversation(participant, chat)
+    return participant_name(participant), conversation(participant, chat)
 
 
 def _message(me: Any, fields: dict[str, Any], given: list[dict[str, Any]]) -> dict[str, Any]:
@@ -138,13 +138,6 @@ def _inside(me: Any, arguments: dict[str, Any]) -> None:
     _another(me, arguments["participant"])
 
 
-def _renewed(me: Any, _content: dict[str, Any]) -> None:
-    """The conversations of a chat of an earlier version, too, get the programs that one has now."""
-    for name in me.components():
-        if ":" in name:
-            me.call(mine(me, name), "receive", {_RENEWED: True})
-
-
 @takes()
 def _accounts(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     """The account that this App is of on each platform, `{"account", "name"}` by the name of the platform."""
@@ -157,8 +150,7 @@ def _named(me: Any, participant: Any, name: Any) -> None:
         raise ValueError("the name of an account is text and not empty")
     own = me.content()
     accounts = own.get("accounts", {}) | {participant["platform"]: {"account": participant["account"], "name": name.strip()}}
-    program = having(accounts=(native("chat.accounts"), ANYONE))  # a chat of an earlier world has it from now on
-    me.change(own | {"accounts": accounts} | {field: own[field] | program[field] for field in program})
+    me.change(own | {"accounts": accounts})
 
 
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
@@ -214,7 +206,7 @@ def _said(me: Any, held: dict[str, Any]) -> str:
 def _branch(me: Any, participant: dict[str, str], name: str, from_: str, time: float, with_it: bool) -> str:
     """The name of a branch, which is created if there is none."""
     if me.path(mine(me, name)) is None:
-        me.create(name, _conversation(participant, me.id()) | {"branched": {"time": time, "with_it": with_it}})
+        me.create(name, conversation(participant, me.id()) | {"branched": {"time": time, "with_it": with_it}})
         me.call(mine(me, name), "receive", {BRANCHED_FROM: me.id(from_)})
     return name
 
@@ -228,7 +220,7 @@ def _conversation_with(me: Any, participant: Any) -> str:
     name = participant_name(participant)
     if me.path(mine(me, name)) is None:
         elsewhere(me, participant)
-        me.create(name, _conversation(participant, me.id()))
+        me.create(name, conversation(participant, me.id()))
     return name
 
 
@@ -254,9 +246,6 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str | None:
     if BRANCHED_FROM in arguments:
         me.create(BRANCHED_FROM, {"link": arguments[BRANCHED_FROM]})
         return None
-    if _RENEWED in arguments:
-        own, now = me.content(), _conversation(me.content()["participant"], me.id(mine(me, "..")))
-        return me.change(own | {field: own[field] | now[field] for field in ("programs", "permissions")})
     own, event = me.content(), arguments["event"]
     if name := created_for(own, event):
         return me.path(mine(me, name))
@@ -369,4 +358,4 @@ CHAT = Component(NAME, _chat, "receive", {
     "chat.message.read": conversations.read_message,
     "chat.message.point": conversations.contain_link,
     "chat.message.settle": conversations.settle,
-} | admission.natives(NAME, _becomes), open=("send", "read", "accounts", *admission.OPEN), renewed=_renewed)
+} | admission.natives(NAME, _becomes), open=("send", "read", "accounts", *admission.OPEN))

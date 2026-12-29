@@ -13,7 +13,6 @@ import os
 import random
 import shutil
 import sqlite3
-import subprocess
 import sys
 import time
 import unittest
@@ -944,12 +943,15 @@ class ReplaceableTests(OtherWaysCase):
 
 
 def as_format_9(folder):
-    """Take from the file of a world what came after format 9."""
-    with contextlib.closing(sqlite3.connect(folder / "world.db", isolation_level=None)) as db:
-        db.execute("DROP TABLE earlier")
-        db.execute("DROP TABLE apart")
-        db.execute("ALTER TABLE executions DROP COLUMN failed")
-        db.execute("PRAGMA user_version=9")
+    """Take from the files of a world what came after format 9. Those of objects had one format up to 13."""
+    for file, format in (("world.db", 9), ("app.db", 7)):
+        if (folder / file).exists():
+            with contextlib.closing(sqlite3.connect(folder / file, isolation_level=None)) as db:
+                for table in ("apart", *(("reached", "kept", "places", "noted_there", "numbered") if format == 9 else ())):
+                    db.execute(f"DROP TABLE {table}")
+                if format == 9:
+                    db.execute("ALTER TABLE executions DROP COLUMN failed")
+                db.execute(f"PRAGMA user_version={format}")
 
 
 def as_format_7(folder):
@@ -969,7 +971,7 @@ def as_format_8(folder):
         db.execute("DROP INDEX appeared_in")
         for column in ("signals DROP COLUMN time", "seen DROP COLUMN time", "seen DROP COLUMN noticed"):
             db.execute(f"ALTER TABLE {column}")
-        db.execute("CREATE TABLE noted (container TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("CREATE TABLE noted (container TEXT PRIMARY KEY, value TEXT NOT NULL)")  # what only that one had
         db.execute("PRAGMA user_version=8")
 
 

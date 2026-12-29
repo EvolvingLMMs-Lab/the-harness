@@ -15,7 +15,7 @@ from unittest import mock
 from test_life_chat import AGENT, PERSON, TalkCase, on_host  # first: it finds the packages
 from test_life_world import LifeWorldCase, until
 
-from earlier_agent import earlier_world, without_consent
+from earlier_worlds import before_ticks
 from harness.sdk import Problem, chat_model
 from harness_agent import host
 from harness_agent.agent import Reply
@@ -416,7 +416,7 @@ class EarlierWorldTests(LifeWorldCase):
         identity = Identity("ada")
         (identity.world_directory / "note.txt").write_bytes(b"kept")
         clock = time.time
-        with earlier_world(identity, clock) as (world, agent):
+        with before_ticks(identity, clock) as (world, agent):
             from harness_agent.app import exchanged
 
             for number in range(3):
@@ -446,15 +446,8 @@ class EarlierWorldTests(LifeWorldCase):
         return found | {"at": world.path(world.location(world.resolve("/Agent")))}
 
     def stayed(self, world, before):
-        """Nothing is another, but for what an object of the App has besides since participants decide who may call its programs, and for who may have a
-        command executed (`test_life_consent`)."""
-        now = self.inside(world)
-        for path in (path for path in now if path != "at" and "permit" in now[path].get("programs", {})):
-            now[path] = without_consent(now[path])
-        for field in ("programs", "permissions"):  # the App itself installs and removes since then
-            now["/App"][field] = {name: now["/App"][field][name] for name in before["/App"][field]}
-        now["/App/terminal"]["permissions"]["execute"] = before["/App/terminal"]["permissions"]["execute"]
-        self.assertEqual(now, before)
+        """Nothing is another."""
+        self.assertEqual(self.inside(world), before)
 
     def opened_now(self):
         """What is sent out is held back, so that nothing answers it."""
@@ -473,10 +466,13 @@ class EarlierWorldTests(LifeWorldCase):
         with life._world_lock:
             self.stayed(life.world, before)
             self.assertEqual(len(before["/App/tasks"]["lists"]) > 0, True)
+        self.settled(life)
+        [given] = life.given_ask.asked  # it begins as in a new world, where what is there arrives once
+        self.assertIn("signal that arrived", str(given))
         self.assertEqual(before["at"], "/App/calendar")
         self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory", *(one["name"] for one in look.born_with("ada"))])  # and what it looks like
         self.assertEqual(self.names(life, "/Agent/behavior_tree"), ["1"])
-        self.assertEqual(self.names(life, "/Agent/behavior_tree/1"), ["1", "2"])
+        self.assertEqual(self.names(life, "/Agent/behavior_tree/1")[:2], ["1", "2"])
         first = next(iter(self.records(life, after=start - 1)))
         self.assertEqual((first.program, first.number), ("start", start))
         self.assertIsNotNone(first.ended)
@@ -524,20 +520,6 @@ class EarlierWorldTests(LifeWorldCase):
         with life._world_lock:
             self.stayed(life.world, before)
         self.assertEqual(json.loads((identity.directory / "life-state.json").read_text(encoding="utf-8"))["intentions"], ["kept"])
-
-    def test_cut_short_it_is_brought_to_its_end(self):
-        """The process ended after the Agent was another and before the execution of `start` was over."""
-        from harness_agent.world import UnfinishedExecution
-
-        self.earlier()
-        with mock.patch.object(UnfinishedExecution, "end", side_effect=OSError("cut")), mock.patch("builtins.print"):
-            life = self.opened_now()
-            self.assertIsNone(life.world)
-            life.close()
-        life = self.opened_now()
-        self.assertEqual(life.world.unfinished(), [])
-        self.assertEqual(self.names(life, "/Agent/behavior_tree/1"), ["1", "2"])
-
 
 
 class ExternalTests(AgentCase):

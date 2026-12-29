@@ -17,9 +17,10 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness.sdk import SpendingLimit
-from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, behavior_tree, initial, nodes, situation, thresholds
+from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, behavior_tree, initial, nodes, situation, thresholds, upgrade
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, STORAGE, Component, ObjectStore, create_initial_objects,
                                exchanged, having, native, natives, only)
+from harness_agent.app import upgrade as app_upgrade
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
 from harness_agent.app.terminal import TERMINAL
@@ -135,6 +136,8 @@ class AgentCase(AppCase):
             self.w = self.world(attached={STORAGE: self.store}, top_level={AGENT_STORAGE: self.agents}, model=self.model,
                                 send=lambda number, value: self.sent.append(value), go_on=go_on or self.take)
         if self.w.begun():
+            with mock.patch.object(app_upgrade, "COMPONENTS", self.COMPONENTS):
+                upgrade(self.w, consenting=[], is_here=lambda _machine: True, given=beginning, worn=list, look=list)  # as `Life` does with each world
             self.go.resume(self.w)
         else:
             create_initial_objects(self.w, self.COMPONENTS, INITIAL_AGENT)
@@ -428,14 +431,6 @@ class EventTests(AgentCase):
                          [["external event probe/a"], [], ["signal that arrived"]])
         self.assertEqual(self.log(), [1])
 
-    def test_a_situation_of_an_earlier_version_is_read_as_if_only_what_was_said_to_have_caused_it_had_come(self):
-        signal = lambda value, object: situation.item(situation.ARRIVED, value, object)
-        items = [signal(9, "/a"), situation.item("clock", 5), signal(7, "/b"), situation.item("strongest signal received", 9, "/a")]
-        before = {"items": items, "cause": 2}
-        self.assertEqual((situation.came(before), situation.came({"items": items})), ([items[2]], [items[0], items[2]]))
-        self.assertEqual(situation.read(before), {"items": [items[1], situation.item("time of day", situation.time_of_day(5)), *items[2:]]})
-        self.assertEqual((situation.cause(before), situation.cause({"items": items})), (items[2], {"what": situation.ARRIVED, "object": None, "value": 9, "each": [items[0], items[2]]}))
-
     def test_nothing_of_the_agent_itself_causes_one(self):
         before = self.last()
         self.add(leaf("ok", 1, happens("a")))
@@ -504,29 +499,22 @@ class EventTests(AgentCase):
             self.w._set_waits(self.agent, [*(wait for wait in self.content("/Agent")["waits"] if wait["event"] != CLOCK_EVENT), *waits])
         self.open()
         self.w.begin()
-        self.assertEqual(self.clock_waits(), list(waits))
 
     def test_the_agent_of_an_earlier_version_waits_for_the_clock_again(self):
         each = initial.CLOCK_INTERVAL
         once = lambda: {"event": CLOCK_EVENT, "program": "tick", "together": True, "time": self.world_clock.now + 100}
         hourly = lambda: once() | {"every": 3600.0}
-        for name, version, waits, event in (("still waits", 4, [once()], lambda: self.happen("a")), ("waits no more", 4, [], lambda: self.happen("a")),
-                                            ("the clock comes first", 4, [once()], lambda: self.clock(100)), ("waits at another interval", 5, [hourly()], lambda: self.happen("a")),
-                                            ("the time of that comes first", 5, [hourly()], lambda: self.clock(100))):
+        for name, version, waits in (("still waits", 4, [once()]), ("waits no more", 4, []), ("waits at another interval", 5, [hourly()])):
             with self.subTest(name):
                 self.of_version(version, *waits)
-                event()
-                self.settled()
                 self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
                 self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
                 self.assertEqual(self.clock(each), (1, []))
-        with self.subTest("the clock comes first, and that fails"):
-            self.of_version(4, once())
-            self.clock(100, fails=True)
-            self.assertEqual(self.clock_waits(), [])
-            self.happen("a")
-            self.settled()
-            self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
+        with self.subTest("waits as now"):  # that time is not put off by an upgrade
+            self.world_clock.now += 100
+            there = self.clock_waits()
+            self.of_version(10, *there)
+            self.assertEqual(self.clock_waits(), there)
 
 
 class StepTests(AgentCase):
