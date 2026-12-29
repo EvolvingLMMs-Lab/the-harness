@@ -339,6 +339,17 @@ def _read(path):
         [chosen["model"]] * bool(configured) + [value.strip() for value in legacy if value.strip()]) if model]
 
 
+def _is_default(directory, row: dict) -> bool:
+    """Whether [model] of config.toml selects the entry `row`."""
+    if not (settings.read(directory).get("model") or {}).get("provider"):
+        return False
+    try:
+        chosen = providers.load(directory)
+    except ValueError:
+        return False
+    return all(row.get(key) == chosen[key] for key in chosen)
+
+
 def models(directory, change=None):
     path = directory / "models.json"
     if change is None:
@@ -350,6 +361,7 @@ def models(directory, change=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with file_lock(path.with_suffix(".lock")):
         rows = _read(path)
+        gone = None
         if change is not None:
             action = change.get("action")
             if action == "save":
@@ -366,12 +378,17 @@ def models(directory, change=None):
                     raise ValueError("model entry no longer exists")
                 if action == "enable" and type(change.get("enabled")) is bool:
                     rows[index]["enabled"] = change["enabled"]
+                    gone = None if change["enabled"] else rows[index]
                 elif action == "remove":
-                    del rows[index]
+                    gone = rows.pop(index)
                 else:
                     raise ValueError("unknown model list operation")
         atomic_write(path, json.dumps([{key: value for key, value in row.items() if key != "id"} for row in rows],
                                       indent=2, ensure_ascii=False) + "\n")
+        if gone is not None and _is_default(directory, gone):
+            # config.toml selects no model that the list has not or has turned off: without
+            # one selected the first enabled entry is the default (select).
+            providers.save(directory, {})
     return rows
 
 

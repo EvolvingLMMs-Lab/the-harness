@@ -361,6 +361,33 @@ class TryAndKeepTests(Fresh):
             with replies(reply):
                 self.assertEqual(onboarding.tryout(self.directory, body)["reply"], "")
 
+    def test_the_default_model_removed_or_turned_off_leaves_the_first_enabled_one_as_the_default(self):
+        from harness.host.tasks import TaskHost
+
+        first = {"provider": "custom", "model": "qa", "base_url": "http://127.0.0.1:9/v1"}
+        second = {**first, "model": "demo"}
+        for change in ({"action": "remove"}, {"action": "enable", "enabled": False}):
+            onboarding.choose(self.directory, first)
+            chosen = onboarding.choose(self.directory, second)
+            providers.save(self.directory, {**second, "max_output_tokens": 512})   # [model] holds other settings too
+            self.assertEqual(model_list.select(self.directory)["model"], "demo")
+            model_list.models(self.directory, {**change, "id": chosen["id"]})
+            # config.toml no longer selects what the list has not, or has turned off.
+            kept = settings.read(self.directory)["model"]
+            self.assertEqual(kept, {"max_output_tokens": 512}, change)
+            self.assertEqual(model_list.select(self.directory)["model"], "qa", change)
+            app = TaskHost(self.directory)
+            self.assertEqual((app.llm()["ready"], app.llm()["model"]), (True, "qa"), change)
+            app.close()
+        # One that is not the default changes nothing of it; the last one leaves none.
+        onboarding.choose(self.directory, first)
+        again = onboarding.choose(self.directory, second, set_default=False)
+        model_list.models(self.directory, {"action": "remove", "id": again["id"]})
+        self.assertEqual(providers.load(self.directory), first)
+        model_list.models(self.directory, {"action": "remove", "id": model_list.entry(first)["id"]})
+        self.assertEqual((model_list.models(self.directory), model_list.select(self.directory)), ([], None))
+        self.assertNotIn("provider", settings.read(self.directory).get("model") or {})
+
 
 class PlanTests(unittest.TestCase):
     def test_a_call_under_the_users_plan_counts_as_a_call_not_as_dollars(self):
