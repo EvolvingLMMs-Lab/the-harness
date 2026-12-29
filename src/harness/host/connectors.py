@@ -476,21 +476,39 @@ def mcp_sign_out(name: str, directory=None) -> dict:
     return mcp_row(record, None, _auth(record, credentials))
 
 
+def _reached(name: str, directory=None):
+    """What a test of server `name` connects to, its secrets too (compared, never kept): None
+    when there is no such server."""
+    settings, credentials = _settings(directory)
+    record = next((row for row in settings.get().get("connectors", []) if row.get("id") == name), None)
+    if record is None:
+        return None
+    return ({key: record.get(key) for key in ("transport", "command", "args", "url", "env", "headers", "auth")},
+            {field: credentials.secret(_secret_name(name, field)) for field in record.get("secrets") or ()})
+
+
 def mcp_test(name: str, directory=None) -> dict:
     """Connect to the server once and list its tools: {name, tools: [{name, description}],
     seconds}. A Problem says why it did not answer and what to do. Either is kept as the
-    server's last test."""
+    server's last test, unless the server was changed or removed while it was asked: the
+    answer is then of what it was, not of what it is."""
     started = time.monotonic()
+    asked = _reached(name, directory)
+
+    def keep(entry):
+        if _reached(name, directory) == asked:
+            _keep_checked(name, entry, directory)
+
     try:
         tools = _probe(name, directory)
     except Problem as problem:
         if problem.code != "no_mcp_server":
-            _keep_checked(name, {"at": time.time(), "ok": False, "error": problem.reason, "fix": problem.fix}, directory)
+            keep({"at": time.time(), "ok": False, "error": problem.reason, "fix": problem.fix})
         raise
     found = {"name": name, "seconds": round(time.monotonic() - started, 1),
              "tools": [{"name": tool.get("name"), "description": " ".join(str(tool.get("description") or "").split())[:200]}
                        for tool in tools]}
-    _keep_checked(name, {"at": time.time(), "ok": True, "seconds": found["seconds"], "tools": found["tools"]}, directory)
+    keep({"at": time.time(), "ok": True, "seconds": found["seconds"], "tools": found["tools"]})
     return found
 
 

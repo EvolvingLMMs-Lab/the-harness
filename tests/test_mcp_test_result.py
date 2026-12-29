@@ -1,4 +1,5 @@
-"""What a test of an MCP server keeps: a failure when the server lists what is no tool."""
+"""What a test of an MCP server keeps: a failure when the server lists what is no tool, and
+nothing when the server was changed while it was asked."""
 import contextlib
 import io
 import os
@@ -64,3 +65,29 @@ class TestResultTests(TestCase):
         self.assertEqual(status, 1)
         self.assertNotIn("Traceback", out + err)
         self.assertIn("mcp_failed", err)
+
+    def test_an_answer_that_comes_after_the_server_was_changed_is_not_kept_as_its_test(self):
+        connectors.mcp_add("stale", command=sys.executable, args=[str(self.server), TOOLS], env={"KEY": "one"})
+        probe = connectors._probe
+        for change in ({"command": "no-such-command-anywhere", "args": []}, {"env": {"KEY": "two"}}):
+            def changed_meanwhile(name, directory=None, change=change):
+                tools = probe(name, directory)
+                connectors.mcp_update(name, **change)
+                return tools
+
+            with mock.patch.object(connectors, "_probe", changed_meanwhile):
+                self.assertEqual([tool["name"] for tool in connectors.mcp_test("stale")["tools"]], ["convert"])
+            self.assertEqual((self.row("stale")["state"], self.row("stale")["checked"]), ("untested", None), change)
+            connectors.mcp_update("stale", command=sys.executable, args=[str(self.server), TOOLS])
+
+        def removed_meanwhile(name, directory=None):
+            connectors.mcp_remove(name)
+            raise Problem("stale did not answer as an MCP server", "run its command", code="mcp_failed")
+
+        with mock.patch.object(connectors, "_probe", removed_meanwhile), self.assertRaises(Problem):
+            connectors.mcp_test("stale")
+        self.assertEqual(connectors._checked(), {})
+        # A server that stays as it is keeps its test.
+        connectors.mcp_add("same", command=sys.executable, args=[str(self.server), TOOLS])
+        connectors.mcp_test("same")
+        self.assertEqual((self.row("same")["state"], self.row("same")["tools_on"]), ("ready", 1))
