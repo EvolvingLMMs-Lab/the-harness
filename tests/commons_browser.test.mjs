@@ -1,15 +1,7 @@
-// HARNESS_TEST_CHROME=/path/to/chrome node --test tests/commons_browser.test.mjs
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { readFile, mkdtemp, rm } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
-const chrome = process.env.HARNESS_TEST_CHROME
-const chromeFlags = process.env.HARNESS_TEST_CHROME_OUTER_SANDBOX === '1' ? ['--no-sandbox', '--disable-breakpad'] : []
-const staticRoot = new URL('../packages/app/ui/static/', import.meta.url)
+import { inChromium, skip } from './chromium.mjs'
 
 const fixture = `<!doctype html><html lang="en" data-theme="light"><meta charset="utf-8">
 <link rel="stylesheet" href="/archive/archive.css">
@@ -449,57 +441,6 @@ try {
 }
 </script>`
 
-const MIME = {
-    '.css': 'text/css; charset=utf-8',
-    '.js': 'text/javascript; charset=utf-8',
-    '.svg': 'image/svg+xml',
-    '.ttf': 'font/ttf',
-}
-
-test('commons preserves scroll across polls/view switches and provides Jump-to-latest in Chromium', { skip: !chrome && 'Set HARNESS_TEST_CHROME to an installed Chromium executable' }, async () => {
-    const profile = await mkdtemp(join(tmpdir(), 'harness-commons-'))
-    const server = createServer(async (req, res) => {
-        const path = new URL(req.url, 'http://localhost').pathname
-        if (path === '/') return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(fixture)
-        if (!/^\/(?:tokens\.css|app\.css|archive\/[a-z0-9/_.-]+|js\/[a-z0-9/_.-]+\.js|vendor\/[a-z0-9/_.-]+\.js)$/i.test(path)) {
-            return res.writeHead(404).end()
-        }
-        try {
-            const data = await readFile(new URL(path.slice(1), staticRoot))
-            const ext = path.slice(path.lastIndexOf('.'))
-            res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' }).end(data)
-        } catch {
-            res.writeHead(404).end()
-        }
-    })
-    try {
-        await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
-        const result = await new Promise((resolve, reject) => {
-            let stdout = '', stderr = ''
-            const child = spawn(chrome, [
-                ...chromeFlags,
-                '--headless',
-                '--no-first-run',
-                '--no-default-browser-check',
-                '--disable-background-networking',
-                '--lang=en',
-                '--window-size=1280,820',
-                '--dump-dom',
-                '--virtual-time-budget=6000',
-                '--user-data-dir=' + profile,
-                'http://127.0.0.1:' + server.address().port,
-            ], { signal: AbortSignal.timeout(25000) })
-            child.stdout.on('data', (s) => { stdout += s })
-            child.stderr.on('data', (s) => { stderr += s })
-            child.on('error', reject)
-            child.on('close', (code) => resolve({ code, stdout, stderr }))
-        })
-        assert.equal(result.code, 0, result.stderr)
-        const state = /<output id="result">([\s\S]*?)<\/output>/.exec(result.stdout)?.[1]
-        assert.equal(state, 'PASS', state === undefined ? result.stderr : state)
-    } finally {
-        server.closeAllConnections()
-        await new Promise((resolve) => server.close(resolve))
-        await rm(profile, { recursive: true, force: true, maxRetries: 3 })
-    }
+test('commons preserves scroll across polls/view switches and provides Jump-to-latest in Chromium', { skip }, async () => {
+    assert.equal(await inChromium(fixture), 'PASS')
 })

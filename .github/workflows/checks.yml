@@ -3,8 +3,8 @@ name: checks
 # The public repository's checks: they run offline, with no secrets and nothing from the
 # development repository. A pull request changes no version unless it is a release, and a
 # code change comes with a change note (CONTRIBUTING.md, "Changes and versions").
-# Check groups are defined once in `tools/dev_check.py` so local contributors and CI run
-# the exact same verification suite.
+# Which test files there are is said once, in `tools/dev_check.py`, by where they are: the
+# checks and a contributor's computer execute the same ones, and a new one is in with no change here.
 on:
   push:
     branches: [main]
@@ -18,9 +18,70 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint-and-tests:
+  static:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install core and linter
+        run: python -m pip install -e ".[dev]"
+      - name: Lint Python syntax and control flow
+        run: python tools/dev_check.py --only lint
+      - name: Check clean package SDK boundaries
+        run: python tools/dev_check.py --only packages
+      - name: Versions change only in a release; a code change comes with a change note
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python tools/release.py check-pr --base "origin/$BASE_REF"
+
+  # Every Python test file, but for those of the terminal chat (below) and the slow ones (nightly.yml).
+  python-tests:
+    name: python (${{ matrix.os }}, ${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        part: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: windows-latest
+            python: "3.12"
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Install core, and the libraries that some tests need
+        run: python -m pip install -e . -r packages/dingtalk/requirements.txt numpy pillow==13.0.0
+      - name: Install the libraries that read documents, as the package does itself
+        env:
+          PYTHONPATH: packages/documents
+        run: |
+          python -c "import harness_documents; print('HARNESS_DOCUMENTS_PYTHON=' + harness_documents.interpreter())" | tr -d "\r" >> "$GITHUB_ENV"
+      - name: Test
+        run: python tools/dev_check.py --only python --shard ${{ matrix.part }}
+
+  js-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,37 +92,27 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - name: Install core and linter
-        run: python -m pip install -e . ruff==0.14.4
-      - name: Lint Python syntax and control flow
-        run: python tools/dev_check.py --only lint
-      - name: Test core, CLI, recovery, and release-note contracts
-        run: python tools/dev_check.py --only core
-      - name: Test desktop app frontend JS
-        run: python tools/dev_check.py --only js
-      - name: Test agent memory, Commons, CDL, and unified-self contracts
-        run: python tools/dev_check.py --only agent -v
-      - name: Check clean package SDK boundaries
-        run: python tools/dev_check.py --only packages
-      - name: Versions change only in a release; a code change comes with a change note
-        if: github.event_name == 'pull_request'
+      - name: Install core
+        run: python -m pip install -e .
+      - name: Test the desktop app's pages, alone and in Chrome
         env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          BASE_REF: ${{ github.base_ref }}
-        run: python tools/release.py check-pr --base "origin/$BASE_REF"
+          HARNESS_TEST_CHROME: /usr/bin/google-chrome
+        run: python tools/dev_check.py --only js
 
-  windows-core:
-    runs-on: windows-latest
-    timeout-minutes: 10
+  # The one required check of all the tests: the parts above may be divided in another way without a change of the branch's rules.
+  lint-and-tests:
+    if: always()
+    needs: [static, python-tests, js-tests, detect-rust-changes, rust-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Install core and linter
-        run: python -m pip install -e . ruff==0.14.4
-      - name: Run Windows offline core, isolation, and package boundary checks
-        run: python tools/dev_check.py --only lint windows-core packages
+      - name: Each part passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          PASSED: ${{ needs.static.result == 'success' && needs.python-tests.result == 'success' && needs.js-tests.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "$RESULTS"
+          test "$PASSED" = true
 
   docs-check:
     if: github.event_name == 'pull_request'
@@ -96,7 +147,7 @@ jobs:
         run: |
           deno install --frozen
           deno task check
-          deno task test:bundle
+          deno task test
 
   detect-terminal-changes:
     runs-on: ubuntu-latest
@@ -117,6 +168,7 @@ jobs:
           FORCED: ${{ github.event.forced }}
         run: |
           paths=(
+            tools/dev_check.py
             src/harness/tui/
             src/harness/terminal.py
             src/harness/cli.py
@@ -129,8 +181,7 @@ jobs:
             npm/
             "tests/test_tui_*.py"
             tests/test_chat_entrypoint.py
-            tests/test_terminal_attach.py
-            tests/test_terminal_resize.py
+            "tests/test_terminal_*.py"
             tests/test_npm_launcher.py
             .github/workflows/checks.yml
             .github/actions/terminal-check/
@@ -164,6 +215,15 @@ jobs:
   terminal-ubuntu:
     name: terminal (ubuntu-latest)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/terminal-check
+
+  # The terminal chat in a console of Windows (ConPTY).
+  terminal-windows:
+    name: terminal (windows-latest)
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -203,7 +263,7 @@ jobs:
 
   rust-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     needs: detect-rust-changes
     defaults:
       run:
@@ -228,3 +288,5 @@ jobs:
         run: cargo check --locked
       - name: Run Clippy check
         run: cargo clippy --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked

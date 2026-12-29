@@ -1,16 +1,8 @@
-// HARNESS_TEST_CHROME=/path/to/chrome node --test tests/stop_interrupt_browser.test.mjs
-// End-to-end Desktop GUI verification of Stop -> Stopping… -> Force stop -> Idle across light and dark themes.
+// Stop -> Stopping… -> idle in a real Chromium, in both themes, and what can be done without a model.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
-const chrome = process.env.HARNESS_TEST_CHROME
-const chromeFlags = process.env.HARNESS_TEST_CHROME_OUTER_SANDBOX === '1' ? ['--no-sandbox', '--disable-breakpad'] : []
-const staticRoot = new URL('../packages/app/ui/static/', import.meta.url)
+import { inChromium, skip } from './chromium.mjs'
 
 const fixture = `<!doctype html><html lang="zh-CN" data-theme="light"><meta charset="utf-8">
 <link rel="stylesheet" href="/archive/archive.css">
@@ -51,14 +43,13 @@ try {
 
     let isBusy = true
     const stopRequests = []
+    let answer = { stopped: true }
     window.fetch = async (url, opts) => {
         const u = new URL(url, location.href)
         if (u.pathname === '/api/app/found') return Response.json({ needed: true })
         if (u.pathname === '/api/agent/stop' && opts && opts.method === 'POST') {
-            const body = JSON.parse(opts.body || '{}')
-            stopRequests.push(body)
-            // Backend signals async cancellation; turn stays busy until teardown completes.
-            return Response.json({ stopped: true, queued: 0, held: false, ...(body.force ? { forced: true } : {}) })
+            stopRequests.push(JSON.parse(opts.body || '{}'))
+            return Response.json(answer) // it is busy until what goes on has ended
         }
         return Response.json({})
     }
@@ -70,7 +61,6 @@ try {
         chats: [{ chat: 'c1', kind: 'new', title: 'Stop UX Test', mode: 'full' }],
         life: { places: [], busy: ['c1'], stopping: [] },
         live: { c1: { job: 'j1', text: '', reasoning: '', since: Date.now() / 1000, step: { label: '运行 ssh slow_cmd' } } },
-        queue: { c1: { held: false, running: { id: 'j1' }, queued: [] } },
         stopping: {},
         records: { c1: [{ seq: 1, event: 'user', text: 'check remote', time: Date.now() / 1000 }] },
         approvals: [],
@@ -79,14 +69,7 @@ try {
         row: () => app.chats[0],
         busy: () => isBusy,
         isStopping: (c = app.chat) => isBusy && (Boolean(app.stopping[c]) || (app.life.stopping || []).includes(c)),
-        setStopping: (c, onVal, { forced = false } = {}) => {
-            if (onVal) {
-                const prev = app.stopping[c]
-                app.stopping[c] = { since: (prev && prev.since) || Date.now(), forced: Boolean(forced || (prev && prev.forced)) }
-            } else {
-                delete app.stopping[c]
-            }
-        },
+        setStopping: (c, onVal) => { if (onVal) app.stopping[c] = true; else delete app.stopping[c] },
         kick: () => {},
         drawChat: () => {
             const s = $('.pg-bar .state')
@@ -118,7 +101,7 @@ try {
         const btn = $('.pg-compose .stop')
         const stateEl = $('.pg-bar .state')
         check(btn && !btn.hidden, theme + ': stop button visible while busy')
-        check(!btn.disabled && !btn.classList.contains('is-stopping') && !btn.classList.contains('is-force'), theme + ': initial ready state')
+        check(!btn.disabled && !btn.classList.contains('is-stopping'), theme + ': initial ready state')
         check(stateEl.textContent === '● 运行中', theme + ': header shows running')
         const readyRect = btn.getBoundingClientRect()
         check(readyRect.width >= 26 && readyRect.height >= 26, theme + ': stop button has tangible hitbox')
@@ -126,7 +109,7 @@ try {
         // 1. Click Stop -> immediate is-stopping with spinner + header/feed Stopping… even after HTTP returns
         btn.click()
         await nextFrame()
-        check(stopRequests.length === 1 && !stopRequests[0].force, theme + ': first click sends graceful stop')
+        check(stopRequests.length === 1, theme + ': a click asks once to stop')
         check(btn.classList.contains('is-stopping') && btn.disabled, theme + ': stays in is-stopping after HTTP returns while busy')
         const spinEl = btn.querySelector('.spin')
         check(Boolean(spinEl), theme + ': renders centered spinner inside stop button')
@@ -139,27 +122,20 @@ try {
         const stopBorder = getComputedStyle(btn).borderColor
         check(stopBorder && stopBorder !== 'rgba(0, 0, 0, 0)', theme + ': stopping button border visible in ' + theme)
 
-        // 2. Duplicate click during grace window is ignored
+        // 2. Stopping again while it stops asks nothing more
         await composer.stop(app)
-        check(stopRequests.length === 1, theme + ': duplicate stop inside grace window ignored')
+        check(stopRequests.length === 1, theme + ': what is being stopped is not asked again')
 
-        // 3. Past FORCE_STOP_MS (3s) -> escalates to clickable .is-force button
-        app.stopping.c1.since = Date.now() - (composer.FORCE_STOP_MS + 250)
+        // 3. Nothing was there to stop: the button is ready again
+        app.stopping = {}
+        answer = { stopped: false }
         app.drawChat()
-        await nextFrame()
-        check(btn.classList.contains('is-force') && !btn.classList.contains('is-stopping') && !btn.disabled, theme + ': escalates to clickable Force stop')
-        check(btn.dataset.tip === '强制停止', theme + ': tooltip updates to Force stop')
-        const forceColor = getComputedStyle(btn).color
-        const forceBg = getComputedStyle(btn).backgroundColor
-        check(forceColor && forceBg && forceBg !== 'rgba(0, 0, 0, 0)', theme + ': force stop has visible danger styling in ' + theme)
-
-        // 4. Clicking Force stop sends force: true and returns to stopping spinner
         btn.click()
         await nextFrame()
-        check(stopRequests.length === 2 && stopRequests[1].force === true, theme + ': force click sends force=true')
-        check(btn.classList.contains('is-stopping') && btn.disabled, theme + ': post-force enters disabled stopping spinner')
+        check(stopRequests.length === 2 && !btn.disabled && !btn.classList.contains('is-stopping'), theme + ': ready again when nothing was stopped')
+        answer = { stopped: true }
 
-        // 5. Turn settles (busy=false) -> stop button hides and header clears
+        // 4. Turn settles (busy=false) -> stop button hides and header clears
         isBusy = false
         app.setStopping('c1', false)
         app.drawChat()
@@ -186,102 +162,15 @@ try {
 }
 </script>`
 
-const mime = (p) => (p.endsWith('.js') ? 'text/javascript; charset=utf-8'
-    : p.endsWith('.css') ? 'text/css; charset=utf-8'
-        : p.endsWith('.svg') ? 'image/svg+xml'
-            : p.endsWith('.ttf') ? 'font/ttf'
-                : 'application/octet-stream')
-
-function runChrome(args) {
-    return new Promise((resolve, reject) => {
-        const child = spawn(chrome, args, { stdio: ['ignore', 'pipe', 'pipe'] })
-        let out = '', err = ''
-        child.stdout.on('data', (c) => { out += c })
-        child.stderr.on('data', (c) => { err += c })
-        child.on('error', reject)
-        child.on('close', (code) => resolve({ code, out, err }))
-    })
-}
-
-test('stopButtonState transitions cleanly across hidden, ready, stopping, and force', async () => {
-    if (typeof globalThis.location === 'undefined') {
-        globalThis.location = { href: 'http://127.0.0.1/', search: '', pathname: '/' }
-    }
-    if (typeof globalThis.localStorage === 'undefined') {
-        const store = new Map()
-        globalThis.localStorage = {
-            getItem: (k) => (store.has(k) ? store.get(k) : null),
-            setItem: (k, v) => { store.set(k, String(v)) },
-            removeItem: (k) => { store.delete(k) },
-        }
-    }
-    const composer = await import('../packages/app/ui/static/js/composer.js')
-    const base = { chat: 'c1', stopping: {}, life: { stopping: [] }, busy: () => false, isStopping: () => false }
-    assert.deepEqual(composer.stopButtonState(base, 1000), { phase: 'hidden' })
-
-    const running = { ...base, busy: () => true }
-    assert.deepEqual(composer.stopButtonState(running, 1000), { phase: 'ready' })
-
-    const stopping = {
-        ...running,
-        stopping: { c1: { since: 1000, forced: false } },
-        isStopping: () => true,
-    }
-    assert.equal(composer.stopButtonState(stopping, 2500).phase, 'stopping')
-    assert.equal(composer.stopButtonState(stopping, 1000 + composer.FORCE_STOP_MS).phase, 'force')
-
-    const forced = {
-        ...running,
-        stopping: { c1: { since: 1000, forced: true } },
-        isStopping: () => true,
-    }
-    assert.equal(composer.stopButtonState(forced, 99999).phase, 'stopping')
+test('the stop button is hidden, ready or stopping', async () => {
+    globalThis.location ??= { href: 'http://127.0.0.1/', search: '', pathname: '/' }
+    globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} }
+    const { stopButtonState } = await import('../packages/app/ui/static/js/composer.js')
+    const app = (busy, stopping) => ({ chat: 'c1', busy: () => busy, isStopping: () => stopping })
+    assert.deepEqual([stopButtonState(null), stopButtonState(app(false, false)), stopButtonState(app(false, true)), stopButtonState(app(true, false)), stopButtonState(app(true, true))],
+        ['hidden', 'hidden', 'hidden', 'ready', 'stopping'])
 })
 
-test('reconcilePending drops pending message when job settles via interrupted before user record', async () => {
-    const chat = await import('../packages/app/ui/static/js/chat.js')
-    const pending = [{ event: 'user', optimistic: true, clientId: 'cid-1', jobId: 'job-1', text: 'hi' }]
-    const left = chat.reconcilePending(pending, [{ seq: 2, event: 'interrupted', job: 'job-1', reason: 'the owner stopped it' }], { queued: [] })
-    assert.deepEqual(left, [])
-})
-
-test('real Chromium verifies Stop, Force stop and model setup in light and dark themes', { skip: !chrome }, async () => {
-    const server = createServer(async (req, res) => {
-        const url = new URL(req.url || '/', 'http://127.0.0.1')
-        if (url.pathname === '/fixture.html') {
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-            res.end(fixture)
-            return
-        }
-        try {
-            const rel = url.pathname.replace(/^\/+/, '')
-            const data = await readFile(new URL(rel, staticRoot))
-            res.writeHead(200, { 'Content-Type': mime(rel) })
-            res.end(data)
-        } catch {
-            res.writeHead(404)
-            res.end('not found')
-        }
-    })
-    await new Promise((r) => server.listen(0, '127.0.0.1', r))
-    const { port } = server.address()
-    const profile = await mkdtemp(join(tmpdir(), 'harness-stop-chrome-'))
-    try {
-        const res = await runChrome([
-            '--headless=new', '--disable-gpu', '--no-first-run', '--disable-extensions',
-            `--user-data-dir=${profile}`,
-            '--window-size=1280,800',
-            '--virtual-time-budget=6000',
-            '--dump-dom',
-            ...chromeFlags,
-            `http://127.0.0.1:${port}/fixture.html`,
-        ])
-        assert.equal(res.code, 0, `chrome exited ${res.code}: ${res.err}`)
-        const m = res.out.match(/<output id="result">([\s\S]*?)<\/output>/)
-        assert.ok(m, `missing #result in DOM output: ${res.out.slice(0, 600)}`)
-        assert.equal(m[1].trim(), 'PASS', m[1])
-    } finally {
-        server.close()
-        await rm(profile, { recursive: true, force: true }).catch(() => {})
-    }
+test('real Chromium verifies Stop and model setup in light and dark themes', { skip }, async () => {
+    assert.equal(await inChromium(fixture, { lang: 'zh-CN' }), 'PASS')
 })

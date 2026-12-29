@@ -74,6 +74,8 @@ class Episode:
             main={"model": "scripted"}, system_prompt="You act by writing programs.",
             runtime={"bootstrap": "view_fixtures:screen_session", "verifier": False, "isolation": False,
                      "skills": ["desktop"], "turn_grace_seconds": 0.3, "purpose": "optional", "reflex_method": "optional",
+                     # What a run is told that keeps acting while it thinks: these tests are about it.
+                     "realtime_control": True,
                      **(runtime or {})},
             task="free", seeds=[0], max_model_calls=12, max_wall_seconds=120, embodiment="desktop")
         self.directory = Path(self.root.name) / "seed-0"

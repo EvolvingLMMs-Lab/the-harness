@@ -1,6 +1,7 @@
 """All tests of the Agent (test_world_agent_*.py) with other ways to compute the strengths of signals (`other_strengths`).
 
-There is one test for each file, as `test_growth`. Together they take about an hour, so they are in no group of `tools/dev_check.py`:
+There is one test for each file, as `test_growth`. Together they take about an hour, so they are the group `slow` of `tools/dev_check.py`, which
+.github/workflows/nightly.yml executes. One of them:
 
     python -m unittest test_other_strengths_agent.OtherStrengthsTests.test_growth
 """

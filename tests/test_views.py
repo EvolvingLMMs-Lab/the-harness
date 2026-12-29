@@ -1,6 +1,8 @@
 """Views reach the model only when the model looks, and stay as long as it says; a model
 that reads no images is sent none; a configuration that declares runtime.cameras keeps its
 standing watch exactly as before."""
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,7 @@ from view_fixtures import ScreenEnvironment
 
 FIXTURES = os.pathsep.join([str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH", "")])
 ROOT = Path(__file__).resolve().parents[1]
+PICTURES = all(importlib.util.find_spec(name) for name in ("numpy", "PIL"))
 
 
 def images(message) -> list:
@@ -121,16 +124,15 @@ class OnDemandViewTests(unittest.TestCase):
         # two programs old and gone, the pinned one stays. 0: unpinned and past keep.
         self.assertEqual(count, [0, 1, 2, 1, 0, 0])
 
+    @unittest.skipUnless(PICTURES, "NumPy and Pillow are not installed")
     def test_region_is_a_part_of_the_view(self):
-        import cv2
-        import numpy as np
+        from PIL import Image
         from harness.core.codec import decode_data_url
         from harness.runtime.execution.session import _cropped
         from view_fixtures import picture
 
         part = _cropped(picture(shade=3), [2, 1, 4, 3], "png")
-        image = cv2.imdecode(np.frombuffer(decode_data_url(part), dtype=np.uint8), cv2.IMREAD_COLOR)
-        self.assertEqual(image.shape[:2], (3, 4))
+        self.assertEqual(Image.open(io.BytesIO(decode_data_url(part))).size, (4, 3))
         with self.assertRaisesRegex(ValueError, "outside the view"):
             _cropped(picture(), [50, 50, 4, 3], "png")
         parts = view_parts([{"camera": "screen", "image_url": part, "region": [2, 1, 4, 3]}])
@@ -156,6 +158,7 @@ class OnDemandViewTests(unittest.TestCase):
         self.assertNotIn("not reached", told)
         self.assertEqual(images(requests[1][1][-1]), [])
 
+    @unittest.skipUnless(PICTURES, "NumPy and Pillow are not installed")
     def test_the_verifier_gets_state_structure_and_views(self):
         verifier = Recording(["YES the body says hello world"])
         requests, _, _, _ = episode(["<verify>the body says hello world</verify>", "<finish>done</finish>"],

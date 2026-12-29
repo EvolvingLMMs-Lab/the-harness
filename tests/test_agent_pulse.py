@@ -19,6 +19,7 @@ for _sub in ("src", "packages/agent", "packages/app", "packages/external-agents"
 from harness_agent import host as agent_host
 from harness_agent.places.chats import Chats
 from harness_agent.places.commons import CommonsSpace
+from harness_agent.memory import state
 from harness_agent.places.moments import MomentsStore
 from harness_agent.world.model import Remaining
 from harness_app import host as app_host
@@ -37,7 +38,7 @@ class Pulse(unittest.TestCase):
             home.mkdir(parents=True)
             chats = Chats(SimpleNamespace(id=name, name=name, directory=home))
             self.lives[name] = SimpleNamespace(
-                identity=SimpleNamespace(id=name, name=name), chats=chats, alive=True, problem=None,
+                identity=SimpleNamespace(id=name, name=name, directory=home), chats=chats, alive=True, problem=None,
                 state=lambda: "running", entering=list, world_chat=SimpleNamespace(stopping=lambda chat: False),
                 world_model=SimpleNamespace(remaining=lambda name=name: Remaining(self.left[name], 9, 1.0)),
                 consent=SimpleNamespace(stamp=lambda name=name: self.consent[name]), busy=[], places={})
@@ -61,6 +62,7 @@ class Pulse(unittest.TestCase):
             "chats": lambda: self.lives["echo"].chats.notify(),
             "life": lambda: setattr(self.lives["nova"], "busy", ["main"]),
             "consent": lambda: self.consent.update(echo=("b:0", 1)),
+            "accessories": lambda: (self.lives["echo"].identity.directory / state.ACCESSORIES).write_text("[]"),
             "moments": lambda: self.moments.publish(actor_id="nova", text="hello"),
             "commons": lambda: self.space.post_message("lounge", "hi", sender_id="nova", sender_name="Nova"),
         }

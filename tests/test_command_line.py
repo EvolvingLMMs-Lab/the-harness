@@ -105,8 +105,8 @@ class ConfigTests(Base):
         shown = run("config", "show", "--json")[1]
         rows = {row["setting"]: row for row in json.loads(shown)}
         self.assertEqual((rows["approvals.ask"]["value"], rows["approvals.ask"]["changed"], rows["limits.max_steps"]["value"],
-                          rows["limits.max_minutes"]["changed"], rows["learning.mode"]["scope"]),
-                         ("programs", True, 80, False, "identity"))
+                          rows["limits.max_minutes"]["changed"], rows["learning.mode"]["scope"], rows["agent.model"]["scope"]),
+                         ("programs", True, 80, False, "global", "identity"))
         status, out, _ = run("config", "show", "approvals")
         self.assertIn('* approvals.ask', out)
         self.assertNotIn("limits.", out)

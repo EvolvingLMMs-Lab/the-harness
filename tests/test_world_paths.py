@@ -3,6 +3,7 @@ writes itself."""
 
 from __future__ import annotations
 
+import itertools
 import unittest
 
 from test_world_agent_wake import ADA, call, calls_in, cause_in, one_after_another  # first: it finds the packages
@@ -28,22 +29,23 @@ class AgentPathTests(AgentCase):
 
     def setUp(self):
         super().setUp()
+        self.times = itertools.count()
         self.message()
         self.settled()
 
     def made(self, *calls):
-        """What came of these calls, which the model makes in one wake."""
-        seen = []
+        """What came of these calls, which the model makes in one wake. Each time something else happens: the same again a node that grew would do."""
+        seen, kind = [], f"made{next(self.times)}"
 
         def answer(given, stopped):
-            if "external event probe/a" not in cause_in(given):
+            if f"external event probe/{kind}" not in cause_in(given):
                 return Reply()
             if len(calls_in(given)) == len(calls):
                 seen.append(calls_in(given))
             return one_after_another(*calls)(given, stopped)
 
         self.stand_in.answer = answer
-        self.happen("a")
+        self.happen(kind)
         self.settled()
         self.stand_in.answer = lambda given, stopped: Reply()
         return seen[0]
