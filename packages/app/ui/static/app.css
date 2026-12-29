@@ -1493,7 +1493,16 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 .ag-in p { margin: 0; overflow-wrap: anywhere; }
 .ag-in > p.c-failed { padding-top: 4px; color: var(--ar-outcome-failed); }
 .ag-about, .ag-exp { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
-.ag-about span { padding: 1px 7px; border-radius: var(--r-xs); background: var(--ar-surface); color: var(--ar-muted); font-size: var(--fs-12); }
+.ob { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; color: var(--ar-muted); }
+button.ob { padding: 0; border: 0; background: none; text-align: left; color: var(--ar-accent); }
+button.ob:hover { text-decoration: underline; text-underline-offset: 2px; }
+.ag-of { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-about { flex-direction: column; align-items: flex-start; }
+.pk-up { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--ar-muted); font-size: var(--fs-12); overflow-wrap: anywhere; }
+.pk-up .spin { margin-right: 6px; }
+.pk-up.failed > span { color: var(--ar-outcome-failed); }
+.pk-up ul { flex-basis: 100%; margin: 0; padding: 0; list-style: none; }
+.pk-up li b { color: var(--ar-fg); font-weight: 500; }
 .ag-more { display: flex; justify-content: center; padding: 14px 0 0; }
 
 /* The behavior tree: its page, and the drawing (tree_canvas.js). A node has the colour of what it is, --c: its sign is in --sign, a rim of --st-rim of the colour is around it */

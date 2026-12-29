@@ -42,6 +42,7 @@ import { isWorkspace, commandsStamp, nameOf, ordered, stateText, whereOf } from 
 import { byMessage, draftOf, draftText, isDraft } from './branches.js'
 import * as plugins from './plugins.js'
 import * as consent from './consent.js'
+import * as objects from './objects.js'
 import { label as inboxLabel } from './inbox.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
@@ -633,6 +634,7 @@ async function openAt(chat, seq) {
     }
     if (app.view === 'chat' && app.chat === chat) thread.focusRecord(seq)
 }
+app.openMessage = openAt
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
 app.focusComposer = () => composer.focus()
 app.openSettings = (section, opts = null) => { settings.open(app, section, false, opts); panel.syncNativeBrowser(app) }
@@ -1295,6 +1297,7 @@ function actions() {
     on('host-logs', openLogs)
     sidebar.actions(app)
     consent.actions(app)
+    objects.actions(app)
     consent.onChange((id) => {
         app.shell?.asks(id)
         if (id !== app.identity.id) return

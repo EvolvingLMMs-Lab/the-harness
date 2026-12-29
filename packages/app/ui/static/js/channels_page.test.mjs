@@ -38,6 +38,8 @@ test('the channels page has only channels, and a server of tools is among the to
     assert.deepEqual(names(await page(answer)), ['far'])
     const ctx = { id: 'ada', app: { identities: [] } }
     assert.deepEqual(names(accountRows(ctx, answer, { mcp: true })), ['notes', 'gone'])
+    assert.doesNotMatch(accountRows(ctx, answer, { mcp: true }), /channel-who/) // nobody comes in by a server of tools
+    assert.match(accountRows(ctx, answer), /channel-who/)
     assert.match(mcpButton(), /data-act="channel-add-mcp"/)
     assert.ok(!(await page({ kinds: [], mcp: answer.mcp, channels: [] })).includes('data-act="channel-add'))
     assert.match(mcpButton(), /data-act="channel-add-mcp"/)

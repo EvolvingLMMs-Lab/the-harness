@@ -15,7 +15,7 @@ const words = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]*
 
 const line = (html) => words(html.match(/<button[\s\S]*?<\/button>/)[0])
 
-test('what it went through is a line in plain words, and the paths are inside it', () => {
+test('what it went through is a line in plain words, and the node is inside it', () => {
     for (const { memory } of Object.values(samples)) for (const record of memory?.records.filter((one) => one.node) || []) {
         const closed = experienceHtml(record)
         assert.doesNotMatch(words(closed), /\/(App|Agent)\//)
@@ -40,13 +40,15 @@ test('a line says what came by its name in the tables, in both languages', () =>
 test('opened, it says each thing that came', () => {
     const one = samples.together.memory.records.find((record) => record.cause && record.cause.each && record.cause.each.length > 8)
     const html = experienceHtml(one, { open: true })
-    for (const { object } of one.cause.each) assert.ok(html.includes(`<code>${object}</code>`), object)
-    assert.match(words(experienceHtml(samples.own.memory.records[0], { open: true })), /Done in a wake that goes on Tasks · 9 Done Came \/App\/tasks\/9 [\d.]+/)
+    for (const { object } of one.cause.each) assert.ok(html.includes(`title="${object}"`), object)
+    const { records: [record], objects } = samples.own.memory
+    assert.match(words(experienceHtml(record, { open: true, objects })), /Done in a wake that goes on Tasks · Water the plants Done Came Tasks · Water the plants [\d.]+/)
+    assert.match(words(experienceHtml(record, { open: true })), /Done in a wake that goes on Tasks · 9 Done/) // it is gone
 })
 
 test('what an earlier version recorded with one cause is shown with that one', () => {
     const { records } = samples.earlier.memory
-    assert.match(words(experienceHtml(records[0], { open: true })), /\/App\/chat 60\.25/)
+    assert.match(words(experienceHtml(records[0], { open: true })), /Came Messages 60\.25/)
 })
 
 test('what an external agent did by its own tools is in the record, with what came of it', () => {
@@ -65,11 +67,11 @@ test('what an external agent did by its own tools is in the record, with what ca
 })
 
 test('what it remembered is its words; opened, what it is about and when it was written', () => {
-    const { records } = samples.external.memory, one = records.find((record) => record.text), made = records.find((record) => record.result?.calls.some((call) => call.result === one.record))
+    const { records, objects } = samples.external.memory, one = records.find((record) => record.text), made = records.find((record) => record.result?.calls.some((call) => call.result === one.record))
     assert.equal(line(rememberedHtml(one)).replace(/^\S+ /, ''), one.text)
-    const html = rememberedHtml(one, { open: true, made }), text = words(html)
-    assert.match(text, /About You \/App\/chat\/harness:@user\/1 Terminal \/App\/terminal plan\.md \/plan\.md notes\.md \/notes\.md Written during /)
-    assert.doesNotMatch(text, /Memory\/7/) // that it is itself says nothing
+    const html = rememberedHtml(one, { open: true, made, objects }), text = words(html)
+    assert.match(text, /About You: test it Terminal plan\.md notes\.md Written during Message arrived You: test it /)
+    assert.doesNotMatch(text, /There are notes.*There are notes|\/App\/|\/Agent\//) // neither that it is itself nor where anything is kept
     assert.match(text, /Written during .* Done /)
     assert.match(words(rememberedHtml(one, { open: true, made: null })), /Written during —$/)
     assert.match(rememberedHtml(one, { open: true }), /class="spin"/)

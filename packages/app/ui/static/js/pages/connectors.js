@@ -66,7 +66,7 @@ export function accountRows(ctx, ch, { mcp = false, retired = false, plain = fal
         return row({ title: esc(a.title || a.account), sub: esc([...new Set([name === (a.title || a.account) ? a.account : name, a.called, reasonOf(a, k)])].filter(Boolean).join(' · ')),
             marks: mark(channelState(a), off ? 'prop' : STATE[a.state] || 'prop'),
             actions: retired || plain ? '' : (isOff(a) ? act(tt('连接…', 'Connect…'), 'channel-connect', a.account) : a.state === 'connecting' ? act(tt('登录…', 'Log in…'), 'channel-login', a.account) : '')
-                + (a.speaks ? act(tt('谁能进来…', 'Who comes in…'), 'channel-who', a.account) : '')
+                + (a.speaks && !mcp ? act(tt('谁能进来…', 'Who comes in…'), 'channel-who', a.account) : '')
                 + ic('more', tt('更多', 'More'), { act: 'channel-more', attrs: `data-arg="${esc(a.account)}" data-off="${isOff(a) ? 1 : ''}" data-fields="${(k.fields || []).some((f) => !f.at_first) ? 1 : ''}" data-title="${esc(a.title || a.account)}"` }) })
     }).join('')
 }

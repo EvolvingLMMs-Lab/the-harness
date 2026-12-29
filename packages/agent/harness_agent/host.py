@@ -1326,12 +1326,13 @@ def memory(server, body):
     {record: its path, time} with the text of one that the model made, or with {node, tick, cause: {what, object, value, each?}, result} of a trigger;
     the value is None if it was the clock event, and the result is None until it is over. `text`: only those that hold it. `kind`: "text" for only those that the model made,
     "trigger" for only those of triggers. `before` is what to give for those that follow, None if there are none. An agent that did not begin yet has no records.
-    GET {identity, record: the path of one that the model made}: {identity, record, made_in}: the record of the trigger that led to it, None if that is not known."""
+    `objects`: what a person knows the objects by that these records name, by their paths (`LifeChat.told`).
+    GET {identity, record: the path of one that the model made}: {identity, record, made_in, objects}: the record of the trigger that led to it, None if that is not known."""
     if path := _one(body.get("record")):
         found = _life(server, body)
         made_in = found.memory_made_in(path)
-        return {"identity": found.identity.id, "record": path,
-                "made_in": None if made_in is None else {"record": made_in} | _read_there(server, body, made_in, "read", brief=True)[1]}
+        led = None if made_in is None else {"record": made_in} | _read_there(server, body, made_in, "read", brief=True)[1]
+        return {"identity": found.identity.id, "record": path, "made_in": led, "objects": _named_in(found, [led] if led else [])}
     asked = {name: value for name in ("text", "node", "kind") if (value := _one(body.get(name)))}
     try:
         asked |= {name: int(value) for name in ("before", "limit") if (value := _one(body.get(name))) not in (None, "")}
@@ -1339,9 +1340,15 @@ def memory(server, body):
         raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
     found = _life(server, body)
     if found.world is not None and found._content_there("/Agent/memory") is None:
-        return {"identity": found.identity.id, "records": [], "before": None}
+        return {"identity": found.identity.id, "records": [], "before": None, "objects": {}}
     identity, read = _read_there(server, body, "/Agent/memory", "find", **asked)
-    return {"identity": identity, **read}
+    return {"identity": identity, **read, "objects": _named_in(found, read["records"])}
+
+
+def _named_in(found, records) -> dict:
+    """What a person knows the objects by that some records of the memory name."""
+    causes = [one for record in records if (cause := record.get("cause")) for one in cause.get("each") or [cause]]
+    return found.world_chat.told([path for record in records for path in record.get("about") or ()] + [path for one in causes if (path := one.get("object"))])
 
 
 def workspaces(server, body):

@@ -4,6 +4,7 @@ import { get, post, failed } from './api.js'
 import { esc, tt } from './i18n.js'
 import { confirm, ic, menu, reasonIn, said, toast } from './ui.js'
 import { icon } from './icons.js'
+import * as updates from './package_updates.js'
 import { packageRows, filterPackages, planChanges, installSource } from './modules_workbench_logic.js'
 
 const api = '/api/app/packages'
@@ -52,6 +53,7 @@ export function mountModules(app, host) {
         <button type="submit">${tt('安装…', 'Install…')}</button>
       </form>
       <div class="mw-notice" role="status"></div>
+      <div class="mw-notice mw-update"></div>
       <div class="mw-split">
         <aside><div class="mw-index"></div><footer></footer></aside>
         <section class="mw-detail"></section>
@@ -63,6 +65,7 @@ export function mountModules(app, host) {
     const index = find('.mw-index'), detail = find('.mw-detail'), sourceForm = find('.mw-add')
     const query = find('.mw-query input'), notice = find('.mw-notice')
     const localRows = () => rows.filter(p => p.local)
+    const locked = () => busy || !!updates.updating()
     const current = () => rows.find(p => p.name === selected)
     const kindOf = p => p.module ? tt('模块', 'Modules') : tt('扩展包', 'Packages')
     function group(p) {
@@ -81,12 +84,13 @@ export function mountModules(app, host) {
         }
         op('tag').innerHTML = '<span>' + esc(state.tag || tagLabel) + '</span>' + icon('down', 12)
         op('changed').disabled = !state.local
-        op('plan').disabled = !ready || busy || !localRows().some(p => p.mutable)
-        op('add').disabled = busy
-        find('.mw-add [type=submit]').disabled = busy
+        op('plan').disabled = !ready || locked() || !localRows().some(p => p.mutable)
+        op('add').disabled = locked()
+        find('.mw-add [type=submit]').disabled = locked()
         notice.setAttribute('role', error && !busy && !loading ? 'alert' : 'status')
         notice.textContent = busy ? tt('正在处理…', 'Working…') : loading ? tt('加载中…', 'Loading…') : error
         if (!busy && !loading && error) notice.insertAdjacentHTML('beforeend', button('retry', tt('重试', 'Retry')))
+        find('.mw-update').innerHTML = state.local ? updates.updateHtml(updates.last(), button('update-again', tt('重试', 'Retry'))) : ''
         const groups = new Map()
         for (const p of shown) {
             const key = group(p)
@@ -100,7 +104,7 @@ export function mountModules(app, host) {
         const owned = localRows()
         const counts = owned.filter(p => p.running).length + ' / ' + owned.length
         find('footer').innerHTML = `<span>${esc(state.local ? tt('运行中 ', 'Active ') + counts : availableLabel + ' ' + shown.length)}</span>`
-            + (state.local && owned.some(p => p.updateable) ? button('update-all', tt('全部更新', 'Update all'), busy ? 'disabled' : '') : '')
+            + (state.local && owned.some(p => p.updateable) ? button('update-all', tt('全部更新', 'Update all'), locked() ? 'disabled' : '') : '')
         showDetails(current())
     }
     function showDetails(p) {
@@ -111,12 +115,12 @@ export function mountModules(app, host) {
             return
         }
         const data = info.get(p.name) || p
-        const lock = busy ? 'disabled' : ''
+        const lock = locked() ? 'disabled' : ''
         const primary = p.core ? tt('核心常驻', 'Core') : !p.local ? button('install', tt('安装', 'Install'), lock) :
             p.mutable ? button('toggle', '<i></i>', `role="switch" aria-checked="${p.enabled}" aria-label="${p.enabled ? disable : enable} ${esc(p.name)}" ${lock}`) : ''
         const deps = Array.isArray(data.requires) ? data.requires : Object.keys(data.depends || {})
         detail.innerHTML = `<header><div class="mw-glyph">${icon(p.module ? 'sliders' : 'plugins', 24)}</div>
-            <div><h2>${esc(p.name)}</h2><small>${esc([p.version, p.shown?.source || p.source, p.scope].filter(Boolean).join(' · '))}</small></div>
+            <div><h2>${esc(p.name)}</h2><small>${esc([p.version, p.shown?.source || p.source].filter(Boolean).join(' · '))}</small></div>
             ${primary}${p.mutable ? button('more', icon('more'), 'aria-label="' + tt('更多操作', 'More actions') + '" ' + lock) : ''}
           </header>
           <div class="mw-tags">${p.tags.map(t => '<span>' + esc(t) + '</span>').join('')}</div>
@@ -162,7 +166,8 @@ export function mountModules(app, host) {
     }
 
     async function change(action) {
-        if (busy) return
+        if (locked()) return
+        updates.forget()
         busy = true
         paint()
         try {
@@ -288,7 +293,8 @@ export function mountModules(app, host) {
                 return
             case 'install': return install(p.name)
             case 'toggle': return change(() => post(api + '/enable', { name: p.name, on: !p.enabled }))
-            case 'update-all': return change(() => post(api + '/update', { names: localRows().filter(r => r.updateable).map(r => r.name) }))
+            case 'update-all': return updates.updateAll(localRows().filter(r => r.updateable).map(r => r.name))
+            case 'update-again': return updates.updateAll(updates.last().failed.map(one => one.name))
             case 'dep': {
                 const target = rows.find(r => r.name === hit.dataset.ref)
                 if (!target) return
@@ -310,7 +316,7 @@ export function mountModules(app, host) {
                 })
                 return
             case 'more': return menu(hit, [
-                p.updateable && { label: tt('更新', 'Update'), icon: 'retry', run: () => change(() => post(api + '/update', { names: [p.name] })) },
+                p.updateable && { label: tt('更新', 'Update'), icon: 'retry', run: () => updates.updateAll([p.name]) },
                 { label: tt('卸载', 'Remove'), danger: true, icon: 'trash', run: async () => {
                     if (await confirm({ title: tt('卸载 ', 'Remove ') + p.name + '?',
                         text: tt('它的工作区、技能和渠道将不能再用，数据保留。', 'Its workspaces, skills and channels will be unavailable. Data is kept.'),
@@ -319,6 +325,13 @@ export function mountModules(app, host) {
             ], { align: 'end' })
         }
     }
+    updates.watch(one => {
+        if (!root.isConnected) return false
+        if (one.at < one.names.length) return paint()
+        info.clear()
+        app.reloadSettings?.()
+        refresh()
+    })
     refresh()
     return { refresh }
 }
