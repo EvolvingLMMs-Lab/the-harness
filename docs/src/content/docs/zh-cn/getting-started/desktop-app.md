@@ -39,6 +39,8 @@ brew install --cask EvolvingLMMs-Lab/tap/the-harness
 | macOS | LaunchAgent，`~/Library/LaunchAgents/com.lmms-lab.harness.host.plist` |
 | Linux | systemd 用户服务 `harness-host.service` |
 
+用 `HARNESS_DATA` 或 `HARNESS_HOME` 换了目录时，登录项是单独的一个，名字后面带这一套目录的短代码（`The Harness host 0a1b2c3d4e5f`、`com.lmms-lab.harness.host.0a1b2c3d4e5f.plist`、`harness-host-0a1b2c3d4e5f.service`）。下面的命令和设置项只管自己这一套目录的登录项。
+
 托盘菜单的 **开机时启动** 和设置项 `agent.autostart` 显示这个登录项是否存在，并可以开关它。在终端里：
 
 ```bash
@@ -130,4 +132,4 @@ sudo loginctl enable-linger "$USER"
 
 ## 卸载
 
-按系统删除应用的方式卸载（Windows：**设置 › 应用**；macOS：把它从 **应用程序** 移到废纸篓，或运行 `brew uninstall --cask the-harness`；Linux：`sudo apt remove the-harness`，或删掉 AppImage）。在 Windows 上，登录项和 PATH 里的那一项会一起移除。在 macOS 和 Linux 上先运行 `the-harness host uninstall` 删掉登录项；在 macOS 上还要先选 **从 PATH 中卸载“harness”命令** 删掉链接。你的数据留在 `~/.harness/`，和 `pip uninstall` 一样。
+按系统删除应用的方式卸载（Windows：**设置 › 应用**；macOS：把它从 **应用程序** 移到废纸篓，或运行 `brew uninstall --cask the-harness`；Linux：`sudo apt remove the-harness`，或删掉 AppImage）。在 Windows 上，登录项和 PATH 里的那一项会一起移除。在 macOS 和 Linux 上先运行 `the-harness host uninstall` 删掉登录项；在 macOS 上还要先选 **从 PATH 中卸载“harness”命令** 删掉链接。你的数据留在 `~/.harness/`，和 `pip uninstall` 一样。换过目录的登录项，要在卸载应用之前，用同样的 `HARNESS_DATA` 和 `HARNESS_HOME` 运行 `the-harness host uninstall` 移除。

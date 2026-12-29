@@ -60,17 +60,33 @@ DATA_ENV = "HARNESS_DATA"
 PACKAGES_ENV = "HARNESS_PACKAGE_ROOTS"
 
 
+HOME_DEFAULT = "~/.cache/harness"
+DATA_DEFAULT = "~/.harness"
+
+
+def _folder(given: str) -> Path:
+    return Path(os.path.expanduser(given)).resolve()
+
+
 def home() -> Path:
     """The directory of what the harness installs ($HARNESS_HOME, default ~/.cache/harness,
     the channel's own on another channel: ~/.cache/harness-dev)."""
-    return Path(os.path.expanduser(os.environ.get(HOME_ENV) or channel.tag("~/.cache/harness"))).resolve()
+    return _folder(os.environ.get(HOME_ENV) or channel.tag(HOME_DEFAULT))
 
 
 def data() -> Path:
     """The directory of what the app keeps for its user ($HARNESS_DATA, default ~/.harness,
     the channel's own on another channel: ~/.harness-dev): conversations/, config.toml (the
     model, its key and the settings: settings.py) and logs/."""
-    return Path(os.path.expanduser(os.environ.get(DATA_ENV) or channel.tag("~/.harness"))).resolve()
+    return _folder(os.environ.get(DATA_ENV) or channel.tag(DATA_DEFAULT))
+
+
+def moved() -> str:
+    """"" where data() and home() are the channel's own, else a short name of the two, the same however they
+    are written: what is one of a kind for the user's whole computer (the login item) has it in its name."""
+    here, usual = ([os.path.normcase(folder) for folder in folders] for folders in
+                   ((data(), home()), (_folder(channel.tag(DATA_DEFAULT)), _folder(channel.tag(HOME_DEFAULT)))))
+    return "" if here == usual else hashlib.sha256(os.fsencode("\n".join(here))).hexdigest()[:12]
 
 
 _PACKAGES: dict = {}
