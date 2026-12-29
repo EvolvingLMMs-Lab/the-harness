@@ -166,7 +166,7 @@ def main(arguments=None):
             print(f"connecting to {args.id} …", file=sys.stderr, flush=True)
             answer = connectors.agent_test(args.id, log=lambda message: print(f"  {message}", file=sys.stderr, flush=True))
             print(json.dumps(answer, ensure_ascii=False) if args.json else
-                  f"✓ {answer['id']} answered in {answer['seconds']} s: {answer['reply']}")
+                  f"✓ {answer['id']} connected in {answer['seconds']} s")
         elif action == "hooks":
             if args.mode == "dispatch":
                 hooks.dispatch(args.provider)

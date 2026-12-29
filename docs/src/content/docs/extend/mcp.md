@@ -57,7 +57,7 @@ clients ([Use it from an editor](/docs/extend/editors/)).
 External agents that speak the Agent Client Protocol are managed the same way:
 `the-harness agents list` (`--registry`: the ACP Registry's too), `the-harness agents add NAME`,
 `the-harness agents add NAME -- COMMAND ARGS` for one of your own, `the-harness agents test NAME`
-(it is started and asked for one word), `the-harness agents remove NAME`.
+(it is started and connected to), `the-harness agents remove NAME`.
 
 ## Connect without an app
 

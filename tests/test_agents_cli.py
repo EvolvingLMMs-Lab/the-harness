@@ -90,3 +90,9 @@ class AgentsCliTests(TestCase):
         with mock.patch.object(connectors, "_hook", return_value=lambda *args, **kwargs: None):
             out = run("add", "gemini")[1]
         self.assertIn("the-harness agents test gemini tries it", out)
+
+    def test_a_tested_agent_is_said_to_be_connected_not_to_have_answered(self):
+        with mock.patch.object(connectors, "agent_test", return_value={"id": "acp:custom/mine", "seconds": 0.2,
+                                                                       "reply": "ok"}):
+            status, out, _ = run("test", "mine")
+        self.assertEqual((status, out.strip()), (0, "✓ acp:custom/mine connected in 0.2 s"))

@@ -43,7 +43,7 @@ print(connectors.mcp_test("notes")["tools"])
 
 `the-harness mcp serve` 是反过来的方向：把 The Harness 自己作为 MCP 服务器给别的客户端用（[在编辑器里使用](/docs/zh-cn/extend/editors/)）。
 
-说 Agent Client Protocol 的外部 agent 用同样的方式管理：`the-harness agents list`（`--registry`：连 ACP Registry 里的一起列出）、`the-harness agents add NAME`、`the-harness agents add NAME -- COMMAND ARGS`（你自己的命令）、`the-harness agents test NAME`（启动它并让它回答一个词）、`the-harness agents remove NAME`。
+说 Agent Client Protocol 的外部 agent 用同样的方式管理：`the-harness agents list`（`--registry`：连 ACP Registry 里的一起列出）、`the-harness agents add NAME`、`the-harness agents add NAME -- COMMAND ARGS`（你自己的命令）、`the-harness agents test NAME`（启动它并连接上它）、`the-harness agents remove NAME`。
 
 ## 不安装 app 也能连接
 
