@@ -2060,12 +2060,14 @@ class CommonsSpace:
         if not raw_tokens:
             return []
         with self._lock:
+            # An id is one member's alone, so it is looked up first: a display name that reads like another member's id never takes it.
             by_key: dict[str, str] = {}
             for mid, info in self._members.items():
-                by_key[str(mid).casefold()] = str(mid)
                 nm = str(info.get("name") or "").strip()
                 if nm:
-                    by_key[nm.casefold()] = str(mid)
+                    by_key.setdefault(nm.casefold(), str(mid))
+            for mid in self._members:
+                by_key[str(mid).casefold()] = str(mid)
         out: list[str] = []
         seen: set[str] = set()
         for tok in raw_tokens:

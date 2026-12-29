@@ -1,0 +1,50 @@
+"""Whom `@` and a word mentions in a Commons room: a member by its id before anybody by a display name, and an identity by the name it has now."""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (str(_ROOT / "tests"), str(_ROOT / "src"), str(_ROOT / "packages" / "agent"), str(_ROOT / "packages" / "app"),
+           str(_ROOT / "packages" / "external-agents")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from harness_agent import host as agent_host
+from harness_agent.memory.state import Identity
+from harness_agent.places.commons import CommonsSpace
+
+
+class MentionNameTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self._tmp.name)
+        self._env = mock.patch.dict(os.environ, {"HARNESS_DATA": str(self.root / "data"), "HARNESS_HOME": str(self.root / "home")})
+        self._env.start()
+        self.space = CommonsSpace(self.root / "commons")
+        self.space.ensure_room("club", "Club", creator_id="owner")
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def mentions(self, text, **sender):
+        sender = {"sender_id": "owner", "sender_name": "Owner", "from_owner": True} | sender
+        return self.space.post_message("club", text, **sender)["mentions"]
+
+    def test_an_id_mentions_its_member_whoever_else_is_called_that(self):
+        self.space.register_member("default", "First")
+        self.space.register_member("second", "default")  # one agent is called what the other's id is
+        self.assertEqual(self.mentions("@default @second ping both"), ["default", "second"])
+        self.assertEqual(self.mentions("@second check", sender_name="second"), ["second"])  # and so is the person
+        self.assertEqual(self.mentions("@second again", sender_name="second"), ["second"])
+        self.assertEqual(self.mentions("@First by its name"), ["default"])
+
+
+if __name__ == "__main__":
+    unittest.main()
