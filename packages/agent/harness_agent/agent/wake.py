@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from harness_agent.agent.tick import Tick
-from harness_agent.world import ModelExecution, Refused, UnfinishedExecution
+from harness_agent.world import ModelExecution, Refused, UnfinishedExecution, tokens_of
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,8 @@ class Wake:
     record: str  # the path of the record of the trigger
     condition: list[dict[str, Any]]  # of that node, as it was when it was triggered
     execution: UnfinishedExecution | None = None
-    model_execution: ModelExecution | None = None  # the present or the last one
+    model_executions: list[ModelExecution] = field(default_factory=list, repr=False)  # all of them, the last of which is perhaps going on
+    used_before: dict[str, Any] = field(default_factory=dict)  # what is known of what was used when the world was closed (`used`)
     begun: bool = False  # the world let the model execute
     queued: bool = False  # it has to wait for its turn before that, or had to
     executed: bool = False
@@ -88,6 +89,15 @@ class Wake:
     due: bool | None = None
     ended: str | None = None
     reason: str | None = None
+
+    @property
+    def model_execution(self) -> ModelExecution | None:
+        """The present or the last one."""
+        return self.model_executions[-1] if self.model_executions else None
+
+    def used(self) -> dict[str, Any]:
+        """The tokens that the model used in this wake up to now, as far as it is known (`tokens_of`)."""
+        return tokens_of([self.used_before, *(one.usage for one in list(self.model_executions))])
 
     def to_stop(self) -> str:
         """Why no execution of the model and no call may follow, "" if one may. Also `Model.stop` of the present or the last one says so."""

@@ -126,6 +126,9 @@ def do(sid, tools, step):
         return asks(1000 + len(answers), "session/request_permission", {"sessionId": sid, "toolCall": given[0], "options": given[1]}).get("optionId") != "cancel"
     elif what == "spawn":
         log("spawned", child=subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]).pid)
+    elif what == "until":
+        while not os.path.exists(os.path.join(here, given)):
+            time.sleep(0.02)
     elif what == "calls":
         for one in given:
             tools.call(sid, one)
@@ -1194,6 +1197,31 @@ class EndTests(ExternalCase):
                 [grown] = set(self.names(FIRST)) - there
                 self.assertEqual((self.content(f"{FIRST}/{grown}")["action"]["kind"], self.content(f"{FIRST}/{grown}")["condition"][1]["item"]["what"]), ("nothing", "clock"))
                 self.do("/Agent/behavior_tree", "remove", node=f"{FIRST}/{grown}")
+
+    def test_the_record_of_a_wake_says_how_many_tokens_it_used(self):
+        """An agent says while it goes on how large its context is, and in the end what it used."""
+        size = lambda used, **more: {"tool": {"sessionUpdate": "usage_update", "used": used, "size": 200_000, **more}}
+        self.steps(size(20_000), size(50_000, cost={"currency": "USD", "amount": 0.1}))
+        self.assertEqual(self.result(self.wake())["used"], {"input_tokens": 150, "cached_tokens": 50, "output_tokens": 5, "context_tokens": 50_000, "context_window": 200_000, "context_share": 0.25})
+        self.steps()
+        self.assertEqual(self.result(self.wake())["used"], {"input_tokens": 150, "cached_tokens": 50, "output_tokens": 5})  # that is no context: it asked its model we do not know how often
+        for how in ("stopped", "closed"):
+            with self.subTest(how):
+                self.forget()
+                self.steps(size(20_000), {"until": f"seen-{how}"}, calls=[[call("/App/probe", "ok", n=1)]], then="wait")
+                self.message()
+                [wake], before = self.go.wakes, self.go
+                self.until(wake.used)  # at once, while it goes on
+                (self.folder / f"seen-{how}").write_text("", encoding="utf-8")
+                self.until(lambda: self.came("result"))
+                if how == "stopped":
+                    self.go.stop(wake)
+                else:
+                    self.open()
+                    self.w.begin()
+                    self.assertTrue(before.wait(wake, 30))
+                self.settled()
+                self.assertLessEqual({"context_tokens": 20_000, "context_window": 200_000, "context_share": 0.1}.items(), self.result(wake).get("used", {}).items())
 
     def test_what_a_call_returns_is_not_cut_again(self):
         self.assertLessEqual(context.LONGEST, tool_bridge.MAX_RESULT_CHARS)

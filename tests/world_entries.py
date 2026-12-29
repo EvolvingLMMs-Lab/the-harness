@@ -22,6 +22,7 @@ class StandIn:
     def __init__(self, life):
         self.life, self.asked = life, []
         self.answer = lambda context, call, stopped: Reply()
+        self.usage = {"cost_usd": 0.01}  # what each execution says that it used
 
     def __call__(self, context, *, on_begin, call):
         stopped = threading.Event()
@@ -35,7 +36,7 @@ class StandIn:
         try:
             return self.answer(context, call, stopped)
         finally:
-            model.report(execution, {"cost_usd": 0.01}, finished=True)
+            model.report(execution, self.usage, finished=True)
 
     def texts(self, records=True):
         """What the nodes wrote for each wake whose first context this was, as one text; or without the records, which have what was there earlier."""
