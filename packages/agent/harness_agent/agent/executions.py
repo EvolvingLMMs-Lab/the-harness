@@ -49,7 +49,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, fitting, growth, memory, nodes, situation
-from harness_agent.agent.context import CONTEXTS, EXECUTED, OWN_TOOLS, QUEUED, TICKS
+from harness_agent.agent.context import CONTEXTS, EXECUTED, OWN_TOOLS, QUEUED, TICKS, USED
 from harness_agent.agent.nodes import AGENT, CONCLUDE, DETERMINE, IN_ORDER, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records, outcome_of
 from harness_agent.agent.tick import FAILURE, GOING_ON, RUNNING, SUCCESS, Node, Tick, Tree, Waited, awaited, begins, handled_in, handler, in_progress, read_tree, signals_asked_for, walk
@@ -604,7 +604,7 @@ class AgentExecutions:
         wake.changed = list(dict.fromkeys(path for one in by for how in memory.CHANGES for path in one.get(how, ())))
         given = {"record": wake.record, "node": wake.node, "condition": wake.condition, "changed": bool(wake.changed), "settled": wake.executed,
                  "result": {"calls": shortened(wake.made), "failed": sum("failed" in one for one in wake.made), "changed_by": by,
-                            "ended": wake.ended, "reason": wake.reason, "executed": wake.executed, "said": wake.said}}
+                            "ended": wake.ended, "reason": wake.reason, "executed": wake.executed, "said": wake.said} | ({"used": used} if (used := wake.used()) else {})}
         with self._changing:
             done = None
             while done is None:
@@ -662,7 +662,8 @@ class AgentExecutions:
         def on_begin(execution: ModelExecution) -> None:
             stop = wake.to_stop()
             call.begins()
-            wake.model_execution, wake.begun = execution, True
+            wake.model_executions.append(execution)
+            wake.begun = True
             begun.append(execution)
             known.set()
             if stop or wake.stopping:  # it was to stop just before this one began
@@ -757,7 +758,7 @@ class AgentExecutions:
                 room = fitting.room_for_contents(wake.takes, [context.blocks_of(entry)])
                 entry |= {"content": fitting.fit(entry["content"], room, path or "", context.LONGEST, lambda: self._to_give_up(wake))[0]}
             try:
-                wake.execution.revise(lambda content: context.add(content, number, entry))
+                wake.execution.revise(lambda content: context.used(context.add(content, number, entry), number, wake.used()))
             except WorldError as err:  # it is more than a content can hold
                 entry = context.of_call({name: asked[name] for name in ("path", "program")} | {"arguments": {}}, failed=f"it was called, but: {err}")
                 wake.execution.revise(lambda content: context.add(content, number, entry))
@@ -871,7 +872,7 @@ class Calling:
         def do(me: Own) -> None:
             for path, note in notes:
                 me.call(path, NOTE, note)
-            me.change(context.by_own_tool(me.content(), execution.number, entry))
+            me.change(context.used(context.by_own_tool(me.content(), execution.number, entry), execution.number, wake.used()))
 
         with wake.calling:
             if wake.over or self._executions._closed:
@@ -1029,7 +1030,7 @@ def _left_wake(execution: UnfinishedExecution) -> Wake:
                 triggered=[one for one in told if isinstance(one, dict) and "node" in one and "result" in one] if isinstance(told, list) else [])
     queued, executed = execution.number in own[QUEUED], execution.number in own[EXECUTED]
     wake = Wake(tick, value["node"], value["record"], value["condition"], execution, begun=not queued, queued=queued,
-                executed=executed, ended=INTERRUPTED if executed else NOT_BEGUN)
+                executed=executed, ended=INTERRUPTED if executed else NOT_BEGUN, used_before=own.get(USED, {}).get(str(execution.number), {}))
     wake.calls = [entry for entry in own[CONTEXTS].get(str(execution.number), []) if entry["from"] == "call"]
     made = [one for one in world.executions(execution.number) if isinstance(one.cause, Call) and one.cause.number == execution.number]
     for entry in wake.calls:

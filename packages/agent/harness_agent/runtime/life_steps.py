@@ -37,7 +37,7 @@ from harness_agent.app.exchange import NOT_SENT, SENT
 from harness_agent.app.terminal import ENDED, EXECUTE, FAILED, NOTE, OF_A_WAKE, PATH as TERMINAL, STARTED
 from harness_agent.runtime.own_tools import CHANGING_NOTHING
 from harness_agent.runtime.world_outside import INTERRUPTED as COMMAND_INTERRUPTED
-from harness_agent.world import EXTERNAL_EVENT, WorldError
+from harness_agent.world import EXTERNAL_EVENT, WorldError, tokens_of
 from harness_agent.world.backends import NO_OBJECT, NO_PROGRAM, RAISED
 from harness_agent.world.blocks import said_in
 from harness_agent.world.events import Call
@@ -188,7 +188,8 @@ class LifeSteps:
         if not goes_on and not steps and ended in (DONE, NOT_BEGUN, None):
             return None
         work = {"work": number, "time": records[0]["time"], "ended": None if goes_on else until, "state": IN_PROGRESS if goes_on else ended or DONE, "steps": steps} | (
-            {"reason": reason} | ({"why": FAILED} if "ended" not in last else {}) if reason and reason != ended and not goes_on else {}) | ({"not_recorded": missing} if missing else {})
+            {"reason": reason} | ({"why": FAILED} if "ended" not in last else {}) if reason and reason != ended and not goes_on else {}) | ({"not_recorded": missing} if missing else {}) | (
+            {"used": used} if (used := self._used(records, wakes)) else {})
         if whole:
             return work | {"models": self._models(work["time"], work["ended"])}
         if not goes_on and all(one["state"] != WAITING for one in steps):
@@ -196,6 +197,11 @@ class LifeSteps:
             while len(self._over) > KEPT:
                 self._over.popitem(last=False)
         return work
+
+    @staticmethod
+    def _used(records: list[dict[str, Any]], wakes: Mapping[str, Wake]) -> dict[str, Any]:
+        """The tokens that the wakes of a work used together, and the context of the last."""
+        return tokens_of(wakes[one["record"]].used() if one["record"] in wakes else (one["result"] or {}).get("used", {}) for one in records)
 
     def _models(self, begun: float, ended: float | None) -> list[str]:
         """The models that executed for this agent in a stretch of time, as its account has them."""
