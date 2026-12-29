@@ -729,6 +729,13 @@ class TextTests(SignalCase):
         self.assertEqual(self.log(), [1, 2])
         self.assertEqual(self.ended[-1].node, LAST)
 
+    def test_a_node_gets_another_place_in_the_tree_itself(self):
+        beside = self.add(leaf("ok", 2, happens("a")), under=TREE)
+        self.do(TREE, "change", node=beside, before=self.WRITER)
+        self.assertEqual(self.content(TREE)["children"], ["3", "2", "1"])
+        self.do(TREE, "change", node=self.WRITER, before=None)
+        self.assertEqual(self.content(TREE)["children"], ["3", "1", "2"])
+
     def test_it_is_not_determined_anew(self):
         self.acts, before = {CHATTING: call(PROBING, "ok", n=1)}, self.last()
         for path in (CHATTING, WORKING) * 3:
