@@ -28,7 +28,7 @@ for _p in (
 
 from harness_external_agents import host as ext_host
 from harness_external_agents.acp import AcpSession
-from harness_external_agents.codex_config import apply_codex_instructions_budget
+from harness_external_agents.adapters import adapter_of
 from types import SimpleNamespace
 
 from harness.settings import Settings
@@ -159,8 +159,9 @@ class TestCodexBudgetAndAcpNotices(unittest.TestCase):
 
     def _make_run(self, *, argv, environment, instructions_cfg=None):
         """How a coding session with Codex is launched: `launch()` gives the command and the environment."""
-        config = SimpleNamespace(main={}, runtime={} if instructions_cfg is None else {"instructions": instructions_cfg})
-        return SimpleNamespace(launch=lambda: apply_codex_instructions_budget("acp:codex-acp", argv, environment, config=config))
+        if instructions_cfg is not None:
+            Settings(self.data_dir).update({"instructions": instructions_cfg})
+        return SimpleNamespace(launch=lambda: adapter_of("acp:codex-acp").with_instructions(argv, environment))
 
     def test_01_codex_bridges_instructions_max_bytes_and_respects_user_higher(self):
         fake_home = self.root / "u-home"
@@ -202,19 +203,18 @@ class TestCodexBudgetAndAcpNotices(unittest.TestCase):
         self.assertEqual(eh_argv, ["codex-acp"])
         self.assertEqual(json.loads(eh_env["CODEX_CONFIG"]), {"project_doc_max_bytes": 98304, "model": "o3"})
 
-        # Explicit config.runtime["instructions"] overrides settings (load="off" or max_bytes=0 skips override).
+        # The settings of the instructions (load="off" skips the override).
         off_run = self._make_run(argv=["codex-acp"], environment=base_env, instructions_cfg={"load": "off"})
         off_argv, off_env = off_run.launch()
         self.assertEqual(off_argv, ["codex-acp"])
         self.assertNotIn("CODEX_CONFIG", off_env or {})
 
-        zero_run = self._make_run(argv=["codex-acp"], environment=base_env, instructions_cfg={"max_bytes": 0})
+        zero_run = self._make_run(argv=["codex-acp"], environment=base_env, instructions_cfg={"load": "all", "max_bytes": 0})
         z_argv, z_env = zero_run.launch()
         self.assertEqual(z_argv, ["codex-acp"])
         self.assertNotIn("CODEX_CONFIG", z_env or {})
 
-        custom_run = self._make_run(argv=["codex-acp"], environment=base_env, instructions_cfg={"max_bytes": 81920}
-        )
+        custom_run = self._make_run(argv=["codex-acp"], environment=base_env, instructions_cfg={"load": "all", "max_bytes": 81920})
         c_argv, c_env = custom_run.launch()
         self.assertIn("project_doc_max_bytes=81920", c_argv)
         self.assertEqual(json.loads(c_env["CODEX_CONFIG"])["project_doc_max_bytes"], 81920)

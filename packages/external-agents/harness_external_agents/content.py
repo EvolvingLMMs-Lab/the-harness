@@ -1,6 +1,6 @@
 """What an external agent is given of the contents of a context: content blocks of ACP v1, and what a tool returns as those of MCP.
 
-What it takes is known before anything is sent to it (`Takes`): what it declares when it starts (`promptCapabilities`), and what was looked up of its adapter (`KNOWN`).
+What it takes is known before anything is sent to it (`Takes`): what it declares when it starts (`promptCapabilities`), and what is known of it besides (`adapters.Adapter.blobs`).
 Whoever has the contents makes all that it does not take into something it does (`harness_agent.agent.fitting`), so what comes to `for_prompt` can be sent as it is.
 A content that it does not take can be put into a file that it can open itself (`Takes.file`), in a folder that one execution has for that (`folder_of_one`).
 
@@ -33,24 +33,6 @@ REMOVING = 1.0  # seconds to go on trying: what a process that has just ended ha
 OVERHEAD = 64 * 1024  # characters of a frame besides the blocks
 
 
-@dataclass(frozen=True)
-class Known:
-    """Which types of a `resource` with a `blob` an adapter gives to its model as what they are, and the `version` of the adapter of which that is so. Of another version it is
-    not known, and then none counts as given."""
-
-    version: str
-    blobs: frozenset[str]
-
-
-# By the id in the ACP Registry. Read in the source of that version, and not seen with a real model yet.
-KNOWN = {
-    # src/prompt-to-claude.ts: a PDF becomes a document of the model, a type such as zip is left out.
-    "claude-acp": Known("0.115.1", frozenset({"application/pdf"})),
-    # src/CodexAcpClient.ts: only pictures become an input; the base64 of any other type is put into the prompt as text.
-    "codex-acp": Known("2.18.0", frozenset()),
-}
-
-
 @dataclass
 class Takes:
     """What `harness_agent.agent.fitting.Takes` is, for one execution; `results` is the same for what a tool returns."""
@@ -61,11 +43,10 @@ class Takes:
     results: "Takes | None" = None
 
 
-def takes(agent: str, capabilities: dict[str, Any], version: str | None, folder: Path, protocol: Callable[[], str | None]) -> Takes:
-    """What an agent takes that declared these `capabilities` (`agentCapabilities` of `initialize`) and says that it is of this `version`. `protocol()` is the version of
-    MCP that it asked the server of the tool for, once it has."""
-    declared, known = capabilities.get("promptCapabilities") or {}, KNOWN.get(str(agent).removeprefix("acp:"))
-    blobs = known.blobs if known is not None and version == known.version else frozenset()
+def takes(capabilities: dict[str, Any], blobs: frozenset[str], folder: Path, protocol: Callable[[], str | None]) -> Takes:
+    """What an agent takes that declared these `capabilities` (`agentCapabilities` of `initialize`) and gives to its model a `resource` with a `blob` of these types.
+    `protocol()` is the version of MCP that it asked the server of the tool for, once it has."""
+    declared = capabilities.get("promptCapabilities") or {}
 
     def in_prompt(block: dict[str, Any]) -> bool:
         kind = block["type"]

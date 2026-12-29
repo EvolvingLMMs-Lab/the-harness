@@ -17,10 +17,10 @@ import secrets
 
 from harness.sdk import ProcessTree, SpendingLimit, approval, chat_model, file_lock, home, noninteractive_environment, read_records
 
-from .codex_config import ENDS_THE_TURN, is_codex_agent
+from .adapters import adapter_of
 from .session import ANSWER_SECONDS, Session
 from .scope import ProjectGrant
-from .tool_bridge import HostToolServer, session_meta
+from .tool_bridge import HostToolServer
 
 
 MAX_FRAME = 16 * 1024 * 1024
@@ -290,12 +290,6 @@ class PermissionRequest:
         return self.connection._answered(self, {"outcome": "cancelled"} if option is None else {"outcome": "selected", "optionId": option})
 
 
-def refusal(agent, options) -> str | None:
-    """The option by which this one thing is not done and the agent goes on, or if it gives none, that by which it is not done this time. None if there is neither."""
-    refusing = [one["optionId"] for one in options if one["kind"] == "reject_once"]
-    return next((one for one in refusing if not (is_codex_agent(agent) and one == ENDS_THE_TURN)), refusing[0] if refusing else None)
-
-
 class Connection:
     """One process of an agent that speaks ACP, with one session: that of a task and that of a wake go through here alike. It is started and the
     session opened, what the agent sends reaches the `handler`, and when it is closed the process has ended, with all that it started.
@@ -309,7 +303,7 @@ class Connection:
         self.cwd, self.handler, self.lock = str(cwd), handler, lock or threading.RLock()
         self.questions = hasattr(handler, "on_question")
         self.capabilities, self.auth_methods = {}, []
-        self.version = None  # of the agent, or its adapter, as it says itself
+        self.info = {}  # what it says that it is: `name` and `version` of the agent, or of its adapter
         self.session_id = None
         self._early = {}  # what came of a session before its id was known here
         self._tools = {}  # what is known of the tool calls that are not over, by their ids
@@ -327,7 +321,7 @@ class Connection:
         if answer.get("protocolVersion") != 1:
             raise ValueError("the agent did not negotiate ACP v1")
         self.capabilities, self.auth_methods = answer.get("agentCapabilities") or {}, answer.get("authMethods") or []
-        self.version = (answer.get("agentInfo") or {}).get("version")
+        self.info = answer.get("agentInfo") or {}
         if auth_method:
             if auth_method not in {row.get("id") for row in self.auth_methods}:
                 raise ValueError("the configured ACP authentication method was not advertised")
@@ -505,7 +499,7 @@ class AcpSession(Session):
             if self.host_tools:
                 self.tool_server = HostToolServer(self.host_tools, on_call=self._tool_called)
                 servers.append(self.tool_server.mcp_server_spec())
-            meta = session_meta(self.session_metadata["adapter_id"], ("*",)) if self.host_tools else {}
+            meta = adapter_of(self.session_metadata["adapter_id"]).session_meta(("*",)) if self.host_tools else {}
             params = {"cwd": str(self.cwd), "mcpServers": servers, **({"_meta": meta} if meta else {})}
         if self.restore:
             identifier = self.restore["external_id"]
@@ -775,7 +769,7 @@ class AcpSession(Session):
 
     def on_permission(self, request):
         tool, reply = request.tool, request.answer
-        chosen = {"allow_once": request.of_kind("allow_once"), "reject_once": refusal(self.session_metadata["adapter_id"], request.options)}
+        chosen = {"allow_once": request.of_kind("allow_once"), "reject_once": adapter_of(self.session_metadata["adapter_id"]).refusal(request.options)}
         options = {kind: option for kind, option in chosen.items() if option is not None}
         if self.ended or self.stopping or self.active is None or self.question or not options:
             reply(None)

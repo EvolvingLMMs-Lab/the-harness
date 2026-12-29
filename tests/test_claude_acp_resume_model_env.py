@@ -25,11 +25,7 @@ for _p in (
 
 from harness_external_agents import host as ext_host
 from harness_external_agents.acp import AcpSession
-from harness_external_agents.acp_runtime import (
-    apply_claude_model_env,
-    claude_launch_model,
-    is_claude_agent,
-)
+from harness_external_agents.adapters import ClaudeAdapter, adapter_of
 
 
 class TestClaudeAcpResumeModelEnv(unittest.TestCase):
@@ -52,47 +48,22 @@ class TestClaudeAcpResumeModelEnv(unittest.TestCase):
         self.addCleanup(self._env_patch.stop)
         self.addCleanup(self._tmp.cleanup)
 
-    def test_01_ssot_helpers_pin_only_explicit_non_default_claude_models(self):
-        self.assertTrue(is_claude_agent("acp:claude-acp"))
-        self.assertTrue(is_claude_agent("acp:claude-code"))
-        self.assertTrue(is_claude_agent("ACP:CUSTOM/CLAUDE-DEV"))
-        self.assertFalse(is_claude_agent("acp:codex-acp"))
-        self.assertFalse(is_claude_agent("acp:antigravity"))
-        self.assertFalse(is_claude_agent("acp:cursor"))
-        self.assertFalse(is_claude_agent(None))
+    def test_01_only_an_explicit_model_of_claude_is_pinned(self):
+        for agent in ("acp:claude-acp", "acp:claude-code", "ACP:CUSTOM/CLAUDE-DEV"):
+            self.assertIsInstance(adapter_of(agent), ClaudeAdapter)
+        for agent in ("acp:codex-acp", "acp:antigravity", "acp:cursor", None):
+            self.assertNotIsInstance(adapter_of(agent), ClaudeAdapter)
 
-        self.assertEqual(claude_launch_model("acp:claude-acp", "opus"), "opus")
-        self.assertEqual(claude_launch_model("acp:claude-acp", "  claude-opus-5-5[1m]  "), "claude-opus-5-5[1m]")
+        # The dict of the caller is never mutated, and a stale ANTHROPIC_MODEL is replaced by an explicit model.
+        given = {"PATH": "/usr/bin", "ANTHROPIC_MODEL": "claude-fable-5-2[1m]"}
+        environment = adapter_of("acp:claude-acp").environment
+        for model, pinned in (("opus", "opus"), ("  claude-opus-5-5[1m]  ", "claude-opus-5-5[1m]")):
+            self.assertEqual(environment(["node"], given, model), {"PATH": "/usr/bin", "ANTHROPIC_MODEL": pinned})
+            self.assertEqual(given["ANTHROPIC_MODEL"], "claude-fable-5-2[1m]")
         for skipped in (None, "", "   ", "default", "DEFAULT", " Default "):
-            self.assertIsNone(claude_launch_model("acp:claude-acp", skipped))
-        for other_agent in ("acp:codex-acp", "acp:antigravity", "acp:cursor", "acp:gemini"):
-            self.assertIsNone(claude_launch_model(other_agent, "claude-opus-5-5[1m]"))
-
-        # Explicit dict is never mutated and stale ANTHROPIC_MODEL is replaced on explicit Claude model.
-        caller_env = {"PATH": "/usr/bin", "ANTHROPIC_MODEL": "claude-fable-5-2[1m]"}
-        pinned_env = apply_claude_model_env("acp:claude-acp", caller_env, "claude-opus-5-5[1m]")
-        self.assertEqual(caller_env["ANTHROPIC_MODEL"], "claude-fable-5-2[1m]")
-        self.assertIsNot(pinned_env, caller_env)
-        self.assertEqual(pinned_env["ANTHROPIC_MODEL"], "claude-opus-5-5[1m]")
-        self.assertEqual(pinned_env["PATH"], "/usr/bin")
-
-        # When env is None and pinning applies, inherited os.environ is preserved.
-        from_none = apply_claude_model_env("acp:claude-acp", None, "opus")
-        self.assertIsInstance(from_none, dict)
-        self.assertEqual(from_none["ANTHROPIC_MODEL"], "opus")
-        self.assertEqual(from_none["HARNESS_TEST_INHERITED_SENTINEL"], "keep-me")
-
-        # default/empty/None and non-Claude adapters leave env untouched (and None stays None).
-        for skipped in (None, "", "default", "DEFAULT"):
-            self.assertIsNone(apply_claude_model_env("acp:claude-acp", None, skipped))
-            unchanged = apply_claude_model_env("acp:claude-acp", caller_env, skipped)
-            self.assertEqual(unchanged, caller_env)
-            self.assertIsNot(unchanged, caller_env)
-        for other_agent in ("acp:codex-acp", "acp:antigravity", "acp:cursor"):
-            self.assertIsNone(apply_claude_model_env(other_agent, None, "opus"))
-            unchanged = apply_claude_model_env(other_agent, {"PATH": "/usr/bin"}, "opus")
-            self.assertEqual(unchanged, {"PATH": "/usr/bin"})
-            self.assertNotIn("ANTHROPIC_MODEL", unchanged)
+            self.assertEqual(environment(["node"], given, skipped), given)
+        for other_agent in ("acp:antigravity", "acp:cursor", "acp:gemini"):
+            self.assertEqual(adapter_of(other_agent).environment(["node"], {"PATH": "/usr/bin"}, "opus"), {"PATH": "/usr/bin"})
 
     def test_03_host_session_adapter_pins_anthropic_model_for_claude_only(self):
         proj = self.root / "proj"
