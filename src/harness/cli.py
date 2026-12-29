@@ -1403,11 +1403,23 @@ def _rpc(args):
         _ready_model(interactive=False)
     start = _starter(args)
     lock = threading.Lock()
+    reader = {"gone": False}
 
     def send(message):
         with lock:
-            sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+            if reader["gone"]:
+                return
+            try:
+                sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                # Who drove it stopped reading (it got what it waited for): what is left goes nowhere, and
+                # the conversation ends as its commands say, or when stdin closes.
+                reader["gone"] = True
+                try:
+                    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+                except (OSError, ValueError):
+                    pass
 
     conversation, streaming, watching = None, None, None
     commands = Queue()

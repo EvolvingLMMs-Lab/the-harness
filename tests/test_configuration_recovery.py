@@ -351,6 +351,25 @@ class ConfigurationRecoveryTests(unittest.TestCase):
                 self.assertEqual(cli.main(["run", "rpc", *flags]), 2)
             self.assertIn("starts a new conversation", json.loads(errors.getvalue())["error"])
 
+    def test_rpc_ends_quietly_when_its_reader_stopped_reading(self):
+        class Gone(io.StringIO):  # takes the first line, then its reader has exited
+            def write(self, text):
+                if self.getvalue():
+                    raise BrokenPipeError(32, "Broken pipe")
+                return super().write(text)
+
+        records = [{"event": "agent_message", "text": "PINK"}, {"event": "state", "status": "IDLE"}]
+        conversation = SimpleNamespace(run="r1", records=lambda: iter(records), close=lambda: None)
+        start = lambda *a, **k: (SimpleNamespace(), conversation)  # noqa: E731
+        failures, output = [], Gone()
+        stdin = io.StringIO(json.dumps({"type": "prompt", "text": "hi"}) + "\n" + json.dumps({"type": "stop"}) + "\n")
+        with patch("sys.stdin", stdin), patch("harness.cli._ready_model"), patch("harness.cli._starter", return_value=start), \
+                patch("harness.cli._watch_sub_agents", return_value=threading.Event()), patch("harness.terminal.command"), \
+                patch("threading.excepthook", lambda hook: failures.append(hook.exc_value)), redirect_stdout(output):
+            self.assertEqual(cli.main(["run", "rpc", "--workspace", "none"]), 0)
+        self.assertEqual(failures, [])
+        self.assertEqual(json.loads(output.getvalue())["type"], "started")
+
     def test_custom_can_be_keyless_but_keeps_optional_authentication(self):
         choice = {"provider": "custom", "model": "local", "base_url": "http://127.0.0.1:8000/v1"}
         self.listed(choice)
