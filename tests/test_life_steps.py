@@ -217,6 +217,14 @@ class DoneTests(StepsCase):
             return Reply([] if made else [sends("hello")] if "external event chat/message" in cause else [asked("/Agent/memory", "create", text="said")] if "external event chat/sent" in cause else [])
 
         self.ada.given_ask.answer = answer
+        send, repeatable = self.ada._world_performers["chat", "message"]
+
+        def after_the_wake(*given):
+            """While the wake goes on that it was sent is of what is done in that, and wakes nothing."""
+            self.assertTrue(until(lambda: not self.ada.executing()))
+            return send(*given)
+
+        self.ada.register_outside("chat", "message", after_the_wake, repeatable=repeatable)
         self.say("hi")
         self.settled(self.ada)
         self.assertEqual([self.names(one) for one in self.one()["steps"]], ["send", "create"])

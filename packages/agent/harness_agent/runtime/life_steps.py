@@ -156,14 +156,13 @@ class LifeSteps:
 
     def file_changes(self, execution: int, part: int = 0) -> dict[str, Any]:
         """What files held before and after they were changed by an execution, or by what a tool of the model did in one `part` of it (`harness_agent.world.FileChange`)."""
-        with self._life._world_lock:
-            if (world := self._life.world) is None or self._execution(execution) is None:
+        with self._life.seeing_world() as world:
+            if world is None or self._execution(execution) is None:
                 raise Problem(f"there is no execution {execution}", "refresh the page", code="no_execution")
-            with world.reading():
-                found, more = world.file_changes(execution, part)
-                files = _Files(self._life.identity.world_directory, world)
-                rows = [files.named(one.path if part else files.real(one.path)) | (
-                    {"excerpt": True} if part else {"change": "created" if one.before is None else "removed" if one.after is None else "changed"}) for one in found]
+            found, more = world.file_changes(execution, part)
+            files = _Files(self._life.identity.world_directory, world)
+            rows = [files.named(one.path if part else files.real(one.path)) | (
+                {"excerpt": True} if part else {"change": "created" if one.before is None else "removed" if one.after is None else "changed"}) for one in found]
         return {"files": [row | {"before": _side(one.before), "after": _side(one.after)} for row, one in zip(rows, found)]} | ({"more": True} if more else {})
 
     def caused_by(self, wake: Wake) -> list[str]:
@@ -580,7 +579,7 @@ class _Reader:
 
 
 class _Files:
-    """Files as a step has them. Used with the lock of the world."""
+    """Files as a step has them. Used in `Life.seeing_world`."""
 
     def __init__(self, work: Path, world: Any) -> None:
         self._work, self._world = work, world

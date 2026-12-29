@@ -17,7 +17,7 @@ from harness_agent.world import World
 from world_entries import asked
 
 WORKSPACE = "/App/terminal"
-READS = {"chat": {}, "chats": {}, "life": {}, "workspaces": {}, "consent": {}, "steps": {}, "memory": {}, "behavior_tree_changes": {}, "doing": {}}
+READS = {"chat": {}, "chats": {}, "life": {}, "workspaces": {}, "consent": {}, "steps": {}, "memory": {}, "behavior_tree_changes": {}, "doing": {}, "file_changes": {"execution": 1}}
 AT_ONCE = 0.1  # seconds
 
 
