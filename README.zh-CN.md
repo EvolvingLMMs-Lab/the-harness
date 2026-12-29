@@ -121,7 +121,7 @@ the-harness doctor          # 检查本机运行环境是否就绪
 the-harness run rpc         # 通过 JSON Lines 从外部程序驱动对话
 the-harness install <name>  # 安装官方扩展包（另支持 list、remove、--update）
 the-harness library         # 查看已沉淀的 skill 与反应规则
-the-harness replay          # 在终端中回放历史运行记录
+the-harness replay RUN      # 在终端中回放历史运行记录
 the-harness mcp             # 将 The Harness 作为 MCP 服务器运行
 the-harness acp             # 将 The Harness 作为 ACP agent 接入 Zed 等编辑器
 ```
