@@ -309,7 +309,7 @@ export const WORDS = {
         "send to group": ["发群消息", "Send to group"],
         "read messages": ["读取消息", "Read messages"],
         "read contacts": ["查看联系人", "Read contacts"],
-        "admit": ["放行", "Admit"],
+        "admit": ["允许", "Admit"],
         "read who waits": ["查看等待的人", "Read who waits"],
         "join": ["加入群", "Join group"],
         "leave": ["退出群", "Leave group"],

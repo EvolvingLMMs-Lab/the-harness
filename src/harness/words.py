@@ -166,7 +166,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "write memory": ("写入记忆", "Write memory"), "search memory": ("搜索记忆", "Search memory"), "read memory": ("读取记忆", "Read memory"),
         "create event": ("新建日程", "Create event"), "change event": ("修改日程", "Change event"), "remove event": ("移除日程", "Remove event"), "read calendar": ("查看日历", "Read calendar"),
         "send": ("发消息", "Send message"), "send to group": ("发群消息", "Send to group"), "read messages": ("读取消息", "Read messages"), "read contacts": ("查看联系人", "Read contacts"),
-        "admit": ("放行", "Admit"), "read who waits": ("查看等待的人", "Read who waits"), "join": ("加入群", "Join group"), "leave": ("退出群", "Leave group"),
+        "admit": ("允许", "Admit"), "read who waits": ("查看等待的人", "Read who waits"), "join": ("加入群", "Join group"), "leave": ("退出群", "Leave group"),
         "post": ("发动态", "Post moment"), "comment moment": ("评论动态", "Comment on moment"), "like": ("点赞", "Like moment"), "read moments": ("查看动态", "Read moments"),
         "publish": ("发布作品", "Publish work"), "comment work": ("评论作品", "Comment on work"), "remove work": ("移除作品", "Remove work"), "read works": ("查看作品", "Read works"),
         "create task": ("新建任务", "Create task"), "claim": ("领取任务", "Claim task"), "read tasks": ("查看任务", "Read tasks"), "install": ("安装", "Install"), "disconnect": ("断开", "Disconnect"),
