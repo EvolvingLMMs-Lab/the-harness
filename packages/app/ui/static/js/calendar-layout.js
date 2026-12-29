@@ -1,3 +1,20 @@
+// A day is drawn as the 24 hours of its clock. On the day the clocks change one of them does not happen, or happens twice, so a place
+// is never counted in seconds since midnight. All in minutes and seconds; `day`: the midnight it begins with.
+// Where a time is on the clock of `day`; past it, in the days that follow or came before.
+export function minutesAt(day, time) {
+    const at = new Date(time * 1000), midnight = new Date(at).setHours(0, 0, 0, 0) / 1000
+    return Math.round((midnight - day) / 86400) * 1440 + at.getHours() * 60 + at.getMinutes() + at.getSeconds() / 60
+}
+// The time that is there; `was` where it is already there, which can be the second time that hour happens.
+export function timeAt(day, minutes, was = null) {
+    return was !== null && minutesAt(day, was) === minutes ? was : new Date(day * 1000).setHours(0, minutes, 0, 0) / 1000
+}
+// From one place to another. What begins in the hour that does not happen is as long as it is drawn.
+export function stretchAt(day, from, to) {
+    const start = timeAt(day, from), end = timeAt(day, to)
+    return { start, end: end > start ? end : start + (to - from) * 60 }
+}
+
 // Time-grid layout in pixels: per-category burst folding, and overlaps side by side for as long as each has room for its title.
 export const laneCapacity = (width, view) => Math.max(1, Math.min(view === 'week' ? 2 : 4, Math.floor(width / 72)))
 // How many entries can stand beside each other in a column with a few characters of each title to be read.

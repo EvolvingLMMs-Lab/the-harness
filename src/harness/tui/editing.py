@@ -21,8 +21,11 @@ import unicodedata
 from prompt_toolkit.document import Document
 from prompt_toolkit.utils import get_cwidth
 
+from ..texts import TEXTS, t
+
 PASTE_LINES, PASTE_CHARACTERS = 3, 800
-CHIP = re.compile(r"\[(?:Pasted text #(\d+)(?: \+\d+ lines)?|Image #(\d+))\]")
+PASTE, LINES, IMAGE = ("|".join(map(re.escape, TEXTS["chip"][name])) for name in ("paste", "lines", "image"))  # a kept draft can be in the other language
+CHIP = re.compile(rf"\[(?:(?:{PASTE}) #(\d+)(?: \+\d+ (?:{LINES}))?|(?:{IMAGE}) #(\d+))\]")
 
 
 def _kind(character: str) -> int:
@@ -148,12 +151,12 @@ class Attachments:
             return text
         number = max(self.pastes, default=0) + 1
         self.pastes[number] = text
-        return f"[Pasted text #{number} +{lines} lines]" if lines else f"[Pasted text #{number}]"
+        return f"[{t('chip', 'paste')} #{number}" + (f" +{lines} {t('chip', 'lines')}]" if lines else "]")
 
     def image(self, path) -> str:
         number = max(self.images, default=0) + 1
         self.images[number] = str(path)
-        return f"[Image #{number}]"
+        return f"[{t('chip', 'image')} #{number}]"
 
     def kept(self, text: str) -> dict:
         """What the chips in `text` stand for, to keep with it (the history, a stash)."""

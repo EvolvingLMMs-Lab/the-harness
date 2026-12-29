@@ -68,8 +68,7 @@ function rowLabel(u, r) {
         return r.there === false ? `${base} ${tt('（已删）', '(deleted)')}` : base
     }
     if (tab === 'models') return modelName(r.model) || r.model || '—'
-    const kinds = { learning: tt('学习', 'Learning'), task: tt('任务', 'Task'), skill: tt('技能', 'Skill'), title: tt('标题生成', 'Titles') }
-    return (kinds[r.kind] || r.kind || '') + (r.title ? ` · ${r.title}` : '')
+    return word('spent on', r.kind) + (r.title ? ` · ${r.title}` : '')
 }
 
 function renderBreakdown(u) {

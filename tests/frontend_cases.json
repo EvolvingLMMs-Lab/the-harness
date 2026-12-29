@@ -25,8 +25,8 @@
  ],
  "call": [
   {"given": ["cut short"], "en": "cut short"},
-  {"given": [{"own_tool": "edit", "title": "Edit files", "paths": ["/x/a.txt"], "result": ""}], "en": "Own tool · Edit files · /x/a.txt"},
-  {"given": [{"own_tool": "execute", "title": "Run tests", "paths": [], "input": {"command": ["npm", "test"]}}], "en": "Own tool · Run tests · npm test"},
+  {"given": [{"own_tool": "edit", "title": "Edit files", "paths": ["/x/a.txt"], "result": ""}], "en": "Own tool · Edit files · /x/a.txt", "zh": "自带工具 · Edit files · /x/a.txt"},
+  {"given": [{"own_tool": "execute", "title": "Run tests", "paths": [], "input": {"command": ["npm", "test"]}}], "en": "Own tool · Run tests · npm test", "zh": "自带工具 · Run tests · npm test"},
   {"given": [{"path": null, "program": null, "arguments": "{", "failed": "no JSON"}], "en": "{"}
  ],
  "rewrites": [
@@ -40,7 +40,8 @@
   {"given": [{"returned": "failure", "due": false}], "en": {"state": "Failed", "due": "Not due", "reason": "", "calls": []}, "zh": {"state": "失败", "due": "无需唤醒", "reason": "", "calls": []}},
   {"given": [{"ended": "stopped", "reason": "by you"}], "en": {"state": "Stopped", "due": "", "reason": "by you", "calls": []}, "zh": {"state": "已停止", "due": "", "reason": "by you", "calls": []}},
   {"given": [{"ended": "failed"}], "en": {"state": "Failed", "due": "", "reason": "", "calls": []}, "zh": {"state": "失败", "due": "", "reason": "", "calls": []}},
-  {"given": [{"ended": "done", "calls": [{"path": "/Agent", "program": "look", "arguments": {}, "failed": "no such path"}, {"own_tool": "execute", "title": "ls", "result": "a\nb\n"}]}], "en": {"state": "Done", "due": "", "reason": "", "calls": [{"text": "/Agent look", "output": "", "failed": "no such path"}, {"text": "Own tool · ls", "output": "a\nb", "failed": ""}]}}
+  {"given": [{"ended": "done", "calls": [{"path": "/Agent", "program": "look", "arguments": {}, "failed": "no such path"}, {"own_tool": "execute", "title": "ls", "result": "a\nb\n"}]}], "en": {"state": "Done", "due": "", "reason": "", "calls": [{"text": "/Agent look", "output": "", "failed": "no such path"}, {"text": "Own tool · ls", "output": "a\nb", "failed": ""}]},
+   "zh": {"state": "完成", "due": "", "reason": "", "calls": [{"text": "/Agent look", "output": "", "failed": "no such path"}, {"text": "自带工具 · ls", "output": "a\nb", "failed": ""}]}}
  ],
  "life": [
   {"given": ["paused", null], "en": "Paused", "zh": "已暂停"},

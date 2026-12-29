@@ -36,6 +36,7 @@ from copy import copy
 import time
 
 from harness.paths import ROOT
+from harness.texts import t
 
 PROMPT = ROOT / "prompts" / "shared" / "learning-goal.md"
 DEFAULT_MINUTES = 30.0
@@ -227,15 +228,13 @@ def progress_line(now: dict, short: bool = False) -> str:
     its status line's few words)."""
     left = now.get("seconds_left")
     if short:
-        span = f"{left / 60:.0f}/{now['seconds'] / 60:.0f} min" if left is not None else "unlimited"
-        return (f"learning {span} · {len(now['tested'])} tested · "
-                f"{len(now['waiting'])} waiting · " + (f"{len(now['open'])} open" if now["situations"] else "no list"))
-    span = f"{left / 60:.0f} of {now['seconds'] / 60:.0f} min left · " if left is not None else ""
-    return (f"learning: {span}"
-            f"{len(now['tested'])} tested ({sum(1 for row in now['tested'] if row['uses'])} used) · "
-            f"{len(now['failing'])} failing · {len(now['waiting'])} waiting for verification · "
-            f"{len(now['verified_waiting'])} verified and awaiting activation · {len(now['untested'])} notes · "
-            + (f"{len(now['open'])} situations open" if now["situations"] else "no situations list yet"))
+        span = t("learning", "unlimited") if left is None else t("learning", "time", left=f"{left / 60:.0f}", all=f"{now['seconds'] / 60:.0f}")
+        return t("learning", "short", span=span, tested=len(now["tested"]), waiting=len(now["waiting"]),
+                 open=t("learning", "open short", count=len(now["open"])) if now["situations"] else t("learning", "no list"))
+    span = "" if left is None else t("learning", "left", left=f"{left / 60:.0f}", all=f"{now['seconds'] / 60:.0f}")
+    return t("learning", "line", span=span, tested=len(now["tested"]), used=sum(1 for row in now["tested"] if row["uses"]),
+             failing=len(now["failing"]), waiting=len(now["waiting"]), verified=len(now["verified_waiting"]), notes=len(now["untested"]),
+             open=t("learning", "open situations", count=len(now["open"])) if now["situations"] else t("learning", "no situations"))
 
 
 # What pending code waits for, by the admission level in force (learner.ADMISSION).

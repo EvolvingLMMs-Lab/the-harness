@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 
-from .core.format import number, when
+from .core.format import cells, fit, number, when
 from .words import KINDS, OWN_TOOLS, PROGRAMS, WORDS, word
 
 EXTERNAL, CLOCK, TIME_OF_DAY = "external event ", "clock", "time of day"
@@ -133,8 +133,8 @@ def blackboard_rows(found: dict) -> list[str]:
     items, came = found.get("items") or [], found.get("came") or ()
     names = [what_text(one["what"]) for one in items]
     values = [value_text(one["what"], one["value"]) for one in items]
-    wide, most = max(map(len, names), default=0), max(map(len, values), default=0)
-    return [f"{name:<{wide}}  {value:>{most}}  {one.get('object') or ''}".rstrip() + (f"  · {word('tree', 'this tick')}" if at in came else "")
+    wide, most = max(map(cells, names), default=0), max(map(len, values), default=0)
+    return [f"{fit(name, wide)}  {value:>{most}}  {one.get('object') or ''}".rstrip() + (f"  · {word('tree', 'this tick')}" if at in came else "")
             for at, (one, name, value) in enumerate(zip(items, names, values))]
 
 
@@ -175,7 +175,8 @@ def record_row(record: dict) -> str:
     names = list(dict.fromkeys(one["name"] for one in said["came"]))
     came = f"{', '.join(names)} · {len(said['came'])}" if len(said["came"]) > 1 else "".join(map(_came, said["came"]))
     text = " ".join(said["text"].split()) if not said["trigger"] else "  ·  ".join(filter(None, (last(said["by"]), came, _state(said["result"]))))
-    return f"{when(record.get('time')):<16} {text}"
+    at = when(record.get("time"))
+    return f"{fit(at, max(16, cells(at)))} {text}"
 
 
 def _state(result: dict | None) -> str:
@@ -200,14 +201,14 @@ def record_lines(record: dict) -> list[str]:
 
 # -- how it is -------------------------------------------------------------------------------
 
-def life_text(state, problem=None, language: str = "en") -> str:
+def life_text(state, problem=None) -> str:
     """Why an identity takes nothing now or its model does not execute (`state` and `problem` of /api/agent/life), in one name; "" while it runs."""
     problem = problem if isinstance(problem, dict) else None
     if state == "plan limit" and problem and problem.get("until"):
-        return f"{word('life', state, language)} · {word('life', 'resets', language, time=when(problem['until']))}"
+        return f"{word('life', state)} · {word('life', 'resets', time=when(problem['until']))}"
     if state in WORDS["life"]:
-        return word("life", state, language)
-    return word("life", "problem", language) if problem else ""
+        return word("life", state)
+    return word("life", "problem") if problem else ""
 
 
 def channel_state(row: dict) -> str:
@@ -264,17 +265,17 @@ def calendar_who(entry: dict) -> str:
 
 # -- what it did, step by step (/api/agent/steps) --------------------------------------------
 
-def took_text(seconds, language: str = "en") -> str:
+def took_text(seconds) -> str:
     """How long something took: whole seconds from ten on."""
     seconds = max(float(seconds or 0), 0.0)
     if seconds < 9.95:
-        return word("took", "seconds", language, seconds=number(math.floor(seconds * 10 + 0.5) / 10))
+        return word("took", "seconds", seconds=number(math.floor(seconds * 10 + 0.5) / 10))
     whole = math.floor(seconds + 0.5)
     if whole < 60:
-        return word("took", "seconds", language, seconds=whole)
+        return word("took", "seconds", seconds=whole)
     if whole < 3600:
-        return word("took", "minutes", language, minutes=whole // 60, seconds=whole % 60)
-    return word("took", "hours", language, hours=whole // 3600, minutes=whole % 3600 // 60)
+        return word("took", "minutes", minutes=whole // 60, seconds=whole % 60)
+    return word("took", "hours", hours=whole // 3600, minutes=whole % 3600 // 60)
 
 
 def _component(path) -> str:
@@ -289,21 +290,21 @@ def _component(path) -> str:
     return "file"
 
 
-def _said_of(value, language: str) -> str:
+def _said_of(value) -> str:
     """What an argument names: a participant by the account, an object by the last step of its path."""
     if isinstance(value, dict):
         account = str(value.get("account") or last(value.get("object")))
-        return word("participant", "you", language) if account == "@user" else account.lstrip("@")
+        return word("participant", "you") if account == "@user" else account.lstrip("@")
     text = " ".join(str(value).split())
     return last(text) if text.startswith("/") else text
 
 
-def why_text(failed: dict, language: str = "en") -> str:
+def why_text(failed: dict) -> str:
     """Why a step or a work failed: in our words where the world said it, which has words for the model, and else as whoever failed said it."""
-    return word("result", failed["why"], language) if failed.get("why") else " ".join(str(failed.get("reason") or "").split())
+    return word("result", failed["why"]) if failed.get("why") else " ".join(str(failed.get("reason") or "").split())
 
 
-def step_text(step: dict, language: str = "en") -> dict:
+def step_text(step: dict) -> dict:
     """One step in words: {kind, verb, object, outcome, failed}."""
     files = step.get("files") or ()
     if "own_tool" in step:
@@ -318,21 +319,21 @@ def step_text(step: dict, language: str = "en") -> dict:
         kind, verb, names = PROGRAMS[component].get(program, ("other", program or "use", ()))
         name = next((given[one] for one in names if given.get(one) not in (None, "")), None)
         about = " ".join(str(name).split()) if kind == "execute" and name else ", ".join(one["name"] for one in files) or (
-            _said_of(name, language) if name is not None else "" if str(step.get("path") or "").count("/") < 3 else last(step["path"]))
+            _said_of(name) if name is not None else "" if str(step.get("path") or "").count("/") < 3 else last(step["path"]))
     changes = {one.get("change") for one in files}
     if kind == "edit" and verb == "edit" and changes in ({"created"}, {"removed"}):
         verb = "create" if changes == {"created"} else "delete"
     state, code, lines = step.get("state"), step.get("exit_code"), step.get("lines")
-    failed, ended, outcome = state == "failed", "" if code is None else word("command", "ended", language, code=code), []
+    failed, ended, outcome = state == "failed", "" if code is None else word("command", "ended", code=code), []
     if failed:
-        outcome += [ended, why_text(step, language) or ("" if ended else word("command", "failed", language))]
+        outcome += [ended, why_text(step) or ("" if ended else word("command", "failed"))]
     elif state == "waiting":
-        outcome.append(word("step", "waiting", language))
+        outcome.append(word("step", "waiting"))
     elif state == "done":
-        outcome.append(word("step", "line" if lines == 1 else "lines", language, count=lines) if lines and kind in ("read", "search", "execute", "web") else ended)
+        outcome.append(word("step", "line" if lines == 1 else "lines", count=lines) if lines and kind in ("read", "search", "execute", "web") else ended)
     elif state != "in progress":
-        outcome.append(word("answered", state, language))
-    return {"kind": kind, "verb": word("step" if about or verb not in WORDS["alone"] else "alone", verb, language), "object": about, "outcome": " · ".join(filter(None, outcome)), "failed": failed}
+        outcome.append(word("answered", state))
+    return {"kind": kind, "verb": word("step" if about or verb not in WORDS["alone"] else "alone", verb), "object": about, "outcome": " · ".join(filter(None, outcome)), "failed": failed}
 
 
 def step_words(step: dict) -> str:
@@ -349,18 +350,18 @@ def steps_done(work: dict) -> list[dict]:
     return [one for one in work.get("steps") or () if "said" not in one]
 
 
-def counts_text(work: dict, language: str = "en") -> str:
+def counts_text(work: dict) -> str:
     """How many steps of each kind there were, and how many that were asked for and not allowed, or not yet."""
     kinds = ["not done" if one.get("state") in ("waiting", "refused", "unanswered", "cancelled") else step_text(one)["kind"] for one in steps_done(work)] + ["not recorded"] * (work.get("not_recorded") or 0)
-    return " · ".join(word("steps", kind, language, count=kinds.count(kind)) if kind in WORDS["steps"] else f"{word('object', kind, language)} {kinds.count(kind)}" for kind in KINDS if kind in kinds)
+    return " · ".join(word("steps", kind, count=kinds.count(kind)) if kind in WORDS["steps"] else f"{word('object', kind)} {kinds.count(kind)}" for kind in KINDS if kind in kinds)
 
 
-def work_text(work: dict, language: str = "en") -> dict:
+def work_text(work: dict) -> dict:
     """A work in one line, {text, state, reason}: how long it took, how it ended if not as it should, and what it did."""
     over = work.get("ended") is not None
-    state = "" if work["state"] == "done" else word("result", work["state"], language)
-    took = word("took", "took", language, time=took_text(work["ended"] - work["time"], language)) if over else ""
-    return {"text": " · ".join(filter(None, (took, counts_text(work, language)))), "state": state, "reason": "" if work.get("why") == work["state"] else why_text(work, language)}
+    state = "" if work["state"] == "done" else word("result", work["state"])
+    took = word("took", "took", time=took_text(work["ended"] - work["time"])) if over else ""
+    return {"text": " · ".join(filter(None, (took, counts_text(work)))), "state": state, "reason": "" if work.get("why") == work["state"] else why_text(work)}
 
 
 # -- what is said to it ----------------------------------------------------------------------
@@ -372,8 +373,13 @@ def content_of(text: str, attached=()) -> list[dict]:
             *({"type": "resource_link", "uri": f"attachment:{one['id']}", "name": one.get("name") or one["id"]} for one in attached)]
 
 
+def conversation_name(row: dict) -> str:
+    """What a conversation is called: its title, but for the main one, which has none of its own."""
+    return word("branch", "main") if row.get("chat") == "main" else str(row.get("title") or row.get("chat") or "")
+
+
 def conversations(rows: list) -> list[tuple[dict, str]]:
     """The conversations as they are listed, each with its name: the branches under the main one, without those that are not to be shown."""
     branches = [row for row in rows if row.get("kind") == "branch"]
     return [one for row in rows if row not in branches for one in (
-        (row, str(row["title"])), *(((branch, f"  {branch['title']}") for branch in branches if not branch.get("hidden")) if row["chat"] == "main" else ()))]
+        (row, conversation_name(row)), *(((branch, f"  {conversation_name(branch)}") for branch in branches if not branch.get("hidden")) if row["chat"] == "main" else ()))]

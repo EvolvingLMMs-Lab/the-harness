@@ -107,10 +107,8 @@ const ALL_SECTIONS = [
 ]
 export const sectionName = (id) => { const s = ALL_SECTIONS.find((x) => x[0] === id); return s ? tt(s[1], s[2]) : id }
 
-// the five outcomes, as every frontend names them
-export const OUTCOME = { done: ['完成', 'done'], refused: ['拒绝', 'refused'], failed: ['失败', 'failed'], cancelled: ['取消', 'cancelled'],
-    unknown: ['不确定', 'unknown'], pending: ['进行中', 'in progress'], missed: ['错过', 'missed'] }
-export const outcome = (end) => { const o = OUTCOME[end] || OUTCOME.unknown; return tt(o[0], o[1]) }
+// how something ended, as every frontend names it
+export const outcome = (end) => word('outcome', Object.hasOwn(WORDS.outcome, end) ? end : 'unknown')
 
 // One way to write a time, everywhere. The plain form names a moment: 17:59, 昨天 17:59, 12月21日 17:59.
 // `age` counts the last hour instead (for a list that keeps itself fresh), `brief` leaves the clock

@@ -28,6 +28,7 @@ import time
 from urllib.parse import urlsplit
 
 from .core.procs import file_lock
+from .texts import t
 from .words import word
 
 # The stretches a frontend asks for by name, in days up to and including today.
@@ -264,22 +265,19 @@ class Account:
 def line(spent: dict) -> str:
     """A day's spending in a few words (a status line): "today $0.46", with the calls that
     have no price when there are any."""
-    text = f"today {usd(spent['cost_usd'])}"
-    if spent.get("unpriced_calls"):
-        text += f" · {spent['unpriced_calls']} unpriced calls"
-    return text
+    return t("status", "today", cost=usd(spent["cost_usd"])) + (t("status", "without a price", count=spent["unpriced_calls"]) if spent.get("unpriced_calls") else "")
 
 
-def quota_rows(quota: dict, zh: bool = False) -> list[tuple[str, str]]:
+def quota_rows(quota: dict) -> list[tuple[str, str]]:
     """The quota of an agent's model (the agent package's world.Model.change) as every frontend shows it: the
     name and value of its 24 hour limit, and what is left with the time when the model can execute again."""
-    limit, when, language = quota.get("limit"), quota.get("next"), "zh" if zh else "en"
+    limit, when = quota.get("limit"), quota.get("next")
     at = "" if when is None else time.strftime(" · %H:%M", time.localtime(when))
-    return [(word("quota", "limit", language), word("quota", "none", language) if limit is None else f"${limit:g}"),
-            (word("quota", "left", language), f"{quota.get('left', 0)}%{at}")]
+    return [(word("quota", "limit"), word("quota", "none") if limit is None else f"${limit:g}"),
+            (word("quota", "left"), f"{quota.get('left', 0)}%{at}")]
 
 
-def quota_limit(text, zh: bool = False) -> float | None:
+def quota_limit(text) -> float | None:
     """The 24-hour limit as it is typed: None for none (nothing, "none" or "off"), or a number of dollars. A ValueError when it is neither."""
     typed = str(text if text is not None else "").strip()
     if typed.lower() in ("", "none", "off"):
@@ -290,7 +288,7 @@ def quota_limit(text, zh: bool = False) -> float | None:
         dollars = float("nan")
     least, most = QUOTA_DOLLARS
     if not least <= dollars <= most:
-        raise ValueError(word("quota", "range", "zh" if zh else "en", least=least, most=most))
+        raise ValueError(word("quota", "range", least=least, most=most))
     return dollars
 
 

@@ -108,7 +108,7 @@ class RequestTests(ChatCase):
         self.assertIn(f"Ada · {OWN}\n", drawn)
         self.assertNotIn(word("cost", "here"), drawn)
         self.assertIn("❯ 4. Later", drawn)
-        self.assertIn("Enter to answer · esc: Refuse", drawn)
+        self.assertIn("Enter to answer · esc Refuse", drawn)
         self.pick("Allow once")
         self.until(lambda: any("Exit 0" in line for line in self.printed))
         self.assertEqual(self.printed[-3:], [f"✓ Allowed  $ echo hi  · {OWN}", "$ echo hi  · Allowed · Exit 0", "  hi"])

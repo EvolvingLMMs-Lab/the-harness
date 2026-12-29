@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { laneCapacity, layoutTimed, sideBySide } from './calendar-layout.js'
+import { laneCapacity, layoutTimed, minutesAt, sideBySide, stretchAt, timeAt } from './calendar-layout.js'
 
 const item = (id, top, bottom, priority = 2, dot = false, category = 'own') => ({ entry: { id }, top, bottom, priority, dot, category })
 const layout = (items, capacity = 2) => layoutTimed(items, capacity, 44, 1056)
@@ -164,4 +164,31 @@ test('in a narrow column no more stand side by side than their titles have room 
     assert.equal(both.category, 'mixed')
     // what does not go on at the same time stays apart, however narrow the column
     assert.deepEqual(groups(at(50, [owner('a', 100, 120), owner('b', 120, 140)])), [])
+})
+
+// New York, wherever this runs: at 02:00 on 14 March 2027 it is 03:00, and at 02:00 on 7 November 2027 it is 01:00 again.
+test('a place in a day is that of its clock, and there and back is the same time', (t) => {
+    const before = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    t.after(() => { if (before === undefined) delete process.env.TZ; else process.env.TZ = before })
+    const time = (text) => new Date(text).getTime() / 1000
+    const [march, november] = [time('2027-03-14T00:00'), time('2027-11-07T00:00')]
+    assert.deepEqual([time('2027-03-15T00:00') - march, time('2027-11-08T00:00') - november].map((s) => s / 3600), [23, 25])
+    for (const day of [march, november, time('2027-06-01T00:00')]) {
+        for (let minutes = 0; minutes <= 1440; minutes += 15) {
+            if (day === march && minutes >= 120 && minutes < 180) continue // is not there
+            assert.equal(minutesAt(day, timeAt(day, minutes)), minutes)
+        }
+    }
+    assert.equal(minutesAt(march, time('2027-03-13T23:00')), -60)
+    assert.equal(minutesAt(march, time('2027-03-15T01:00')), 1500)
+    // what is drawn in the hour that is not there begins after it, and is as long as it is drawn
+    assert.deepEqual(stretchAt(march, 120, 180), { start: time('2027-03-14T03:00'), end: time('2027-03-14T04:00') })
+    assert.deepEqual(stretchAt(march, 90, 210), { start: time('2027-03-14T01:30'), end: time('2027-03-14T03:30') })
+    // the hour that is there twice: the first of them, or the one that something is at already
+    const second = time('2027-11-07T01:30-05:00')
+    assert.equal(minutesAt(november, second), 90)
+    assert.equal(timeAt(november, 90), second - 3600)
+    assert.equal(timeAt(november, 90, second), second)
+    assert.equal(timeAt(november, 105, second), second - 2700)
 })

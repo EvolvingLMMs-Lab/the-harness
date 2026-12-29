@@ -18,6 +18,10 @@ import sys
 from ..core.procs import hidden_window_kwargs
 from ..interpreter import python_launch
 from ..packages import environments
+from ..paths import data
+from ..settings import Settings
+from ..texts import t
+from .. import words
 
 LIBRARIES = ["prompt_toolkit==3.0.52", "rich==15.0.0"]
 # What LIBRARIES install, pinned.
@@ -42,8 +46,17 @@ def _compatible() -> bool:
     return all(importlib.util.find_spec(name) is not None for name in ("prompt_toolkit", "rich"))
 
 
+def language(directory) -> str:
+    """The language of the settings there, else of the computer."""
+    try:
+        return words.lang_of(Settings(directory).get())
+    except (OSError, ValueError):
+        return words.lang_of()
+
+
 def load(*, log=print) -> None:
-    """Use the pinned TUI libraries here, preparing the managed environment if needed."""
+    """Use the pinned TUI libraries here, preparing the managed environment if needed. From here on the language of the settings is spoken."""
+    words.speak(language(data()))
     if _compatible():
         return
     modules = ("prompt_toolkit", "rich", "wcwidth", "markdown_it", "mdurl", "pygments")
@@ -51,7 +64,7 @@ def load(*, log=print) -> None:
         raise RuntimeError("incompatible terminal libraries are already loaded; restart the-harness in a clean "
                            "Python environment, or install its terminal pins with "
                            f"{sys.executable} -m pip install " + " ".join(LIBRARIES + PINS))
-    env = environments.on_first_use(environment(), "prompt_toolkit and rich for the terminal chat", log=log)
+    env = environments.on_first_use(environment(), t("environment", "terminal"), log=log)
     command, variables = python_launch([str(env.python), "-I", "-X", "utf8", "-c",
                                         "import sysconfig; print(sysconfig.get_path('purelib'))"])
     packages = subprocess.run(command, env=variables, capture_output=True, encoding="utf-8", check=True,

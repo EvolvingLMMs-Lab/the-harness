@@ -20,6 +20,8 @@ import sys
 import time
 from urllib.request import Request, urlopen
 
+from .texts import t
+
 PACKAGE = "the-harness"
 PYPI = f"https://pypi.org/pypi/{PACKAGE}/json"
 CACHE = "update-check.json"
@@ -120,7 +122,7 @@ def notice() -> str | None:
     """The terminal chat's line when the kept answer names a newer release."""
     version = cached().get("version")
     if version and newer(version, current()):
-        return f"— The Harness {version} is available (this is {current()}): the-harness update"
+        return t("update", "newer", version=version, now=current())
     return None
 
 

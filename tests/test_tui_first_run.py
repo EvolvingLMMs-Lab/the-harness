@@ -10,9 +10,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import helpers  # noqa: F401
-from harness import onboarding, settings
+from helpers import speaking
+from harness import onboarding
 from harness.problems import Problem
+from harness.settings import Settings
 from harness.tui import first
 
 CLAUDE = {"kind": "agent", "provider": "acp:claude-acp", "name": "Claude Code", "account": "Claude", "installed": True, "standalone": True, "signed_in": True, "model": "default"}
@@ -24,17 +25,17 @@ class FirstRunTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.directory, self.asked, self.waited, self.done = Path(folder.name), [], [], []
-        settings.change(self.directory, lambda values: values.setdefault("general", {}).update(language="zh"))
+        self.enterContext(speaking("zh"))
 
     def model_step(self, agents, picks, *, tryout=None, ways=({"id": "plan", "name": "Claude Subscription"},), sign_in=None):
         """What is kept and what is said, when these rows are taken in turn (None: left)."""
         picks = iter(picks)
 
-        def select(title, rows, lang, **_):
+        def select(title, rows, **_):
             self.asked.append((title, rows))
             return next(picks)
 
-        def wait(text, lang, function):
+        def wait(text, function):
             self.waited.append(text)
             return function()
 
@@ -59,7 +60,7 @@ class FirstRunTests(unittest.TestCase):
     def test_the_rows_are_those_of_the_app_and_what_can_be_used_comes_first(self):
         found = {"agents": [CLAUDE | {"signed_in": False}, CLAUDE | {"account": "ChatGPT", "name": "Codex", "signed_in": None}, CLAUDE | {"account": "Grok", "name": "Grok", "installed": False, "signed_in": None}],
                  "keys": [{"name": "OpenAI", "key_env": "OPENAI_API_KEY"}], "local": [{"name": "Ollama", "model": "qwen"}]}
-        rows, choices = first.source_rows(found, "zh")
+        rows, choices = first.source_rows(found)
         self.assertEqual(rows, ["OpenAI\tAPI Key · OPENAI_API_KEY · 可以用", "qwen\tOllama · 可以用", "ChatGPT\tCodex · 已安装", "Claude\tClaude Code · 未登录", "Grok\t未安装", "API Key", "更多"])
         self.assertEqual(choices[-2:], [first.ADD_KEY, first.MORE])
 
@@ -91,6 +92,18 @@ class FirstRunTests(unittest.TestCase):
         self.done = []
         self.model_step([CLAUDE | {"signed_in": False}], [0, None], sign_in=Problem("ended at C:/x", code="sign_in_failed"))
         self.assertEqual(self.done[1:], ["✗ 没有登录上 Claude", "  再登录一次，在打开的网页里完成"])
+
+    def test_the_whole_of_it_is_in_the_language_of_the_settings(self):
+        for language, over in (("zh", "未更改"), ("en", "Nothing changed")):
+            with self.subTest(language), speaking("en" if language == "zh" else "zh"):
+                Settings(self.directory).update({"general": {"language": language}})
+                said = []
+                with mock.patch.object(first, "model_step", return_value=None), mock.patch.object(first, "say", side_effect=lambda *parts: said.append("".join(part if isinstance(part, str) else part[1] for part in parts))):
+                    self.assertFalse(first.run(self.directory, version="1.0"))
+                self.assertEqual(said, ["The Harness 1.0", "", over])
+                with mock.patch.multiple(first, model_step=mock.DEFAULT, agent_step=mock.Mock(return_value=True), background_step=mock.DEFAULT, say=mock.DEFAULT) as steps:
+                    self.assertTrue(first.run(self.directory, version="1.0"))
+                self.assertEqual([call.args[0][1] for call in steps["say"].call_args_list if isinstance(call.args[0], tuple)][1:], onboarding.next_steps())
 
 
 if __name__ == "__main__":

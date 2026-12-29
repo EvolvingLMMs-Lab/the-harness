@@ -14,6 +14,9 @@ import re
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
+from .texts import t
+from .words import spoken
+
 
 class Problem(RuntimeError):
     """A failure with its reason, its fix and optionally its log. `zh` and `fix_zh`: the reason and the fix in Chinese, for a frontend that is."""
@@ -54,10 +57,10 @@ def explain(error: BaseException) -> Problem:
     if isinstance(error, Problem):
         return error
     if isinstance(error, HTTPError):
-        return Problem(f"the server answered {error.code} {error.reason}", code="http")
+        return Problem(f"the server answered {error.code} {error.reason}", code="http", zh=f"服务返回了 {error.code}")
     if isinstance(error, (URLError, ConnectionError, TimeoutError)):
         cause = getattr(error, "reason", None) or error
-        return Problem(f"no connection ({cause})", "check the network, then try again", code="network")
+        return Problem(f"no connection ({cause})", "check the network, then try again", code="network", zh="没有连上", fix_zh="检查网络，再试一次")
     text = str(error).strip()
     if isinstance(error, KeyError) or not text:
         text = f"{type(error).__name__}: {text}" if text else type(error).__name__
@@ -65,13 +68,15 @@ def explain(error: BaseException) -> Problem:
 
 
 def lines(error: BaseException) -> list[str]:
-    """What a frontend shows: the reason, then the fix, then the log, each on its line."""
+    """What a frontend shows: the reason, then the fix, then the log, each on its line. In Chinese where it is known in Chinese, and then
+    no fix that is not."""
     problem = explain(error)
-    out = [problem.reason]
-    if problem.fix:
-        out.append(problem.fix)
+    reason, fix = (problem.zh, problem.fix_zh) if spoken() == "zh" and problem.zh else (problem.reason, problem.fix)
+    out = [reason]
+    if fix:
+        out.append(fix)
     if problem.log:
-        out.append(f"log: {problem.log}")
+        out.append(t("problem", "log", path=problem.log))
     return out
 
 
@@ -92,8 +97,8 @@ _RAISED = re.compile(r"^(?:[A-Za-z_][\w.]*\.)?([A-Z]\w*(?:Error|Exception|Exit|I
 _PACKAGE_FRAME = re.compile(r'File "[^"]*[\\/]packages[\\/]([A-Za-z0-9_.-]+)[\\/]')
 
 
-def from_log(text: str, log=None, *, what: str = "the session host stopped while starting") -> Problem:
-    """Why a process that only left a log stopped (`what` says what happened to it): the
+def from_log(text: str, log=None, *, what: str = "the session host stopped while starting", what_zh: str = "后台服务启动时停了") -> Problem:
+    """Why a process that only left a log stopped (`what` and `what_zh` say what happened to it): the
     exception its last traceback names, and the package whose code raised it when the
     traceback passes through one."""
     raised, package = "", ""
@@ -113,13 +118,16 @@ def from_log(text: str, log=None, *, what: str = "the session host stopped while
     if not raised:
         tail = next((row.strip() for row in reversed(rows) if row.strip()), "")
         reason = what + (f": {tail[:300]}" if tail else " and left nothing in its log")
-        return Problem(reason, "the-harness doctor checks this computer", code="host_exited", log=log)
+        return Problem(reason, "the-harness doctor checks this computer", code="host_exited", log=log,
+                       zh=what_zh + (f"：{tail[:300]}" if tail else "，日志里什么也没有"), fix_zh="运行 the-harness doctor 检查这台电脑")
     if package:
         return Problem(f"{what}, in the package {package}: {raised[:400]}",
                        f"update the package (the-harness install --update {package}) or remove it "
-                       f"(the-harness remove {package}), then try again", code="host_exited", log=log)
-    return Problem(f"{what}: {raised[:400]}", "the-harness doctor checks this computer",
-                   code="host_exited", log=log)
+                       f"(the-harness remove {package}), then try again", code="host_exited", log=log,
+                       zh=f"{what_zh}，出错的扩展包：{package}（{raised[:400]}）",
+                       fix_zh=f"更新它（the-harness install --update {package}）或移除它（the-harness remove {package}），再试一次")
+    return Problem(f"{what}: {raised[:400]}", "the-harness doctor checks this computer", code="host_exited", log=log,
+                   zh=f"{what_zh}：{raised[:400]}", fix_zh="运行 the-harness doctor 检查这台电脑")
 
 
 def read_tail(path, start: int = 0, limit: int = 65536) -> str:
