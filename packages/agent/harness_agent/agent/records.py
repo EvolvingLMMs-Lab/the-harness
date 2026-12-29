@@ -4,7 +4,7 @@ A condition covers every situation it holds for that is recorded, and there can 
 memory of the process and in order: for each item that a judgment of the tree names, the values it had, sorted, those with one outcome
 apart from those with another. Which situations a condition covers, and whether one of them has another outcome, is then found without
 going through the others. Nothing of this is in the world: it is read from the records of the memory once, when it is needed for the first time after
-the world was opened, and each record is added when it has its result."""
+the world was opened, each record is added when it has its result, and one that was removed from the memory is dropped."""
 
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from harness_agent.agent import nodes, situation, thresholds
-from harness_agent.agent.memory import only_wrote
+from harness_agent.agent.memory import REMOVE, only_wrote
 from harness_agent.agent.tick import FAILURE
 from harness_agent.agent.wake import DONE, NOT_BEGUN
-from harness_agent.world import World, WorldObject
+from harness_agent.world import NoSuchObject, World, WorldObject
 from harness_agent.world.programs import RECORDED_TEXT, begun_of
 
 # The calls by which objects changed, each with the path of the object, the program, and what stands for its arguments (`_said`), None if they are not known.
@@ -158,12 +158,49 @@ class Records:
         self._points: dict[int, Point] = {}
         self._rows: dict[Name, Rows] = {}
         self._nodes: dict[str, Outcome] = {}
+        self._removals = next((one.number for one in world.executions(object=memory, program=REMOVE, latest_first=True, limit=1)), 0)  # up to which it is known here what was removed
         for name, record in world.components(memory):
             self._take(name, world.content(record))
 
     def add(self, name: str) -> Point | None:
-        """Take a record as it is now, by its name in the memory. Gives the situation if all that was done in it is known."""
-        return self._take(name, self._world.content(self._world.resolve(name, self._memory)))
+        """Take a record as it is now, by its name in the memory. Gives the situation if all that was done in it is known, None also if the record was removed."""
+        record = self._there(name)
+        return None if record is None else self._take(name, self._world.content(record))
+
+    def _there(self, name: str) -> WorldObject | None:
+        try:
+            return self._world.resolve(name, self._memory)
+        except NoSuchObject:
+            return None
+
+    def drop_removed(self) -> bool:
+        """Have none here that was removed from the memory. Gives whether there was one."""
+        dropped = False
+        for one in self._world.executions(self._removals, object=self._memory, program=REMOVE):
+            self._removals = one.number
+            names = {change.path.rpartition("/")[2] for change in one.changed if change.how == "removed"}
+            dropped = any([self._drop(int(name)) for name in names if self._there(name) is None]) or dropped  # it is there if what called for it was undone
+        return dropped
+
+    def _drop(self, record: int) -> bool:
+        found = next(((tick, node) for tick, point in self._points.items() for node, one in point.by.items() if one.record == record), None)
+        if found is None:
+            return False
+        tick, node = found
+        point = self._points[tick]
+        for rows, row in self._places(tick, self._rows):
+            rows[point.outcome].remove(row)
+        del point.by[node]
+        if point.by:
+            for rows, row in self._places(tick, self._rows):
+                insort(rows[point.outcome], row)
+        else:
+            del self._points[tick]
+        if left := self.done_by(node):
+            self._nodes[node] = CHANGED_NOTHING.union(*(one.by[node].outcome for one in left))
+        else:
+            self._nodes.pop(node, None)
+        return True
 
     def _take(self, name: str, found: dict[str, Any]) -> Point | None:
         if "node" not in found or found["result"] is not None and "calls" not in found["result"]:

@@ -1325,6 +1325,7 @@ def _read_there(server, body, path: str, program: str, **asked) -> tuple[str, ob
 
 
 TREE = "/Agent/behavior_tree"
+MEMORY = "/Agent/memory"
 
 
 def behavior_tree(server, body):
@@ -1342,7 +1343,7 @@ def behavior_tree(server, body):
     with found.seeing_world():  # all of it is of one moment
         identity, nodes = _read_there(server, body, TREE, "read")
         there = found._content_there
-        latest = found.world_gives("/Agent/memory", "find", kind="trigger", limit=20) or {"records": []}
+        latest = found.world_gives(MEMORY, "find", kind="trigger", limit=20) or {"records": []}
         running = {one["node"] for one in latest["records"] if one.get("result") is None}
         for node in nodes:
             if rewritten := (there(node["node"]) or {}).get(REWRITTEN):
@@ -1384,13 +1385,19 @@ def blackboard(server, body):
 
 
 def memory(server, body):
-    """GET {identity, text?, node?, kind?, before?, limit?}: {identity, records, before}: the records of the memory, the latest first. A record is
+    """GET {identity, text?, node?, kind?, before?, limit?}: {identity, records, before, objects, allowed, persona}: the records of the memory, the latest first. A record is
     {record: its path, time} with the text of one that the model made, or with {node, tick, cause: {what, object, value, each?}, result} of a trigger;
     the value is None if it was the clock event, and the result is None until it is over. The result of a trigger that woke the model has in `used` what that wake used,
     as in `steps`. `text`: only those that hold it. `kind`: "text" for only those that the model made,
     "trigger" for only those of triggers. `before` is what to give for those that follow, None if there are none. An agent that did not begin yet has no records.
     `objects`: what a person knows the objects by that these records name, by their paths (`LifeChat.told`).
+    `persona`: {record, text}, the record that the text which the agent was created with became, with what it says now; null if there was none, or it was removed.
+    `allowed` is which of "change" and "remove" the agent lets the person at the frontend do. That is done by `exchange`, component "App", kind "memory", content {program, arguments}: the
+    arguments are {record, text} to change what a record says, and {record} to remove it.
     GET {identity, record: the path of one that the model made}: {identity, record, made_in, objects}: the record of the trigger that led to it, None if that is not known."""
+    from harness_agent.agent.memory import BY_PERMISSION
+    from harness_agent.runtime.life_calendar import PERSON
+
     if path := _one(body.get("record")):
         found = _life(server, body)
         with found.seeing_world():
@@ -1404,10 +1411,11 @@ def memory(server, body):
         raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
     found = _life(server, body)
     with found.seeing_world():
-        if found.world is not None and found._content_there("/Agent/memory") is None:
-            return {"identity": found.identity.id, "records": [], "before": None, "objects": {}}
-        identity, read = _read_there(server, body, "/Agent/memory", "find", **asked)
-        return {"identity": identity, **read, "objects": _named_in(found, read["records"])}
+        if found.world is not None and found._content_there(MEMORY) is None:
+            return {"identity": found.identity.id, "records": [], "before": None, "objects": {}, "allowed": [], "persona": None}
+        identity, read = _read_there(server, body, MEMORY, "find", **asked)
+        return {"identity": identity, **read, "objects": _named_in(found, read["records"]), "allowed": found.lets_by_the_app(MEMORY, BY_PERMISSION, PERSON),
+                "persona": found.memory_began_with(MEMORY)}
 
 
 def _named_in(found, records) -> dict:

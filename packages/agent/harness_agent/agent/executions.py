@@ -643,6 +643,8 @@ class AgentExecutions:
     def _recorded(self, execution: UnfinishedExecution) -> Records:
         if self._records is None:
             self._records = Records(execution.world, execution.world.resolve(memory.NAME, execution.object))
+        elif self._records.drop_removed():  # CHOICE, REPLACEABLE: each node is looked at again then, and not only those that covered what was removed
+            self._reviewed.clear()
         return self._records
 
     def _own_outcome(self, execution: UnfinishedExecution, node: Node) -> Outcome | None:

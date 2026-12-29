@@ -125,10 +125,11 @@ class _Agent:
         agent, board, records = self._agent.id, self._parts[blackboard.NAME], self._parts[memory.NAME]
         own = self._world.content(board)
         self._state.change(board, as_now(own, blackboard.content(agent)) | {"items": self._items(own["items"], math.inf)})
-        self._state.change(records, as_now(self._world.content(records), memory.content(agent), ("record",)))  # which the memory has itself call, if it has to
+        own = self._world.content(records)  # it has itself call `record`, if it has to
+        self._state.change(records, as_now(own, memory.content(agent), ("record", *(memory.BY_PERMISSION if initial.PERMIT in own["programs"] else ()))))
         for _, record in list(self._world.components(records)):
             own = self._world.content(record)
-            now = as_now(own, memory.of_record(agent))
+            now = as_now(own, memory.of_record(agent, records.id))
             if "situation" in own:
                 now |= {"situation": {"items": self._items(own["situation"]["items"], own["tick"])}}
             if now != own:

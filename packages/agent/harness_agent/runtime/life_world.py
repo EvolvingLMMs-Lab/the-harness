@@ -45,6 +45,7 @@ from harness.sdk import Preempted, SpendingLimit
 from harness_agent.agent.accessories import OWN_PARTS, shown
 from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, upgrade
 from harness_agent.agent.executions import Calling
+from harness_agent.agent.initial import START
 from harness_agent.agent.wake import Wake
 from harness_agent.agent.nodes import TICK, WAKE
 from harness_agent.agent.permission import lets
@@ -618,7 +619,20 @@ class _LifeWorldMixin:
             if made is None or getattr(made.cause, "program", None) != WAKE:
                 return None
             wake = next(world.executions(made.cause.number - 1, limit=1), None)
-            return None if wake is None or wake.program != WAKE else wake.arguments["record"]
+            return None if wake is None or wake.program != WAKE or self._content_there(wake.arguments["record"]) is None else wake.arguments["record"]
+
+    def memory_began_with(self, path: str) -> dict[str, Any] | None:
+        """The `record` that the text which the Agent of this world began with became, by the path of its memory, with the `text` that it has now, for a frontend. None if it began without one, or if that is gone.
+
+        It is the first that was created by `create`, which the Agent does as it starts."""
+        with self.seeing_world() as world:
+            if world is None or self._content_there(path) is None:
+                return None
+            made = next(world.executions(object=world.resolve(path), program="create", failed=False, limit=1), None)
+            if made is None or getattr(made.cause, "program", None) != START:
+                return None
+            record = self._content_there(made.result)
+            return None if record is None else {"record": made.result, "text": record["text"]}
 
     def lets_by_the_app(self, path: str, programs: Iterable[str], participant: dict[str, str]) -> list[str]:
         """Which of these programs of an object the Agent lets the App call for a participant (`harness_agent.agent.permission`), for a frontend."""

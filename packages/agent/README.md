@@ -63,6 +63,7 @@ with tools of its own (Claude Code, Codex) if those can be turned off for the wa
 `/api/agent/behavior_tree`, `/api/agent/blackboard` and `/api/agent/memory?text=&before=&limit=` read the world and change nothing in it.
 `/api/agent/steps?chat=&about=` gives what the agent did for a conversation, step by step (`runtime/life_steps.py`), and `?step=` all that is known of one step.
 `/api/agent/file_changes?execution=&part=` gives what the files held before and after that an execution changed; a step that changed some names both numbers.
+A record of the memory is changed or removed as a node of the tree is, by `/api/agent/exchange` with the component `App` and the kind `memory`; `allowed` in what the route gives says which of that the agent lets the person do.
 `/api/agent/pause` stops the whole world until `/api/agent/resume`.
 
 ## Quota and spending

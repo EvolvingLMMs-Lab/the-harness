@@ -19,7 +19,9 @@ not let it, what was given is there all the same, and what is told says so, `ref
 something else gets a number.
 
 And `BEHAVIOR_TREE`, of any participant: the behavior tree of the Agent is rewritten (`harness_agent.agent.behavior_tree`). The content is `{"program": "add", "change" or "remove", "arguments": {...}}`, what
-that program takes, with the paths from the top level on. The App calls it and says for whom. Whether that is done is for the tree to say: what it refuses does not enter, and why is the reason of that."""
+that program takes, with the paths from the top level on. The App calls it and says for whom. Whether that is done is for the tree to say: what it refuses does not enter, and why is the reason of that.
+
+And `MEMORY`, of any participant, in the same way: a record of the memory of the Agent is changed or removed (`harness_agent.agent.memory`), with `"change"` or `"remove"` as the program."""
 
 from __future__ import annotations
 
@@ -43,6 +45,8 @@ ADOPTED = "adopted"
 SAME = "same"
 ACCESSORIES = "accessories"
 BEHAVIOR_TREE = "behavior_tree"
+MEMORY = "memory"
+OF_THE_AGENT = {BEHAVIOR_TREE: "node", MEMORY: "record"}  # what the Agent contains of which programs are called for participants, each with the argument by which these name what they are about
 OPEN = (INSTALL, DISCONNECT, REMOVE)
 SHOWCASE = "showcase"
 INSTALLS = "installs"  # the program of the showcase that says what a work installs
@@ -87,8 +91,8 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return {"kind": kind, "object": path if kind != REMOVE else None} | ({"name": path.rpartition("/")[2]} if kind == REMOVE else {})
     if kind == ACCESSORIES:
         return _worn(me, given, by)
-    if kind == BEHAVIOR_TREE:
-        return _rewritten(me, given, by)
+    if kind in OF_THE_AGENT:
+        return _called_for(me, kind, given, by)
     if by is not None:
         raise ValueError(f"no participant brings about what is {kind!r}")
     if kind == ADOPTED:
@@ -133,16 +137,17 @@ def _worn(me: Any, given: dict[str, Any], by: Any) -> dict[str, Any] | None:
     return {"kind": ACCESSORIES, "object": new[0] if len(new) == 1 else None} | told if told else None
 
 
-def _rewritten(me: Any, given: dict[str, Any], by: Any) -> dict[str, Any]:
-    """Have the behavior tree of the Agent rewritten. Gives the `program` and the path of the `node` that was added, changed or removed."""
+def _called_for(me: Any, kind: str, given: dict[str, Any], by: Any) -> dict[str, Any]:
+    """Call a program of what the Agent contains for a participant. Gives the `program` and the path of what was added, changed or removed, the `node` or the `record`."""
     only_these(given, "program", "arguments")
     program, arguments = given.get("program"), given.get("arguments")
     if not isinstance(arguments, dict) or "participant" in arguments:
         raise ValueError("the arguments are named fields, and for whom it is done is not among them")
-    node = me.given_path(arguments["node"]) if isinstance(arguments.get("node"), str) else None  # one that is removed has no path after that
-    added = me.call(f"{AGENT}/{BEHAVIOR_TREE}", program, arguments | ({} if by is None else {"participant": by}), given_from=me.given_from())
-    node = node or added
-    return {"kind": BEHAVIOR_TREE, "object": me.path(node), "program": program, "node": node}
+    named = OF_THE_AGENT[kind]
+    about = me.given_path(arguments[named]) if isinstance(arguments.get(named), str) else None  # what is removed has no path after that
+    added = me.call(f"{AGENT}/{kind}", program, arguments | ({} if by is None else {"participant": by}), given_from=me.given_from())
+    about = about or added
+    return {"kind": kind, "object": me.path(about), "program": program, named: about}
 
 
 # Installing.
