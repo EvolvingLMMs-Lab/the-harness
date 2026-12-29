@@ -17,7 +17,7 @@ from test_life_terminal import python, something
 from test_life_world import until
 
 from earlier_worlds import BEFORE_TICKS, FIRST, lay
-from harness.sdk import Problem
+from harness.sdk import Problem, word
 from harness_agent import cli, frontends, host
 from harness_agent.agent import Reply
 from harness_agent.app import COMPONENTS
@@ -120,8 +120,9 @@ class EntranceTests(AskFirstCase):
         with mock.patch("harness_agent.frontends.connect", lambda: Routes(self.server)), mock.patch("harness_agent.cli.open_identity", lambda given: self.ada.identity), contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(["requests"]), 0)
         rows = [" ".join(line.split()) for line in out.getvalue().splitlines()]
-        self.assertEqual(rows[:2], ["Own folder $ ls -l", ""])
-        self.assertIn("Own folder Run commands Ask first", rows)
+        own = word("workspace", "work directory")
+        self.assertEqual(rows[:2], [f"{own} $ ls -l", ""])
+        self.assertIn(f"{own} {word('program', 'execute')} {word('rule', 'nobody')}", rows)
         self.assertEqual([one["state"] for one in self.content(self.ada, T)["requests"]], ["waiting"])
 
     def test_another_agent_whose_consent_counts(self):
