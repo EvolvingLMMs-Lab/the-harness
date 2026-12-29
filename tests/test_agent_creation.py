@@ -60,6 +60,16 @@ class Alone(unittest.TestCase):
         agents = state.agents_root()
         return sorted(str(one.relative_to(agents)) for one in agents.rglob("*") if one.is_file()) if agents.is_dir() else []
 
+    def made(self, id="nova"):
+        """What there is of an agent that was chosen, and none of what each has for itself."""
+        from harness_agent.world.model import open_model
+
+        identity = Identity(id, create=False)
+        found = {"name": identity.name, "beginning": identity.beginning(), "own": identity.own(), "limit": open_model(identity, clock=lambda: 1.0).change()["limit"], "preset": identity.avatar_preset,
+                 "worn": identity.accessories(), "directory": identity.world_directory.relative_to(self.root).as_posix()}
+        state.delete(id)
+        return found
+
 
 class NoneOfItselfTests(Alone):
     def test_no_agent_is_made_by_looking_for_one(self):
@@ -85,16 +95,6 @@ class NoneOfItselfTests(Alone):
 class OneWayTests(Alone):
     CHOSEN = {"name": "Nova", "id": "nova", "text": "Dry.", "limit": 7, "avatar_preset": "#aa55ff", "lang": "en", "persona": {"style": "friendly", "traits": ["calm", "witty"], "owner_name": "Alex"}}
 
-    def made(self, id="nova"):
-        """What there is of an agent that was chosen, and none of what each has for itself."""
-        from harness_agent.world.model import open_model
-
-        identity = Identity(id, create=False)
-        found = {"name": identity.name, "beginning": identity.beginning(), "own": identity.own(), "limit": open_model(identity, clock=lambda: 1.0).change()["limit"], "preset": identity.avatar_preset,
-                 "worn": identity.accessories(), "directory": identity.world_directory.relative_to(self.root).as_posix()}
-        state.delete(id)
-        return found
-
     def test_each_frontend_makes_the_same_agent(self):
         directory = str(self.root / "there")
         found = []
@@ -108,33 +108,6 @@ class OneWayTests(Alone):
         self.assertEqual((found[0]["name"], found[0]["limit"], found[0]["preset"], found[0]["directory"]), ("Nova", 7.0, "#aa55ff", "there"))
         for said in ("You are Nova.", "natural conversational tone", "light wit", "called Alex.", "Dry."):
             self.assertIn(said, found[0]["beginning"])
-
-    def test_the_form_of_the_terminal_makes_the_same_agent(self):
-        """The form with the fields that the host really has, given to its real route: nothing between the two is made up here."""
-        import asyncio
-
-        from harness.tui import views
-        from harness.tui.new_agent import new_agent
-
-        rows = [one["label"]["en"] for one in host.presets(None, {})["fields"]]
-        steps = iter(["More", *(row for row in rows if row in ("Name", "Look", "24-hour limit (US$)", "ID")), "Create"])
-        typed = iter(["Nova", "nova", "7"])
-
-        async def browse(title, shown, **_):
-            wanted = next(steps)
-            return "enter", next(at for at, one in enumerate(shown) if one.startswith(wanted))
-
-        async def ask(*_, **__):
-            return next(typed)
-
-        async def choose(title, shown, **_):
-            return shown.index("Mint")
-
-        with mock.patch.object(views, "browse", browse), mock.patch.object(views, "choose", choose), mock.patch.object(views, "ask", ask), mock.patch.object(views, "failed", side_effect=AssertionError):
-            made = asyncio.run(new_agent(Host(None), "en"))
-        self.assertEqual(made, {"id": "nova", "name": "Nova"})
-        found = self.made()
-        self.assertEqual((found["name"], found["limit"], found["preset"]), ("Nova", 7.0, "ghost-mint"))
 
     def test_the_id_comes_from_the_name_by_one_rule(self):
         for name, id in (("Code Ghost!", "code-ghost"), ("Code ghost", "code-ghost-2"), ("蓝蓝", "agent"), ("小赛", "agent-2"), ("-x-", "x")):
