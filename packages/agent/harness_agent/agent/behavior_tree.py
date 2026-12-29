@@ -12,8 +12,8 @@ is for the Agent to say by `permit` (`permission`); at first all may, as whateve
 all of a node can change, the number of a threshold too, in one call that takes effect as a whole or not at all. Any node can be changed or removed. What has to be so is only how the tree is
 then (`_rewritten`): there is a node that handles what no other does, whatever comes, and no Selector, Sequence or Parallel is without nodes. The tree changes its nodes by programs that they
 have for that (`insert`, `change`, `remove`), and nobody else can call these.
-CHOICE, REPLACEABLE: to give a node another place among the same, whoever calls names the one that it comes before (`before`), and not a number or all that are to be there: the tree may have got nodes since
-they read it, which stay, and the node is where it was meant to be all the same.
+CHOICE, REPLACEABLE: to say where a new node is to be, or to give one another place among the same, whoever calls names the one that it comes before (`before`), and not a number or all that are to be there:
+the tree may have got or lost nodes since they read it, and the node is where it was meant to be all the same. For a new one a number can be given too (`position`).
 CHOICE, REPLACEABLE: a node that comes to be in another Selector, Sequence or Parallel is a new one, with the condition, the thresholds and the action that it had; one that only gets
 another place among the same, or becomes what contains it as it was, stays the same.
 
@@ -51,8 +51,9 @@ _NODE = {
               '...]} or {"kind": "nothing"}',
     "children": "of the others: the nodes it contains, each with its kind, condition, and action or children",
     "succeeds": 'of a Parallel: "one" if it succeeds when one of its nodes does; when all do if not given',
-    "under": "the path of the Selector, Sequence or Parallel to add it to; if not given the Selector whose last node handles what no other does",
-    "position": "how many nodes there are to come before it; if not given it is the last, but in a Selector whose last node wakes the model it is "
+    "under": "the path of the Selector, Sequence or Parallel to add it to; if not given the one that contains `before`, or else the Selector whose last node handles what no other does",
+    "before": "the path of the node there that it comes directly before, null for the last place",
+    "position": "in place of `before`, how many nodes there are to come before it; if neither is given it is the last, but in a Selector whose last node wakes the model it is "
                 "before that one, and before all that do so if it does not",
 }
 
@@ -128,18 +129,33 @@ GROWS = "At the end of a wake a node grows for what caused it, unless a node han
 def _add(me: Any, arguments: dict[str, Any]) -> str:
     """Add a node, with those it contains. Gives its path."""
     given = dict(arguments)
-    under, position = given.pop("under", None), given.pop("position", None)
+    under, position, following = given.pop("under", None), given.pop("position", None), given.pop("before", None)
     here, before, time = me.path(), *_as_it_is(me)
     there = {node.path: node for node in before.each()}
-    under = before.selector.path if under is None else me.given_path(under)
+    if "before" in arguments and position is not None:
+        raise ValueError("where it is to be is said by `before` or by `position`, not by both")
+    if following is not None:
+        said, following = following, me.given_path(following)
+        if following not in there:
+            raise ValueError(f"{said!r}, which it is to come before, is no node of the behavior tree")
+        if following == before.root.path:
+            raise ValueError(NONE_BESIDE.format(path=following))
+    if under is None:
+        under = before.selector.path if following is None else _apart(following)[0]
+    else:
+        under = me.given_path(under)
     if under not in there:
         raise ValueError(NO_SUCH_NODE)
+    if following is not None and _apart(following)[0] != under:
+        raise ValueError(f"{following}, which it is to come before, is not in {under}")
     depth = under.count("/") - here.count("/")
     node = nodes.checked(given, me.given_path, me.path(mine(me, "..")), _draws(me), depth + 1)
     place = there[under]
     if place.kind == nodes.LEAF:
         raise ValueError("a leaf contains no nodes")
-    if position is None:
+    if "before" in arguments:
+        position = len(place.children) if following is None else [child.path for child in place.children].index(following)
+    elif position is None:
         position = before_the_last([child.wakes for child in place.children], nodes.wakes(node)) if place.kind == nodes.SELECTOR else len(place.children)
     if type(position) is not int or not 0 <= position <= len(place.children):
         raise ValueError(f"the position is a number from 0 to {len(place.children)}")
@@ -195,6 +211,7 @@ def _remove(me: Any, arguments: dict[str, Any]) -> None:
 
 NO_SUCH_NODE = "the behavior tree contains no such node"
 NOT_BESIDE = "is no node beside"
+NONE_BESIDE = "there is no node beside {path}, which contains all others"
 NO_REST = ("there would be no node that handles what no other does: a leaf that wakes the model, whose only judgment is that the cause is not below a threshold; it is the last node of a "
            "Selector, and what contains that is only Selectors in which it is the last and Parallels, all without a condition")
 
@@ -323,7 +340,7 @@ def _place(me: Any, path: str, following: str | None) -> None:
     """Have the node at a path come directly before the one `following`, or last, in what contains both. The others stay in their order."""
     under, name = _apart(path)
     if path == _root(me):
-        raise ValueError(f"there is no node beside {path}, which contains all others")
+        raise ValueError(NONE_BESIDE.format(path=path))
     own = me.content() if under == me.path() else me.call(under, "read")
     others = [one for one in own["children"] if one != name]
     if following is not None and (_apart(following)[0] != under or _apart(following)[1] not in others):

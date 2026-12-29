@@ -154,6 +154,22 @@ class PersonTests(RewriteCase):
         self.assertTrue(self.asked("remove", node=first)["entered"])
         self.refused(self.asked("change", node=second, before=first), "beside")  # it is gone since they read the tree
 
+    def test_a_new_node_is_beside_the_one_it_was_put_by(self):
+        """Also if there are fewer nodes when a stopped world goes on, so that the number it had there is no longer one."""
+        gone = self.added()
+        last = f"{SELECTOR}/{self.nodes()[SELECTOR]['children'][-1]}"
+        self.ada.pause()
+        self.assertTrue(until(lambda: self.ada._world_stopped))
+        self.refused(self.asked("remove", node=gone), "this enters when it goes on")
+        self.refused(self.asked("add", **NODE, before=last), "this enters when it goes on")
+        self.ada.resume()
+        added = lambda: [one for one in self.ask("behavior_tree_changes")["changes"] if one["program"] == "add"]
+        self.assertTrue(until(lambda: len(added()) == 2))
+        self.settled(self.ada)
+        [new], given = added()[0]["nodes"], added()[0]["given"]
+        names = [f"{SELECTOR}/{name}" for name in self.nodes()[SELECTOR]["children"]]
+        self.assertEqual((given["before"], gone in names, new in names, names[-1]), (last, False, True, last))
+
     def test_with_a_stopped_world_it_waits(self):
         self.ada.pause()
         self.assertTrue(until(lambda: self.ada._world_stopped))
