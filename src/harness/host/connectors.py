@@ -248,10 +248,14 @@ def _seconds(timeout) -> float:
 
     try:
         seconds = None if isinstance(timeout, bool) else float(timeout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: an integer too large to be one
         seconds = None
     if seconds is None or not math.isfinite(seconds) or seconds <= 0:
-        raise Problem(f"{timeout!r} is not a time a server may take to answer", "give a number of seconds above 0",
+        try:
+            shown = repr(timeout)
+        except ValueError:  # an integer of more digits than Python writes
+            shown = "a number that large"
+        raise Problem(f"{shown[:40]} is not a time a server may take to answer", "give a number of seconds above 0",
                       code="mcp_value")
     return seconds
 

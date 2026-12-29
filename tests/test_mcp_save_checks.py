@@ -75,7 +75,7 @@ class SaveCheckTests(TestCase):
         self.assertEqual((row["command"], row["args"]), ("files-server", ["--root", "/srv"]))
 
     def test_a_timeout_that_no_server_can_meet_is_not_saved(self):
-        for timeout in (0, -5, "0", float("inf"), float("nan"), "soon", True):
+        for timeout in (0, -5, "0", float("inf"), float("nan"), "soon", True, 10**400, 10**5000):
             self.refused("mcp_value", connectors.mcp_add, "zero", command="files-server", timeout=timeout)
         self.assertEqual(connectors.mcp_servers(), [])
         connectors.mcp_add("files", command="files-server", timeout="30")
