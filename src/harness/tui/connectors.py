@@ -677,7 +677,7 @@ async def _agent(host, row, key, note):
             return
         result = (await views._load(f"Asking {name}", lambda: host.post("/api/app/acp", {"action": "test", "id": identifier},
                                                                        timeout=300)))["result"]
-        await views.read(f"{name} answers in {result.get('seconds')} s", str(result.get("reply") or ""))
+        await views.read(f"{name} connected in {result.get('seconds')} s", str(result.get("reply") or ""))
     elif action == "update":
         result = (await views._load(f"Updating {name}", lambda: host.post("/api/app/acp", {"action": "update", "id": identifier},
                                                                          timeout=600)))["result"]

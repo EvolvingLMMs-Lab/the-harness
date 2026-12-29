@@ -420,7 +420,7 @@ class AgentModelAliasTests(unittest.TestCase):
              patch.object(onboarding, "_declared", lambda _p, _m: found), \
              patch.object(onboarding, "_cache_offered", lambda *_a, **_kw: None):
             out = onboarding.tryout(Path("."), {"provider": "acp:claude-acp", "model": "claude-fable-5-2[1m]"})
-            self.assertEqual(out["reply"], "ok")
+            self.assertEqual(out["reply"], "")  # connected to, not asked
             with self.assertRaises(onboarding.Problem):
                 onboarding.tryout(Path("."), {"provider": "acp:claude-acp", "model": "claude-fable-5-3[1m]"})
 

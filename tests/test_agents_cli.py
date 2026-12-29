@@ -96,3 +96,12 @@ class AgentsCliTests(TestCase):
                                                                        "reply": "ok"}):
             status, out, _ = run("test", "mine")
         self.assertEqual((status, out.strip()), (0, "✓ acp:custom/mine connected in 0.2 s"))
+
+    def test_a_tested_agent_has_no_reply_as_json_since_nothing_was_asked(self):
+        from harness import onboarding
+
+        with mock.patch.object(onboarding, "prepare_agent"), mock.patch.object(onboarding, "_declared", return_value={}), \
+                mock.patch.object(onboarding, "_cache_offered"):
+            status, out, _ = run("test", "acp:codex-acp", "--json")
+        self.assertEqual(status, 0)
+        self.assertEqual((json.loads(out)["id"], json.loads(out)["reply"]), ("acp:codex-acp", ""))

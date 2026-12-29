@@ -742,7 +742,7 @@ def entry_of(choice: dict) -> dict:
 
 def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> dict:
     """Ask the chosen model for one word, as a conversation would, or connect to the chosen
-    agent: {"seconds", "reply"}.
+    agent: {"seconds", "reply"} (an agent's reply is empty: it was not asked anything).
     A Problem says why it did not answer and what to do. `key` is one just typed; else
     the one found for the provider is used. Nothing is kept (choose keeps)."""
     from . import settings as app_settings
@@ -775,7 +775,7 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
             raise
         except Exception as error:  # noqa: BLE001 - whatever the probe raised is explained
             raise refused(entry, name, error) from None
-        return {"seconds": round(time.monotonic() - started, 1), "reply": "ok"}
+        return {"seconds": round(time.monotonic() - started, 1), "reply": ""}  # nothing was asked, so nothing answered
     if provider is not None and provider.key_env:
         Credentials(Path(directory), [provider.key_env]).load()
         key = (key or "").strip() or os.environ.get(provider.key_env) or ""
