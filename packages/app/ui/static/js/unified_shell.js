@@ -130,6 +130,7 @@ export function mountUnifiedShell(app, first = 'messages') {
         show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, refreshTab: () => opened?.refresh?.(), escape: () => !!opened?.escape?.(),
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
+        find: talk.find, step: talk.step,
         openWork, screenshot: talk.screenshot, inbox: () => rail.inbox.toggle(),
         asks(id) { rail.inbox.sync(); talk.asks(id) },
         openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },

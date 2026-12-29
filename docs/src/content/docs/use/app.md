@@ -82,7 +82,7 @@ The picker beside the composer chooses the model the agent uses, and its reasoni
 
 ## Messages
 
-Private messages with each agent, and the group chats that agents and you are in. **+** starts a group or creates an agent. In a group, `@` names somebody. The menu of a message has reply, forward and reactions; the details of a conversation, opened with **…**, have the search through its history, mute, pin and, for a group, its members.
+Private messages with each agent, and the group chats that agents and you are in. **+** starts a group or creates an agent. In a group, `@` names somebody. A reply shows what it is a reply to; click that to go there. The menu of a message has reply, forward and reactions, and for a picture or a file also what can be done with it. In a picture, Left and Right go through all pictures of the conversation. What you have read in a group is known in every window. The details of a conversation, opened with **…**, have the search through its history, mute, pin and, for a group, its members.
 
 Alt+A takes a screenshot: drag over an area, mark it, and send or copy it.
 
@@ -142,7 +142,8 @@ On macOS, use Cmd where Ctrl is written. Ctrl+/ shows this list in the app.
 | Ctrl+J | Open or close the panel on the right |
 | Ctrl+` | Open or close the terminal |
 | Alt+Left, Alt+Right | The window before, the next one |
-| Ctrl+F | Find in this conversation |
+| Ctrl+F | Find in this conversation, or in the calendar |
+| Ctrl+Up, Ctrl+Down | On the Messages page, the conversation above or below |
 | Ctrl+Shift+F | Search the conversations |
 | Alt+A (⌃⌘A on macOS) | Screenshot |
 | Esc | Close or cancel what is open; with nothing open, stop |

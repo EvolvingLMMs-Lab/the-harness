@@ -610,6 +610,7 @@ def say(server, body):
     in the chat of the agent. `content`: content blocks of the Agent Client Protocol in the order they were said; an attachment is `{"type": "resource_link", "uri", "name"}`
     with the `uri` that `attach` gave. A `text` is the same as one block of text. What has the same `client_id` as before is the same message.
     `about`: the path of the object it is about, such as a workspace, to which the message then contains a link.
+    `reply_to`: the `message_id` of the message it is a reply to, and `quote` the passage of that, if it is to one. The message has both, the passage or how that one begins in `reply_preview`.
     `chat` can also be a branch, or "branch:" and the `id` of a message, from which this message then begins one.
     Gives the `chat` in which it is, and its `message_id`, or `queued`, the id by which it waits, if the world of the agent is stopped."""
     from harness_agent.runtime.world_outside import Held
@@ -618,7 +619,7 @@ def say(server, body):
     object = found.world_chat.sent_in(_one(body.get("chat")) or MAIN)
     if not content or isinstance(content, str) and not content.strip():
         raise ValueError("say something to the agent")
-    besides = _said_besides(body) | ({} if (about := _about(found, body)) is None else {"about": about})
+    besides = _said_besides(body) | found.world_chat.replied(body.get("reply_to"), body.get("quote")) | ({} if (about := _about(found, body)) is None else {"about": about})
     occurred, id = found.world_chat.said(_event(server, found), content, id=str(body.get("client_id") or "").strip() or None, object=object, **besides)
     chat_id = found.world_chat.chat_in(id, object)
     shared = _collect_shared_uris(body)[2]
@@ -943,9 +944,11 @@ def commons(server, body):
     """GET {room?, limit?, after?, identity?, path?}: list rooms, members/presence, shared files,
     and selected room messages (or read one shared file when `path` is set).
     POST {action|op: send | react | create_room | room_info | add_room_member | remove_room_member |
-    rename_room | delete_room | delete_message | read_file | write_file |
+    rename_room | delete_room | delete_message | opened | read_file | write_file |
     delete_file, ...}: what the person at the frontend does in the shared local multi-agent Commons. Who it is follows from this
-    route, and nothing in the request says it."""
+    route, and nothing in the request says it. Of each room that the person reads it is said what is new to them: `read_seq`, `unread` and
+    `mentioned` (`CommonsSpace.unread`), until they `opened` it, {room, through?: a seq}."""
+    from harness_agent.identity.presets import read_owner_profile
     from harness_agent.places.commons import CommonsAccessError
 
     space = _commons_space(server)
@@ -961,7 +964,8 @@ def commons(server, body):
                 return {"file": space.read_file(file_path), "files_dir": str(space.files_dir)}
             except ValueError as err:
                 raise Problem(str(err), "pick an existing file in the Commons shared directory", code="no_file") from None
-        rooms = space.list_rooms(actor_id=actor_id)
+        called = ("主人", *filter(None, [read_owner_profile().get("owner_name")]))
+        rooms = [row | space.unread(row["id"], actor_id=actor_id, called=called) if row["can_read"] else row for row in space.list_rooms(actor_id=actor_id)]
         readable_ids = [r["id"] for r in rooms if r.get("can_read", True)]
         if raw_room:
             slug_cand = space._resolve_room_slug(raw_room)
@@ -1067,6 +1071,14 @@ def commons(server, body):
         except ValueError as err:
             raise Problem(str(err), "pick an existing non-default room to delete", code="bad_room") from None
         return {"ok": True, **res}
+    if action == "opened":
+        try:
+            space.opened(room, body.get("through"), actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
+        except (TypeError, ValueError) as err:
+            raise Problem(str(err), "provide an existing room and the seq of a message", code="bad_room") from None
+        return {"ok": True}
     if action == "delete_message":
         if not raw_room:
             raise Problem("room is required", "specify the room containing the message", code="bad_room")
@@ -1094,6 +1106,7 @@ def commons(server, body):
                 sender_name=owner_name,
                 from_owner=True,
                 reply_to=body.get("reply_to"),
+                quote=body.get("quote"),
                 idempotency_key=body.get("idempotency_key"),
                 expected_seq=body.get("expected_seq"),
                 has_shared_artifact=has_art,
@@ -1175,7 +1188,7 @@ def commons(server, body):
         return {"ok": True, **res, "files": space.list_files()}
     raise Problem(
         f"unknown commons action {action!r}",
-        "use send, react, create_room, rename_room, delete_room, delete_message, read_file, write_file, or delete_file",
+        "use send, react, create_room, rename_room, delete_room, delete_message, opened, read_file, write_file, or delete_file",
         code="no_action",
     )
 
@@ -1544,7 +1557,7 @@ FIND_LIMIT = 20
 def find(server, body):
     """GET {q}: what holds that text, newest first, over every identity on this machine: `messages`
     (of its chats, {identity, chat, seq, ...}; of the rooms the owner reads, {room, id, ...}), `chats`
-    by their title, and `events` of the calendars."""
+    by their title ({identity, chat, title}; {room, title}), and `events` of the calendars."""
     wanted = " ".join(str(_one(body.get("q")) or "").split())
     if not wanted:
         return {"messages": [], "events": [], "chats": []}
@@ -1560,6 +1573,8 @@ def find(server, body):
     for room in space.list_rooms(actor_id="owner"):
         if not room.get("can_read", True):
             continue
+        if needle in room["title"].casefold():
+            chats.append({"room": room["id"], "title": room["title"]})
         for row in space.read_room(room["id"], limit=1000, actor_id="owner")["messages"]:
             text = " ".join(str(row.get("text") or "").split())
             at = text.casefold().find(needle)

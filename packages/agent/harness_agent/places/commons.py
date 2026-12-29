@@ -334,6 +334,12 @@ def slugify_room(raw: str) -> str:
     return f"room-{digest}"
 
 
+def reply_excerpt(text: str, passage: str = "") -> str:
+    """What a reply holds of the message it is to: the `passage` that was quoted of it, or how it begins."""
+    clean, limit = " ".join(str(passage or text or "").split()), 1000 if passage else 120
+    return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
+
+
 def _message_has_shared_artifact(row: dict[str, Any]) -> bool:
     if row.get("has_shared_artifact") is True:
         return True
@@ -700,6 +706,8 @@ class CommonsSpace:
                 room_entry["high_seq"] = int(info["high_seq"])
             if isinstance(info.get("left"), list) and info["left"]:
                 room_entry["left"] = [str(member) for member in info["left"]]
+            if isinstance(info.get("read"), dict) and info["read"]:
+                room_entry["read"] = {str(member): int(seq) for member, seq in info["read"].items()}
             parsed[slug] = room_entry
         return parsed
 
@@ -1903,6 +1911,41 @@ class CommonsSpace:
             out.sort(key=lambda r: (r["id"] != DEFAULT_ROOM, -r["last_at"]))
             return out
 
+    def opened(self, room: str, through: int | None = None, *, actor_id: str) -> None:
+        """A member has seen the messages of a room up to the one with the seq `through`, or all there are. That is kept with the room, for every
+        frontend of this member."""
+        with self._lock:
+            slug = self._require_existing_room_unlocked(room)
+            self._require_room_access_unlocked(slug, actor_id, op="read")
+            with self._room_lock(slug), self._meta_txn():
+                self._sync_room_from_disk_unlocked(slug)
+                messages, info = self._messages.get(slug) or [], self._rooms[slug]
+                last = int(messages[-1]["seq"]) if messages else 0
+                seen = last if through is None else min(int(through), last)
+                if seen > info.get("read", {}).get(actor_id, 0):
+                    info["read"] = info.get("read", {}) | {actor_id: seen}
+                    self._save_meta()
+
+    def unread(self, room: str, *, actor_id: str, called: tuple[str, ...] = ()) -> dict[str, Any]:
+        """What others said in a room since a member was there last: `{"read_seq", "unread": how many, "mentioned": whether one of them is to this member}`. The
+        member was there up to what it opened, and up to what it said last. `called`: other names of the member."""
+        names, count, mentioned = {name.casefold() for name in (actor_id, "all", *called)}, 0, False
+        with self._lock:
+            slug = self._require_existing_room_unlocked(room)
+            self._require_room_access_unlocked(slug, actor_id, op="read")
+            with self._room_lock(slug):
+                self._sync_room_from_disk_unlocked(slug)
+                read = int(self._rooms[slug].get("read", {}).get(actor_id, 0))
+                for message in reversed(self._messages.get(slug) or []):
+                    if int(message["seq"]) <= read:
+                        break
+                    if message["sender"] == actor_id:
+                        read = int(message["seq"])
+                        break
+                    count += 1
+                    mentioned = mentioned or any(str(one).casefold() in names for one in message.get("mentions") or ())
+        return {"read_seq": read, "unread": count, "mentioned": mentioned}
+
     def room_relay_state(
         self,
         room: str = DEFAULT_ROOM,
@@ -2080,13 +2123,6 @@ class CommonsSpace:
                 out.append(resolved)
         return out
 
-    @staticmethod
-    def _reply_excerpt(text: str, limit: int = 120) -> str:
-        clean = " ".join(str(text or "").split())
-        if len(clean) <= limit:
-            return clean
-        return clean[: limit - 1].rstrip() + "…"
-
     def find_by_idempotency_key(
         self,
         room: str,
@@ -2117,11 +2153,13 @@ class CommonsSpace:
         from_owner: bool = False,
         source: str | None = None,
         reply_to: str | None = None,
+        quote: str | None = None,
         idempotency_key: str | None = None,
         expected_seq: int | None = None,
         has_shared_artifact: bool | None = None,
         uris: list[str] | tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
+        """Say something in a room. `reply_to`: the id of the message it is a reply to, and `quote` the passage of that, if it is to one."""
         slug = self._resolve_room_slug(room)
         body = str(text or "").strip()
         if not body:
@@ -2191,7 +2229,7 @@ class CommonsSpace:
                     "id": reply_id,
                     "sender": str(target.get("sender") or ""),
                     "name": str(target.get("name") or target.get("sender") or ""),
-                    "excerpt": self._reply_excerpt(str(target.get("text") or "")),
+                    "excerpt": reply_excerpt(target.get("text"), quote),
                 }
             # The deletion high-water mark another instance wrote may be newer than this cache.
             high_seq = max(current_seq, int((self._rooms.get(slug) or {}).get("high_seq") or 0),

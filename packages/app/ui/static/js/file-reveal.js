@@ -14,11 +14,13 @@ export function localFileContext(app, basePath = '') {
     }
 }
 
-export async function revealInFileManager(path, context = {}) {
-    if (!path) return
-    const result = await post('/api/app/open_path', { ...context, path, reveal: true })
+async function reveal(what) {
+    const result = await post('/api/app/open_path', { ...what, reveal: true })
     if (!result.ok) said(result)
 }
+export const revealInFileManager = async (path, context = {}) => { if (path) await reveal({ ...context, path }) }
+// The file of a message: `{attachment: its id, identity}`.
+export const revealAttachment = reveal
 
 export function revealButton(path, cls = '') {
     return path ? ic('folder', revealLabel(), {
