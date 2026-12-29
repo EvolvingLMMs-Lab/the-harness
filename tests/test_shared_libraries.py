@@ -85,6 +85,17 @@ class SharedLibraryTests(Temporary):
         Learner(copy, {"learn": "on"}).admit(candidate("note", "more", "Tab moves on."), "proposed")
         self.assertIn("notes/more.md", {item.key for item in Library(copy).capture().entries})
 
+    def test_the_list_counts_every_entry_that_show_lists(self):
+        folder = Path(os.environ["HARNESS_HOME"]) / "libraries" / "trail"
+        learner = Learner(folder, {"learn": "on"}, create=True)
+        learner.admit(candidate("note", "save", "Ctrl+S saves."), "proposed")
+        learner.store_memory({"id": "memory/unit.md", "kind": "preference", "name": "unit", "text": "Use kilometers."})
+        learner.store_memory({"id": "memory/old.md", "kind": "preference", "name": "old", "text": "Use miles."}, forgotten=True)
+        learner.admit(candidate("skill", "later", CODE, TEST), "proposed", pending=True)
+        shown = [row for row in learner.entries() if not row["waiting"]]
+        self.assertEqual([row["entries"] for row in libraries() if row["name"] == "trail"], [len(shown)])
+        self.assertIn("memory/unit.md", {row["file"] for row in shown})
+
     def test_a_later_install_replaces_the_copy_only_while_no_run_learned_in_it(self):
         library = self.learned()
         site = self.root / "site"

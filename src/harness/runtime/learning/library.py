@@ -459,13 +459,16 @@ class Library:
         return row.get("evidence", "validated") if isinstance(row, dict) else "validated"
 
     def entries(self, section):
+        """The entries of `section` that a reader selects: its files, and those only the index keeps by a revision (a
+        memory entry has no file), as capture() reads them."""
         if LAYER_OF[section] not in self.layers:
             return []
         folder = self.directory / section
-        if not folder.is_dir():
-            return []
         index = self.index()
-        return sorted(path for path in folder.glob(f"*{SECTIONS[section]}")
+        paths = set(folder.glob(f"*{SECTIONS[section]}"))
+        paths.update(folder / key.split("/", 1)[1] for key, row in index.items()
+                     if key.startswith(section + "/") and row.get("revision"))
+        return sorted(path for path in paths
                       if not (index.get(f"{section}/{path.name}") or {}).get("forgotten")
                       and selects(section, self.evidence(section, path.name, index), self.layers, self.load))
 
