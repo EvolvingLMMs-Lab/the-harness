@@ -47,6 +47,7 @@ class FakeElement {
         }
     }
     get firstElementChild() { return this.children[0] || null }
+    get lastElementChild() { return this.children.at(-1) || null }
     get parentElement() { return this.parentNode }
     get isConnected() {
         let cur = this

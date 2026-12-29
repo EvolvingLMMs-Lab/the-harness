@@ -209,7 +209,8 @@ export function refocus(d) {
     d.scrollTop = 0
 }
 
-export function dialog(html, { onClose, label } = {}) {
+// `onEscape`: what Escape does in it before it closes it, as long as that answers true.
+export function dialog(html, { onClose, onEscape, label } = {}) {
     const layer = $('.pg-layer')
     if (!layer.classList.contains('open')) returnTo = document.activeElement
     else if (layer._onClose) { const f = layer._onClose; layer._onClose = null; f() }
@@ -219,9 +220,12 @@ export function dialog(html, { onClose, label } = {}) {
     const h = d.querySelector('h5')
     if (h) { h.id = 'dlg-title'; d.setAttribute('aria-labelledby', 'dlg-title') } else if (label) d.setAttribute('aria-label', label)
     layer._onClose = onClose
+    layer._onEscape = onEscape
     refocus(d)
     return d
 }
+// What takes the keyboard of the layer: the dialog, or the question over it.
+const front = (layer) => layer.lastElementChild
 export const DIALOG_DISMISS_SELECTORS = [
     '[data-cancel]',
     '[data-later]',
@@ -265,11 +269,6 @@ export function pulseDialogDismiss(d, { durationMs = 560 } = {}) {
     return btn
 }
 
-export function setDialogOnClose(onClose) {
-    const layer = $('.pg-layer')
-    if (layer) layer._onClose = onClose
-}
-
 export const dialogOpen = () => {
     const layer = $('.pg-layer')
     return !!(layer && layer.classList.contains('open'))
@@ -280,11 +279,14 @@ export function closeDialog() {
     closeMenu()
     $$('.mcb-menu').forEach((n) => n.remove())
     layer.classList.remove('open'); layer.innerHTML = ''
+    layer._onEscape = null
     if (layer._onClose) { const f = layer._onClose; layer._onClose = null; f() }
     if (returnTo && document.contains(returnTo)) returnTo.focus()
     returnTo = null
     return true
 }
+// Escape takes one layer: a step of the dialog, the question over it, or the dialog.
+export const escapeDialog = () => dialogOpen() && ($('.pg-layer')._onEscape?.() || closeDialog())
 // The dialog layer's own keys and clicks, wired once with the frame.
 export function wireDialogs() {
     const layer = $('.pg-layer')
@@ -305,7 +307,7 @@ export function wireDialogs() {
         downOnScrim = e.target === layer
         if (!downOnScrim) return
         e.preventDefault()
-        const d = layer.firstElementChild
+        const d = front(layer)
         if (d && !d.contains(document.activeElement)) {
             if (menuAnchorOnDown && d.contains(menuAnchorOnDown) && !menuAnchorOnDown.disabled) menuAnchorOnDown.focus()
             else refocus(d)
@@ -316,10 +318,10 @@ export function wireDialogs() {
         downOnScrim = false
         hadMenuOnDown = false
         menuAnchorOnDown = null
-        if (shouldPulse) pulseDialogDismiss(layer.firstElementChild)
+        if (shouldPulse) pulseDialogDismiss(front(layer))
     })
     layer.addEventListener('keydown', (e) => {
-        const d = layer.firstElementChild
+        const d = front(layer)
         if (!d || e.isComposing) return
         if (e.key === 'Tab') {
             const all = reachable(d)
@@ -340,7 +342,7 @@ export function wireDialogs() {
     })
     // a dialog whose content was replaced keeps the keyboard
     document.addEventListener('focusin', (e) => {
-        const d = layer.firstElementChild
+        const d = front(layer)
         if (layer.classList.contains('open') && d && !layer.contains(e.target) && !e.target.closest('.menu, .tip')) refocus(d)
     })
 }
@@ -378,14 +380,35 @@ export function radios(group, pick, { enter = false } = {}) {
     return { stops, first: () => live()[0] }
 }
 
+const question = ({ title, text = '', yes, no, danger = false }) => `<h5>${esc(title)}</h5>${text ? `<p class="say">${esc(text)}</p>` : ''}`
+    + `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-no${danger ? ' autofocus' : ''}>${esc(no || tt('取消', 'Cancel'))}</button>`
+    + `<button type="button" class="btn${danger ? ' danger' : ''}" data-yes data-default${danger ? '' : ' autofocus'}>${esc(yes || tt('确定', 'OK'))}</button></div>`
+// The same question over the dialog that is open, which is there again with the keyboard where it was.
+export function confirmOver(asked) {
+    const layer = $('.pg-layer'), under = front(layer), from = document.activeElement, before = layer._onEscape
+    return new Promise((done) => {
+        const over = el('div', 'dlg-over', `<div class="dlg" role="alertdialog" aria-modal="true" aria-label="${esc(asked.title)}" tabindex="-1">${question(asked)}</div>`)
+        const answer = (value) => {
+            over.remove()
+            under.inert = false
+            layer._onEscape = before
+            if (under.contains(from)) from.focus({ preventScroll: true })
+            done(value)
+            return true
+        }
+        under.inert = true
+        layer.append(over)
+        layer._onEscape = () => answer(false)
+        over.querySelector('[data-no]').onclick = () => answer(false)
+        over.querySelector('[data-yes]').onclick = () => answer(true)
+        refocus(over.firstElementChild)
+    })
+}
 // "Are you sure": true for yes. What cannot be undone starts on Cancel.
-export function confirm({ title, text = '', yes, no, danger = false }) {
+export function confirm(asked) {
     return new Promise((done) => {
         let answer = false
-        const d = dialog(`<h5>${esc(title)}</h5>${text ? `<p class="say">${esc(text)}</p>` : ''}`
-            + `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-no${danger ? ' autofocus' : ''}>${esc(no || tt('取消', 'Cancel'))}</button>`
-            + `<button type="button" class="btn${danger ? ' danger' : ''}" data-yes data-default${danger ? '' : ' autofocus'}>${esc(yes || tt('确定', 'OK'))}</button></div>`,
-        { onClose: () => done(answer) })
+        const d = dialog(question(asked), { onClose: () => done(answer) })
         d.querySelector('[data-no]').onclick = closeDialog
         d.querySelector('[data-yes]').onclick = () => { answer = true; closeDialog() }
     })

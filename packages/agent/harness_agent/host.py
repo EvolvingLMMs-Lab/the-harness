@@ -225,6 +225,7 @@ def avatar(server, body):
 
 def presets(server, body):
     """GET: what there is to choose for a new agent: `title`, `fields` and `persona`, the choices that a persona is drafted from (`harness_agent.identity.creation`).
+    POST {action: "check", <what is chosen of the fields>}: {wrong}, the problem of each field that cannot be as it is, by its id; nothing is made.
     POST {action: "synthesize", persona: {choice: value}, name?, lang?, text?}: {text}, a draft of who it is, from these choices."""
     from harness_agent.identity import creation, presets as presets_mod
 
@@ -237,8 +238,10 @@ def presets(server, body):
         if owner := chosen.get("owner_name"):
             presets_mod.save_owner_profile(owner)
         return {"text": presets_mod.synthesize(chosen, name=str(body.get("name") or ""), lang=body.get("lang"), extra_text=str(body.get("text") or ""))}
+    if action == "check":
+        return {"wrong": {field: problem.as_dict() for field, problem in creation.wrong(body).items()}}
     if action:
-        raise Problem(f"no action {action!r} for presets", "the action is synthesize", code="no_action")
+        raise Problem(f"no action {action!r} for presets", "the actions are check and synthesize", code="no_action")
     return creation.offered()
 
 

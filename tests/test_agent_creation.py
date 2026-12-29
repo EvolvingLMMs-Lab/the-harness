@@ -18,6 +18,7 @@ from test_life_world import until
 
 from harness.sdk import Agent, Problem
 from harness_agent import cli, host
+from harness_agent.identity import creation
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError
 from harness_agent.runtime.life import Service
@@ -110,13 +111,44 @@ class OneWayTests(Alone):
             self.assertIn(said, found[0]["beginning"])
 
     def test_the_id_comes_from_the_name_by_one_rule(self):
-        for name, id in (("Code Ghost!", "code-ghost"), ("Code ghost", "code-ghost-2"), ("蓝蓝", "agent"), ("小赛", "agent-2"), ("-x-", "x")):
+        for name, id in (("Code Ghost!", "code-ghost"), ("Code Ghost", "code-ghost-2"), ("蓝蓝", "lan-lan"), ("小赛", "xiao-sai"), ("Éva 小赛", "eva-xiao-sai"), ("-x-", "x"), ("🙂", "slightly-smiling-face"), ("!!", "agent")):
             with self.subTest(name):
                 self.assertEqual(host.identity_change(None, {"action": "new", "name": name})["identity"], id)
-        self.assertEqual(self.run_new("--name", "Code Ghost")[0], 0)
+        self.assertEqual(self.run_new("--name", "Code-Ghost")[0], 0)
         self.assertIn("code-ghost-3", state.identities())
-        with self.assertRaisesRegex(IdentityError, "exists already"):
-            host.identity_change(None, {"action": "new", "id": "x", "name": "Other"})
+
+    def test_what_cannot_be_typed_is_refused_in_one_sentence_by_every_frontend(self):
+        host.identity_change(None, {"action": "new", "name": "小薇", "id": "nova"})
+        for given, field, code, said in (({"name": " 小薇 "}, "name", "name_taken", "已经有一个伙伴叫“小薇”，换一个名字"), ({"name": "x" * 201}, "name", "name_long", "名字只能有一行，最多 200 个字"),
+                                         ({"name": "Other", "id": "NOVA"}, "id", "id_taken", "ID NOVA 已经有了，换一个"), ({"id": "小薇"}, "id", "id_wrong", "ID 最多 64 个字母、数字、- 和 _，以字母或数字开头"),
+                                         ({"name": "Other", "limit": "5000"}, "limit", "limit_wrong", "请输入 1–1000，留空为不限")):
+            with self.subTest(code):
+                typed = host.presets(None, {"action": "check"} | given)["wrong"]
+                self.assertEqual([(id, one["code"], one["error_zh"]) for id, one in typed.items()], [(field, code, said)])
+                for ask in (lambda: host.identity_change(None, {"action": "new"} | given), lambda: Agent.new(**{"id": None} | given)):
+                    with self.assertRaises(Problem) as refused:
+                        ask()
+                    self.assertEqual(refused.exception.as_dict(), typed[field])
+        self.assertEqual(host.presets(None, {"action": "check", "name": "", "limit": 7})["wrong"], {})
+        self.assertEqual(list(host.presets(None, {"action": "check", "name": "小薇", "id": "nova"})["wrong"]), ["name", "id"])
+        with self.assertRaisesRegex(Problem, "Another agent is called 小薇. Enter another name"):
+            cli.main(["new", "--name", "小薇"])
+        self.assertEqual(state.identities(), ["nova"])
+
+    def test_one_that_is_renamed_may_keep_its_own_name_and_not_take_another(self):
+        for name, id in (("小薇", "nova"), ("Rosa", "rosa")):
+            host.identity_change(None, {"action": "new", "name": name, "id": id})
+        self.assertEqual([getattr(creation.wrong_name(name, besides="rosa"), "code", None) for name in ("Rosa", " ROSA ", "Juno", " 小薇 ", " ", None, "a\nb", "x" * 201)],
+                         [None, None, None, "name_taken", "name_empty", "name_empty", "name_long", "name_long"])
+        self.assertEqual(creation.wrong_name("rosa").zh, "已经有一个伙伴叫“rosa”，换一个名字")
+
+    def test_one_that_is_brought_here_keeps_its_name_or_gets_the_next(self):
+        from harness_agent.identity import take
+
+        elsewhere = self.root / "workspace"
+        elsewhere.mkdir()
+        (elsewhere / "IDENTITY.md").write_text("- Name: Rosa\n", encoding="utf-8")
+        self.assertEqual([(made["identity"], made["name"]) for made in (take.import_from("openclaw", elsewhere) for _ in range(3))], [("rosa", "Rosa"), ("rosa-2", "Rosa 2"), ("rosa-3", "Rosa 3")])
 
     def test_what_cannot_be_leaves_nothing(self):
         owners = self.root / "owners"
