@@ -580,6 +580,8 @@ def _list(args):
     packages = Packages()
     rows = packages.search(args.query) if args.available else [
         row for row in packages.installed() if not args.query or args.query.lower() in str(row.get("name")).lower()]
+    if args.project and not args.available:
+        rows = [row for row in rows if row.get("scope") == "project"]
     if not args.available:
         _left_out(rows)
     exact = [row for row in rows if row.get("name") == args.query]

@@ -596,6 +596,24 @@ class CommandTests(Temporary):
         code, out, err = self.run_cli("install", "desk", "--json")
         self.assertEqual((code, json.loads(out)["installed"]), (0, []), err)
 
+    def test_list_project_leaves_out_your_packages(self):
+        self.publish("kit", skills=["grab"])
+        self.publish("mine")
+        self.assertEqual(self.run_cli("install", "mine")[0], 0)
+        (self.work / "harness.toml").write_text("[packages]\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("install", "--project", "kit")[0], 0)
+        code, out, _ = self.run_cli("list", "--json")
+        self.assertEqual([(row["name"], row["scope"]) for row in json.loads(out)], [("kit", "project"), ("mine", "user")])
+        code, out, _ = self.run_cli("list", "--project", "--json")
+        self.assertEqual([(row["name"], row["scope"]) for row in json.loads(out)], [("kit", "project")])
+        code, out, _ = self.run_cli("list", "--project")
+        self.assertIn("kit", out)
+        self.assertNotIn("mine", out)
+        code, out, _ = self.run_cli("list", "--project", "mine", "--json")
+        self.assertEqual((code, json.loads(out)), (0, []))
+        code, out, _ = self.run_cli("list", "--project", "kit")
+        self.assertIn("installed: 0.1.0 (project)", out)
+
     def test_packages_that_hold_each_other_back_are_replaced_together(self):
         """What the desktop shell does after an update: the installed browser asks for the older
         computer and the new browser for the newer, so neither can be replaced before the other."""
