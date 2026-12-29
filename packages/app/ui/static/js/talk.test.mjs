@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
     directMessages, directPage, directRoute, directStream, seenAmong, dispatch, groupMessages, mentionAtEnd,
-    branchesUnread, latest, listed, newGroupPosts, plain, directNews, roomNews, mentionable, mentionsToIds, mentionsToNames, reactor, threadKey, unread, unreadTotal, visibleThreads,
+    branchesUnread, latest, listed, newGroupPosts, plain, directNews, roomNews, mentionable, mentionsToIds, mentionsToNames, reactor, threadKey, unread, unreadTotal, visibleThreads, excerpt,
 } from './talk_logic.js'
 
 globalThis.location = { search: '' }
@@ -308,6 +308,7 @@ describe('Talk conversations', () => {
         assert.equal(plain('```python\nx = 1\n```'), 'x = 1')
         assert.equal(plain('2 * 3 * 4, snake_case, a ** b'), '2 * 3 * 4, snake_case, a ** b')
         assert.equal(plain(null), '')
+        assert.equal(excerpt('…*重点**：`cursor.next()` - 一 | 文件 | 改动 | |---|---| | a.p'), '…重点：cursor.next() - 一 | 文件 | 改动 | | a.p')
     })
     it('searches what is said and attached, by kind, newest first', () => {
         const file = { name:'plan.pdf', mime:'application/pdf' }, image = { name:'cat.png', mime:'image/png' }

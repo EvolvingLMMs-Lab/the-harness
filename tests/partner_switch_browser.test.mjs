@@ -2,56 +2,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { inChromium, skip } from './chromium_page.mjs'
-
-// The whole app on a host with J, who is open first, and Mika. The host tells of a change of what the partners wear, on which the page reads the list of them again.
-const fixture = (steps) => `<!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/unified_shell.css">
-<div class="boot"></div>
-<script type="module">
-const $ = (s) => document.querySelector(s)
-const finish = (said) => { document.body.insertAdjacentHTML('beforeend', '<output id="result"></output>'); $('#result').textContent = said } // the app draws its own body
-const check = (condition, message) => { if (!condition) throw new Error(message) }
-const settle = (ms = 200) => new Promise((resolve) => setTimeout(resolve, ms))
-const host = { current: 'j', partners: [{ id: 'j', name: 'J' }, { id: 'mika', name: 'Mika' }], stamp: 0, wear: 0, pulses: [], held: null, chats: [], lists: 0 }
-const list = () => host.partners.map((one) => ({ ...one, current: one.id === host.current }))
-const pulse = (id) => ({ token: String(host.stamp), accessories: String(host.wear), chats: { [id]: String(host.stamp) }, life: {}, consent: {} })
-const happened = () => { host.stamp++; for (const go of host.pulses.splice(0)) go() }
-const worn = () => { host.wear++; happened() }
-// The next list is as it is now, and comes only when it is let go.
-const hold = () => { let go; const gone = new Promise((resolve) => { go = resolve }); host.held = gone; return go }
-const answers = {
-    '/api/app/settings': () => ({ values: { general: { language: 'en' } }, schema: {} }),
-    '/api/agent/presets': () => ({ persona: [] }),
-    '/api/agent/identities': async () => { const now = list(), held = host.held; host.held = null; host.lists++; await held; return now },
-    '/api/agent/identity': (q, said) => { host.current = said.id; return list() },
-    '/api/agent/pulse': async (q) => { if (q.get('seen') === String(host.stamp)) await new Promise((resolve) => host.pulses.push(resolve)); return pulse(q.get('identity')) },
-    '/api/agent/life': () => ({ busy: [], stopping: [] }),
-    '/api/agent/chats': () => ({ chats: [{ chat: 'main', kind: 'main', title: 'Main conversation' }] }),
-    '/api/agent/workspaces': () => ({ workspaces: [] }),
-    '/api/agent/steps': (q) => ({ chat: q.get('chat'), works: [], before: null }),
-    '/api/agent/commons': () => ({ rooms: [] }),
-    '/api/agent/chat': (q) => { host.chats.push(q.get('identity')); return { chat: 'main', meta: {}, records: [{ seq: 1, event: 'reply', time: 1, text: 'hello from ' + q.get('identity') }], has_more: false, oldest_seq: 1, busy: false, stopping: false, waiting: [] } },
-}
-window.EventSource = class { addEventListener() {} close() {} }
-window.fetch = async (path, init = {}) => {
-    const at = new URL(path, location.href)
-    return Response.json(await answers[at.pathname]?.(at.searchParams, init.body && JSON.parse(init.body)) ?? {})
-}
-const open = () => ({ partner: $('.us-agent-picker')?.innerText.trim().split('\\n').at(-1), said: $('.pg-feed')?.innerText.trim() })
-const isOpen = (name, id, when) => { const now = open(); check(now.partner === name && now.said.includes('hello from ' + id), when + ': ' + JSON.stringify({ ...now, asked: host.chats, lists: host.lists })) }
-const choose = async (id) => { $('.us-agent-picker').click(); $('[data-pick-id="' + id + '"]').click(); await settle() }
-try {
-    await import('/js/app.js')
-    await settle(500)
-    $('[data-rail-page="work"]').click()
-    await settle()
-    isOpen('J', 'j', 'at first')
-    ${steps}
-    finish('PASS')
-} catch (err) { finish('FAIL: ' + err.message) }
-</script>`
+import { wholeApp } from './whole_app_page.mjs'
 
 test('a list of the partners that was asked for before another one was chosen leaves the chosen one open', { skip }, async () => {
-    assert.equal(await inChromium(fixture(`
+    assert.equal(await inChromium(wholeApp(`
         const go = hold()
         worn()
         await settle()
@@ -66,7 +20,7 @@ test('a list of the partners that was asked for before another one was chosen le
 })
 
 test('a partner that is chosen in another window leaves the open one open', { skip }, async () => {
-    assert.equal(await inChromium(fixture(`
+    assert.equal(await inChromium(wholeApp(`
         host.current = 'mika'
         worn()
         await settle(500)
@@ -76,7 +30,7 @@ test('a partner that is chosen in another window leaves the open one open', { sk
 })
 
 test('when the open partner is no longer there, the conversation of another is opened', { skip }, async () => {
-    assert.equal(await inChromium(fixture(`
+    assert.equal(await inChromium(wholeApp(`
         host.partners.shift()
         host.current = 'mika'
         worn()
@@ -84,5 +38,50 @@ test('when the open partner is no longer there, the conversation of another is o
         happened()
         await settle(1500)
         isOpen('Mika', 'mika', 'J is gone')
+    `)), 'PASS')
+})
+
+test('the open list of partners stays open when what it shows changes, with the row that is about to be pressed where it is', { skip }, async () => {
+    assert.equal(await inChromium(wholeApp(`
+        $('.us-agent-picker').click()
+        const row = $('[data-pick-id="mika"]'), search = $('.us-agent-search')
+        check(search === document.activeElement, 'the search has the keyboard')
+        row.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+        host.partners = [{ id: 'nova', name: 'Nova' }, { id: 'j', name: 'Jay' }, { id: 'mika', name: 'Mika the second' }]
+        worn()
+        await settle(500)
+        check($('.us-agent-menu'), 'the list is open')
+        check(row.isConnected, 'the row is the same')
+        check(search === document.activeElement, 'the search still has the keyboard')
+        check(row.innerText.includes('Mika the second'), 'the row says what is so now: ' + row.innerText)
+        check(open().partner === 'Jay', 'the button too: ' + open().partner)
+        check([...document.querySelectorAll('.us-agent-opt')].map((one) => one.dataset.pickId).join() === 'j,mika,nova', 'who came is last')
+        row.click()
+        await settle()
+        check(!$('.us-agent-menu'), 'the list is closed')
+        check(open().said.includes('hello from mika'), 'Mika is open')
+    `)), 'PASS')
+})
+
+test('a conversation that is read late leaves the keyboard where the person has put it, and has it otherwise', { skip }, async () => {
+    assert.equal(await inChromium(wholeApp(`
+        const read = answers['/api/agent/chat'], field = $('.pg-compose textarea')
+        const late = async (id, meanwhile) => {
+            let go
+            const gone = new Promise((resolve) => { go = resolve })
+            answers['/api/agent/chat'] = async (q) => { await gone; return read(q) }
+            await choose(id)
+            await meanwhile?.()
+            go()
+            answers['/api/agent/chat'] = read
+            await settle(400)
+        }
+        await late('mika', async () => { $('.us-agent-picker').click(); await settle() })
+        isOpen('Mika', 'mika', 'read')
+        check($('.us-agent-menu') && document.activeElement === $('.us-agent-search'), 'the list is still open: ' + document.activeElement.className)
+        $('.us-agent-picker').click()
+        await late('j')
+        isOpen('J', 'j', 'read')
+        check(document.activeElement === field, 'one can write: ' + document.activeElement.className)
     `)), 'PASS')
 })

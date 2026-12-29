@@ -83,7 +83,7 @@ def listing(found: dict) -> tuple[list, list, list]:
         return False
 
     channels = found.get("channels")
-    group("channels", "" if channels is not None else "of an agent identity: the-harness --identity ID")
+    group("channels", "" if channels is not None else "of an agent: the-harness --identity ID")
     if channels is not None and not problem("channels"):
         kinds = {kind["kind"]: kind for kind in kinds_of(channels)}
         for row in channels.get("channels") or ():

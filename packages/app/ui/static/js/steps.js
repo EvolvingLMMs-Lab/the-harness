@@ -75,28 +75,32 @@ function stepHtml(step, opened) {
         + `${known ? `<div class="did-more">${resultHtml(step, known, opened)}</div>` : ''}</div>`
 }
 
-// The row that turns while a wake goes on: the step that it is at, or that it works, and since when.
-export function nowHtml(live, stopping = false, cls = 'pe think') {
+// What a wake that goes on is at: a step, or that it works.
+export function nowText(live, stopping = false) {
     const step = live?.step && stepText(live.step)
-    const label = stopping ? tt('正在停止…', 'Stopping…') : step ? [step.verb, step.object].filter(Boolean).join(' ') : word('step', 'working')
-    return `<div class="${cls}${stopping ? ' stopping' : ''}" data-now role="status">${spinning}<span class="t">${esc(label)}</span>${stopping ? '' : timer(Number(step ? live.step.time : live?.since) || 0)}</div>`
+    return stopping ? tt('正在停止…', 'Stopping…') : step ? [step.verb, step.object].filter(Boolean).join(' ') : word('step', 'working')
+}
+// The row that turns while a wake goes on: that, and since when.
+export function nowHtml(live, stopping = false, cls = 'pe think') {
+    return `<div class="${cls}${stopping ? ' stopping' : ''}" data-now role="status">${spinning}<span class="t">${esc(nowText(live, stopping))}</span>${stopping ? '' : timer(Number(live?.step ? live.step.time : live?.since) || 0)}</div>`
 }
 
-// One work. `live` is what goes on for the conversation; with `last` the last row of this work says what that does.
-export function workHtml(work, opened = new Map(), { live = null, stopping = false, last = false } = {}) {
+// One work. `live` is what goes on for the conversation; with `last` the last row of this work says what that does. With `told` a card below says why it
+// failed: what its model said is seen once it is opened.
+export function workHtml(work, opened = new Map(), { live = null, stopping = false, last = false, told = false } = {}) {
     const open = isOpen(work, opened), { text, state, reason } = workText(work), bad = work.state === 'failed'
     const steps = stepsDone(work).filter((one) => !(live?.step && one.step === live.step.step))
     const from = !open || opened.get(`all ${work.work}`) ? 0 : Math.max(0, steps.length - SHOWN)
     return `<div class="pe work${open ? ' open' : ''}${bad ? ' failed' : ''}" data-work="${work.work}">`
         + `<button type="button" class="work-head" data-act="work-toggle" data-arg="${work.work}" aria-expanded="${open}">${icon('right', 12)}`
-        + `${state ? `<b>${esc(state)}</b>` : ''}<span>${esc(text)}</span>${reason ? `<small title="${esc(reason)}">${esc(reason)}</small>` : ''}</button>`
+        + `${state ? `<b>${esc(state)}</b>` : ''}<span>${esc(text)}</span>${reason && !told ? `<small title="${esc(reason)}">${esc(reason)}</small>` : ''}</button>`
         + (!open ? '' : `<div class="work-steps">${from ? `<button type="button" class="did-earlier" data-act="work-all" data-arg="${work.work}" data-step="earlier">${esc(word('step', 'earlier', { count: from }))}</button>` : ''}`
-            + `${steps.slice(from).map((one) => stepHtml(one, opened)).join('')}${last ? nowHtml(live, stopping, 'did think') : ''}</div>`)
+            + `${steps.slice(from).map((one) => stepHtml(one, opened)).join('')}${last ? nowHtml(live, stopping, 'did think') : ''}${reason && told ? `<p class="c-failed">${esc(reason)}</p>` : ''}</div>`)
         + `</div>`
 }
 
-// The rows of the works, {time, work, open, html(given)}; those of which there is nothing to say have none.
-export const rows = (works, opened) => works.filter(isShown).map((work) => ({ time: work.time, work: work.work, open: isOpen(work, opened), html: (now) => workHtml(work, opened, now) }))
+// The rows of the works, {time, ended, work, open, html(given)}; those of which there is nothing to say have none.
+export const rows = (works, opened) => works.filter(isShown).map((work) => ({ time: work.time, ended: work.ended, work: work.work, open: isOpen(work, opened), html: (now) => workHtml(work, opened, now) }))
 
 // The requests that a step of these was, "<object>#<number>": these are not shown once more beside it.
 export const requested = (works) => new Set(works.flatMap((work) => work.steps.map((one) => one.asked)).filter(Boolean))

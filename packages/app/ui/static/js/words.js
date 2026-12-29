@@ -16,6 +16,12 @@ export const WORDS = {
         "ask": ["暂停这个伙伴？", "Pause this agent?"],
         "cost": ["发给它的消息会等到继续时才送达。", "Messages to it wait until it goes on."],
     },
+    "message": {
+        "sending": ["发送中", "Sending"],
+        "delivered": ["已送达", "Delivered"],
+        "waiting": ["等待中", "Waiting"],
+        "not sent": ["未送达", "Not sent"],
+    },
     "channel": {
         "connected": ["已连接", "connected"],
         "connecting": ["正在连接", "connecting"],
@@ -66,6 +72,7 @@ export const WORDS = {
         "no_credit": ["{name} 的账户没有余额", "The {name} account has no credit left"],
         "no_model": ["{name} 没有这个模型", "{name} has no such model"],
         "rate_limited": ["{name} 暂时限制了请求", "{name} is limiting requests"],
+        "context_too_long": ["这段对话太长，{name} 放不下", "The conversation is too long for {name}"],
         "failed": ["{name} 没有回应", "{name} did not answer"],
     },
     "source next": {
@@ -83,6 +90,7 @@ export const WORDS = {
         "no_credit": ["充值，或换一个", "Add credit, or choose another"],
         "no_model": ["从列表里选一个", "Choose one from the list"],
         "rate_limited": ["过一分钟再试", "Try again in a minute"],
+        "context_too_long": ["换一个上下文更大的模型", "Choose a model with a larger context window"],
         "failed": ["再试一次，或换一个", "Try again, or choose another"],
     },
     "source doing": {
@@ -174,10 +182,8 @@ export const WORDS = {
     "cost": {
         "install": ["装上的东西在这台电脑上运行，能做你在这台电脑上能做的任何事。", "What is installed runs on this computer and can do anything you can do on it."],
         "remove": ["里面的内容会一起没有，不能恢复。", "Everything in it is gone, and that cannot be undone."],
-        "here": ["同意之后，这条命令能做你在这台电脑上能做的任何事。", "Once allowed, this command can do anything you can do on this computer."],
-        "always here": ["之后它在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。", "It will run commands here without asking you; they can do anything you can do on this computer."],
-        "there": ["这条命令在 {machine} 上执行，能动你在那台机器上的账号能动的一切。", "This command runs on {machine} and can change anything your account there can change."],
-        "always there": ["命令在 {machine} 上执行，能动你在那台机器上的账号能动的一切。", "Commands run on {machine} and can change anything your account there can change."],
+        "here": ["之后它在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。", "It will run commands here without asking you; they can do anything you can do on this computer."],
+        "there": ["命令在 {machine} 上执行，能动你在那台机器上的账号能动的一切。", "Commands run on {machine} and can change anything your account there can change."],
     },
     "workspace": {
         "connected": ["已连接", "Connected"],

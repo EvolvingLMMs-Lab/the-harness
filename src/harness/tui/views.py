@@ -29,9 +29,11 @@ from ..core import format as formats
 from ..core import lanes as timeline_lanes
 from . import keymap as keymaps, keys as keyboard, timeline_rows
 
+# What asks for a look: read on a light terminal as well as on a dark one, where the terminal's own yellow is not.
+AMBER = "#af5f00"
 STYLE = Style.from_dict({"title": "bold", "selected": "reverse", "dim": "#888888", "error": "#ff5f5f",
                          "lane.model": "#d787ff", "lane.verifier": "#5fd7d7", "lane.program": "#5f87ff",
-                         "lane.agent": "#5fd7d7", "lane.env": "#d7d75f", "lane.other": "#5fd787"})
+                         "lane.agent": "#5fd7d7", "lane.env": AMBER, "lane.other": "#5fd787"})
 # Characters of a lane's name on the timeline.
 LABEL = 24
 

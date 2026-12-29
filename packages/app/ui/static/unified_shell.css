@@ -48,7 +48,7 @@
     align-items: center;
     padding: 12px 0 10px;
     background: var(--ar-surface);
-    border-right: 1px solid var(--line-soft);
+    border-right: 1px solid color-mix(in srgb, var(--ar-line) 42%, transparent);
     z-index: 12;
     user-select: none;
 }
@@ -57,7 +57,7 @@
     width: 34px;
     height: 34px;
     padding: 0;
-    border-radius: var(--r-md);
+    border-radius: calc(var(--r-sm) * 1.5);
     display: grid;
     place-items: center;
     position: relative;
@@ -73,7 +73,7 @@
 .rail-me-av {
     width: 34px;
     height: 34px;
-    border-radius: var(--r-md);
+    border-radius: inherit;
     overflow: hidden;
     display: grid;
     place-items: center;
@@ -88,8 +88,8 @@
     position: absolute;
     right: -2px;
     bottom: -2px;
-    width: 9px;
-    height: 9px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: var(--ar-outcome-done);
     border: 2px solid var(--ar-surface);
@@ -151,8 +151,8 @@
     flex: none;
 }
 .rail-btn svg {
-    width: 18px;
-    height: 18px;
+    width: 19px;
+    height: 19px;
     display: block;
     fill: none;
     stroke: currentColor;
@@ -189,8 +189,8 @@
     position: absolute;
     top: -1px;
     right: -1px;
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: var(--ar-outcome-failed);
     pointer-events: none;

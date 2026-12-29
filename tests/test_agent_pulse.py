@@ -30,17 +30,18 @@ class Pulse(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        root = Path(folder.name)
-        self.lives = {}
+        self.root = root = Path(folder.name)
+        self.lives, self.live = {}, {}
         for name in ("nova", "echo"):
             home = root / "agents" / name
             home.mkdir(parents=True)
             chats = Chats(SimpleNamespace(id=name, name=name, directory=home))
             self.lives[name] = SimpleNamespace(
-                identity=SimpleNamespace(id=name, name=name), chats=chats, alive=True, problem=None,
-                state=lambda: "running", entering=list, world_chat=SimpleNamespace(stopping=lambda chat: False),
+                identity=SimpleNamespace(id=name, name=name, directory=home), chats=chats, alive=True, problem=None,
+                state=lambda: "running", entering=list, world_chat=SimpleNamespace(stopping=lambda chat: False, live=self.live.get),
                 world_model=SimpleNamespace(remaining=lambda name=name: Remaining(self.left[name], 9, 1.0)),
                 consent=SimpleNamespace(stamp=lambda name=name: self.consent[name]), busy=[], places={})
+            self.lives[name].executing = lambda life=self.lives[name]: bool(life.busy)
         self.consent = {"nova": ("a:0", 0), "echo": ("a:0", 0)}
         self.left = {"nova": 100, "echo": 100}
         self.space = CommonsSpace(root / "commons")
@@ -72,6 +73,24 @@ class Pulse(unittest.TestCase):
             self.assertEqual(moved, [part])
         self.left["echo"] = 0
         self.assertEqual(self.pulse()["out_of_quota"], ["echo"])
+
+    def test_what_every_agent_does_now(self):
+        before = self.pulse()
+        self.assertEqual(before["doing"], {"nova": ["running", False], "echo": ["running", False]})
+        self.lives["echo"].busy, self.live["main"] = ["quiet", "main"], {"since": 5, "work": 2, "made": 0}
+        after = self.pulse(before["token"])
+        self.assertEqual(after["doing"]["echo"], ["running", True])
+        self.assertEqual(agent_host.doing(self.server, {})["agents"], {
+            "nova": {"state": "running", "problem": None, "busy": False, "live": None},
+            "echo": {"state": "running", "problem": None, "busy": True, "live": {"since": 5, "work": 2, "made": 0}}})
+
+    def test_what_the_person_is_called(self):
+        with mock.patch("harness_agent.memory.state.agents_root", return_value=self.root / "agents"):
+            self.assertEqual(agent_host.owner(self.server, {}), {"name": ""})
+            self.assertEqual(agent_host.owner(self.server, {"name": " Lin "}), {"name": "Lin"})
+            self.assertEqual(agent_host.owner(self.server, {}), {"name": "Lin"})
+            self.assertEqual(agent_host.owner(self.server, {"name": ""}), {"name": ""})  # nobody says any more
+            self.assertEqual(agent_host.owner(self.server, {}), {"name": ""})
 
     def test_it_waits_for_a_change_and_not_longer_than_it_holds(self):
         before = self.pulse()

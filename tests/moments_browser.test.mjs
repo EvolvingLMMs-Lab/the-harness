@@ -36,7 +36,7 @@ try {
         return Response.json({ ok: true, moments: page, cursor: from + limit < rows.length ? page.at(-1).id : null })
     }
     prefs.set('moments.looked', { known: [], until: now - 9999 })
-    const app = { view: 'moments', identity: { id: 'x' }, identities: [] }
+    const app = { view: 'moments', identity: { id: 'x' }, ownerName: () => 'Me', identities: [] }
     const feed = mountMoments(app, $('#host'), { onUnread() {}, openDirect: (id) => direct.push(id) })
     await settle()
     check($$('.mom-post').length === 24 && $('.mom-more'), 'a page of everybody, and there is more')

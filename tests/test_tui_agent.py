@@ -189,7 +189,7 @@ class MainConversationTests(TalkCase):
             next(found.conversation.records(threading.Event()), None)  # what the host says of it is read
 
         opened("main")
-        self.assertEqual(rename("other"), ["Only a branch can be renamed: an identity has one main conversation"])
+        self.assertEqual(rename("other"), ["Only a branch can be renamed: an agent has one main conversation"])
         found.conversation.about = "/App/terminal/papers"
         self.assertEqual(rename("other"), ["Only a branch can be renamed: this is the window of a workspace"])
         found.conversation = life_view.AgentChat(found.host, found.identity, life_view.BRANCH + self.ask("chat")["records"][0]["id"])
@@ -303,7 +303,7 @@ class AgentChatTests(unittest.TestCase):
         found._print = lambda *lines: printed.extend(str(getattr(line, "plain", line)) for line in lines)
         found._agent_show({"event": "user", "text": "hello", "agent_chat": "main"})
         self.assertEqual(printed, [])
-        found._agent_show({"event": "agent_state", "status": "RUNNING", "agent_chat": "main"})
+        found._agent_show({"event": "agent_state", "status": "RUNNING", "stopping": False, "agent_chat": "main"})
         self.assertEqual(found.status, "RUNNING")
         found._agent_show({"event": "notice", "text": "QQ · Weekend hike 14 new · /sessions", "agent_chat": "main"})
         self.assertEqual(printed, ["— QQ · Weekend hike 14 new · /sessions"])

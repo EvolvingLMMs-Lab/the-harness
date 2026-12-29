@@ -62,7 +62,7 @@ test('a request shows the whole command, where it is executed, and who requests 
     const [first, second] = html()
     assert.ok(first.includes('echo &quot;&lt;b&gt;&quot;\nrm x</pre>') && first.includes('/a &lt;b&gt; · 9 s') && first.includes('Ada · '))
     assert.ok(second.includes('Own folder') && second.includes('/tool · '))
-    assert.deepEqual([...first.matchAll(/data-act="([^"]+)"/g)].map((m) => m[1]), ['ask-once', 'ask-always', 'ask-refuse'])
+    assert.deepEqual([...first.matchAll(/data-act="([^"]+)"/g)].map((m) => m[1]), ['ask-once', 'ask-refuse', 'ask-always'])
 })
 
 test('what the model asks itself is answered by one of the options it gives', async (t) => {
@@ -122,12 +122,10 @@ test('each answer is one kind of the host, once', async (t) => {
     assert.deepEqual(sent, [['ada', PAPERS, 'allow', { program: 'execute', request: 3 }]], 'it is for this request too')
 })
 
-test('the place of the confirmation has the one sentence that holds there', async (t) => {
-    const near = ask(1), far = ask(2, { object: FAR, where: THERE }), loop = ask(3, { where: { here: true, folder: '/srv', machine: 'ada@localhost' } })
-    await host(t, shown({ requests: [near, far, loop] }))
-    const costs = html().map((row) => row.match(/class="ask-cost">([^<]*)</)[1])
-    const local = 'Once allowed, this command can do anything you can do on this computer.'
-    assert.deepEqual(costs, [local, 'This command runs on ada@far and can change anything your account there can change.', local])
+test('what commands can do is said once, where they are always allowed, and not on each request', async (t) => {
+    const near = ask(1), far = ask(2, { object: FAR, where: THERE })
+    await host(t, shown({ requests: [near, far] }))
+    assert.ok(html().every((row) => !row.includes('ask-cost') && row.includes('class="lasting" data-act="ask-always">Always allow…<')))
     const confirmed = []
     for (const one of [near, far]) {
         await press('ask-always', one)
@@ -136,10 +134,6 @@ test('the place of the confirmation has the one sentence that holds there', asyn
     }
     assert.deepEqual(confirmed, ['It will run commands here without asking you; they can do anything you can do on this computer.',
         'Commands run on ada@far and can change anything your account there can change.'])
-    setLanguage('zh')
-    t.after(() => setLanguage('en'))
-    assert.deepEqual([consent.costOf(HERE), consent.costOf(HERE, true), consent.costOf(THERE)], ['同意之后，这条命令能做你在这台电脑上能做的任何事。',
-        '之后它在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。', '这条命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。'])
 })
 
 test('who may is seen, allowed and withdrawn where the commands are executed', async (t) => {

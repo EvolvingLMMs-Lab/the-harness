@@ -1,6 +1,8 @@
-import { tt, sectionName } from './i18n.js'
-import { menu, ic, empty } from './ui.js'
+import { tt, sectionName, word } from './i18n.js'
+import { ic, rowMenus, empty } from './ui.js'
 import { get } from './api.js'
+import { nowText } from './steps.js'
+import { lifeState } from './chat-state.js'
 import { icon } from './icons.js'
 import { sashHtml } from './sash.js'
 import { keysOf } from './keys.js'
@@ -13,6 +15,7 @@ import { mountRail } from './rail.js'
 import { mountMemory } from './agent_pages.js'
 import { mountTree } from './tree_page.js'
 import { CUSTOMIZE_TABS } from './shell_logic.js'
+import { agent } from './api.js'
 
 export function mountUnifiedShell(app, first = 'messages') {
     app.shell?.dispose()
@@ -107,10 +110,35 @@ export function mountUnifiedShell(app, first = 'messages') {
         mountPicker(customize.querySelector('.cust-agent-slot'), app, { onSelect: id => switchTo(id, 'customize') })
         if (current() === 'customize' && !opened && ['tree', 'memory'].includes(tab)) drawTab()
     }
+    // What every partner does now, for the picker. A change that comes while it is read is read after that.
+    let reading = false, again = false
+    async function readDoing() {
+        again = true
+        if (reading) return
+        reading = true
+        while (again) {
+            again = false
+            const got = await agent.doing()
+            if (got) { app.doing = got.agents; sync() }
+        }
+        reading = false
+    }
     const openWork = (id, chat = 'main') => switchTo(id, 'work', chat)
+    // What can be done with a partner, wherever it is shown.
+    const partner = {
+        message: id => ({ label: tt('发消息', 'Message'), icon: 'chat', run: () => app.shell.openDirect(id) }),
+        work: id => ({ label: tt('在工作区打开', 'Open in workspace'), icon: 'folder', run: () => openWork(id) }),
+        profile: id => ({ label: tt('查看伙伴档案', 'View profile'), icon: 'user', run: () => app.openSettingsFor('profile', id) }),
+    }
+    app.partnerItems = id => [partner.message(id), partner.work(id), partner.profile(id), '-',
+        { label: tt('重命名', 'Rename'), icon: 'edit', key: 'f2', run: () => app.renamePartner(id) }]
+    app.doingText = ({ id, paused }) => {
+        const now = app.doing?.[id]
+        return now?.busy ? nowText(now.live) : now ? lifeState(now.state, now.problem) : paused ? word('life', 'paused') : ''
+    }
     const rail = mountRail(app, body, go, openWork)
     const talk = mountTalk(app, messages, {
-        onUnread: n => rail.badge('messages', n), openWork, openProfile: id => app.openSettingsFor('profile', id),
+        onUnread: n => rail.badge('messages', n), openWork, partner,
     })
     const feed = mountMoments(app, moments, {
         onUnread: n => rail.badge('moments', n),
@@ -122,11 +150,7 @@ export function mountUnifiedShell(app, first = 'messages') {
     messages.addEventListener('click', event => {
         if (event.target.closest('.tk-thread')) root.classList.remove('side-open')
     })
-    const msg = root.querySelector('[data-rail-page="messages"]')
-    msg.oncontextmenu = e => {
-        e.preventDefault()
-        menu(msg, [{ label: tt('全部标为已读', 'Mark all as read'), run: () => talk.markAllRead() }])
-    }
+    rowMenus(root.querySelector('.rail-nav'), '[data-rail-page="messages"]', () => [{ label: tt('全部标为已读', 'Mark all as read'), run: () => talk.markAllRead() }])
     customize.querySelector('.cust-nav-list').onclick = e => {
         const next = e.target.closest('button')?.dataset.custTab
         if (!next) return
@@ -139,6 +163,7 @@ export function mountUnifiedShell(app, first = 'messages') {
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) }, escapeMoments: () => feed.escape(),
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
         find: talk.find, step: talk.step,
+        ownerRenamed() { rail.drawMe(); talk.redraw(); feed.refresh() },
         openWork, screenshot: talk.screenshot, inbox: () => rail.inbox.toggle(),
         asks(id) { rail.inbox.sync(); talk.asks(id) },
         openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },
@@ -148,6 +173,7 @@ export function mountUnifiedShell(app, first = 'messages') {
             talk.outOfQuota(now.out_of_quota || [])
             const chats = before ? Object.keys(now.chats).filter(id => now.chats[id] !== before.chats[id]) : []
             const rooms = !!before && now.commons !== before.commons
+            if (!before || JSON.stringify(now.doing) !== JSON.stringify(before.doing) || chats.some(id => now.doing?.[id]?.[1])) readDoing()
             if (chats.includes(app.identity.id) && current() === 'customize' && ['tree', 'memory'].includes(tab)) opened?.refresh()
             if (all) talk.refresh()
             else if (!before || chats.length || rooms) talk.refresh({ chats, rooms })

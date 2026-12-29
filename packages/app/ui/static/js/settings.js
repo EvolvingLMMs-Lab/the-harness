@@ -3,7 +3,7 @@
 //   - Top search bar filters all shown settings live and renders interactive rows inline.
 import { esc, tt, language, sectionName, GLOBAL_SECTIONS } from './i18n.js'
 import { get as fetchJson, post, failed } from './api.js'
-import { $, $$, on, act, row, loading, problem, dialogOpen, menuOpen, empty, confirm } from './ui.js'
+import { $, $$, on, act, row, loading, problem, dialogOpen, menuOpen, empty, confirm, opening, closed } from './ui.js'
 import { openShortcuts } from './palette.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
@@ -278,6 +278,7 @@ export async function open(app, rawId, again = false, opts = null) {
     if (!again) closeModelConfigPopover()
     if (target && !app.identities.some((i) => i.id === target)) target = null
     if (isPartnerPage(id) && app.shell && !(app.view === 'customizations' && app.shell.tab === id)) return app.openCustomizations(id, opts || {})
+    if (!isPartnerPage(id) && !isOverlay()) opening('settings')
     app.section = id
     settle(app, id)
     const s = $('.pg-settings')
@@ -364,14 +365,11 @@ export function closeSettings(app, { force = false } = {}) {
         return false
     }
     editorDirty = false
-    const s = $('.pg-settings'), was = s.classList.contains('open')
+    const s = $('.pg-settings'), over = isOverlay()
     navSearch = ''
     app.section = null; s.classList.remove('open')
     $('.app').classList.remove('settings-over')
-    if (was && (s.contains(document.activeElement) || document.activeElement === document.body)) {
-        const back = $('.rail-more')
-        if (back) back.focus()
-    }
+    if (over) closed('settings', s, $('.rail-more'))
     return true
 }
 

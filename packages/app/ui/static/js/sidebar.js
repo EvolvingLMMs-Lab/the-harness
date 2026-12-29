@@ -3,12 +3,13 @@
 // list ("Sessions & profiles", the left sidebar): the search looks in titles and in what was said (the host does it).
 import { esc, tt, when } from './i18n.js'
 import { agent, failed } from './api.js'
-import { $, $$, ask, ic, on, menu, overlayHost, said, toast, loading, empty, problem, copy } from './ui.js'
+import { $, $$, ask, ic, on, menu, overlayHost, rowMenus, said, toast, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
 import * as consent from './consent.js'
 import { titleOf } from './branches.js'
+import { renderAvatarHtml } from './avatars.js'
 import { isRemote, moveBy, reorder, stateText, whereOf } from './workspaces.js'
 
 // Milliseconds after the last key before the host is asked to search.
@@ -31,6 +32,8 @@ function setViewPref(patch) {
 const hasCustomView = () => { const v = viewPrefs(); return Object.keys(DEFAULT_VIEW).some((key) => v[key] !== DEFAULT_VIEW[key]) }
 
 export const title = titleOf
+// The partner that a conversation is with, if it is not the one whose list this is.
+export const partnerOf = (app, c) => (c.place === 'harness' && c.thing?.startsWith('private:') && app.identities.find((one) => one.id === c.thing.slice('private:'.length))) || null
 
 export function frameHtml() {
     return `<aside class="pg-side" aria-label="${tt('导航', 'Navigation')}">
@@ -79,16 +82,8 @@ export function mount(app) {
         rows[at + step]?.focus()
     })
     mountWorkspaceDrag(list, app)
-    list.addEventListener('contextmenu', (e) => {
-        const head = e.target.closest('.ws-head'), branch = e.target.closest('.pg-row.branch')
-        if (branch) {
-            e.preventDefault()
-            branchMenu(app, branch.dataset.chat, branch.querySelector('[data-act="branch-menu"]'), { x: e.clientX, y: e.clientY })
-        }
-        if (!head) return
-        e.preventDefault()
-        workspaceMenu(app, head.closest('.pg-ws').dataset.workspace, head.querySelector('[data-act="workspace-menu"]'), { x: e.clientX, y: e.clientY })
-    })
+    rowMenus(list, '.pg-row', (row) => chatItems(app, row.dataset.chat))
+    rowMenus(list, '.pg-ws', (row) => workspaceItems(app, row.dataset.workspace))
 }
 export function actions(app) {
     on('chats-search', () => toggleSearch(app))
@@ -102,8 +97,8 @@ export function actions(app) {
         }
         await app.refreshList()
     })
-    on('branch-menu', (n) => branchMenu(app, n.dataset.arg, n))
-    on('workspace-menu', (n) => workspaceMenu(app, n.dataset.arg, n))
+    on('chat-menu', (n) => menu(n, chatItems(app, n.dataset.arg)))
+    on('workspace-menu', (n) => menu(n, workspaceItems(app, n.dataset.arg)))
 }
 
 const activeChatOf = (app) => (app.view === 'chat' && !app.section ? app.chat : null)
@@ -113,7 +108,6 @@ async function markAllRead(app, items) {
     draw(app)
     await Promise.all(items.map((c) => agent.opened(app.identity.id, c.chat)))
     await app.refreshList()
-    toast(tt('已全部标为已读', 'Marked all as read'))
 }
 
 function filterMenu(app, anchor) {
@@ -140,12 +134,13 @@ function filterMenu(app, anchor) {
 
 // That something waits for the person's consent there, unless it is on the screen.
 const askMark = (app, chat) => (chat !== activeChatOf(app) && consent.waiting(app.identity.id, chat === 'main' ? null : chat).length
-    ? `<span class="chat-meta"><span class="dot ask" role="img" aria-label="${tt('等你同意', 'Needs approval')}" title="${tt('等你同意', 'Needs approval')}"></span></span>` : '')
+    ? `<span class="chat-meta"><span class="dot ask" role="img" aria-label="${tt('等你审批', 'Needs approval')}" title="${tt('等你审批', 'Needs approval')}"></span></span>` : '')
 
-function rowHtml(app, c, busy, extraCls = '') {
+function rowHtml(app, c, busy) {
     const shown = c.chat === activeChatOf(app)
-    const name = title(c), menuButton = c.kind === 'branch' ? ic('more', tt(`${name} 菜单`, `${name} menu`), { act: 'branch-menu', cls: 'more', attrs: `data-arg="${esc(c.chat)}"` }) : ''
-    if (c.kind === 'branch') extraCls += ' branch'
+    const name = title(c), menuButton = c.kind !== 'place' || partnerOf(app, c) ? ic('more', tt(`${name} 菜单`, `${name} menu`), { act: 'chat-menu', cls: 'more', attrs: `data-arg="${esc(c.chat)}"` }) : ''
+    const kind = c.kind === 'branch' ? ' branch' : ''
+    const partner = partnerOf(app, c), face = partner ? `<span class="chat-face">${renderAvatarHtml(partner, { size: 18 })}</span>` : ''
     const isBusy = !!(c.busy || busy.has(c.chat))
     const isUnread = !!(c.unread && !shown)
     const rightMeta = (c.kind === 'main' && askMark(app, 'main')) || (isBusy
@@ -154,9 +149,9 @@ function rowHtml(app, c, busy, extraCls = '') {
             ? `<span class="chat-meta"><span class="dot" role="img" aria-label="${tt('未读', 'Unread')}"></span></span>`
             : `<span class="chat-meta">${esc(when(c.updated, { age: true, brief: true }))}</span>`)
     const matchLine = q && c.match && c.match !== name ? `<small class="chat-match">${esc(c.match)}</small>` : ''
-    return `<div class="pg-row${shown ? ' on' : ''}${extraCls ? ' ' + extraCls : ''}" data-chat="${esc(c.chat)}">`
+    return `<div class="pg-row${shown ? ' on' : ''}${kind}" data-chat="${esc(c.chat)}">`
         + `<button type="button" class="pg-chat${shown ? ' on' : ''}${isUnread ? ' unread' : ''}${isBusy ? ' busy' : ''}${matchLine ? ' has-match' : ''}" data-act="chat-open" data-arg="${esc(c.chat)}" title="${esc(name)}"${shown ? ' aria-current="page"' : ''}>`
-        + `<span class="chat-line"><span class="chat-name">${esc(name)}</span>${rightMeta}</span>${matchLine}</button>${menuButton}</div>`
+        + `<span class="chat-line">${face}<span class="chat-name">${esc(name)}</span>${rightMeta}</span>${matchLine}</button>${menuButton}</div>`
 }
 
 // Another order of the workspaces is one that was chosen by hand.
@@ -377,8 +372,8 @@ function mountWorkspaceDrag(list, app) {
 export function branchItems(identity, c, done) {
     const change = async (going) => { const r = await going; if (r.ok) done(r.data.chats); else said(r) }
     return [
-        { label: tt('重命名', 'Rename'), icon: 'edit', run: async () => {
-            const name = await ask({ title: tt('重命名', 'Rename'), label: tt('名称', 'Name'), value: title(c) })
+        { label: tt('重命名', 'Rename'), icon: 'edit', key: 'f2', run: async () => {
+            const name = await ask({ title: tt('重命名', 'Rename'), label: tt('名字', 'Name'), value: title(c) })
             if (name !== null && name !== title(c)) change(agent.rename(identity, c.chat, name))
         } },
         { label: tt('不显示', 'Hide'), icon: 'close', run: async () => {
@@ -387,17 +382,22 @@ export function branchItems(identity, c, done) {
         } },
     ]
 }
-function branchMenu(app, chat, anchor, point) {
+// The items of the menu of a row: what can be done with the conversation, and with the partner it is with.
+function chatItems(app, chat) {
     const c = app.chats.find((one) => one.chat === chat)
-    if (c) menu(anchor, branchItems(app.identity.id, c, (chats) => { app.chats = chats; draw(app); if (q) app.refreshList() }), { label: title(c), point })
+    if (!c) return null
+    const read = c.unread && c.chat !== activeChatOf(app) ? [{ label: tt('标为已读', 'Mark read'), icon: 'check', run: () => markAllRead(app, [c]) }] : []
+    if (c.kind === 'branch') return [...read, ...branchItems(app.identity.id, c, (chats) => { app.chats = chats; draw(app); if (q) app.refreshList() })]
+    const partner = c.kind === 'main' ? app.identity : partnerOf(app, c)
+    return [...read, ...(partner ? app.partnerItems(partner.id) : [])]
 }
 
-function workspaceMenu(app, path, anchor, point) {
+function workspaceItems(app, path) {
     const w = app.workspace(path)
-    if (!w) return
+    if (!w) return null
     const { folder, ssh } = w.place, at = shownWorkspaces.indexOf(path)
     const where = ssh ? `${ssh.target}:${ssh.folder}` : folder
-    menu(anchor, [
+    return [
         { label: tt('复制路径', 'Copy path'), icon: 'copy', run: () => copy(where, tt('路径已复制', 'Path copied')) },
         ...(ssh ? [{ label: tt('打开此主机的其他目录…', 'Open folder on this host…'), icon: 'folderPlus',
             run: () => app.openWorkspaceSsh({ host: ssh.target, port: ssh.port, path: ssh.folder }) }] : []),
@@ -409,7 +409,7 @@ function workspaceMenu(app, path, anchor, point) {
         '-',
         w.state === 'connected' ? { label: tt('断开', 'Disconnect'), icon: 'close', run: () => app.disconnectWorkspace(w) }
             : { label: tt('连接', 'Connect'), icon: 'retry', run: () => app.reconnectWorkspace(w) },
-    ], { label: w.title, point })
+    ]
 }
 
 function workspaceHtml(app, w, draggable) {
@@ -429,7 +429,7 @@ export function draw(app) {
         html = `<div class="pg-sec"><span>${tt('搜索结果', 'Search results')}</span></div>`
             + (found === null ? loading(tt('搜索中…', 'Searching…'))
                 : found.length ? found.map((c) => rowHtml(app, c, busy)).join('')
-                    : empty(tt(`没有对话匹配“${q}”`, `No matches for "${q}"`), ''))
+                    : empty(tt('没有找到', 'Nothing found'), ''))
     } else if (!app.chats.length) {
         const why = failed.get('/api/agent/chats')
         html = why ? problem(why, { title: tt('无法加载对话列表', 'Could not load conversations'), retry: 'chats-retry' }) : loading()
@@ -449,7 +449,7 @@ export function draw(app) {
             { unread: tt('仅未读', 'Unread'), busy: tt('进行中', 'Running') }[v.filter],
             { created: tt('按创建', 'Created'), title: tt('按名称', 'A–Z') }[v.sortChats],
         ].filter(Boolean)
-        html = app.chats.filter((c) => c.kind === 'main').map((c) => rowHtml(app, c, busy, 'main-row')).join('')
+        html = app.chats.filter((c) => c.kind === 'main').map((c) => rowHtml(app, c, busy)).join('')
             + branches.map((c) => rowHtml(app, c, busy)).join('')
             + `<div class="pg-sec"><span>${tt('工作区', 'Workspaces')}</span>`
             + `<span class="sec-acts">${ic('filter', tt('筛选与排序', 'Filter & Sort'), { act: 'chats-filter', cls: hasCustomView() ? 'filter-btn on' : 'filter-btn' })}${ic('server', tt('连接 SSH', 'Connect SSH'), { act: 'workspace-open-ssh' })}${ic('folderPlus', tt('打开文件夹', 'Open folder'), { act: 'workspace-open-folder' })}</span></div>`
@@ -457,8 +457,8 @@ export function draw(app) {
             + (workspaces.length ? workspaces.map((w) => workspaceHtml(app, w, workspaces.length > 1)).join('')
                 : `<button type="button" class="ws-empty" data-act="workspace-open-folder">${icon('folderPlus', 13)}<span>${tt('打开文件夹…', 'Open folder…')}</span></button>`
                 + `<button type="button" class="ws-empty" data-act="workspace-open-ssh">${icon('server', 13)}<span>${tt('连接 SSH…', 'Connect SSH…')}</span></button>`)
-            + (others.length ? `<div class="pg-sec"><span>${tt('对话', 'Conversations')}</span></div>`
-                + (shown.length ? shown.map((c) => rowHtml(app, c, busy)).join('') : empty(tt('没有符合筛选条件的对话', 'No matching conversations'), '')) : '')
+            + (others.length ? `<div class="pg-sec"><span>${tt('和别人的对话', 'With others')}</span></div>`
+                + (shown.length ? shown.map((c) => rowHtml(app, c, busy)).join('') : empty(tt('没有找到', 'Nothing found'), '')) : '')
     }
     if (activeDrag && activeDrag.active) {
         deferredDrawApp = app

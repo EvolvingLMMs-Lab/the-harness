@@ -47,5 +47,7 @@ test('what the host refuses is told in the language of the page, with no English
     answer(400, { error: 'Limit has to be 0 to 9', error_zh: '“上限”要在 0 到 9 之间', fix: 'Use a number' })
     assert.deepEqual([(await post('/api/app/settings', {})).error, (await post('/api/app/settings', {})).fix], ['Limit has to be 0 to 9', 'Use a number'])
     setLanguage('zh')
-    try { const said = await post('/api/app/settings', {}); assert.deepEqual([said.error, said.fix], ['“上限”要在 0 到 9 之间', '']) } finally { setLanguage('en') }
+    try { const said = await post('/api/app/settings', {}); assert.deepEqual([said.error, said.fix], ['“上限”要在 0 到 9 之间', ''])
+        answer(400, { error: 'It is off', error_zh: '它没有开', fix: 'Turn it on', fix_zh: '打开它' })
+        const both = await post('/api/app/settings', {}); assert.deepEqual([both.error, both.fix], ['它没有开', '打开它']) } finally { setLanguage('en') }
 })

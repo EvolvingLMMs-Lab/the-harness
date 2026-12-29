@@ -483,6 +483,15 @@ class AnyParticipantTests(TalkCase):
         self.assertEqual(self.content(self.ada, "/App/chat/harness:bo/1")["sender"], on_host("bo"))
         self.assertEqual(self.ask("chat")["records"], [])
 
+    def test_the_frontends_call_another_agent_by_its_name(self):
+        Identity("bo", create=False).rename("Bo the Second")
+        self.service.exchange.event("bo", "ada", "chat", "message", content={"text": "hi", "entry": {"type": "echo.message", "data": {"name": "Ada"}}})
+        self.settled(self.ada)
+        one = self.ask("chats")["chats"][1]
+        self.assertEqual((one["title"], one["place"], one["thing"]), ("Bo the Second", "harness", "private:bo"))
+        self.assertEqual([row["name"] for row in self.ask("chat", chat=one["chat"])["records"]], ["Bo the Second"])
+        self.assertEqual([row["chat"] for row in self.ask("chats", q="second")["chats"]], [one["chat"]])
+
     def test_the_same_programs_whoever_it_is_from(self):
         self.connected(self.ada)
 
