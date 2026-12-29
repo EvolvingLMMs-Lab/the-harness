@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import helpers  # noqa: F401
 from harness import settings as core_settings, spending
+from harness.problems import explain
 from harness.runtime.decision.model import ChatReply
 from harness.runtime.decision.thoughts import Thought
 from harness.tui import settings as tui_settings, usage as tui_usage
@@ -23,7 +24,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in pages if p["scope"] == "global"],
                          ["general", "model", "safety", "rules", "skills", "mcp", "packages", "about"])
         self.assertEqual([p["id"] for p in pages if p["scope"] == "identity"],
-                         ["profile", "channels", "budget", "usage"])
+                         ["profile", "channels", "tools", "budget", "usage"])
 
         desc = core_settings.described()
         for section, keys in desc.items():
@@ -60,6 +61,31 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
                 self.assertFalse(row["hint"])
                 self.assertEqual(row["placeholder"], desc[section][key]["placeholder"][lang])
             self.assertFalse(rows["search.provider"]["hint"])
+
+    def test_a_value_that_is_refused_is_said_by_the_title_in_both_languages(self):
+        for section, key, value, en, zh in (
+            ("approvals", "timeout_minutes", 99999, "from 0 to 10080", "要在 0 到 10080 之间"), ("approvals", "timeout_minutes", "x", "a number", "要填数字"),
+            ("approvals", "timeout_minutes", 1.5, "a whole number", "要填整数"), ("approvals", "timeout_minutes", float("inf"), "a number", "要填数字"),
+            ("general", "theme", "pink", "Light", "浅色"), ("general", "notifications", 1, "on or off", "开和关"),
+            ("instructions", "files", "x" * 301, "300 characters", "300 个字"), ("environments", "rules", [{}], "a rule", "一条规则"),
+        ):
+            with self.subTest(f"{section}.{key}", value=value), self.assertRaises(ValueError) as refused:
+                core_settings.check(section, key, value)
+            title = core_settings.describe(section, key, core_settings.SCHEMA[section][key])["title"]
+            answer = explain(refused.exception).as_dict()
+            self.assertIn(title["en"], answer["error"])
+            self.assertIn(en, answer["error"])
+            self.assertIn(title["zh"], answer["error_zh"])
+            self.assertIn(zh, answer["error_zh"])
+            for text in (answer["error"], answer["error_zh"]):
+                self.assertNotIn(f"{section}.{key}", text)
+
+    def test_a_number_whose_zero_means_something_says_what(self):
+        for section, keys in core_settings.described().items():
+            for key, spec in keys.items():
+                if spec["type"] in ("int", "float") and "(0:" in spec["about"]["en"].replace("(0 = ", "(0: "):
+                    self.assertTrue(spec["placeholder"], f"{section}.{key}")
+                    self.assertNotRegex(" ".join(spec["placeholder"].values()), "0", f"{section}.{key}")
 
     def test_tui_settings_consumes_ssot_catalog_and_bilingual_labels(self):
         self.assertEqual(tui_settings.ORDER, tuple(p["id"] for p in core_settings.CATALOG_PAGES))

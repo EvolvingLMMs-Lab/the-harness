@@ -251,7 +251,7 @@ test('searchSettings hides TUI-only settings while keeping app-visible settings 
             everywhere: { title: { en: 'Everywhere', zh: '全局' }, page: 'general' },
         },
     }
-    const hits = searchSettings(schema, null, 'demo.', 'en').map((h) => h.name)
+    const hits = searchSettings(schema, 'demo.', 'en').map((h) => h.name)
     assert.deepEqual(hits, ['demo.desktop_only', 'demo.everywhere'])
 })
 

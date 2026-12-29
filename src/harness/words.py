@@ -1,6 +1,6 @@
 """What every frontend calls the states, the choices and the things of an agent, declared once in both languages.
 
-    word("life", "paused")                         "Identity paused"
+    word("life", "paused")                         "Paused"
     word("cost", "there", machine="ada@far")       the sentence with what is in it
 
 The terminal chat and the command line read this table (their fixed text is English), and the desktop app reads
@@ -15,27 +15,27 @@ from __future__ import annotations
 
 # {group: {name: (Chinese, English)}}. `{…}` is filled in where it is shown.
 WORDS: dict[str, dict[str, tuple[str, str]]] = {
-    # Why an identity takes nothing now, or its model does not execute: `state` and `problem` of /api/agent/life.
+    # Why an agent takes nothing now, or its model does not execute: `state` and `problem` of /api/agent/life.
     "life": {
-        "paused": ("身份已暂停", "Identity paused"), "no model": ("未配置模型", "No model"), "out of quota": ("额度已用完", "Out of quota"),
+        "paused": ("已暂停", "Paused"), "no model": ("未配置模型", "No model"), "out of quota": ("额度已用完", "Out of quota"),
         "plan limit": ("已到套餐上限", "Plan limit reached"), "not open": ("未运行", "Not running"), "problem": ("模型出错", "Model error"),
         "resets": ("{time} 重置", "resets {time}"),
     },
     "pause": {
-        "pause": ("暂停", "Pause"), "resume": ("继续", "Resume"), "ask": ("暂停此身份？", "Pause this identity?"),
+        "pause": ("暂停", "Pause"), "resume": ("继续", "Resume"), "ask": ("暂停这个伙伴？", "Pause this agent?"),
         "cost": ("发给它的消息会等到继续时才送达。", "Messages to it wait until it goes on."),
     },
     # A connection of the App: `state` of /api/agent/channels, and how it is decided who comes in there.
     "channel": {
         "connected": ("已连接", "connected"), "connecting": ("正在连接", "connecting"), "not connected": ("没有接上", "not connected"),
         "disconnected": ("已断开", "disconnected"), "unavailable": ("用不了", "unavailable"), "offline": ("离线", "offline"),
-        "waiting": ("等着放行", "waiting"), "message": ("{count} 条消息", "{count} message"), "messages": ("{count} 条消息", "{count} messages"),
+        "waiting": ("等着答应", "waiting"), "message": ("{count} 条消息", "{count} message"), "messages": ("{count} 条消息", "{count} messages"),
     },
     "admission": {"ask first": ("先问", "Ask first"), "only those listed": ("只有名单里的", "Only those listed"), "everyone": ("谁都可以", "Everyone")},
     "hears": {"all": ("全部都收", "All messages"), "addressed": ("提到才收", "Mentions only")},
     "comes in": {
         "title": ("谁能进来", "Who comes in"), "people": ("私聊", "Direct messages"), "groups": ("群", "Groups"), "each": ("每条消息发出前先问", "Ask before each message is sent"),
-        "admit": ("放行", "Admit"), "refuse": ("拒绝", "Refuse"),
+        "admit": ("允许", "Admit"), "refuse": ("拒绝", "Refuse"),
     },
     # What can be the model: an external agent, a provider, a model of this computer (/api/app/found).
     "source": {
@@ -81,10 +81,10 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "workspace_refused": ("个人空间不能用这个文件夹，换一个空文件夹", "This folder cannot be its own folder. Choose an empty one"),
     },
     # What an agent asks the person for, and who may let it do that (/api/agent/consent).
-    "rule": {"nobody": ("要先同意", "Ask first"), "agent": ("以后都允许", "Always allow"), "anyone": ("所有对象都允许", "Allowed for all objects")},
+    "rule": {"nobody": ("先问我", "Ask first"), "agent": ("不用问", "Don't ask"), "anyone": ("所有对象都允许", "Allowed for all objects")},
     "program": {
         "execute": ("执行命令", "Run commands"), "install": ("安装", "Install"), "disconnect": ("断开", "Disconnect"), "remove": ("移除", "Remove"), "send": ("发消息", "Send messages"),
-        "begin": ("先找没说过话的人", "Write to new people"), "admit": ("放行来的人", "Admit people"), "read_request": ("看等着的人说了什么", "Read what people who wait said"), "read": ("读", "Read"),
+        "begin": ("先找没说过话的人", "Write to new people"), "admit": ("让来的人进来", "Admit people"), "read_request": ("看等着的人说了什么", "Read what people who wait said"), "read": ("读", "Read"),
     },
     "answer": {
         "allow once": ("允许这一次", "Allow once"), "allow": ("以后都允许", "Always allow"), "refuse": ("拒绝", "Refuse"),
@@ -92,20 +92,28 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     },
     "answered": {"allowed": ("已允许", "Allowed"), "refused": ("已拒绝", "Refused"), "unanswered": ("没有人答", "Nobody answered"), "cancelled": ("已取消", "Cancelled")},
     "consent": {
-        "may": ("Agent 能做什么", "What the Agent may do"), "who": ("谁能同意", "Who can approve"), "held": ("恢复运行后生效", "Takes effect on resume"), "failed": ("没有成功", "It did not succeed"),
+        "may": ("它能做什么", "What it may do"), "who": ("谁能答应", "Who can approve"), "held": ("恢复运行后生效", "Takes effect on resume"), "failed": ("没有成功", "It did not succeed"),
         "no such name": ("没有这个名字；平台上的人写成 平台:账号", "No such name; write people on a platform as platform:account"), "yourself": ("去掉你自己？", "Remove yourself?"),
+    },
+    # The fields of a rule of a setting (kind "rules"), and what can be chosen in them.
+    "rules": {
+        "level": ("怎么处理", "Level"), "kind": ("种类", "Kind"), "action": ("动作", "Action"), "match": ("程序、主机或文件夹", "Program, host or folder"),
+        "app": ("应用", "App"), "window": ("窗口", "Window"), "workspace": ("在哪里", "Where"), "agent": ("伙伴", "Agent"), "session": ("对话", "Conversation"),
+        "idle_seconds": ("你离开多少秒后", "Seconds you are away"), "pointer": ("指针", "Pointer"), "drag": ("拖动", "Drag"), "keyboard": ("键盘", "Keyboard"),
+        "clipboard": ("剪贴板", "Clipboard"), "foreground": ("切到前面", "Bring to front"), "desktop": ("桌面", "Desktop"), "apps": ("后台应用", "Background apps"),
+        "display": ("它自己的显示器", "A display of its own"), "command": ("命令", "Command"), "network": ("联网", "Network"), "write": ("写文件", "Write files"),
     },
     # The one sentence of what it costs, where it is confirmed.
     "cost": {
         "install": ("装上的东西在这台电脑上运行，能做你在这台电脑上能做的任何事。", "What is installed runs on this computer and can do anything you can do on it."),
         "remove": ("里面的内容会一起没有，不能恢复。", "Everything in it is gone, and that cannot be undone."),
         "here": ("同意之后，这条命令能做你在这台电脑上能做的任何事。", "Once allowed, this command can do anything you can do on this computer."),
-        "always here": ("之后 Agent 在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。", "The Agent will run commands here without asking you; they can do anything you can do on this computer."),
+        "always here": ("之后它在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。", "It will run commands here without asking you; they can do anything you can do on this computer."),
         "there": ("这条命令在 {machine} 上执行，能动你在那台机器上的账号能动的一切。", "This command runs on {machine} and can change anything your account there can change."),
         "always there": ("命令在 {machine} 上执行，能动你在那台机器上的账号能动的一切。", "Commands run on {machine} and can change anything your account there can change."),
     },
     # A workspace, and what became of a command there.
-    "workspace": {"connected": ("已连接", "Connected"), "disconnected": ("已断开", "Disconnected"), "running": ("运行中", "Running"), "work directory": ("工作目录", "Work directory")},
+    "workspace": {"connected": ("已连接", "Connected"), "disconnected": ("已断开", "Disconnected"), "running": ("运行中", "Running"), "work directory": ("个人空间", "Own folder")},
     "command": {"started": ("运行中", "Running"), "failed": ("失败", "Failed"), "ended": ("退出码 {code}", "Exit {code}"), "by itself": ("由模型自己执行", "By the model itself")},
     # The behavior tree, the blackboard and the records of the memory.
     "item": {
@@ -136,6 +144,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "tasks/create": ("新建了任务", "Task created"), "tasks/claim": ("任务已领取", "Task claimed"), "tasks/told": ("任务有变化", "Task changed"),
         "browser/opened": ("网页已打开", "Page opened"), "browser/not opened": ("网页没有打开", "Page not opened"), "browser/new item": ("订阅有更新", "New item in a subscription"),
         "terminal/ended": ("命令已结束", "Command ended"), "terminal/failed": ("命令没有完成", "Command failed"),
+        "other": ("{object}有变化", "{object} changed"),
     },
     # What a call is given, by the name of it.
     "given": {
@@ -197,6 +206,11 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "created by you": ("由你创建", "Created by you"), "created by the agent": ("由助手创建", "Created by assistant"), "created by": ("由 {name} 创建", "Created by {name}"),
         "requested": ("受托执行", "Requested task"), "on its own": ("自主执行", "Autonomous run"),
         "task": ("任务", "Task"), "reminder": ("提醒", "Reminder"), "goal": ("目标", "Goal"), "plan": ("打算", "Plan"),
+    },
+    # What stays on this computer when an agent is shared, by what the preview says of it.
+    "kept here": {
+        "private key": ("私钥", "Private key"), "channel credentials (channels/, places.json)": ("渠道的凭据", "Channel credentials"), "model keys": ("模型的密钥", "Model keys"),
+        "the world: conversations, memory, behavior tree, calendar": ("对话、记忆、行为树、日历", "Conversations, memory, behavior tree, calendar"), "spending": ("花费", "Spending"),
     },
     "participant": {"you": ("你", "You"), "agent": ("助手", "Assistant"), "app": ("App", "App")},
     "quota": {

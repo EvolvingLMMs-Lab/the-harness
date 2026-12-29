@@ -98,6 +98,22 @@ function plainValue(value, name = '') {
 
 // What a program or a tool does, before what it is about or `alone`.
 const verbText = (verb, about) => word(!about && Object.hasOwn(WORDS.alone, verb) ? 'alone' : 'step', verb)
+const ownKind = (tool) => OWN_TOOLS[Object.hasOwn(OWN_TOOLS, tool) ? tool : 'other']
+
+// What a trigger is called: what came, or that nothing did but the clock went on. A message of a platform has the name of a message, and an event that has none
+// is a change of the object that it is of.
+export const triggerName = (cause) => listed((!cause ? [] : cause.each || [cause]).map(({ what }) => {
+    const [object, kind] = String(what || '').startsWith(EXTERNAL) ? what.slice(EXTERNAL.length).split('/') : []
+    if (!object || Object.hasOwn(WORDS.event, `${object}/${kind}`)) return whatText(what)
+    return kind === 'message' ? word('event', 'chat/message') : word('event', 'other', { object: word('object', object) })
+})) || word('item', 'clock event')
+
+// What was done in it, in the words for the calls of a node, each once. What an external agent did by its own tools is called as its steps are, and where the
+// model went before it did something is not said.
+export const doneText = (calls) => listed((calls || []).map((call) => {
+    if (!call || typeof call !== 'object' || call.program === 'move') return ''
+    return call.own_tool ? verbText(ownKind(call.own_tool)[1]) : call.path ? callsText({ kind: 'call', ...call })[0].name : ''
+}).filter(Boolean))
 
 // The calls of an action, each {name, path: of an object inside the one that the name says, else '', given: [{name, value}]}.
 export function callsText(action) {
@@ -228,7 +244,7 @@ function saidOf(value) {
 const fieldsOf = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {})
 
 function ownTool(step, names) {
-    const [kind, verb] = OWN_TOOLS[Object.hasOwn(OWN_TOOLS, step.own_tool) ? step.own_tool : 'other']
+    const [kind, verb] = ownKind(step.own_tool)
     const given = fieldsOf(step.input)
     const named = kind === 'execute' ? given.command : ['search', 'web'].includes(kind) ? ['pattern', 'query', 'url'].map((name) => given[name]).find(Boolean) : null
     return { kind, verb, object: oneLine(Array.isArray(named) ? named.join(' ') : named) || names || oneLine(step.title) }

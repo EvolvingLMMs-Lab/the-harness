@@ -10,7 +10,7 @@
 import { mountUnifiedShell } from './unified_shell.js'
 import { SHELL_PAGES, isPartnerPage } from './shell_logic.js'
 import { get, post, failed, onReach, unreachable, agent } from './api.js'
-import { esc, tt, when, setLanguage, onLanguageChange, SECTIONS, sectionName, word } from './i18n.js'
+import { esc, tt, when, setLanguage, onLanguageChange, word } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, escapeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { sortIdentities } from './settings_logic.js'
@@ -43,6 +43,7 @@ import { isWorkspace, nameOf, ordered, stateText, whereOf } from './workspaces.j
 import { byMessage, draftOf, draftText, isDraft } from './branches.js'
 import * as plugins from './plugins.js'
 import * as consent from './consent.js'
+import * as objects from './objects.js'
 import { label as inboxLabel } from './inbox.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
@@ -666,6 +667,7 @@ async function openAt(chat, seq) {
     }
     if (app.view === 'chat' && app.chat === chat) thread.focusRecord(seq)
 }
+app.openMessage = openAt
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
 app.focusComposer = () => composer.focus()
 app.openSettings = (section, opts = null) => { settings.open(app, section, false, opts); panel.syncNativeBrowser(app) }
@@ -1208,7 +1210,7 @@ function commands() {
     const go = tt('前往', 'Go to'), act = tt('操作', 'Action'), look = tt('外观', 'Appearance')
     const inChat = app.view === 'chat' && !app.section
     const tool = (id) => ({ title: tt(`打开${panel.toolName(id)}`, `Open ${panel.toolName(id)}`), group: tt('工具', 'Tools'), icon: id, run: async () => { if (!inChat) await openChat(app.chat); panel.open(app, id) } })
-    const themes = [['system', '跟随系统', 'follow the system'], ['light', '亮色', 'light'], ['dark', '暗色', 'dark']]
+    const themes = [['system', '跟随系统', 'follow the system'], ['light', '浅色', 'light'], ['dark', '深色', 'dark']]
     const languages = [['system', '跟随系统', 'follow the system'], ['zh', '中文', '中文'], ['en', 'English', 'English']]
     return [
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
@@ -1217,13 +1219,10 @@ function commands() {
         { title: tt('搜索对话', 'Search chats'), group: act, icon: 'search', keys: keys.keysOf('search-chats'), run: () => sidebar.search(app) },
         { title: tt('切换模型…', 'Switch model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...buildViewCommands({
-            tt,
             go,
-            commonsTabs: commons.TABS,
             openCalendar,
-            openCommons,
             openCustomizations,
-            openSettings: () => settings.open(app, 'general'),
+            openSettings: (id) => settings.open(app, id),
             settingsKeys: keys.keysOf('settings'),
         }),
         { title: tt('收起或展开左栏', 'Hide or show the sidebar'), group: act, icon: 'sidebar', keys: keys.keysOf('sidebar'), run: sideToggle },
@@ -1232,8 +1231,7 @@ function commands() {
         ...panel.RAIL.filter(([id]) => id !== 'terminal').map(([id]) => tool(id)),
         { title: tt('打开日志', 'Open logs'), group: act, icon: 'log', also: 'log logs 日志', run: openLogs },
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
-        ...SECTIONS.map(([id]) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', run: () => settings.open(app, id) })),
-        ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),
+        ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme 主题 外观', run: () => setGeneral('theme', id) })),
         ...plugins.paletteCommands(),
         ...languages.map(([id, zh, en]) => ({ title: tt(`语言：${zh}`, `Language: ${en}`), group: look, also: 'language 语言', run: () => setGeneral('language', id) })),
         ...app.identities.map((i) => (i.moved
@@ -1351,6 +1349,7 @@ function actions() {
     on('host-logs', openLogs)
     sidebar.actions(app)
     consent.actions(app)
+    objects.actions(app)
     consent.onChange((id) => {
         app.shell?.asks(id)
         if (id !== app.identity.id) return

@@ -5,7 +5,7 @@ import test from 'node:test'
 globalThis.location ??= { search: '' }
 globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} }
 globalThis.document ??= { documentElement: {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => ({ dataset: {}, classList: { add() {} }, setAttribute() {} }), body: { append() {} } }
-const { drawChannelsPage } = await import('./pages/connectors.js')
+const { reasonOf, accountRows, drawChannelsPage, mcpButton, saidHtml } = await import('./pages/connectors.js')
 const { setLanguage } = await import('./i18n.js')
 setLanguage('en')
 
@@ -32,7 +32,45 @@ test('who asks to come in is shown with what they said, and is let in or refused
     assert.ok(!(await page({ kinds: [FAR], channels: [account('a', { asking })] }, { moved: true })).includes('data-act="channel-'))
 })
 
-test('a server of tools can be added where no channel is installed', async () => {
-    assert.ok((await page({ kinds: [], mcp: [{ what: 'mcp-notes', title: 'Notes', inputs: [] }], channels: [] })).includes('data-act="channel-add"'))
-    assert.ok(!(await page({ kinds: [], mcp: [], channels: [] })).includes('data-act="channel-add"'))
+test('the channels page has only channels, and a server of tools is among the tools', async () => {
+    const answer = { kinds: [FAR], mcp: [{ kind: 'mcp-notes', name: 'Notes', fields: [] }], channels: [account('far'), account('notes', { kind: 'mcp-notes', name: 'Notes' }), account('gone', { kind: 'mcp-gone', name: null })] }
+    const names = (html) => html.split('class="li"').slice(1).map((row) => row.match(/<b>([^<]*)</)[1])
+    assert.deepEqual(names(await page(answer)), ['far'])
+    const ctx = { id: 'ada', app: { identities: [] } }
+    assert.deepEqual(names(accountRows(ctx, answer, { mcp: true })), ['notes', 'gone'])
+    assert.doesNotMatch(accountRows(ctx, answer, { mcp: true }), /channel-who/) // nobody comes in by a server of tools
+    assert.match(accountRows(ctx, answer), /channel-who/)
+    assert.match(mcpButton(), /data-act="channel-add-mcp"/)
+    assert.ok(!(await page({ kinds: [], mcp: answer.mcp, channels: [] })).includes('data-act="channel-add'))
+    assert.match(mcpButton(), /data-act="channel-add-mcp"/)
+    accountRows(ctx, { ...answer, mcp: [] }, { mcp: true })
+    assert.match(mcpButton(), /data-act="settings-jump" data-arg="mcp"/) // none on this computer: they are added there first
+})
+
+test('what somebody said before they came in is text, folded when it is long', () => {
+    const one = (text) => ({ words: [{ name: 'Lin', text }], group: null })
+    assert.doesNotMatch(saidHtml(one('hi')), /<details|<code/)
+    assert.match(saidHtml(one('long '.repeat(100))), /<details class="fold/)
+    assert.match(saidHtml(one('**Due** `now`')), /<p>Due now<\/p>/)
+    assert.equal(saidHtml({ words: [] }), '')
+})
+
+test('what an account lacks is told by the names of its fields, and another reason as it is', () => {
+    const kind = { fields: [{ label: { en: 'Bot token', zh: '机器人令牌' } }] }
+    assert.equal(reasonOf({ state: 'not connected', reason: 'a participant has to give: Bot token, other' }, kind), 'Not given yet: Bot token, other')
+    setLanguage('zh')
+    try { assert.equal(reasonOf({ state: 'not connected', reason: 'a participant has to give: Bot token' }, kind), '还没填：机器人令牌') } finally { setLanguage('en') }
+    assert.equal(reasonOf({ state: 'connected', reason: 'old' }, kind), '')
+    assert.equal(reasonOf({ state: 'connected', problem: '401 Unauthorized' }, kind), '401 Unauthorized')
+})
+
+test('a Chinese page has what only the host says in English behind its own sentence', async () => {
+    const { problem, reasonIn } = await import('./ui.js'), said = { error: 'boom.py line 3', fix: 'Restart the host.' }
+    assert.doesNotMatch(problem(said, { title: 'Failed' }), /<details>/)
+    setLanguage('zh')
+    try {
+        assert.match(problem(said, { title: '读不到' }), /<span>读不到<\/span><\/b><details><summary>详情<\/summary><span class="why">boom\.py line 3/)
+        assert.doesNotMatch(problem({ error: '额度要在 1–9 之间' }), /<details>/)
+        assert.deepEqual([reasonIn(said, '读不到'), reasonIn({ error: '已经满了' }, '读不到'), reasonIn(null, '读不到')], ['读不到', '已经满了', '读不到'])
+    } finally { setLanguage('en') }
 })

@@ -1,7 +1,9 @@
 import { Face } from './partner_face.js'
-import { dressing, faceOf, initialFace, portraitPng, validUpload } from './partner_recipe.js'
+import { UPLOAD_BYTES, dressing, faceOf, initialFace, portraitPng, validUpload } from './partner_recipe.js'
 import { esc, tt } from './i18n.js'
 import { post } from './api.js'
+import { icon } from './icons.js'
+import { label as keyLabel } from './keys.js'
 import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl } from './avatars.js'
 
 export const nameOf = item => tt(item.zh, item.en)
@@ -11,7 +13,10 @@ export const uploadInput = '<input type="file" hidden accept="image/png,image/jp
 const palette = ['#242533','#53443f','#a77052','#eda868','#ffe3b5','#f9f3df','#ffc7c8','#d85558','#ac5373','#714478','#aa8cdf','#4b61af','#649cde','#9ec8f0','#429e9a','#9ab26f']
 export const inks = (action, color, pressed = () => false) => `<div class="ps-inks">${palette.map(hex => label(action, '', `title="${hex}" aria-label="${hex}" data-value="${hex}" style="background:${hex}" aria-pressed="${pressed(hex)}"`)).join('')}
     <input type="color" value="${color.value}" aria-label="${tt('自定义颜色', 'Custom color')}"></div>`
-export const uploadError = () => tt('请选择 8 MB 以内的 PNG、JPEG 或 WebP', 'Choose a PNG, JPEG or WebP up to 8 MB')
+// Why a file is not taken as a picture: it is too large, or of another kind; without the file, what is taken.
+export const uploadError = (file) => (!file ? tt('请选择 8 MB 以内的 PNG、JPEG 或 WebP', 'Choose a PNG, JPEG or WebP up to 8 MB')
+    : file.size > UPLOAD_BYTES ? tt(`图片有 ${(file.size / 1024 ** 2).toFixed(1)} MB，最大 8 MB`, `The picture is ${(file.size / 1024 ** 2).toFixed(1)} MB; the most is 8 MB`)
+        : tt('格式不对，请选择 PNG、JPEG 或 WebP', 'This format is not supported. Choose a PNG, JPEG or WebP'))
 export const randomize = (face, model) => model === undefined
     ? Face.random(face, crypto.randomUUID())
     : { ...initialFace(model), birthSeed: face.birthSeed }
@@ -25,15 +30,15 @@ export function editor(host, state, { title, onChange, onBack, onSave, existingI
     const $ = selector => view.querySelector(selector)
     let pending = false, ticket = 0
     const active = () => host.contains(view)
+    const say = (text, wrong = false) => { const line = $('.ps-status'); line.textContent = text; line.classList.toggle('c-failed', wrong); line.setAttribute('role', wrong ? 'alert' : 'status') }
     const refresh = (face, upload = '') => {
         ++ticket
-        state.face = face
-        state.currentPortrait = ''
-        state.upload = upload
-        state.manual = true
+        changed(state)
+        Object.assign(state, { face, currentPortrait: '', upload, manual: true })
         onChange?.()
         draw()
     }
+    const back = (from, to) => { if (step(state, from, to)) { ++ticket; onChange?.(); draw() } }
     const draw = () => {
         const { tab, face, upload, filter } = state
         const colors = Face.colors(face, tab)
@@ -50,9 +55,10 @@ export function editor(host, state, { title, onChange, onBack, onSave, existingI
         const liveId = !state.manual && state.currentPortrait && existingId
         const src = (liveId && ($('.ps-preview img[data-iris-id]')?.src || state.currentPortrait))
             || upload || Face.url(face, 384, document.documentElement.dataset.theme === 'dark')
+        const stepped = (action, name, keys, list) => label(action, icon(action, 15), `aria-label="${name}" data-tip="${name}" data-keys="${keyLabel(keys)}" ${list.length ? '' : 'disabled'}`)
         view.innerHTML = `<header><strong>${esc(title)}</strong>
+            ${stepped('undo', tt('撤销', 'Undo'), 'mod+z', state.undo)}${stepped('redo', tt('重做', 'Redo'), 'mod+shift+z', state.redo)}
             ${label('back', existingId ? tt('还原','Revert') : tt('返回','Back'), existingId ? (state.manual ? '' : 'disabled') : 'data-cancel')}
-            ${existingId ? label('give', tt('送出','Give'), state.manual ? '' : 'disabled') : ''}
             <button class="btn" type="button" data-ps="save" ${existingId && !state.manual ? 'disabled' : ''}>${existingId ? tt('保存','Save') : tt('完成','Done')}</button>
             </header>
             <div class="ps-columns">
@@ -102,30 +108,32 @@ export function editor(host, state, { title, onChange, onBack, onSave, existingI
             if (!file) return
             const id = ++ticket
             try {
-                if (!validUpload(file)) throw new Error(uploadError())
+                if (!validUpload(file)) throw new Error(uploadError(file))
                 const png = await imageFileToPngDataUrl(file, 512)
                 if (active() && id === ticket && !pending) refresh(face, png)
-            } catch (err) { if (active() && id === ticket) $('.ps-status').textContent = err.message }
+            } catch (err) { if (active() && id === ticket) say(err.message, true) }
         }
         view.onclick = async e => {
             const button = e.target.closest('[data-ps]')
             if (!button || pending) return
             const { ps, value } = button.dataset
             if (ps === 'back') return onBack()
-            if (ps === 'save' || ps === 'give') {
+            if (ps === 'undo') return back('undo', 'redo')
+            if (ps === 'redo') return back('redo', 'undo')
+            if (ps === 'save') {
                 if (existingId && !state.manual) return
                 pending = true
                 view.inert = true
                 ++ticket
-                $('.ps-status').textContent = ps === 'give' ? tt('送出中…', 'Giving…') : tt('保存中…', 'Saving…')
+                say(tt('保存中…', 'Saving…'))
                 try {
-                    const status = await onSave(ps === 'save')
+                    const status = await onSave()
                     if (active()) {
                         if (existingId) draw()
-                        $('.ps-status').textContent = status || tt('已保存', 'Saved')
+                        say(status || tt('已保存', 'Saved'))
                     }
                 } catch (err) {
-                    if (active()) $('.ps-status').textContent = err.message || tt('保存失败，请重试','Could not save. Try again')
+                    if (active()) say(err.message || tt('保存失败，请重试','Could not save. Try again'), true)
                 } finally {
                     pending = false
                     view.inert = false
@@ -155,11 +163,31 @@ export function editor(host, state, { title, onChange, onBack, onSave, existingI
             draw()
         }
     }
+    view.onkeydown = e => {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 'z' || pending) return
+        e.preventDefault()
+        back(...(e.shiftKey ? ['redo', 'undo'] : ['undo', 'redo']))
+    }
     host.replaceChildren(view)
     draw()
 }
 
-export const fresh = (face, upload = '') => ({ face, upload, tab:'hair', channel:'', filter:'', manual:false })
+export const fresh = (face, upload = '') => ({ face, upload, tab:'hair', channel:'', filter:'', manual:false, undo:[], redo:[] })
+
+// The looks before and after the one that is shown. What was undone cannot be done again once another change is made.
+const STEPS = 50
+const look = ({ face, upload, currentPortrait, manual }) => ({ face, upload, currentPortrait, manual })
+export function changed(state) {
+    state.undo = [...state.undo, look(state)].slice(-STEPS)
+    state.redo = []
+}
+export function step(state, from, to) {
+    const next = state[from].pop()
+    if (!next) return false
+    state[to].push(look(state))
+    Object.assign(state, next)
+    return true
+}
 
 // What is given to a partner by the edits, as the host takes it. What covers its look, a picture or an
 // outfit that is `shown`, goes off when another look is put on.
@@ -171,10 +199,10 @@ export function outfitChange(state) {
 }
 
 // What became of it, in the words of the page.
-export function outfitStatus(result, wear) {
-    if (result?.waits) return wear ? tt('已保存，待更换', 'Saved. Change pending') : tt('待送出', 'Pending')
+export function outfitStatus(result) {
+    if (result?.waits) return tt('已保存，待更换', 'Saved. Change pending')
     if (result?.refused?.length) return result.refused.some(one => one.program === 'wear') ? tt('已送到，未戴上', 'Given, not worn') : tt('未摘下', 'Not taken off')
-    return wear ? tt('已保存', 'Saved') : tt('已送到', 'Given')
+    return tt('已保存', 'Saved')
 }
 
 export async function mountAppearance(app, host) {
@@ -196,31 +224,31 @@ export async function mountAppearance(app, host) {
     const state = structuredClone(sources.get(key)) || await worn(identity)
     if (!host.contains(loading) || app.identity?.id !== id) return
     editor(host, state, {
-        title: identity.name || id,
+        title: tt('形象', 'Look'),
         existingId: id,
         onChange: () => sources.set(key, structuredClone(state)),
         onBack: () => {
             sources.delete(key)
             return mountAppearance(app, host)
         },
-        onSave: async wear => {
-            const png = state.upload || (wear ? await portraitPng(state.face) : '')
-            if (png && !png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
+        onSave: async () => {
+            const png = state.upload || await portraitPng(state.face)
+            if (!png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
             const change = outfitChange(state)
             const result = await post('/api/app/avatar', {
-                identity: id, wear, ...change, ...(png ? avatarPayload({ upload: state.upload, recipe: png }) : {}),
+                identity: id, wear: true, ...change, ...avatarPayload({ upload: state.upload, recipe: png }),
             })
             if (!result.ok) throw new Error(result.error || tt('保存失败，请重试', 'Save failed. Try again'))
             sources.delete(key)
             key = keyOf(result.data?.accessories)
             // While its world is stopped the page shows what is to be worn then.
-            if (result.data?.waits && wear) {
+            if (result.data?.waits) {
                 const { take_off, wear: on } = change.accessories || { take_off: state.accessories.filter(one => one.picture).map(one => one.name), wear: [{ name: 'picture', picture: true }] }
-                Object.assign(state, { manual: false, currentPortrait: '', shown: false, was: state.face, accessories: [...state.accessories.filter(one => !take_off.includes(one.name)), ...on] })
+                Object.assign(state, { manual: false, undo: [], redo: [], currentPortrait: '', shown: false, was: state.face, accessories: [...state.accessories.filter(one => !take_off.includes(one.name)), ...on] })
             } else Object.assign(state, await worn({ ...identity, ...result.data, id }))
             await app.reloadIdentities?.()
             app.refreshShell?.()
-            return outfitStatus(result.data, wear)
+            return outfitStatus(result.data)
         },
     })
 }

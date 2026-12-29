@@ -141,6 +141,17 @@ class OneWayTests(Alone):
         self.assertEqual([getattr(creation.wrong_name(name, besides="rosa"), "code", None) for name in ("Rosa", " ROSA ", "Juno", " 小薇 ", " ", None, "a\nb", "x" * 201)],
                          [None, None, None, "name_taken", "name_empty", "name_empty", "name_long", "name_long"])
         self.assertEqual(creation.wrong_name("rosa").zh, "已经有一个伙伴叫“rosa”，换一个名字")
+        for rename in (lambda name: host.identity_change(None, {"action": "rename", "id": "rosa", "name": name}), lambda name: cli.main(["--identity", "rosa", "rename", name]), lambda name: Agent("rosa").rename(name)):
+            with contextlib.redirect_stdout(io.StringIO()):
+                for name, code in (("小薇", "name_taken"), (" ", "name_empty"), ("a\nb", "name_long")):
+                    with self.subTest(name), self.assertRaises(Problem) as refused:
+                        rename(name)
+                    self.assertEqual((refused.exception.code, Identity("rosa").name), (code, "Rosa"))
+                rename("ROSA")
+                self.assertEqual(Identity("rosa").name, "ROSA")
+                rename("Rosa")
+        with self.assertRaises(ValueError):  # of none that is named, not the one that is in use
+            host.identity_change(None, {"action": "rename", "name": "Juno"})
 
     def test_one_that_is_brought_here_keeps_its_name_or_gets_the_next(self):
         from harness_agent.identity import take

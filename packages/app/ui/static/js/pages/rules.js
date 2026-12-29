@@ -34,7 +34,7 @@ function findRule(flat, key) {
 }
 
 function renderDetail(cur) {
-    if (!cur) return empty(tt('暂无规则文件', 'No rule files'), '')
+    if (!cur) return empty(tt('空', 'Empty'))
     return `<div class="cu-ins-head">`
         + `<div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(cur.path || '')}</p></div>`
         + `<div class="cu-ins-acts"><span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span><button type="button" class="b" data-rl-save>${tt('保存', 'Save')}</button></div>`
@@ -48,7 +48,7 @@ export async function draw(ctx) {
     const got = await ctx.get('/api/app/rules', { identity: identId, ...chatScope(app) })
     if (!got) {
         lastData = null
-        return problem(failed.get('/api/app/rules'), { title: tt('无法加载规则文件', 'Failed to load rules'), retry: 'settings' })
+        return problem(failed.get('/api/app/rules'), { title: tt('读不到规则', 'Failed to load rules'), retry: 'settings' })
     }
     lastData = { got, identId, scopeParams: chatScope(app) }
     const { groups, flat } = groupedRules(got)
@@ -69,9 +69,9 @@ export async function draw(ctx) {
         ? groups.map((g) => `<div class="cu-sec">${esc(g.label)}</div>` + g.items.map((f) => {
             const key = ruleKey(f)
             return `<button type="button" class="cu-item${key === selectedRule ? ' on' : ''}" data-rl-sel="${esc(key)}">`
-                + `${icon('file', 14)}<span class="cu-it-main"><b>${esc(f.title || f.name)}</b><small>${f.exists ? tt('已存在', 'active') : tt('新建', 'new')}</small></span></button>`
+                + `${icon('file', 14)}<span class="cu-it-main"><b>${esc(f.title || f.name)}</b><small>${f.exists ? tt('已有', 'exists') : tt('没有', 'none')}</small></span></button>`
         }).join('')).join('')
-        : empty(tt('暂无规则文件', 'No rule files'), '')
+        : empty(tt('空', 'Empty'))
 
     return policyHtml
         + `<div class="cu-split st-split-body" data-rules-wb>`
@@ -142,7 +142,7 @@ export function wire(ctx, pane) {
             if (ctx.setDirty) ctx.setDirty(false)
             if (dirty) dirty.hidden = true
             const activeItem = wb.querySelector(`[data-rl-sel="${CSS.escape ? CSS.escape(selectedRule) : selectedRule}"] small`)
-            if (activeItem) activeItem.textContent = tt('已存在', 'active')
+            if (activeItem) activeItem.textContent = tt('已有', 'exists')
             if (ctx.invalidateCache) ctx.invalidateCache('/api/app/rules')
             toast(tt(`已保存 ${cur.title || cur.name}`, `Saved ${cur.title || cur.name}`))
         }

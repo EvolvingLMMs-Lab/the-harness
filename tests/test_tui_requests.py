@@ -15,11 +15,15 @@ from test_life_world import until
 from test_tui_agent import Following
 
 from harness import requests
+from harness.words import word
 from harness.tui import agent as life_view, views
 from prompt_toolkit.document import Document
 from harness_agent.agent import Reply
 from test_tui_recovery import chat as bare_chat
 from test_world_agent_wake import cause_in
+
+# What the shared words call them.
+OWN, ASK_FIRST, DO_NOT_ASK = word("workspace", "work directory"), word("rule", "nobody"), word("rule", "agent")
 
 HERE, THERE = {"here": True, "folder": None}, {"here": False, "folder": "/srv", "machine": "ada@far", "port": 22}
 
@@ -30,9 +34,9 @@ class WordTests(unittest.TestCase):
         self.assertEqual([requests.cost({"where": where}) for where in (HERE, {"here": True, "folder": "/srv", "machine": "ada@localhost"}, THERE)],
                          [local, local, "This command runs on ada@far and can change anything your account there can change."])
         self.assertEqual([requests.cost({"where": where}, True) for where in (HERE, THERE)],
-                         ["The Agent will run commands here without asking you; they can do anything you can do on this computer.",
+                         [word("cost", "always here"),
                           "Commands run on ada@far and can change anything your account there can change."])
-        self.assertEqual([requests.where_text(where) for where in (HERE, THERE)], ["Work directory", "SSH · ada@far:22 · /srv"])
+        self.assertEqual([requests.where_text(where) for where in (HERE, THERE)], [OWN, "SSH · ada@far:22 · /srv"])
 
     def test_what_is_requested_of_a_connection_or_the_app(self):
         letter = {"object": "/App/email", "of": None, "number": 1, "program": "send_email", "arguments": {"to": "a@b.c", "text": "one\ntwo"}, "where": None, "by": {"path": "/Agent"}}
@@ -104,12 +108,12 @@ class RequestTests(ChatCase):
         self.until(lambda: self.chat.ask is not None)
         self.assertEqual((self.chat.ask["what"], self.options()), ("$ echo hi", ["Allow once", "Always allow", "Refuse", "Later"]))
         drawn = "".join(text for _, text in self.chat._asking())
-        self.assertIn("Ada · Work directory\n  Once allowed, this command can do anything you can do on this computer.", drawn)
+        self.assertIn(f"Ada · {OWN}\n  Once allowed, this command can do anything you can do on this computer.", drawn)
         self.assertIn("❯ 4. Later", drawn)
         self.assertIn("Enter to answer · esc: Refuse", drawn)
         self.pick("Allow once")
         self.until(lambda: any("Exit 0" in line for line in self.printed))
-        self.assertEqual(self.printed[-3:], ["✓ Allowed  $ echo hi  · Work directory", "$ echo hi  · Allowed · Exit 0", "  hi"])
+        self.assertEqual(self.printed[-3:], [f"✓ Allowed  $ echo hi  · {OWN}", "$ echo hi  · Allowed · Exit 0", "  hi"])
         self.assertEqual((self.decided(), self.chat.ask), ([(T, "allow once", {"request": 1})], None))
         self.assertIn("$ echo hi  · Allowed · Exit 0", str(life_view.details(self.conversation.transcript_records())))
         again = Following(life_view.AgentChat(self.routes, {"id": "ada", "name": "Ada"}))
@@ -121,7 +125,7 @@ class RequestTests(ChatCase):
         self.until(lambda: self.chat.ask is not None)
         self.chat._decline()  # Esc
         self.until(lambda: self.printed)
-        self.assertEqual((self.printed, self.decided(), self.command()), (["⊘ Refused  $ echo hi  · Work directory"], [(T, "refuse", {"request": 1})], None))
+        self.assertEqual((self.printed, self.decided(), self.command()), ([f"⊘ Refused  $ echo hi  · {OWN}"], [(T, "refuse", {"request": 1})], None))
 
     def test_what_the_model_asks_itself_has_the_options_it_gives(self):
         options = [{"optionId": "o1", "name": "Yes, and don't ask again", "kind": "allow_always"}, {"optionId": "o2", "name": "No", "kind": "reject_once"}]
@@ -164,7 +168,7 @@ class RequestTests(ChatCase):
         self.assertEqual(self.call(self.ada, T, "execute", command="echo free"), 2)
         self.assertEqual(self.over(2)["output"], "free\n")
         self.assertIsNone(self.chat.ask)
-        self.listed("Work directory", 0)
+        self.listed(OWN, 0)
         self.assertEqual(self.decided()[-1], (T, "withdraw", {"program": "execute"}))
         self.requested("echo again")
         self.until(lambda: self.chat.ask is not None)
@@ -187,7 +191,7 @@ class RequestTests(ChatCase):
 
     def approvers(self, *steps):
         """`/requests`, the work directory, Who can approve, and then these: the row that is taken of each list, or what is typed. Gives the lists."""
-        tasks, seen, left = [], [], ["Work directory", "Who can approve…", *steps]
+        tasks, seen, left = [], [], [OWN, "Who can approve…", *steps]
         self.chat.app.create_background_task = tasks.append
         self.chat._view = lambda view: view
 
@@ -208,7 +212,7 @@ class RequestTests(ChatCase):
         bo, eve = {"platform": "harness", "account": "bo"}, {"platform": "mail", "account": "eve@x"}
         seen = self.approvers("Add…", "bo", "Add…", "mail:eve@x", "Add…", "nobody", "bo", "Remove", "You", "Remove", "Cancel")
         self.assertEqual(self.decided(), [(T, "consenting", {"add": [bo]}), (T, "consenting", {"add": [eve]}), (T, "consenting", {"remove": [bo]})])
-        self.assertEqual([title for title, *_ in seen][-3:], ["Remove You?", "Remove yourself?", "Who can approve · Work directory"])
+        self.assertEqual([title for title, *_ in seen][-3:], ["Remove You?", "Remove yourself?", f"Who can approve · {OWN}"])
         self.assertEqual(seen[-1][1], ["You", "mail:eve@x", "Add…"])
         self.assertIn("No such name; write people on a platform as platform:account", [text for *_, text in seen])
         self.posts.clear()
@@ -236,8 +240,8 @@ class RequestTests(ChatCase):
         self.pick("Later")
         self.assertEqual((self.chat.ask, self.decided(), len(self.chat.requests)), (None, [], 1))
         self.assertIn("waits for you", str(self.chat._status()))
-        lines = self.listed("Work directory")
-        self.assertEqual([" ".join(line.split()) for line in lines], ["Work directory $ echo hi", "Work directory Ask first"])
+        lines = self.listed(OWN)
+        self.assertEqual([" ".join(line.split()) for line in lines], [f"{OWN} $ echo hi", f"{OWN} {ASK_FIRST}"])
         self.assertEqual(self.chat.ask["what"], "$ echo hi")
 
     def test_a_command_answers_the_one_that_waits(self):
@@ -287,7 +291,7 @@ class RequestTests(ChatCase):
             for command in ("/approve", "/deny"):
                 self.chat.submit(command)
                 asyncio.run(tasks.pop())
-        rows = [f"Work directory $ echo {number}" for number in (1, 2, 3)]
+        rows = [f"{OWN} $ echo {number}" for number in (1, 2, 3)]
         self.assertEqual(lists, [("Allow once", rows), ("Refuse", [rows[0], rows[2]])])
         self.assertEqual(self.decided(), [(T, "allow once", {"request": 2}), (T, "refuse", {"request": 3})])
 
@@ -296,14 +300,14 @@ class RequestTests(ChatCase):
             return "".join(text for _, text in self.chat._mode())
 
         self.until(lambda: self.chat._rule() is not None or self.conversation.nudge())
-        self.assertEqual(mode(), "  ⏵⏵ Run commands: Ask first (shift+tab to cycle)")
+        self.assertEqual(mode(), f"  ⏵⏵ Run commands: {ASK_FIRST} (shift+tab to cycle)")
         self.chat._cycle_level()
         self.assertEqual((self.options(), self.chat.ask["why"], self.decided()), (["Always allow", "Back"], requests.cost(HERE, True), []))
         self.pick("Always allow")
-        self.assertEqual((mode(), self.decided()), ("  ⏵⏵ Run commands: Always allow (shift+tab to cycle)", [(T, "allow", {"program": "execute"})]))
+        self.assertEqual((mode(), self.decided()), (f"  ⏵⏵ Run commands: {DO_NOT_ASK} (shift+tab to cycle)", [(T, "allow", {"program": "execute"})]))
         self.chat._cycle_level()  # that it asks again holds at once
         self.assertEqual((mode(), self.decided()[-1], self.chat.ask),
-                         ("  ⏵⏵ Run commands: Ask first (shift+tab to cycle)", (T, "withdraw", {"program": "execute"}), None))
+                         (f"  ⏵⏵ Run commands: {ASK_FIRST} (shift+tab to cycle)", (T, "withdraw", {"program": "execute"}), None))
         self.decide("allow", program="execute")  # in the app
         self.until(lambda: requests.allowed(self.chat._rule()))
         self.conversation.chat = "c-1"  # a conversation on a platform is only read
@@ -333,9 +337,9 @@ class RequestTests(ChatCase):
         self.pick("Allow once")
         self.assertEqual((self.chat.notes, self.chat.ask, self.chat.requests), (["— Allow once: Takes effect on resume"], None, []))
         self.assertEqual(self.printed, [])
-        self.assertEqual([" ".join(line.split()) for line in self.listed("Work directory", 1)], ["Work directory Ask first"])
+        self.assertEqual([" ".join(line.split()) for line in self.listed(OWN, 1)], [f"{OWN} {ASK_FIRST}"])
         self.pick("Always allow")
-        self.assertEqual([" ".join(line.split()) for line in self.listed("none")], ["Work directory Always allow · Takes effect on resume"])
+        self.assertEqual([" ".join(line.split()) for line in self.listed("none")], [f"{OWN} {DO_NOT_ASK} · Takes effect on resume"])
         self.ada.resume()
         self.until(lambda: any("Exit 0" in line for line in self.printed))
 

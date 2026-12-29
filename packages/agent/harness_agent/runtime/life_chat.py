@@ -38,6 +38,7 @@ from harness_agent.app.conversations import ABOUT as OBJECT, KEPT, MESSAGE, READ
 from harness_agent.app.attachments import STORED, stored
 from harness_agent.app.exchange import event_key
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
+from harness_agent.app.participants import MADE_BY
 from harness_agent.memory.state import read, save
 from harness_agent.places.chats import MAIN
 from harness_agent.places.commons import reply_excerpt
@@ -107,6 +108,13 @@ def _began_from(store: ObjectStore, branch: str) -> tuple[str, int]:
     return store.entry(conversation)[1], int(number)
 
 
+def _says(own: dict[str, Any]) -> str:
+    """The first line of what an object says, by its content, or else its name."""
+    content = own.get("content")
+    said = (own.get("title"), own.get("name"), content if isinstance(content, str) else blocks.text_of(content), next((one["name"] for one in blocks.others_in(content) if one.get("name")), None), own.get("text"), own.get("url"))
+    return next((line[:TITLE] for one in said if isinstance(one, str) and (line := _on_one_line(one.strip().partition("\n")[0]))), "")
+
+
 class LifeChat:
     def __init__(self, life: Life) -> None:
         self._life = life
@@ -133,6 +141,35 @@ class LifeChat:
                           if (own := self._content(path) or {}).get("messages")}
             save(self._file, self._read)
         self._shown = read(folder / SHOWN, {}, recover=True)
+
+    # What an object is, for a person.
+
+    def told(self, paths: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """What a person knows the objects at some paths by, for the frontends; of one that says nothing of itself, or is not there, there is nothing. `text`: the first
+        line of what it says, or its name; `by`: the participant who made it; `path`: which object says that, itself or the one it is in; `time`, if it has one;
+        `chat` and `seq`: the message that it is, or is in, if the frontends list that conversation; `file`: true for one that is attached. Executes nothing."""
+        with self._reading():
+            listed, found = set(self._all().values()), {}
+            for path in dict.fromkeys(paths):
+                if one := self._told(path, listed):
+                    found[path] = one
+        return found
+
+    def _told(self, path: str, listed: set[str]) -> dict[str, Any]:
+        steps, one, by = path.split("/"), {}, None
+        while len(steps) > 3 and steps[1] in (AGENT, APP):  # up to what a component contains
+            here = "/".join(steps)
+            own = self._content(here) or {}
+            if not one and (said := _says(own)):
+                one = {"text": said, "path": here, **({"time": own["time"]} if type(own.get("time")) in (int, float) else {}), **({"file": True} if "file" in own else {})}
+            by = by or next((of for name in MADE_BY if isinstance(of := own.get(name), dict) and (of == AGENT_ITSELF or "account" in of)), None)
+            if "sender" in own and (conversation := here.rpartition("/")[0]) in listed:
+                one |= {"chat": self.chat_of(conversation), "seq": self._seq(here)}
+                break
+            steps.pop()
+        if one.get("text") and by:
+            one["by"] = {"platform": PLATFORM, "account": self._life.identity.id} if by == AGENT_ITSELF else by
+        return one if one.get("text") else {}
 
     # What the messages are about.
 

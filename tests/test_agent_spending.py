@@ -67,6 +67,17 @@ class AccountTests(TestCase):
         self.paid = SimpleNamespace(model="paid", base_url=None)
         self.local = SimpleNamespace(model="local", base_url="http://127.0.0.1:8000/v1")
 
+    def test_a_call_of_unknown_price_is_not_one_of_this_computer(self):
+        unknown = SimpleNamespace(model="far", base_url="https://api.example.com/v1")
+        self.account.charge(self.paid, {"cost_usd": 0.75}, {"kind": "chat", "id": "s1"})
+        self.account.charge(self.local, {"input_tokens": 10}, {"kind": "chat", "id": "s2"})
+        for _ in range(2):
+            self.account.charge(unknown, {"input_tokens": 10}, {"kind": "chat", "id": "s1"})
+        week = self.account.span("week")
+        self.assertEqual(week["calls"], {"total": 4, "priced": 1, "plan": 0, "unpriced": 3, "unknown": 2})
+        self.assertEqual((week["days"][-1]["unpriced_calls"], week["days"][-1]["unknown_calls"]), (3, 2))
+        self.assertEqual({row["id"]: row["unknown_calls"] for row in week["by_source"]}, {"s1": 2, "s2": 0})
+
     def test_calls_are_kept_and_none_is_limited(self):
         self.account.charge(self.paid, {"cost_usd": 0.75}, {"kind": "chat", "id": "s1"})
         self.account.charge(self.paid, {"cost_usd": 50.0}, {"kind": "task", "id": "r1"})

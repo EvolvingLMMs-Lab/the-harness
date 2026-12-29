@@ -162,11 +162,14 @@ class Account:
         """What was spent over a stretch of days: `name` today, week (the last 7 days) or
         month (the last 30), ending today; or the days `start` to `end` (YYYY-MM-DD, both
         included). {range, start, end, cost_usd, plan_usd, seconds, calls: {total, priced,
-        plan, unpriced}, days, by_source, by_model}:
+        plan, unpriced, unknown}, days, by_source, by_model}:
 
             calls      priced: with a price (reported or estimated); plan: under a plan the
                        user has (no charge; plan_usd is what they would cost at list
-                       prices); unpriced: a model on this computer, or no price known
+                       prices); unpriced: a model on this computer, or no price known;
+                       unknown: those of the unpriced ones of which no price is known. A
+                       day has them as `<kind>_calls`, and what is in by_source as
+                       `unknown_calls` too
             days       one row for every day of the stretch, oldest first; empty when no
                        call was made in it
             by_source  what the calls were for, largest first: {kind, id, title, whose,
@@ -187,12 +190,12 @@ class Account:
                 raise ValueError("the first day is not after the last, and a stretch is at most ten years")
             name = "days"
         total = {"cost_usd": 0.0, "plan_usd": 0.0, "seconds": 0.0}
-        calls = {"total": 0, "priced": 0, "plan": 0, "unpriced": 0}
+        calls = {"total": 0, "priced": 0, "plan": 0, "unpriced": 0, "unknown": 0}
         days, sources, models = [], {}, {}
         for offset in range((last - first).days + 1):
             day = (first + timedelta(days=offset)).isoformat()
             row = {"date": day, "cost_usd": 0.0, "plan_usd": 0.0, "calls": 0, "priced_calls": 0, "plan_calls": 0,
-                   "unpriced_calls": 0}
+                   "unpriced_calls": 0, "unknown_calls": 0}
             for call in self.calls(day):
                 kind = "priced" if call.get("priced") else "plan" if call.get("basis") == "plan" else "unpriced"
                 spent, listed = float(call.get("cost_usd") or 0), float(call.get("plan_usd") or 0)
@@ -203,6 +206,9 @@ class Account:
                 row[f"{kind}_calls"] += 1
                 calls["total"] += 1
                 calls[kind] += 1
+                unknown = kind == "unpriced" and call.get("basis") != "local"
+                row["unknown_calls"] += unknown
+                calls["unknown"] += unknown
                 total["cost_usd"] += spent
                 total["plan_usd"] += listed
                 total["seconds"] += seconds
@@ -210,10 +216,11 @@ class Account:
                 entry = sources.setdefault(f"{source.get('kind', 'other')}:{source.get('id', '')}",
                                            {"kind": source.get("kind", "other"), "id": source.get("id", ""),
                                             "title": source.get("title"), "whose": source.get("whose"),
-                                            "cost_usd": 0.0, "plan_usd": 0.0, "calls": 0, "seconds": 0.0, "last": 0})
+                                            "cost_usd": 0.0, "plan_usd": 0.0, "calls": 0, "unknown_calls": 0, "seconds": 0.0, "last": 0})
                 entry["cost_usd"] += spent
                 entry["plan_usd"] += listed
                 entry["calls"] += 1
+                entry["unknown_calls"] += unknown
                 entry["seconds"] += seconds
                 entry["last"] = max(entry["last"], float(call.get("time") or 0))
                 if source.get("title"):
