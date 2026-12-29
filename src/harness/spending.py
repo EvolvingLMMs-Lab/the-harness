@@ -28,9 +28,13 @@ import time
 from urllib.parse import urlsplit
 
 from .core.procs import file_lock
+from .words import word
 
 # The stretches a frontend asks for by name, in days up to and including today.
 RANGES = {"today": 1, "week": 7, "month": 30}
+
+# The least and the most of the dollars that the model of an agent may use in 24 hours; None is no limit.
+QUOTA_DOLLARS = (1, 1000)
 
 # path -> ((size, mtime_ns, inode), the rows parsed): Account.calls reads a day's file again
 # only when it changed.
@@ -262,16 +266,30 @@ def line(spent: dict) -> str:
 def quota_rows(quota: dict, zh: bool = False) -> list[tuple[str, str]]:
     """The quota of an agent's model (the agent package's world.Model.change) as every frontend shows it: the
     name and value of its 24 hour limit, and what is left with the time when the model can execute again."""
-    limit, when = quota.get("limit"), quota.get("next")
+    limit, when, language = quota.get("limit"), quota.get("next"), "zh" if zh else "en"
     at = "" if when is None else time.strftime(" · %H:%M", time.localtime(when))
-    return [("24 小时上限" if zh else "24-hour limit",
-             ("不限" if zh else "No limit") if limit is None else f"${limit:g}"),
-            ("剩余" if zh else "Left", f"{quota.get('left', 0)}%{at}")]
+    return [(word("quota", "limit", language), word("quota", "none", language) if limit is None else f"${limit:g}"),
+            (word("quota", "left", language), f"{quota.get('left', 0)}%{at}")]
 
 
-def span_lines(span: dict, titles: dict | None = None) -> list[str]:
-    """A stretch of spending (Account.span) as lines for /usage and harness usage: the total,
-    the calls by kind, the days, and what it was for. `titles`: {source id: what to call it}."""
+def quota_limit(text, zh: bool = False) -> float | None:
+    """The 24-hour limit as it is typed: None for none (nothing, "none" or "off"), or a number of dollars. A ValueError when it is neither."""
+    typed = str(text if text is not None else "").strip()
+    if typed.lower() in ("", "none", "off"):
+        return None
+    try:
+        dollars = float(typed)
+    except ValueError:
+        dollars = float("nan")
+    least, most = QUOTA_DOLLARS
+    if not least <= dollars <= most:
+        raise ValueError(word("quota", "range", "zh" if zh else "en", least=least, most=most))
+    return dollars
+
+
+def span_lines(span: dict) -> list[str]:
+    """A stretch of spending (Account.span) as lines for the-harness usage: the total,
+    the calls by kind, the days, and what it was for."""
     calls = span["calls"]
     if not calls["total"]:
         return [f"No model calls from {span['start']} to {span['end']}."]
@@ -286,23 +304,17 @@ def span_lines(span: dict, titles: dict | None = None) -> list[str]:
             bar = "█" * round(20 * day["cost_usd"] / top)
             lines.append(f"  {day['date']}  {usd(day['cost_usd']):>10}  {day['calls']:>4} calls  {bar}")
     for source in span["by_source"]:
-        name = (titles or {}).get(source["id"]) or source.get("title") or source.get("id") or source["kind"]
+        name = source.get("title") or source.get("id") or source["kind"]
         lines.append(f"  {source['kind']:<8} {str(name)[:44]:<44} {usd(source['cost_usd']):>10}  {source['calls']} calls")
     return lines
 
 
-def report(account: Account, *, week: bool = False) -> list[str]:
-    """Lines for /usage and the-harness usage: today's spending, by conversation and task, and
-    with `week` the last seven days."""
-    spent = account.day()
+def report(spent: dict) -> list[str]:
+    """A day (Account.day) as lines for the-harness usage: what was spent, by conversation and task."""
     lines = [f"Today ({spent['date']}): {usd(spent['cost_usd'])}; {spent['priced_calls']} priced calls, "
              f"{spent['unpriced_calls']} calls without a price"]
     for source in spent["by_source"]:
         name = source.get("title") or source.get("id") or source.get("kind")
         lines.append(f"  {source.get('kind', 'other'):<6} {str(name)[:48]:<48} {usd(source['cost_usd']):>10}  "
                      f"{source['calls']} calls")
-    if week:
-        lines.append("Last seven days:")
-        for day in account.week():
-            lines.append(f"  {day['date']}  {usd(day['cost_usd']):>10}  {day['calls']} calls")
     return lines

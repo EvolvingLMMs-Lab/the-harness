@@ -41,7 +41,7 @@ from harness.sdk import Preempted, RequestCancellation, SpendingLimit, atomic_wr
 from harness_agent.world.backends import NOT_GIVEN
 
 # What can be tuned, all of it here. Dollars are at list prices.
-LIMITS = (1.0, 1000.0)            # the 24 hour limits that can be set; None: no limit, the default
+LIMITS = spending.QUOTA_DOLLARS   # the 24 hour limits that can be set; None: no limit, the default
 KEPT_SHARE = 1 / 3                # of the limit, that is kept at most; the rest comes back in 24 hours
 START_SHARE = 0.05                # of what is kept at most, that has to be there for an execution to begin
 DEBT_SHARE = 0.25                 # of what is kept at most, that is still owed after using too much

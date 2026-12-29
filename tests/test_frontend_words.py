@@ -1,0 +1,90 @@
+"""What the desktop app, the terminal chat and the command line call things is declared once (harness/words.py), and what is composed of these names is the
+same in each: the cases of `frontend_cases.json` are said here as the terminal chat and the command line say them, and in
+packages/app/ui/static/js/frontend_words.test.mjs as the app does."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unittest
+
+import helpers  # noqa: F401
+
+from harness import agent_text, requests, spending, words, workspaces
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = json.loads(Path(__file__).with_name("frontend_cases.json").read_text(encoding="utf-8"))
+IDENTITIES = [{"id": "ada", "name": "Ada"}, {"id": "bo", "name": "Bo"}]
+
+
+def quota(row, zh=False):
+    (_, limit), (_, left) = spending.quota_rows(row, zh)
+    return {"limit": limit, "left": left}
+
+
+def typed(text):
+    try:
+        limit = spending.quota_limit(text)
+    except ValueError:
+        return "wrong"
+    return "none" if limit is None else limit
+
+
+SAID = {
+    "judgment": agent_text.judgment_text, "value": agent_text.value_text, "action": agent_text.action_text, "call": agent_text.call_text,
+    "rewrites": agent_text.rewrites_text, "result": agent_text.result_text, "life": agent_text.life_text, "channel": agent_text.channel_state, "messages": agent_text.messages_text,
+    "participant": lambda by: agent_text.participant_text(by, "Ada", IDENTITIES), "cost": requests.cost,
+    "always": lambda program: requests.always_text({"program": program}), "program": requests.program_text, "exact": requests.exact, "where": requests.where_text,
+    "rule": lambda rule: {"on": requests.allowed(rule), "text": requests.rule_text(rule).split(" · ")[0]},
+    "workspace": workspaces.state_of, "command": workspaces.became, "task": lambda state: words.word("task", state),
+    "quota": quota, "typed quota": typed, "content": agent_text.content_of,
+}
+# Those that are said in both languages outside the app: what a page of settings shows, and the state in the status line.
+IN_CHINESE = {"life": lambda *given: agent_text.life_text(*given, language="zh"), "quota": lambda row: quota(row, True)}
+
+
+class FrontendWordsTests(unittest.TestCase):
+    def test_every_case_is_said_as_the_app_says_it(self):
+        self.assertEqual(sorted(SAID), sorted(CASES))
+        for kind, rows in CASES.items():
+            for row in rows:
+                with self.subTest(kind, given=row["given"]):
+                    self.assertEqual(SAID[kind](*row["given"]), row["en"])
+                    if kind in IN_CHINESE:
+                        self.assertEqual(IN_CHINESE[kind](*row["given"]), row["zh"])
+
+    def test_the_words_of_the_app_are_those_that_are_declared(self):
+        found = subprocess.run([sys.executable, str(ROOT / "tools" / "words.py"), "--check"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(found.returncode, 0, found.stdout + found.stderr)
+
+    def test_every_word_has_both_languages_with_the_same_places_to_fill(self):
+        for group, names in words.WORDS.items():
+            for name, both in names.items():
+                with self.subTest(group=group, name=name):
+                    self.assertTrue(all(both))
+                    self.assertEqual(*(sorted(re.findall(r"{(\w+)}", text)) for text in both))
+
+    def test_every_word_that_the_app_asks_for_is_declared(self):
+        """A name that is not in the table is shown as it is: a word misspelt in a module would be seen only by a person."""
+        for file in sorted((ROOT / "packages/app/ui/static/js").rglob("*.js")):
+            for group, name in re.findall(r"\bword\('([^']+)', '([^']+)'", file.read_text(encoding="utf-8")):
+                with self.subTest(file.name, group=group, name=name):
+                    self.assertIn(name, words.WORDS.get(group, {}))
+
+    def test_what_the_routes_gave_can_be_said(self):
+        """The tree, the blackboard and the records in each situation, as the host gave them (test_agent_page_samples)."""
+        samples = json.loads(Path(__file__).with_name("agent_page_samples.json").read_text(encoding="utf-8"))
+        for name, pages in samples.items():
+            with self.subTest(name):
+                if tree := pages.get("behavior_tree"):
+                    self.assertEqual(len(agent_text.tree_rows(tree)), len(tree["nodes"]))
+                    self.assertTrue(all(agent_text.node_lines(node) for node in tree["nodes"]))
+                if board := pages.get("blackboard"):
+                    self.assertEqual([at for at, row in enumerate(agent_text.blackboard_rows(board)) if row.endswith("This tick")], sorted(board["came"]))
+                for record in (pages.get("memory") or {}).get("records") or ():
+                    self.assertTrue(agent_text.record_row(record).strip())
+                    self.assertTrue(agent_text.record_lines(record))
+
+
+if __name__ == "__main__":
+    unittest.main()

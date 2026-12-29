@@ -3,7 +3,8 @@
 // Consumes the single-source-of-truth host endpoints `/api/agent/commons`, `/api/agent/showcase`,
 // `/api/agent/tasks`, and `/api/agent/feeds` identically to TUI (/commons, /showcase, /tasks, /feeds) and CLI.
 import { agent } from './api.js'
-import { esc, tt, when } from './i18n.js'
+import { esc, tt, when, word } from './i18n.js'
+import { WORDS } from './words.js'
 import { $, ic, on, toast, ask, confirm, empty, copy } from './ui.js'
 import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
@@ -938,12 +939,8 @@ function renderCommonsBody(app) {
     </div>`
 }
 
-const WORK_STATES = {
-    publishing: ['发布中', 'Publishing'], 'not published': ['没有发布', 'Not published'], removing: ['移除中', 'Removing'],
-    sending: ['发送中', 'Sending'], 'not sent': ['没有发出', 'Not sent'],
-}
 // What is not as it should end up: nothing for a work that is published or a comment that arrived.
-const workState = (it) => WORK_STATES[it.state] ? tt(...WORK_STATES[it.state]) + (it.reason ? ` · ${it.reason}` : '') : ''
+const workState = (it, reason = it.reason) => Object.hasOwn(WORDS.work, it.state ?? '') ? word('work', it.state) + (reason ? ` · ${reason}` : '') : ''
 
 function renderWorkComments(app, it) {
     const list = Array.isArray(it.comments) ? it.comments : []
@@ -970,7 +967,7 @@ function renderShowcaseBody(app = boundApp) {
               <span class="cm-badge">${esc(it.kind || 'file')}</span>
             </div>
             ${it.summary || it.preview ? `<div class="cm-sc-sum">${esc(it.summary || it.preview)}</div>` : ''}
-            <div class="cm-sc-foot"><span title="${esc(participantLabel(app, it.by))}">${esc(participantLabel(app, it.by))}</span><span>${esc(workState(it) && tt(...WORK_STATES[it.state]) || fmtClock(it.updated || it.created))}</span></div>
+            <div class="cm-sc-foot"><span title="${esc(participantLabel(app, it.by))}">${esc(participantLabel(app, it.by))}</span><span>${esc(workState(it, '') || fmtClock(it.updated || it.created))}</span></div>
           </button>
         `).join('')
         : empty(tt('橱窗里还没有作品', 'No works in showcase'))

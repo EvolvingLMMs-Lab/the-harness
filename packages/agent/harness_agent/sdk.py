@@ -103,8 +103,22 @@ class Ghost:
         return self._client().behavior_tree()
 
     def blackboard(self) -> dict:
-        """What the last tick measured: {items: [{what, object, value}], cause: the number of the one that caused it}."""
+        """What its behavior tree judges by, as it is now: {items: [{what, object, value}], came: the numbers of those that the last tick was
+        for} (harness agent blackboard)."""
         return self._client().blackboard()
+
+    def requests(self) -> dict:
+        """What waits for the person's consent and what is allowed without: {requests, objects, held, answered} (harness agent requests). The person
+        decides in the app or in the terminal chat."""
+        return self._client().get("consent")
+
+    def pause(self) -> dict:
+        """Stop its world; what is sent to it enters when it goes on. How it is then (harness agent pause)."""
+        return self._client().pause()
+
+    def resume(self) -> dict:
+        """Let it go on (harness agent resume)."""
+        return self._client().resume()
 
     # Its chats and what runs in them, over the session host: every frontend sees one life.
 
@@ -129,7 +143,8 @@ class Ghost:
     def say(self, text, *, chat="main", wait=True, timeout=900, files=()) -> dict:
         """Send it a message. With `wait` what it sent in the conversation until all was over that the message led to: {identity,
         session, answer: None if it sent nothing, messages} (`interrupted` when it was stopped); without, {chat, message_id} at once, or
-        {chat, queued} while its world is stopped. `files`: paths here, sent with the message, which is not waited for then."""
+        {chat, queued} while its world is stopped. `chat` can be "branch:" and the `id` of a message (`chat`): what is said begins a branch from
+        that one (harness agent branch). `files`: paths here, sent with the message, which is not waited for then."""
         if files:
             return self._client().say(text, chat, False, timeout, files)
         return self._client().say(text, chat, wait, timeout)

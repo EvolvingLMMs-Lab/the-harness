@@ -20,6 +20,7 @@ import helpers  # noqa: F401
 from test_life_chat import TalkCase  # first: it finds the packages
 from test_life_world import until
 
+from harness import agent_text
 from harness.host.client import RemoteError
 from harness.problems import Problem
 from harness.tui import agent as life_view, views, world
@@ -100,7 +101,7 @@ class MainConversationTests(TalkCase):
         conversation, following = self.follow()
         self.assertEqual(life_view.state_text(conversation.life), "")
         self.ada.pause()
-        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "paused"))
+        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "Identity paused"))
         conversation.send("later")
         self.assertTrue(until(lambda: [row["text"] for row in conversation.waiting] == ["later"]))
         self.assertEqual(self.said(following), [])
@@ -126,7 +127,7 @@ class MainConversationTests(TalkCase):
         self.assertTrue(until(lambda: self.said(following) == [("user", "one")]))
         self.settled_message(self.ada, self.send(self.ada, "@user", "two"))
         self.assertTrue(until(lambda: self.said(following)[-1] == ("reply", "two")))
-        last = main.last_message()
+        last = main.messages()["records"][-1]
         self.assertEqual(last["text"], "two")
         branch, there = self.follow(life_view.BRANCH + last["id"])
         self.assertTrue(until(lambda: self.said(there) == [("user", "one"), ("reply", "two")]))
@@ -142,8 +143,8 @@ class MainConversationTests(TalkCase):
         again, _ = self.follow(branch.chat)
         self.assertTrue(until(lambda: again.is_branch and not again.read_only))
         rows = main.client.get("chats")["chats"]
-        self.assertEqual([name for _, name in life_view.listed(rows)], ["Main conversation", "  instead", "bo"])
-        self.assertEqual([name for _, name in life_view.listed([row | {"hidden": "branched" in row} for row in rows])], ["Main conversation", "bo"])
+        self.assertEqual([name for _, name in agent_text.conversations(rows)], ["Main conversation", "  instead", "bo"])
+        self.assertEqual([name for _, name in agent_text.conversations([row | {"hidden": "branched" in row} for row in rows])], ["Main conversation", "bo"])
 
     def test_the_command_branch(self):
         kept = life_view.Client(Routes(self.server), "ada").post("attach", {"name": "shot.png", "type": "image/png", "data": "iVBORw=="})
@@ -152,20 +153,34 @@ class MainConversationTests(TalkCase):
         found._follow = lambda conversation: setattr(found, "conversation", conversation)
         found._put, found.app.create_background_task = put.append, tasks.append
 
-        def run():
+        def run(*picks):
             tasks.clear()
-            found.do_branch("")
-            for task in tasks:
-                asyncio.run(task)
+            left, seen = list(picks), []
+
+            async def choose(title, lines, **_):
+                seen.append(lines)
+                return left.pop(0)
+
+            with mock.patch.object(views, "choose", choose):
+                found.do_branch("")
+                for task in tasks:
+                    asyncio.run(task)
+            return seen
 
         found.conversation = life_view.AgentChat(found.host, found.identity)
-        run()
+        self.assertEqual([line.split(maxsplit=1)[1] for line in run(0)[0]], ["You: look"])
         self.assertEqual((put, found.notes), (["look"], ["[image: shot.png]"]))  # it is the person's own, to be sent again
         self.assertTrue(found.conversation.chat.startswith(life_view.BRANCH))
         answer = found.conversation.send("look closer")
         [record] = [row for row in self.ask("chat", chat=answer["chat"])["records"]]
         self.assertEqual((record["text"], [one["name"] for one in record["files"]]), ("look closer", ["shot.png"]))
         self.assertEqual([row["text"] for row in self.ask("chat")["records"]], ["look"])
+        self.settled_message(self.ada, self.send(self.ada, "@user", "and then"))  # any of the messages, not only the last: the one before it, two pages back
+        found.conversation = life_view.AgentChat(found.host, found.identity)
+        with mock.patch.object(life_view, "HISTORY", 1):
+            pages = run(1, 1)
+        self.assertEqual([[line.split(": ")[-1] for line in lines] for lines in pages], [["and then", "More…"], ["and then", "look"]])
+        self.assertEqual((put[-1], found.conversation.chat), ("look", life_view.BRANCH + self.ask("chat")["records"][0]["id"]))
         self.connected(self.ada)
         self.ada.tell("echo", self.entry("private:u1"))
         self.assertTrue(until(lambda: len(self.ask("chats")["chats"]) == 3))
@@ -176,7 +191,7 @@ class MainConversationTests(TalkCase):
     def test_why_its_model_does_not_execute_is_in_the_status_line(self):
         conversation, _ = self.follow()
         self.ada.problem = {"error": "no connection", "state": "failed"}
-        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "model error: no connection"))
+        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "Model error"))
 
     def test_the_behavior_tree_and_the_memory_are_shown_as_the_routes_give_them(self):
         client = life_view.Client(Routes(self.server), "ada")

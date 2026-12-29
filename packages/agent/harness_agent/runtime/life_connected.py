@@ -426,12 +426,20 @@ class LifeConnected:
 
     # Servers of tools.
 
-    def servers(self) -> list[dict[str, Any]]:
+    @staticmethod
+    def servers() -> list[dict[str, Any]]:
         """The servers that can be connected: those of the host, and the ones it offers. Each with `what`, `title`, `inputs`."""
         found = [{"what": SERVER + row["name"], "title": row["title"], "about": row["target"], "inputs": []} for row in connectors.mcp_servers()]
         there = {one["what"] for one in found}
         return found + [{"what": SERVER + entry["name"], "title": entry["title"], "about": entry["about"], "about_zh": entry.get("about_zh"), "inputs": entry["inputs"]}
                         for entry in mcp_directory.entries() if SERVER + entry["name"] not in there]
+
+    @staticmethod
+    def server_kinds() -> list[dict[str, Any]]:
+        """The servers that can be connected, each declared as a kind of channel is (`channels.kinds`): what it asks for are its fields."""
+        return [{"kind": one["what"], "name": channels.words(one["title"]), "about": channels.words({"en": one["about"] or "", "zh": one.get("about_zh") or one["about"] or ""}), "fields": [
+            {"id": row["name"], "label": channels.words({"en": str(row.get("label") or row["name"]), "zh": str(row.get("label_zh") or row.get("label") or row["name"])}),
+             "kind": "secret" if row.get("secret") else "text", "required": not row.get("optional"), "at_first": False} for row in one["inputs"]]} for one in LifeConnected.servers()]
 
     def _server(self, what: str) -> dict[str, Any]:
         found = next((one for one in self.servers() if one["what"] == what), None)

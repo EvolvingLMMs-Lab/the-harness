@@ -4,7 +4,10 @@
     harness agent say "TEXT"           send it a message and print the answer; --no-wait: only send it; --workspace NAME: about that one
     harness agent workspaces           its workspaces; connect PLACE, disconnect NAME, show NAME
     harness agent chats [-q TEXT]      its conversations: the main one, and those on connected platforms
+    harness agent branch NUMBER "TEXT"  a branch from a message, begun with TEXT; without a NUMBER the messages with theirs
+    harness agent requests             what waits for your consent, and what is allowed (you decide in the app or the terminal chat)
     harness agent stop [--chat CHAT]   stop what it is doing for the conversation (as Esc does)
+    harness agent pause | resume       stop its world, and let it go on
     harness agent new ID [--name NAME] [--text TEXT | --card FILE]
     harness agent use ID               the current identity
     harness agent list [-v]            the identities (-v: key fingerprints)
@@ -12,6 +15,7 @@
     harness agent rename NAME          its display name (the id stays)
     harness agent delete ID            after listing what goes, and asking
     harness agent tree                 its behavior tree
+    harness agent blackboard           what the behavior tree judges by
     harness agent memory [-q TEXT]     the records of its memory
     harness agent share ID --to PLACE  as a package (after showing what becomes public); --card
     harness agent adopt SOURCE         a new identity from a shared one or a character card
@@ -29,17 +33,15 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 from harness.sdk import providers, model_list
 from harness.sdk import data
 from harness.sdk import chat_model
 from harness.sdk import Credentials, Settings
-from harness.sdk import Problem, SpendingLimit, problems, spending
+from harness.sdk import Problem, SpendingLimit, agent_text, problems, spending, word
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError
-from harness_agent.world.model import open_model
 
-COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "tree", "memory", "chats", "stop", "workspaces")
+COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "tree", "blackboard", "memory", "chats", "branch", "requests", "stop", "pause", "resume", "workspaces")
 # Taking it with you (take.py).
 TAKE = ("share", "adopt", "backup", "restore", "retire", "unretire", "import")
 COMMANDS += TAKE
@@ -172,7 +174,16 @@ def _parser(prog: str = "the-harness ghost"):
     delete = commands.add_parser("delete", parents=[common], help="delete an identity")
     delete.add_argument("id")
     delete.add_argument("--yes", action="store_true", help="do not ask")
+    branch = commands.add_parser("branch", parents=[common], help="a branch of a conversation from one of its messages")
+    branch.add_argument("message", type=int, nargs="?", help="the number of the message (without one: the messages with theirs)")
+    branch.add_argument("text", nargs="?", help="what is said first in the branch")
+    branch.add_argument("--chat", default="main", help="the conversation (default: the main one)")
+    branch.add_argument("--no-wait", action="store_true", help="send it and return at once")
+    commands.add_parser("requests", parents=[common], help="what waits for your consent, and what is allowed without")
+    commands.add_parser("pause", parents=[common], help="stop its world; what is sent to it waits until it goes on")
+    commands.add_parser("resume", parents=[common], help="let it go on")
     commands.add_parser("tree", parents=[common], help="its behavior tree")
+    commands.add_parser("blackboard", parents=[common], help="the items its behavior tree judges by")
     memory = commands.add_parser("memory", parents=[common], help="the records of its memory, the latest first")
     memory.add_argument("-q", "--query", help="those that hold this text")
     memory.add_argument("--before", type=int, help="those with a lower number")
@@ -269,14 +280,14 @@ def _run(args):
         lines = []
         for row in rows:
             mark = "*" if row["current"] else " "
-            lines.append(f"{mark} {row['id']:<20} {row['name']}" + (f"  {row['fingerprint']}" if args.verbose else ""))
+            lines.append(f"{mark} {row['id']:<20} {row['name']}" + (f"  {word('life', 'paused')}" if row.get("paused") else "") + (f"  {row['fingerprint']}" if args.verbose else ""))
         _print(args, rows, "\n".join(lines) or "no identities yet")
         return 0
     if command == "delete":
         return _delete(args)
     if command in TAKE:
         return _take(args)
-    if command in ("say", "chats", "stop", "tree", "memory", "workspaces"):
+    if command in ("say", "chats", "branch", "requests", "stop", "pause", "resume", "tree", "blackboard", "memory", "workspaces"):
         return _over_the_host(args)
     identity = open_identity(args.identity)
     if command == "about":
@@ -293,41 +304,64 @@ def _run(args):
 def _over_the_host(args):
     """What the terminal chat and the app do too, over the session host."""
     from harness.sdk import workspaces
-    from harness_agent.frontends import Client, memory_lines, tree_lines
+    from harness_agent.frontends import Client, memory_lines, message_lines, request_lines
 
     client = Client(open_identity(args.identity).id)
     about = workspaces.find(client.workspaces(), args.workspace)["workspace"] if getattr(args, "workspace", None) else None
     if args.command == "workspaces":
         _workspaces(args, client, about)
     elif args.command == "say":
-        answer = client.say(args.text, args.chat, wait=not args.no_wait, about=about)
-        if args.json:
-            print(json.dumps(answer, ensure_ascii=False))
-        elif args.no_wait:
-            print(f"waits until {client.identity} goes on" if answer.get("queued") else f"sent to {client.identity}")
+        _said(args, client, client.say(args.text, args.chat, wait=not args.no_wait, about=about))
+    elif args.command == "branch":
+        if args.message is not None and not (args.text or "").strip():
+            raise Problem("nothing was given to say in the branch", 'the-harness ghost branch NUMBER "TEXT"', code="no_text")
+        found = client.get("chat", chat=args.chat, limit=1 if args.text else 40, before=args.message and args.message + 1)["records"]
+        if args.message is None:
+            _print(args, found, "\n".join(message_lines(found, client.people()[0])))
+        elif not found or found[0]["seq"] != args.message:
+            raise Problem(f"no message {args.message} in this conversation", "the-harness ghost branch lists them", code="no_message")
         else:
-            print(f"[{client.identity}]", file=sys.stderr)
-            if answer.get("interrupted"):
-                print(f"(stopped: {answer['interrupted']})", file=sys.stderr)
-            print(answer.get("answer") or "")
+            _said(args, client, client.say(args.text, f"branch:{found[0]['id']}", wait=not args.no_wait))
+    elif args.command == "requests":
+        found = client.get("consent")
+        _print(args, found, "\n".join(request_lines(found)))
+    elif args.command in ("pause", "resume"):
+        status = client.pause() if args.command == "pause" else client.resume()
+        _print(args, status, f"{client.identity} · {agent_text.life_text(status['state'], status.get('problem')) or word('workspace', 'running')}")
     elif args.command == "stop":
         answer = client.stop(args.chat, about)
         _print(args, answer, "stopped" if answer["stopped"] else "nothing was running")
     elif args.command == "tree":
-        nodes = client.behavior_tree()
-        _print(args, nodes, "\n".join(tree_lines(nodes)))
+        found = client.get("behavior_tree")
+        _print(args, found["nodes"], "\n".join(agent_text.tree_rows(found)))
+    elif args.command == "blackboard":
+        found = client.blackboard()
+        _print(args, found, "\n".join(agent_text.blackboard_rows(found)) or "(empty)")
     elif args.command == "memory":
         found = client.memory(args.query, before=args.before, limit=args.limit)
-        _print(args, found, "\n".join(memory_lines(found["records"]) + ([f"  --before {found['before']}"] if found["before"] else [])))
+        _print(args, found, "\n".join(memory_lines(found)))
     else:
         rows, lines = client.chats(args.query), []
-        for row in rows:
-            marks = [word for word, on in (("working", row["busy"]), (f"{row['unread']} new", row["unread"])) if on]
-            lines.append(f"  {row['chat']:<20} {str(row['title'])[:44]:<44} {' · '.join(marks)}".rstrip())
+        for row, title in agent_text.conversations(rows) if not args.query else [(row, str(row["title"])) for row in rows]:
+            marks = [mark for mark, on in (("working", row["busy"]), (f"{row['unread']} new", row["unread"])) if on]
+            lines.append(f"  {row['chat']:<20} {title[:44]:<44} {' · '.join(marks)}".rstrip())
             if row.get("match") and row["match"] != row["title"]:
                 lines.append(f"  {'':<20} {row['match'][:100]}")
         _print(args, rows, "\n".join(lines) or "no chats match")
     return 0
+
+
+def _said(args, client, answer):
+    """What came of a message."""
+    if args.json:
+        print(json.dumps(answer, ensure_ascii=False))
+    elif args.no_wait:
+        print(f"waits until {client.identity} goes on" if answer.get("queued") else f"sent to {client.identity}")
+    else:
+        print(f"[{client.identity}]", file=sys.stderr)
+        if answer.get("interrupted"):
+            print(f"(stopped: {answer['interrupted']})", file=sys.stderr)
+        print(answer.get("answer") or "")
 
 
 def _workspaces(args, client, path):
@@ -343,7 +377,7 @@ def _workspaces(args, client, path):
     elif args.action == "show":
         row, chat = client.workspace(path, limit=50), client.chat(about=path, limit=50)
         _print(args, {"workspace": row, "messages": chat["records"]},
-               "\n".join([f"{row['title']} · {row['state']} · {workspaces.where(row)}", *(window_lines(chat["records"], row["commands"]) or ["  empty"])]))
+               "\n".join([f"{row['title']} · {workspaces.state_of(row)} · {workspaces.where(row)}", *(window_lines(chat["records"], row["commands"]) or ["  empty"])]))
     else:
         rows = client.workspaces()
         _print(args, rows, "\n".join(workspace_lines(rows)) or "none")
@@ -539,7 +573,10 @@ def _take_run(args, take):
 
 
 def _dollars(text: str) -> float | None:
-    return None if text.lower() in ("none", "off") else float(text)
+    try:
+        return spending.quota_limit(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 def usage(arguments=None):
@@ -557,38 +594,16 @@ def usage(arguments=None):
     parser.add_argument("--fill", action="store_true", help="fill its quota up")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(arguments)
+    from harness_agent.frontends import Client, usage_lines
+
     try:
         identity = open_identity(args.identity)
-        budget_ok = identity.budget_available()
-        account = identity.account()
-        quota = open_model(identity, clock=time.time).change(
-            fill=args.fill, **({"limit": args.limit} if hasattr(args, "limit") else {}))
-    except IdentityError as error:
+        client = Client(identity.id)
+        if args.fill or hasattr(args, "limit"):
+            client.quota(**({"limit": args.limit} if hasattr(args, "limit") else {}), **({"fill": True} if args.fill else {}))
+        answer = client.usage(args.week, args.range or ("week" if args.week else "today"), args.start, args.end)
+    except (IdentityError, Problem, ValueError) as error:
         print(f"the-harness usage: {error}", file=sys.stderr)
         return 2
-    except ValueError as error:
-        print(f"the-harness usage: {error}", file=sys.stderr)
-        return 2
-    stretch = args.range or ("week" if args.week else "today")
-    try:
-        span = account.span(stretch, start=args.start, end=args.end)
-    except ValueError as error:
-        print(f"the-harness usage: {error}", file=sys.stderr)
-        return 2
-    today_data = {**account.day(), "budget_available": budget_ok}
-    if args.json:
-        print(json.dumps({"identity": identity.id, "budget_available": budget_ok, **span, "today": today_data, "quota": quota,
-                          **({"week": account.week()} if args.week else {})}, ensure_ascii=False, indent=2))
-        return 0
-    print(f"{identity.id} ({identity.name})")
-    if not budget_ok:
-        print(f"Today ({today_data['date']}): {today_data['calls']} calls")
-    else:
-        print("\n".join(spending.report(account)))
-    for name, value in spending.quota_rows(quota):
-        print(f"{name}: {value}")
-    if span["range"] != "today":
-        from harness_agent.places.chats import Chats
-
-        print("\n".join(spending.span_lines(span, Chats(identity).titles())))
+    _print(args, answer, "\n".join([f"{identity.id} ({identity.name})", *usage_lines(answer)]))
     return 0

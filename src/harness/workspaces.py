@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from .problems import Problem
+from .words import word
 
 # ssh://ada@host:22/home/ada, or ada@host:~/papers as scp takes it. A drive of Windows has one letter, so C:\papers is a folder.
 SSH = re.compile(r"ssh://(?P<host>[^/:]+)(?::(?P<port>\d+))?(?P<folder>/.*)?|(?P<scp_host>[^/\\:]{2,}):(?P<scp_folder>.*)")
@@ -23,8 +24,19 @@ def place_of(text: str) -> dict:
     return {"ssh": {"host": found["host"] or found["scp_host"], "folder": found["folder"] or found["scp_folder"] or "~", **({"port": int(port)} if port else {})}}
 
 
+def there(machine: str, port, folder: str) -> str:
+    """A place on another machine, as every frontend writes it."""
+    return f"SSH · {machine}{f':{port}' if port else ''} · {folder}"
+
+
 def where(row: dict) -> str:
-    """Where a workspace is."""
+    """Where a workspace is: a folder here, or a machine and a folder there."""
+    machine = row["place"].get("ssh")
+    return row["place"].get("folder") or "" if machine is None else there(machine["target"], machine.get("port"), machine["folder"])
+
+
+def address(row: dict) -> str:
+    """Where a workspace is, as it can be typed (`place_of`)."""
     machine = row["place"].get("ssh")
     if machine is None:
         return row["place"]["folder"]
@@ -39,18 +51,25 @@ def name_of(path: str) -> str:
 
 
 def state_of(row: dict) -> str:
-    return "running" if row.get("running") else "" if row["state"] == "connected" else row["state"]
+    """How a workspace is, in a word: a command is running there, or it is connected or not."""
+    return word("workspace", "running" if row.get("running") else row["state"])
+
+
+def became(command: dict) -> str:
+    """What became of a command, in a word."""
+    state = command["state"]
+    return word("command", "by itself") if command.get("by") else word("command", state, code=command.get("exit_code"))
 
 
 def find(rows: list, name: str) -> dict:
     """The one workspace that is called this: by its path, where it is, or its title. A Problem if there is none, or more than one."""
     wanted = name.strip()
     folder = str(Path(wanted).expanduser().resolve()) if wanted else ""
-    found = [row for row in rows if wanted in (row["workspace"], where(row)) or row["place"].get("folder") == folder] \
+    found = [row for row in rows if wanted in (row["workspace"], where(row), address(row)) or row["place"].get("folder") == folder] \
         or [row for row in rows if row["title"].casefold() == wanted.casefold()] \
         or [row for row in rows if wanted and wanted.casefold() in row["title"].casefold()]
     if len(found) == 1:
         return found[0]
     if found:
-        raise Problem(f"{len(found)} workspaces are called {wanted!r}", "give the path: " + ", ".join(where(row) for row in found), code="no_workspace")
+        raise Problem(f"{len(found)} workspaces are called {wanted!r}", "give the path: " + ", ".join(address(row) for row in found), code="no_workspace")
     raise Problem(f"no workspace {wanted!r}", ("there are " + ", ".join(row["title"] for row in rows)) if rows else "none is connected", code="no_workspace")

@@ -24,11 +24,12 @@ from ..host.client import HostGone
 from ..host.sessions import ENDED, LIVE, table_rows, word
 from ..paths import data
 from ..problems import Problem
-from .. import extensions, spending, workspaces
+from .. import agent_text, requests, spending, workspaces
 from harness.runtime.learning.active import progress_line
 from ..terminal import all_commands
+from ..words import word as called
 from . import agent as life
-from . import calendar, connectors, keymap as keymaps, requests, settings as tui_settings, terminal_setup, usage, views, world
+from . import calendar, connectors, keymap as keymaps, settings as tui_settings, terminal_setup, usage, views, world
 
 DOCS = "https://harness.lmms-lab.com/docs/use/terminal/"
 ABOUT = ("The Harness is an agent that lives on this computer: it works in your folders and apps with your "
@@ -129,8 +130,15 @@ class Commands:
 
     def do_tree(self, _):
         """/tree: the nodes of the identity's behavior tree (tui/world.py)."""
+        self._world(world.tree_view)
+
+    def do_blackboard(self, _):
+        """/blackboard: the items the identity's behavior tree judges by (tui/world.py)."""
+        self._world(world.blackboard_view)
+
+    def _world(self, view):
         async def show():
-            await self._view(world.tree_view(await self._request(self._client)))
+            await self._view(view(await self._request(self._client)))
 
         self.app.create_background_task(self._guarded(show))
 
@@ -166,7 +174,7 @@ class Commands:
         self.do_mode("full")
 
     def do_ghost(self, _):
-        """/ghost (/agent, /profile): Ghost Bots (identities): use, new, rename, delete;
+        """/ghost (/agent, /profile): Ghost Bots (identities): use, new, rename, pause, delete;
         the one made current opens here."""
         async def manage():
             host = await self._request(self._host)
@@ -665,7 +673,7 @@ class Commands:
             conversation = self.conversation
 
             async def chats():
-                found = life.listed((await self._request(conversation.client.get, "chats"))["chats"])
+                found = agent_text.conversations((await self._request(conversation.client.get, "chats"))["chats"])
                 listed = [row for row, _ in found]
 
                 def state(row):
@@ -703,7 +711,8 @@ class Commands:
         self.app.create_background_task(self._guarded(pick))
 
     def do_branch(self, _):
-        """/branch: a branch from the last message. It begins with what is said in it next; a message of the person is in the input again, to be changed."""
+        """/branch: a branch from one of the messages, the last first. It begins with what is said in it next; a message of the person is in the input
+        again, to be changed."""
         conversation = self.conversation
         if not isinstance(conversation, life.AgentChat):
             self.note("/branch is for the conversation with an identity", "red")
@@ -713,15 +722,25 @@ class Commands:
             return
 
         async def begin():
-            last = await self._request(conversation.last_message)
-            if last is None:
-                self.note("No messages")
-                return
-            mine = last["event"] == "user"
-            files = last.get("files") or [] if mine else []
-            self._switch(conversation.host, life.BRANCH + last["id"], "Branch", files=files)
+            found, page = [], await self._request(conversation.messages)
+            while True:
+                at = len(found)
+                found += reversed(page["records"])
+                lines = [f"{formats.when(row.get('time')):<16} {self.identity['name'] if row['event'] == 'reply' else row.get('name') or called('participant', 'you')}: "
+                         f"{' '.join(str(row.get('text') or life.file_badges(row.get('files'))).split())}" for row in found]
+                picked = await self._view(views.choose("Branch", [*lines, *(["More…"] if page.get("has_more") else [])], current=at,
+                                                       empty="(empty)", hint="↑↓ move · Enter branch from it · type filter · Esc back"))
+                if picked is None or conversation is not self.conversation:
+                    return
+                if picked < len(found):
+                    break
+                page = await self._request(conversation.messages, page["oldest_seq"])
+            chosen = found[picked]
+            mine = chosen["event"] == "user"
+            files = chosen.get("files") or [] if mine else []
+            self._switch(conversation.host, life.BRANCH + chosen["id"], "Branch", files=files)
             if mine:
-                self._put(str(last.get("text") or ""))
+                self._put(str(chosen.get("text") or ""))
             if files:
                 self.note(life.file_badges(files))
 
@@ -1146,10 +1165,7 @@ class Commands:
         """/memory [N] (/instructions): the records of the identity's memory (tui/world.py); in a
         session, the instruction files, each opened in your editor, and the libraries."""
         if self._identity_chat():
-            async def show():
-                await self._view(world.memory_view(await self._request(self._client)))
-
-            self.app.create_background_task(self._guarded(show))
+            self._world(world.memory_view)
             return
         files = list(getattr(self, "instruction_files", None) or [])
         for label, path in (("yours", data() / "AGENTS.md"), ("this folder", Path.cwd() / "AGENTS.md")):
@@ -1203,30 +1219,27 @@ class Commands:
         """/usage [week | month] (/cost, /stats): what the identity spent (tui/usage.py);
         /usage limit DOLLARS (or none) sets the 24-hour limit of its model's quota, /usage fill
         fills it up."""
-        identity = getattr(self, "identity", None)
         first, _, rest = words.strip().partition(" ")
         if first not in ("", "today", "week", "month", "limit", "fill"):
             self.note("Use /usage, /usage week, /usage month, /usage limit DOLLARS or /usage fill", "red")
             return
-        if isinstance(self.conversation, life.AgentChat) and first not in ("limit", "fill"):
-            async def show():
-                client = await self._request(self._client)
-                await self._view(usage.usage_view(client, self.note, first or "today"))
-
-            self.app.create_background_task(self._guarded(show))
-            return
-        if not identity or not identity.get("account"):
+        if not getattr(self, "identity", None):
             self.note("Spending is kept per agent identity: the-harness --identity ID", "yellow")
             return
         try:
-            limit = {} if first != "limit" else {"limit": None if rest.strip().lower() == "none" else float(rest)}
-            quota = extensions.first("world_model")(identity["id"]).change(fill=first == "fill", **limit)
+            change = {"fill": True} if first == "fill" else {"limit": spending.quota_limit(rest)} if first == "limit" else None
         except ValueError as error:
             self.note(f"/usage {first} {rest}: {error}", "red")
             return
-        lines = [*spending.report(spending.Account(identity["account"]), week=first == "week"),
-                 *(f"{name}: {value}" for name, value in spending.quota_rows(quota))]
-        self._print(*[Text(line, style="bold" if index == 0 else "") for index, line in enumerate(lines)])
+
+        async def run():
+            client = await self._request(self._client)
+            if change is None:
+                return await self._view(usage.usage_view(client, self.note, first or "today"))
+            answer = await self._request(client.post, "usage", change)
+            self.note(" · ".join(f"{name} {value}" for name, value in spending.quota_rows(answer["quota"])))
+
+        self.app.create_background_task(self._guarded(run))
 
     def do_copy(self, words):
         """/copy [N]: the last response (the Nth latest) to the clipboard; when it has code
@@ -1476,51 +1489,51 @@ class Commands:
     def do_showcase(self, words):
         """/showcase [list | view <id> | comment <id> <text> | remove <id>]: the works in the active identity's Showcase."""
         parts = str(words or "").strip().split()
-        ident = (self.identity or {}).get("id") or "default"
 
         async def run():
-            host = self._host()
+            client, identities = await self._people()
+
+            def who(by):
+                return agent_text.participant_text(by, self.identity["name"], identities)
+
             if parts and parts[0] == "remove" and len(parts) >= 2:
-                await asyncio.to_thread(lambda: host.post("/api/agent/showcase", {"identity": ident, "action": "remove", "id": parts[1]}))
+                await self._request(client.post, "showcase", {"action": "remove", "id": parts[1]})
                 self.note(f"Removed showcase item {parts[1]}")
                 return
             if parts and parts[0] == "comment" and len(parts) >= 3:
-                await asyncio.to_thread(lambda: host.post("/api/agent/showcase", {"identity": ident, "action": "comment", "id": parts[1],
-                                                                                   "text": str(words).strip().split(None, 2)[2]}))
+                await self._request(client.post, "showcase", {"action": "comment", "id": parts[1], "text": str(words).strip().split(None, 2)[2]})
                 self.note(f"Commented on showcase item {parts[1]}")
                 return
             if parts and parts[0] == "view" and len(parts) >= 2:
-                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}&id={parts[1]}"))
-                it = (res or {}).get("item") or {}
-                lines = [f"{it.get('title', '')} ({it.get('name', '')}) · {it.get('by', '')}", ""] + str(it.get("content") or it.get("preview") or "").splitlines()
-                comments = [f"{one['by']}: {one['text']}" for one in it.get("comments") or []] or ["(empty)"]
-                await self._view(views.tabs(f"Showcase · {it.get('title', parts[1])}", [("work", lines), ("comments", comments)]))
+                one = (await self._request(lambda: client.get("showcase", id=parts[1]))).get("item") or {}
+                lines = [f"{one.get('title', '')} ({one.get('name', '')}) · {who(one.get('by'))}", ""] + str(one.get("content") or one.get("preview") or "").splitlines()
+                comments = [agent_text.comment_row(row, self.identity["name"], identities) for row in one.get("comments") or []] or ["(empty)"]
+                await self._view(views.tabs(f"Showcase · {one.get('title', parts[1])}", [("work", lines), ("comments", comments)]))
                 return
-            res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}"))
-            items = (res or {}).get("items") or []
-            lines = [f"{str(it['id']).rpartition('/')[2]} · {it['title']} [{it.get('kind', 'file')}] · {it.get('by', '')}"
-                     f"{'' if it.get('state') == 'published' else ' · ' + str(it.get('state'))} — {it.get('summary') or it.get('preview') or ''}" for it in items] or ["(empty)"]
-            await self._view(views.tabs(f"Showcase · {ident}", [("works", lines)]))
+            items = (await self._request(client.get, "showcase")).get("items") or []
+            await self._view(views.tabs(f"Showcase · {client.identity}", [("works", [agent_text.work_row(one, self.identity["name"], identities) for one in items] or ["(empty)"])]))
 
         self.app.create_background_task(self._guarded(run))
+
+    async def _people(self):
+        """The routes of the active identity, and the identities there are, for who did something."""
+        client = life.Client(self._host(), (self.identity or {}).get("id") or "default")
+        return client, await self._request(client.host.get, "/api/agent/identities") or []
 
     def do_tasks(self, words):
         """/tasks [list | create <text> | claim <id>]: the tasks in the world of the active identity."""
         what, _, rest = str(words or "").strip().partition(" ")
         rest = rest.strip()
-        ident = (self.identity or {}).get("id") or "default"
 
         async def run():
-            host = self._host()
+            client, identities = await self._people()
             if what in ("create", "claim") and rest:
                 about = {"content": {"text": rest}} if what == "create" else {"object": rest if "/" in rest else f"/App/tasks/{rest}"}
-                res = await asyncio.to_thread(lambda: host.post("/api/agent/exchange", {"identity": ident, "component": "tasks", "kind": what, **about}))
+                res = await self._request(client.post, "exchange", {"component": "tasks", "kind": what, **about})
                 self.note(f"{'Created' if what == 'create' else 'Claimed'} task {rest}" if res.get("entered") else str(res.get("reason")))
                 return
-            res = await asyncio.to_thread(lambda: host.get(f"/api/agent/tasks?identity={ident}"))
-            lines = [f"{str(one['id']).rpartition('/')[2]} · {' '.join(one['text'].split())} [{one['state']}] · {one['by']}"
-                     + (f" → {one['claimed_by']}" if one.get("claimed_by") else "") for one in (res or {}).get("tasks") or []] or ["(empty)"]
-            await self._view(views.tabs(f"Tasks · {ident}", [("tasks", lines)]))
+            tasks = (await self._request(client.get, "tasks")).get("tasks") or []
+            await self._view(views.tabs(f"Tasks · {client.identity}", [("tasks", [agent_text.task_row(one, self.identity["name"], identities) for one in tasks] or ["(empty)"])]))
 
         self.app.create_background_task(self._guarded(run))
 
@@ -1531,8 +1544,8 @@ class Commands:
             conversation = self.conversation
             found = await self._request(life.Client(self._host(), (self.identity or {}).get("id") or "default").get, "consent")
             waits, rules = requests.unanswered(found), requests.rules(found)
-            lines = [f"{requests.name_of(one['object'])[:24]:<24} {' '.join(requests.command_text(one).split())}" for one in waits]
-            lines += [f"{requests.name_of(one['object'])[:24]:<24} {requests.rule_text(one)}" for one in rules]
+            lines = [requests.line(one, found) for one in waits]
+            lines += [f"{requests.name_of(one['object'], found)[:24]:<24} {requests.rule_text(one)}" for one in rules]
             picked = await self._view(views.choose(f"Requests of {self.identity['name']}", lines, empty="(empty)", hint="↑↓ move · Enter open · type filter · Esc back"))
             if picked is None or conversation is not self.conversation:
                 return
@@ -1543,7 +1556,8 @@ class Commands:
                 return self._ask_request(waits[picked])
             rule = rules[picked - len(waits)]
             asks = rule["who"] == "nobody"
-            chosen = await self._view(views.choose(f"Commands · {requests.name_of(rule['object'])}", ["Ask first", "Always allow", "Who can approve…"], current=0 if asks else 1))
+            chosen = await self._view(views.choose(f"{requests.program_text(requests.EXECUTE)} · {requests.name_of(rule['object'], found)}",
+                                                   [called("rule", "nobody"), called("rule", "agent"), called("consent", "who") + "…"], current=int(requests.allowed(rule))))
             if chosen == 2:
                 await self._who_approves(conversation, rule["object"])
             if chosen == 0 and (not asks or rule["held"] == requests.ALLOW):
@@ -1555,7 +1569,7 @@ class Commands:
 
     async def _who_approves(self, conversation, path: str):
         """Whose consent counts for an object: Enter on one takes them off, and the last row adds somebody."""
-        host, title, said = self._host(), f"Who can approve · {requests.name_of(path)}", ""
+        host, title, said = self._host(), f"{called('consent', 'who')} · {requests.name_of(path)}", ""
         identities = await self._request(host.get, "/api/agent/identities") or []
 
         async def sure(question):
@@ -1574,18 +1588,18 @@ class Commands:
                 if not typed:
                     continue
                 if (one := requests.participant_of(typed, identities)) is None:
-                    said = "No such name; write people on a platform as platform:account"
+                    said = called("consent", "no such name")
                     continue
                 content = {"add": [one]}
             else:
                 if not await sure(f"Remove {names[picked]}?"):
                     continue
-                if people[picked] == requests.ME and len(people) > 1 and not await sure("Remove yourself?"):  # nobody can put themselves back
+                if people[picked] == requests.ME and len(people) > 1 and not await sure(called("consent", "yourself")):  # nobody can put themselves back
                     continue
                 content = {"remove": [people[picked]]}
             found = await self._request(conversation.decide, path, requests.CONSENTING, content)
             if found["waits"]:
-                said = requests.RESUME
+                said = called("consent", "held")
             elif not found["entered"]:
                 said = requests.reason(found.get("reason"))
 
@@ -1606,7 +1620,7 @@ class Commands:
 
             def main():
                 if here or getattr(self.conversation, "chat", None) != life.MAIN:
-                    self._switch(host, life.MAIN, "Main conversation")
+                    self._switch(host, life.MAIN, called("branch", "main"))
 
             if what == "main":
                 return main()
@@ -1623,7 +1637,7 @@ class Commands:
                 return self.note(f"{row['title']} disconnected" if answer["workspace"] else f"{row['title']} disconnects on resume")
             if what in ("open", "") and rest or what not in ("open", "", "list"):
                 return opened(workspaces.find(rows, rest if what == "open" else str(words).strip()))
-            lines = ["Main conversation", *(f"{row['title'][:30]:<30} {workspaces.state_of(row):<12} {workspaces.where(row)}" for row in rows)]
+            lines = [called("branch", "main"), *(f"{row['title'][:30]:<30} {workspaces.state_of(row):<12} {workspaces.where(row)}" for row in rows)]
             current = next((index for index, row in enumerate(rows, 1) if row["workspace"] == here), 0)
             picked = await self._view(views.choose(f"Workspaces of {self.identity['name']}", lines, current=current,
                                                    hint="↑↓ move · Enter open · type filter · Esc back"))

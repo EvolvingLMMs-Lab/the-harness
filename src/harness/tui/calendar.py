@@ -11,6 +11,7 @@ entries the app's page and `harness calendar` show."""
 import asyncio
 import time
 
+from ..agent_text import calendar_who
 from ..core import format as formats
 from . import views
 
@@ -63,26 +64,23 @@ def day_name(seconds: float, now=None) -> str:
 
 def entry_row(entry: dict) -> str:
     """One entry: when, how it ended, who put or did it, what, and what else to know."""
-    kind, who = entry.get("kind"), entry.get("who")
+    kind = entry.get("kind")
     if kind in ("asleep", "paused"):
         mark = "⏸" if kind == "paused" else "☾"
-        label = "paused" if kind == "paused" else "asleep"
         tail = "now" if entry.get("live") else f"until {clock(entry['end'])}"
     elif entry.get("planned"):
         missed = entry.get("missed") or entry.get("outcome") == "missed"
         mark = MISSED if missed else "✓" if entry.get("outcome") == "done" else "·"
-        label = {"owner": "yours", "agent": "its own"}.get(entry.get("by"), entry.get("by") or "")
-        tail = " · ".join(part for part in ("missed: put at a time already past" if missed else "",
+        tail = " · ".join(part for part in (calendar_who(entry), "missed: put at a time already past" if missed else "",
                                            kind if kind not in ("task", None) else "", entry.get("repeat") or "") if part)
     else:
         mark = MARKS["refused"] if entry.get("refused") else MARKS.get(entry.get("outcome") or "", "·")
-        label = "learning" if entry.get("learning") else {"owner": "yours", "own": "its own"}.get(who, who or "")
         outcome = "in progress" if entry.get("live") or entry.get("outcome") == "pending" else entry.get("outcome")
-        tail = " · ".join(part for part in (outcome if outcome not in (None, "done", "refused") else "",
+        tail = " · ".join(part for part in ("learning" if entry.get("learning") else calendar_who(entry), outcome if outcome not in (None, "done", "refused") else "",
                                            "safety refused" if entry.get("refused") else "", entry.get("note") or "") if part)
     when = clock(entry["start"]) + ("–now" if entry.get("live") and kind not in ("asleep", "paused") else f"–{clock(entry['end'])}" if entry.get("has_end") or kind in ("asleep", "paused") else "")
     title = " ".join(str(entry.get("title") or "").split())  # one line, whatever it was given as
-    return f"{when:<12} {mark:<2} {label:<8} {title[:46]:<46} {tail}"
+    return f"{when:<12} {mark:<2} {title[:46]:<46} {tail}"
 
 
 def _visible_entry(entry: dict) -> bool:

@@ -6,6 +6,8 @@
 // catalog (ui/static/locales/<code>.json) is keyed by the English string, and a string it does
 // not have falls back to that English one.
 
+import { WORDS } from './words.js'
+
 let lang = detect()
 let catalog = {}
 let wanted = null
@@ -63,7 +65,11 @@ export function setLanguage(choice) {
 export const language = () => lang
 // The English string is the key of a community catalog; what it lacks is read in English.
 export const tt = (zh, en) => (lang === 'zh' ? zh : lang === 'en' ? en : (catalog[en] ?? en))
-
+// What every frontend calls `name` of `group` (words.js); one that is not there is shown as it is. `given` fills in `{…}`.
+export const word = (group, name, given = {}) => {
+    const found = Object.hasOwn(WORDS[group], name) ? WORDS[group][name] : null
+    return found ? tt(...found).replace(/\{(\w+)\}/g, (whole, key) => given[key] ?? whole) : String(name ?? '')
+}
 
 export const GLOBAL_SECTIONS = [
     ['general', '通用', 'General'],

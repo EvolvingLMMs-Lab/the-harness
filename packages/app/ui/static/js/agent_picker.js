@@ -1,4 +1,4 @@
-import { esc, tt } from './i18n.js'
+import { esc, tt, word } from './i18n.js'
 import { overlayHost } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
@@ -27,7 +27,7 @@ export function mountPicker(slot, app, { calendar = false, selected = app.identi
     const rows = pickerRows(app.identities, calendar, {
         all: tt('全部', 'All'), allSub: tt('所有伙伴 · 只读', 'All calendars · Read only'),
         me: tt('我', 'Me'), meSub: tt('我安排的日程 · 只读', 'Scheduled by me · Read only'),
-        subOf: i => i.model_provider ? modelLabel({ provider: i.model_provider, model: i.model, model_name: i.model_name }) : '',
+        subOf: i => [i.paused && word('life', 'paused'), i.model_provider && modelLabel({ provider: i.model_provider, model: i.model, model_name: i.model_name })].filter(Boolean).join(' · '),
     })
     const current = rows.find(r => r.kind === 'all' ? selected === '' : r.kind === 'owner' ? selected === null : r.id === selected)
     if (!current) return

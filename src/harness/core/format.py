@@ -1,7 +1,9 @@
 """How every frontend shows money, time and long text (ui/static/format.js: the same money and
-time): cost(0.0342) "$0.0342", duration(64.2) "64 s", clock(75) "1:15", timestamp(epoch or ISO)."""
+time; `when` in ui/static/js/i18n.js): cost(0.0342) "$0.0342", duration(64.2) "64 s", clock(75)
+"1:15", timestamp(epoch or ISO), when(epoch) "17:59" or "Dec 21 17:59", number(0.126) "0.13"."""
 
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 import math
 
 
@@ -49,3 +51,26 @@ def timestamp(when) -> str:
         return (moment.astimezone() if moment.tzinfo else moment).strftime("%Y-%m-%d %H:%M")
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
+
+
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def when(seconds, now: float | None = None) -> str:
+    """A moment as it is named everywhere: 17:59, Yesterday 17:59, Dec 21 17:59; "" for none."""
+    if not _number(seconds):
+        return ""
+    moment, today = datetime.fromtimestamp(seconds), datetime.now() if now is None else datetime.fromtimestamp(now)
+    time, days = moment.strftime("%H:%M"), (moment.date() - today.date()).days
+    if not days:
+        return time
+    year = "" if moment.year == today.year else f", {moment.year}"
+    return f"{({-1: 'Yesterday', 1: 'Tomorrow'}).get(days) or f'{MONTHS[moment.month - 1]} {moment.day}{year}'} {time}"
+
+
+def number(value) -> str:
+    """A number with at most two decimals, and what is none as it is."""
+    if _number(value) is None:
+        return "" if value is None else str(value)
+    shortened = f"{Decimal(value).quantize(Decimal('0.01'), ROUND_HALF_UP):f}".rstrip("0").rstrip(".")
+    return "0" if shortened == "-0" else shortened

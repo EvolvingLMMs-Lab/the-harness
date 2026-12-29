@@ -1,22 +1,17 @@
 // The tasks in the world of a Ghost Bot: what everybody asks of each other there. One is created and claimed as the person at the app
 // does it, by the route that every participant's doings go through (`/api/agent/exchange`).
 import { agent } from './api.js'
-import { esc, tt } from './i18n.js'
+import { esc, tt, word } from './i18n.js'
 import { dialog, closeDialog, empty, on, toast } from './ui.js'
 import { icon } from './icons.js'
 
-const STATES = {
-    open: ['待领取', 'Open'], claimed: ['进行中', 'Claimed'], completed: ['已完成', 'Completed'], expired: ['已过期', 'Expired'],
-    sending: ['发送中', 'Sending'], sent: ['已发送', 'Sent'], 'not sent': ['没有发出', 'Not sent'],
-}
-
-export const stateLabel = (state) => STATES[state] ? tt(...STATES[state]) : String(state || '')
+export const stateLabel = (state) => word('task', state)
 
 // Who created, claimed, published or said something, by the name the host gives.
 export function participantLabel(app, by) {
-    if (by === 'owner') return tt('你', 'You')
-    if (by === 'agent') return (app && app.identity && (app.identity.name || app.identity.id)) || tt('助手', 'Assistant')
-    if (by === 'app') return 'App'
+    if (by === 'owner') return word('participant', 'you')
+    if (by === 'agent') return (app && app.identity && (app.identity.name || app.identity.id)) || word('participant', 'agent')
+    if (by === 'app') return word('participant', 'app')
     const id = String(by || '').startsWith('harness:') ? String(by).slice(8) : ''
     const known = id && ((app && app.identities) || []).find((one) => one && one.id === id)
     return (known && known.name) || id || String(by || '')

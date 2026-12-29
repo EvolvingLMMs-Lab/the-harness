@@ -5,7 +5,7 @@
 // restarts onto the same chat; while the agent is at work it waits, or interrupts if the owner
 // says so. A pip install is updated with `harness update`.
 import { get, post } from './api.js'
-import { esc, tt } from './i18n.js'
+import { esc, tt, word } from './i18n.js'
 import { $, dialog, closeDialog, closeMenu, said } from './ui.js'
 import { icon } from './icons.js'
 
@@ -87,7 +87,7 @@ export async function check(app) {
 
 // while the agent is at work: what it waits for, and the choice to interrupt
 function waiting(app) {
-    const titles = Object.fromEntries((app.chats || []).map((c) => [c.chat, c.kind === 'main' ? tt('主对话', 'Main conversation') : c.title || c.chat]))
+    const titles = Object.fromEntries((app.chats || []).map((c) => [c.chat, c.kind === 'main' ? word('branch', 'main') : c.title || c.chat]))
     const rows = (st.busy || []).map((b) => (b.session ? tt('一个正在运行的会话', 'a running session')
         : `${b.identity === app.identity.id ? '' : esc(b.identity) + ' · '}${esc(titles[b.chat] || b.chat)}`))
     const body = `<h5>${tt('等待当前任务完成后更新', 'Waiting for current tasks to finish')}</h5>`

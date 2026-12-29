@@ -63,11 +63,12 @@ from ..host.client import HostGone, RemoteError
 from ..host.sessions import ENDED, word
 from ..paths import data
 from ..problems import Problem, lines as problem_lines
-from .. import extensions, spending
+from .. import extensions, requests, spending
 from harness.runtime.learning.active import progress_line
 from ..terminal import APPROVE_WORDS, all_commands, command, find, item_lines
+from ..words import word as called
 from . import agent as life
-from . import editing, keymap as keymaps, keys, requests, terminal_setup, views
+from . import editing, keymap as keymaps, keys, terminal_setup, views
 from .answer import Answer
 from .commands import Commands
 from .history import History
@@ -1439,19 +1440,20 @@ class Chat(Commands):
         if len(shown) > room:  # the whole of it is above the box
             self._print(Text(text))
             text = f"{text[:shown[room - 2][1]]}\n… {len(shown) - room + 1} more lines above"
-        options = [(requests.ONCE, "Allow once"), *([(requests.ALWAYS, "Always allow")] if rule == "nobody" else []),
-                   (requests.REFUSE, "Refuse"), (requests.LATER, "Later")]
-        why = "\n  ".join(filter(None, (requests.about(one, self.identity["name"]), requests.cost(one))))
+        options = [(requests.ONCE, called("answer", requests.ONCE)), *([(requests.ALWAYS, called("answer", requests.ALLOW))] if rule == "nobody" else []),
+                   (requests.REFUSE, called("answer", requests.REFUSE)), (requests.LATER, "Later")]
+        about = requests.about(one, self.identity["name"], getattr(self.conversation, "consent", None))
+        why = "\n  ".join(filter(None, (about, requests.cost(one))))
         if "options" in one:
             options = [*(((requests.CHOOSE, row["optionId"]), requests.exact(row["name"])) for row in one["options"]), (requests.LATER, "Later")]
-            why = requests.about(one, self.identity["name"])
+            why = about
         self._asked({"what": text, "why": why, "options": options,
                      "request": one, "at": len(options) - 1})
 
     def _ask_always(self, one: dict):
         """The box that confirms that something is always allowed; `one` is the request it is from, or only has the `object` and `where`."""
-        self._asked({"what": f"Always allow {requests.rule_name(one)} · {requests.name_of(one['object'])}", "why": requests.cost(one, True),
-                     "options": [(requests.ALLOW, "Always allow"), (requests.BACK, "Back")], "request": one, "at": 1})
+        self._asked({"what": f"{requests.always_text(one)} · {requests.name_of(one['object'], getattr(self.conversation, 'consent', None))}", "why": requests.cost(one, True),
+                     "options": [(requests.ALLOW, called("answer", requests.ALLOW)), (requests.BACK, "Back")], "request": one, "at": 1})
 
     def _answer_request(self, index: int):
         one, kind = self.ask["request"], self.ask["options"][index][0]
@@ -1492,11 +1494,11 @@ class Chat(Commands):
             self.conversation.consent = answer
             self.requests = [row for row in requests.unanswered(answer) if not self.conversation.about or row["object"] == self.conversation.about]
             if answer["waits"]:
-                self.note(f"— {kind}: {requests.RESUME}")
+                self.note(f"— {called('answer', kind)}: {called('consent', 'held')}")
             elif not answer["entered"]:
                 self.note(requests.reason(answer.get("reason")), "red")
             elif kind in (requests.ALLOW, requests.WITHDRAW):
-                self.note(f"— {requests.rule_name(one).capitalize()} · {requests.name_of(one['object'])}: {requests.RULES['agent' if kind == requests.ALLOW else 'nobody']}")
+                self.note(f"— {requests.program_text(one.get('program', requests.EXECUTE))} · {requests.name_of(one['object'], answer)}: {called('rule', 'agent' if kind == requests.ALLOW else 'nobody')}")
         if "number" in one:
             self.answering.discard(requests.key(one))
         self._next_request()

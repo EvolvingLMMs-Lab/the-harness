@@ -1,0 +1,160 @@
+{
+ "judgment": [
+  {"given": [{"item": "cause", "direction": "not below", "threshold": 21.98765}], "en": "Whatever arrived not below 21.99", "zh": "任何到达项 不低于 21.99"},
+  {"given": [{"item": {"what": "external event chat/message", "object": "/App/chat/you/3"}, "direction": "not below", "threshold": 5}], "en": "External event chat/message /App/chat/you/3 not below 5", "zh": "外部事件 chat/message /App/chat/you/3 不低于 5"},
+  {"given": [{"item": {"what": "signal received", "in": "/App/tasks"}, "direction": "not above", "threshold": 0.004}], "en": "Signal received /App/tasks/* not above 0", "zh": "收到的信号 /App/tasks/* 不高于 0"},
+  {"given": [{"item": {"what": "external event probe/a", "no_object": true}, "direction": "not below", "threshold": 5}], "en": "External event probe/a no object not below 5", "zh": "外部事件 probe/a 无对象 不低于 5"},
+  {"given": [{"item": {"any": [{"what": "signal that arrived", "object": "/App/chat"}, {"what": "signal that arrived", "object": "/App/tasks"}, {"what": "signal received", "in": "/App/tasks"}]}, "direction": "not below", "threshold": 2}], "en": "Signal that arrived /App/chat, /App/tasks or Signal received /App/tasks/* not below 2", "zh": "到达的信号 /App/chat, /App/tasks 或 收到的信号 /App/tasks/* 不低于 2"},
+  {"given": [{"item": {"what": "time of day"}, "direction": "not below", "threshold": 22.4089}], "en": "Time of day not below 22:24", "zh": "一天里的时刻 不低于 22:24"},
+  {"given": [{"item": {"what": "remaining quota"}, "direction": "not above", "threshold": 20}], "en": "Remaining quota not above 20", "zh": "剩余额度 不高于 20"}
+ ],
+ "value": [
+  {"given": ["remaining quota", 100], "en": "100", "zh": "100"},
+  {"given": ["remaining quota", 22.5], "en": "22.5", "zh": "22.5"},
+  {"given": ["remaining quota", 0.126], "en": "0.13", "zh": "0.13"},
+  {"given": ["remaining quota", -3], "en": "-3", "zh": "-3"},
+  {"given": ["remaining quota", 0.004], "en": "0", "zh": "0"},
+  {"given": ["remaining quota", -0.001], "en": "0", "zh": "0"},
+  {"given": ["remaining quota", 2.675], "en": "2.67", "zh": "2.67"},
+  {"given": ["remaining quota", 2.125], "en": "2.13", "zh": "2.13"},
+  {"given": ["remaining quota", null], "en": "", "zh": ""},
+  {"given": ["remaining quota", "x"], "en": "x", "zh": "x"},
+  {"given": ["time of day", 23.9999], "en": "23:59", "zh": "23:59"},
+  {"given": ["time of day", 0], "en": "00:00", "zh": "00:00"},
+  {"given": ["something new", 7], "en": "7", "zh": "7"}
+ ],
+ "action": [
+  {"given": [{"kind": "call", "path": "/App/chat", "program": "send", "arguments": {"text": "hi", "n": 2, "to": {"a": [1]}}}], "en": {"name": "Call", "calls": ["/App/chat send(text: hi, n: 2, to: {\"a\":[1]})"]}},
+  {"given": [{"kind": "wake", "before": [{"path": "/Agent", "program": "move", "arguments": {}}]}], "en": {"name": "Wake the model", "calls": ["/Agent move"]}, "zh": {"name": "唤醒模型", "calls": ["/Agent move"]}},
+  {"given": [{"kind": "nothing"}], "en": {"name": "Nothing", "calls": []}, "zh": {"name": "无操作", "calls": []}}
+ ],
+ "call": [
+  {"given": ["cut short"], "en": "cut short"},
+  {"given": [{"own_tool": "edit", "title": "Edit files", "paths": ["/x/a.txt"], "result": ""}], "en": "Own tool · Edit files · /x/a.txt"},
+  {"given": [{"own_tool": "execute", "title": "Run tests", "paths": [], "input": {"command": ["npm", "test"]}}], "en": "Own tool · Run tests · npm test"},
+  {"given": [{"path": null, "program": null, "arguments": "{", "failed": "no JSON"}], "en": "{"}
+ ],
+ "rewrites": [
+  {"given": [0], "en": "", "zh": ""},
+  {"given": [1], "en": "1 rewrite", "zh": "改写 1 次"},
+  {"given": [3], "en": "3 rewrites", "zh": "改写 3 次"}
+ ],
+ "result": [
+  {"given": [null], "en": null},
+  {"given": [{"ended": "done", "due": true}], "en": {"state": "Done", "due": "Due", "reason": "", "calls": []}, "zh": {"state": "完成", "due": "需要唤醒", "reason": "", "calls": []}},
+  {"given": [{"returned": "failure", "due": false}], "en": {"state": "Failed", "due": "Not due", "reason": "", "calls": []}, "zh": {"state": "失败", "due": "无需唤醒", "reason": "", "calls": []}},
+  {"given": [{"ended": "stopped", "reason": "by you"}], "en": {"state": "Stopped", "due": "", "reason": "by you", "calls": []}, "zh": {"state": "已停止", "due": "", "reason": "by you", "calls": []}},
+  {"given": [{"ended": "failed"}], "en": {"state": "Failed", "due": "", "reason": "", "calls": []}, "zh": {"state": "失败", "due": "", "reason": "", "calls": []}},
+  {"given": [{"ended": "done", "calls": [{"path": "/Agent", "program": "look", "arguments": {}, "failed": "no such path"}, {"own_tool": "execute", "title": "ls", "result": "a\nb\n"}]}], "en": {"state": "Done", "due": "", "reason": "", "calls": [{"text": "/Agent look", "output": "", "failed": "no such path"}, {"text": "Own tool · ls", "output": "a\nb", "failed": ""}]}}
+ ],
+ "life": [
+  {"given": ["paused", null], "en": "Identity paused", "zh": "身份已暂停"},
+  {"given": ["no model", null], "en": "No model", "zh": "未配置模型"},
+  {"given": ["out of quota", null], "en": "Out of quota", "zh": "额度已用完"},
+  {"given": ["plan limit", null], "en": "Plan limit reached", "zh": "已到套餐上限"},
+  {"given": ["not open", null], "en": "Not running", "zh": "未运行"},
+  {"given": ["", {"error": "no connection"}], "en": "Model error", "zh": "模型出错"},
+  {"given": ["", null], "en": "", "zh": ""},
+  {"given": ["paused", {"error": "x"}], "en": "Identity paused", "zh": "身份已暂停"}
+ ],
+ "messages": [
+  {"given": [0], "en": "0 messages", "zh": "0 条消息"},
+  {"given": [1], "en": "1 message", "zh": "1 条消息"},
+  {"given": [2], "en": "2 messages", "zh": "2 条消息"}
+ ],
+ "channel": [
+  {"given": [{"state": "connected", "online": true}], "en": "connected", "zh": "已连接"},
+  {"given": [{"state": "connected", "online": false}], "en": "offline", "zh": "离线"},
+  {"given": [{"state": "connecting", "online": false}], "en": "connecting", "zh": "正在连接"},
+  {"given": [{"state": "not connected", "online": false}], "en": "not connected", "zh": "没有接上"},
+  {"given": [{"state": "disconnected", "online": false}], "en": "disconnected", "zh": "已断开"},
+  {"given": [{"state": "unavailable", "online": false}], "en": "unavailable", "zh": "用不了"},
+  {"given": [{"state": "new state", "online": false}], "en": "new state", "zh": "new state"}
+ ],
+ "participant": [
+  {"given": ["owner"], "en": "You", "zh": "你"},
+  {"given": ["agent"], "en": "Ada", "zh": "Ada"},
+  {"given": ["app"], "en": "App", "zh": "App"},
+  {"given": ["harness:bo"], "en": "Bo", "zh": "Bo"},
+  {"given": ["harness:eve"], "en": "eve", "zh": "eve"},
+  {"given": ["qq:7"], "en": "qq:7", "zh": "qq:7"}
+ ],
+ "cost": [
+  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": true, "folder": null}}, false], "en": "Once allowed, this command can do anything you can do on this computer.", "zh": "同意之后，这条命令能做你在这台电脑上能做的任何事。"},
+  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}}, false], "en": "This command runs on ada@far and can change anything your account there can change.", "zh": "这条命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。"},
+  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": true, "folder": null}}, true], "en": "The Agent will run commands here without asking you; they can do anything you can do on this computer.", "zh": "之后 Agent 在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。"},
+  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}}, true], "en": "Commands run on ada@far and can change anything your account there can change.", "zh": "命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。"},
+  {"given": [{"program": "install", "arguments": {"what": "discord"}, "where": null}, false], "en": "What is installed runs on this computer and can do anything you can do on it.", "zh": "装上的东西在这台电脑上运行，能做你在这台电脑上能做的任何事。"},
+  {"given": [{"program": "remove", "arguments": {}, "where": null}, false], "en": "Everything in it is gone, and that cannot be undone.", "zh": "里面的内容会一起没有，不能恢复。"},
+  {"given": [{"program": "send", "arguments": {"text": "hi"}, "where": null}, false], "en": "", "zh": ""}
+ ],
+ "always": [
+  {"given": ["execute"], "en": "Always allow commands?", "zh": "以后都允许执行命令？"},
+  {"given": ["send"], "en": "Always allow “Send messages”?", "zh": "以后都允许“发消息”？"},
+  {"given": ["message/react"], "en": "Always allow “message · react”?", "zh": "以后都允许“message · react”？"}
+ ],
+ "program": [
+  {"given": ["execute"], "en": "Run commands", "zh": "执行命令"},
+  {"given": ["send_email"], "en": "send email", "zh": "send email"},
+  {"given": ["message/react"], "en": "message · react", "zh": "message · react"}
+ ],
+ "exact": [
+  {"given": ["a\u001b[2J‮b\r\n\tc"], "en": "a\\u001b[2J\\u202eb\\u000d\n\tc"}
+ ],
+ "where": [
+  {"given": [{"here": true, "folder": null}], "en": "Work directory", "zh": "工作目录"},
+  {"given": [{"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}], "en": "SSH · ada@far:22 · /srv", "zh": "SSH · ada@far:22 · /srv"},
+  {"given": [{"here": true, "folder": "/srv"}], "en": "/srv", "zh": "/srv"},
+  {"given": [null], "en": "", "zh": ""}
+ ],
+ "rule": [
+  {"given": [{"who": "nobody", "held": null}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "要先同意"}},
+  {"given": [{"who": "agent", "held": null}], "en": {"on": true, "text": "Always allow"}, "zh": {"on": true, "text": "以后都允许"}},
+  {"given": [{"who": "anyone", "held": null}], "en": {"on": true, "text": "Allowed for all objects"}, "zh": {"on": true, "text": "所有对象都允许"}},
+  {"given": [{"who": "nobody", "held": "allow"}], "en": {"on": true, "text": "Always allow"}, "zh": {"on": true, "text": "以后都允许"}},
+  {"given": [{"who": "agent", "held": "withdraw"}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "要先同意"}},
+  {"given": [{"who": "anyone", "held": "withdraw"}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "要先同意"}}
+ ],
+ "workspace": [
+  {"given": [{"running": 0, "state": "connected"}], "en": "Connected", "zh": "已连接"},
+  {"given": [{"running": 2, "state": "connected"}], "en": "Running", "zh": "运行中"},
+  {"given": [{"running": 0, "state": "disconnected"}], "en": "Disconnected", "zh": "已断开"}
+ ],
+ "command": [
+  {"given": [{"state": "started"}], "en": "Running", "zh": "运行中"},
+  {"given": [{"state": "ended", "exit_code": 0}], "en": "Exit 0", "zh": "退出码 0"},
+  {"given": [{"state": "ended", "exit_code": 137}], "en": "Exit 137", "zh": "退出码 137"},
+  {"given": [{"state": "failed", "reason": "x"}], "en": "Failed", "zh": "失败"},
+  {"given": [{"state": "ended", "by": "codex"}], "en": "By the model itself", "zh": "由模型自己执行"}
+ ],
+ "task": [
+  {"given": ["open"], "en": "Open", "zh": "待领取"},
+  {"given": ["claimed"], "en": "Claimed", "zh": "进行中"},
+  {"given": ["completed"], "en": "Completed", "zh": "已完成"},
+  {"given": ["expired"], "en": "Expired", "zh": "已过期"},
+  {"given": ["not sent"], "en": "Not sent", "zh": "没有发出"}
+ ],
+ "quota": [
+  {"given": [{"limit": null, "left": 100, "next": null}], "en": {"limit": "No limit", "left": "100%"}, "zh": {"limit": "不限", "left": "100%"}},
+  {"given": [{"limit": 3, "left": 40, "next": null}], "en": {"limit": "$3", "left": "40%"}, "zh": {"limit": "$3", "left": "40%"}},
+  {"given": [{"limit": 2.5, "left": 0, "next": null}], "en": {"limit": "$2.5", "left": "0%"}, "zh": {"limit": "$2.5", "left": "0%"}}
+ ],
+ "typed quota": [
+  {"given": [""], "en": "none"},
+  {"given": ["  "], "en": "none"},
+  {"given": ["3"], "en": 3},
+  {"given": ["1"], "en": 1},
+  {"given": ["1000"], "en": 1000},
+  {"given": ["2.5"], "en": 2.5},
+  {"given": ["0.5"], "en": "wrong"},
+  {"given": ["1001"], "en": "wrong"},
+  {"given": ["-1"], "en": "wrong"},
+  {"given": ["x"], "en": "wrong"},
+  {"given": ["nan"], "en": "wrong"}
+ ],
+ "content": [
+  {"given": ["hi", []], "en": [{"type": "text", "text": "hi"}]},
+  {"given": ["", [{"id": "a1", "name": "shot.png"}]], "en": [{"type": "resource_link", "uri": "attachment:a1", "name": "shot.png"}]},
+  {"given": ["look", [{"id": "a1", "name": null}]], "en": [{"type": "text", "text": "look"}, {"type": "resource_link", "uri": "attachment:a1", "name": "a1"}]}
+ ]
+}

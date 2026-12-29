@@ -300,16 +300,16 @@ _WORDS = {
     "packages.registry": (_t("Package registry", "扩展包来源"), "扩展包从哪里来：一个 https 地址或一个文件夹（空：官方 registry）。", None),
     "data.keep_days": (_t("Days conversations are kept", "对话保留天数"), "比这更早的对话在 app 启动时删除（0：一直保留）。", None,
                        _t("0 means no expiry", "0 表示永久保留")),
-    "access.capabilities": (_t("Web access", "联网"), "这个身份的 agent 能否联网搜索（web_search）和打开网页（browser）。", None),
+    "access.capabilities": (_t("Web access", "联网"), "这个身份的 agent 能否联网搜索（web_search）和打开网页（browser）。",
+                            _labels(("web_search", "Web search", "联网搜索"), ("browser", "Open web pages", "打开网页"))),
 }
 
 
 # Core settings that only one frontend shows.
 _SECTION_TITLES = {"learning": {"en": "Tasks", "zh": "任务"}}
 _SURFACES = {"general.thinking": ("tui",)}
-# Core settings that are read and kept but no longer do anything (or rendered via structured matrices): not shown as raw rows.
-_NOT_SHOWN = ("model.think_while_acting", "model.think_interval",
-              "access.capabilities")
+# Core settings that are read and kept but no longer do anything.
+_NOT_SHOWN = ("model.think_while_acting", "model.think_interval")
 # Core settings few people need: a frontend may fold them away.
 _ADVANCED = ("model.max_output_tokens", "model.checker", "model.vision", "model.stream", "instructions.files",
              "instructions.root_markers", "instructions.max_bytes", "instructions.exclude", "packages.registry",
@@ -1012,11 +1012,12 @@ def describe(section: str, key: str, spec: Setting) -> dict:
         about        {en, zh}: full reference for search and documentation (`description` is the same)
         type         its kind: choice, bool, int, float, text or rules
         choices      for a choice, its values in order (as `bounds`); else None
-        labels       for a choice, {value: {en, zh}}: what each value is called
+        labels       for a choice, {value: {en, zh}}: what each value is called; for a map of switches, what each
+                     switch is called, in the order a frontend draws them
         options      for a choice, [{value, en, zh}]: the two together
         scope        global, or identity (an agent identity may have its own value)
         page         canonical settings page id (shared by GUI and TUI)
-        widget       control hint (toggle, select, model, number, text, rules)
+        widget       control hint (toggle, select, switches, model, number, text, rules)
         shown        false for a key no frontend shows a person (it does nothing any more, or
                      only carries what an earlier version kept)
         advanced     true for tuning few people need: a frontend may fold it away
@@ -1037,6 +1038,8 @@ def describe(section: str, key: str, spec: Setting) -> dict:
             en = str(label.get("en") or str(value).replace("_", " "))
             labels[value] = {"en": en, "zh": str(label.get("zh") or en)}
             options.append({"value": value, **labels[value]})
+    elif spec.kind == "map" and spec.labels:
+        labels = {name: dict(label) for name, label in spec.labels.items()}
     about = {"en": spec.about, "zh": spec.about_zh or spec.about}
     surfs = SCHEMA.surfaces(section, key)
     sec_title = SCHEMA.section_title(section)
@@ -1144,6 +1147,8 @@ def widget_of(section: str, key: str, spec: Setting) -> str:
         return "effort"
     if name in _MODEL_OPTIONS_KEYS:
         return "model_options"
+    if spec.kind == "map" and spec.labels:
+        return "switches"
     return {"bool": "toggle", "choice": "select", "int": "number", "float": "number",
             "rules": "rules", "map": "map"}.get(spec.kind, "text")
 

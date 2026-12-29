@@ -55,6 +55,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_frontend_recovery",
     "test_packages",
     "test_cli",
+    "test_frontend_words",
     "test_model_attribution",
     "test_configuration_recovery",
     "test_package_recovery",
@@ -97,6 +98,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_package_layout",
     "test_agent_take",
     "test_agent_tasks",
+    "test_ghost_commands",
     "test_life_agent",
     "test_life_pages",
     "test_life_chat",
@@ -172,6 +174,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_packages",
     "test_cli",
+    "test_frontend_words",
     "test_package_source_recovery",
     "test_cli_prepare",
     "test_release_notes",

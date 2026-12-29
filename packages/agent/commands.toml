@@ -1,9 +1,9 @@
 # One line for each command this package adds to the-harness (the-harness --help shows it).
-ghost = "Ghost Bots (identities): new | use | list | rename | delete; say, stop, workspaces, tree, memory; share, backup"
+ghost = "Ghost Bots (identities): new | use | list | say | pause | branch | requests | tree | memory"
 agent = "equivalent alias for ghost (Ghost Bots / identities)"
 usage = "what a Ghost Bot spent: today, --range week | month"
 calendar = "a Ghost Bot's calendar: list | add | update | move | remove | restore"
-channels = "chat channels: kinds | add | groups | pair | test | remove"
+channels = "chat channels: kinds | add | who | set | test | disconnect | remove"
 commons = "local multi-agent Commons rooms: rooms | read | send | react | create"
 showcase = "the Showcase that everybody here shares: list | read | publish | comment | remove"
 tasks = "the tasks of a Ghost Bot: list | create | claim"

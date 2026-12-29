@@ -9,18 +9,20 @@
 // its login) is drawn from that declaration. Who comes in there and what the agent may do is decided
 // by the consent of the person (consent.js). With no channel package installed, the page says where
 // channels come from.
-import { esc, tt, when } from '../i18n.js'
+import { channelState, messagesText } from '../chat-state.js'
+import { esc, tt, when, word } from '../i18n.js'
 import { get, post, failed } from '../api.js'
 import { $$, on, dialog, closeDialog, press, confirm, said, toast, row, mark, act, empty, problem, radios, toggle, ic, menu, selectTriggerHtml, wireSelect } from '../ui.js'
 import { icon } from '../icons.js'
 import { clearOfferedCache } from '../models.js'
 import { said as words } from '../names.js'
 import { decide, read as readConsent, rulesDialog } from '../consent.js'
+import { WORDS } from '../words.js'
 
 export const identity = false
 let c = null
 let kinds = [] // the channel kinds the installed packages declare
-let servers = [] // the servers of tools that can be connected
+let servers = [] // the servers of tools that can be connected, declared as kinds are
 const openTools = new Set() // MCP servers whose tools are shown
 // The MCP page: which half it shows, what is searched, the directory as
 // last loaded, and the registry's answer to the last search.
@@ -37,11 +39,8 @@ const foot = (yes, { back = '' } = {}) => `<div class="row"><span class="res" ro
 const argv = (text) => (String(text).match(/"[^"]*"|'[^']*'|\S+/g) || []).map((w) => w.replace(/^(["'])(.*)\1$/, '$2'))
 const pairs = (text, cut) => Object.fromEntries(String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => { const at = l.indexOf(cut); return at < 0 ? [l, ''] : [l.slice(0, at).trim(), l.slice(at + 1).trim()] }))
 
-const STATE = { connected: ['已连接', 'connected', 'eff'], connecting: ['正在连接', 'connecting', 'prop'], 'not connected': ['没有接上', 'not connected', 'failed'], disconnected: ['已断开', 'disconnected', 'off'], unavailable: ['用不了', 'unavailable', 'failed'] }
-const WAYS = { 'ask first': ['先问', 'Ask first'], 'only those listed': ['只有名单里的', 'Only those listed'], everyone: ['谁都可以', 'Everyone'] }
-// A server as a kind: what it asks for are its fields.
-const serverKind = (one) => ({ kind: one.what, name: one.title, about: one.about, fields: (one.inputs || []).map((i) => ({ id: i.name, label: i.label_zh ? { en: i.label, zh: i.label_zh } : i.label || i.name, kind: i.secret ? 'secret' : 'text', required: !i.optional })) })
-const kindOf = (name) => kinds.find((k) => k.kind === name) || servers.filter((one) => one.what === name).map(serverKind)[0]
+const STATE = { connected: 'eff', connecting: 'prop', 'not connected': 'failed', disconnected: 'off', unavailable: 'failed' } // the kind of mark
+const kindOf = (name) => [...kinds, ...servers].find((k) => k.kind === name)
 const isOff = (a) => ['disconnected', 'not connected'].includes(a.state)
 
 function renderChannelsHtml(ctx, ch, { retired = false } = {}) {
@@ -52,13 +51,13 @@ function renderChannelsHtml(ctx, ch, { retired = false } = {}) {
     const asking = accounts.flatMap((a) => (a.asking || []).map((one) => ({ ...one, account: a.account, title: a.title || a.account })))
     const broken = Object.entries(ch.problems || {})
     let channels = broken.map(([kind, why]) => row({ title: esc(kind), sub: esc(why), marks: mark(tt('清单解析失败', 'invalid manifest'), 'failed') })).join('')
-        + asking.map((one) => row({ title: esc(one.name), sub: esc([one.title, one.group ? tt('群', 'group') : '', tt(`${one.said} 条消息`, `${one.said} message${one.said === 1 ? '' : 's'}`), when(one.time)].filter(Boolean).join(' · ')),
-            marks: mark(tt('等着放行', 'waiting'), 'prop'), actions: retired ? '' : act(tt('放行', 'Admit'), 'channel-admit', one.account, { more: `data-request="${esc(one.request)}"` }) + act(tt('拒绝', 'Refuse'), 'channel-refuse', one.account, { more: `data-request="${esc(one.request)}"` }),
+        + asking.map((one) => row({ title: esc(one.name), sub: esc([one.title, one.group ? tt('群', 'group') : '', messagesText(one.said), when(one.time)].filter(Boolean).join(' · ')),
+            marks: mark(word('channel', 'waiting'), 'prop'), actions: retired ? '' : act(word('comes in', 'admit'), 'channel-admit', one.account, { more: `data-request="${esc(one.request)}"` }) + act(word('comes in', 'refuse'), 'channel-refuse', one.account, { more: `data-request="${esc(one.request)}"` }),
             more: (one.words || []).length ? `<div class="ld ch-said">${one.words.map((said) => `<p>${one.group ? `<b>${esc(said.name || '')}</b> ` : ''}${esc(said.text)}</p>`).join('')}</div>` : '' })).join('')
         + accounts.map((a) => {
-            const k = kindOf(a.kind) || {}, st = a.state === 'connected' && !a.online ? ['离线', 'offline', 'prop'] : STATE[a.state] || [a.state, a.state, 'prop'], name = words(a.name || k.name) || a.kind
+            const k = kindOf(a.kind) || {}, off = a.state === 'connected' && !a.online, name = words(a.name || k.name) || a.kind
             return row({ title: esc(a.title || a.account), sub: esc([...new Set([name === (a.title || a.account) ? a.account : name, a.called, a.problem || (a.state === 'connected' ? '' : a.reason)])].filter(Boolean).join(' · ')),
-                marks: mark(tt(st[0], st[1]), st[2]),
+                marks: mark(channelState(a), off ? 'prop' : STATE[a.state] || 'prop'),
                 actions: retired ? '' : (isOff(a) ? act(tt('连接…', 'Connect…'), 'channel-connect', a.account) : a.state === 'connecting' ? act(tt('登录…', 'Log in…'), 'channel-login', a.account) : '')
                     + (a.speaks ? act(tt('谁能进来…', 'Who comes in…'), 'channel-who', a.account) : '')
                     + ic('more', tt('更多', 'More'), { act: 'channel-more', attrs: `data-arg="${esc(a.account)}" data-off="${isOff(a) ? 1 : ''}" data-fields="${(k.fields || []).some((f) => !f.at_first) ? 1 : ''}" data-title="${esc(a.title || a.account)}"` }) })
@@ -153,13 +152,13 @@ function values(d, fields) {
 // What can be added, in a menu: the kinds of the packages and the servers of tools.
 function addMenu(n) {
     const item = (kind) => ({ label: words(kind.name) || kind.kind, run: () => add(kind) })
-    menu(n, [...(kinds.length ? [{ head: tt('渠道', 'Channels') }, ...kinds.map(item)] : []), ...(servers.length ? [{ head: tt('MCP 服务', 'MCP servers') }, ...servers.map(serverKind).map(item)] : [])],
+    menu(n, [...(kinds.length ? [{ head: tt('渠道', 'Channels') }, ...kinds.map(item)] : []), ...(servers.length ? [{ head: tt('MCP 服务', 'MCP servers') }, ...servers.map(item)] : [])],
         { label: tt('添加渠道', 'Add a channel'), filter: kinds.length + servers.length > 8 ? tt('搜索', 'Search') : '' })
 }
 
 // Connect an account of a kind, or one that is there and is not connected: what the kind asks for, and then its login.
 async function add(k, a = null) {
-    const title = esc(a ? a.title || a.account : words(k.name) || k.kind), fields = (k.fields || []).filter((f) => !a || (!f.at_first && (f.kind === 'secret' || (a.values || {})[f.id] === undefined)))
+    const title = esc(a ? a.title || a.account : words(k.name) || k.kind), fields = (k.fields || []).filter((f) => !a || (a.asks || []).includes(f.id))
     const whoOpts = c.app.identities.map((i) => ({ value: String(i.id), label: `${i.name || i.id} (${i.id})` }))
     const curWho = whoOpts.find((o) => o.value === String(c.id)) || whoOpts[0]
     const d = dialog(`<h5>${a ? tt('连接', 'Connect') : tt('添加渠道', 'Add a channel')} · ${title}</h5>`
@@ -217,21 +216,21 @@ async function account(name) {
 async function whoDialog(name) {
     const a = await account(name)
     if (!a) return
-    const object = a.object, hears = { all: tt('全部都收', 'All messages'), addressed: tt('提到才收', 'Mentions only') }
-    const choice = (what, label) => { const now = a.admission[what]; return `<label><span>${label}</span><button type="button" class="lb" data-way="${what}" aria-haspopup="menu">${esc(tt(...WAYS[now]))}${icon('down', 12)}</button></label>` }
+    const object = a.object, hears = Object.fromEntries(Object.keys(WORDS.hears).map((one) => [one, word('hears', one)]))
+    const choice = (what, label) => { const now = a.admission[what]; return `<label><span>${label}</span><button type="button" class="lb" data-way="${what}" aria-haspopup="menu">${esc(word('admission', now))}${icon('down', 12)}</button></label>` }
     const there = new Set(a.groups.map((g) => g.group)), others = (a.known_groups || []).filter((g) => !there.has(g.id))
     const people = a.people.map((p, n) => `<div><span title="${esc(p.participant.account)}">${esc(p.name)}</span>${ic('close', tt(`不再放行 ${p.name}`, `Admit ${p.name} no more`), { attrs: `data-person="${n}"` })}</div>`).join('')
     const groups = a.groups.map((g, n) => `<div><span title="${esc(g.group)}">${esc(g.name)}</span><button type="button" class="lb" data-hears="${n}" aria-haspopup="menu">${esc(hears[g.hears])}${icon('down', 12)}</button>${ic('close', tt(`不再放行 ${g.name}`, `Admit ${g.name} no more`), { attrs: `data-group="${n}"` })}</div>`).join('')
-    const d = dialog(`<h5>${tt('谁能进来', 'Who comes in')} · ${esc(a.title || a.account)}</h5>${choice('people', tt('私聊', 'Direct messages'))}<div class="ra-members">${people}</div>${choice('groups', tt('群', 'Groups'))}<div class="ra-members">${groups}</div>`
+    const d = dialog(`<h5>${word('comes in', 'title')} · ${esc(a.title || a.account)}</h5>${choice('people', word('comes in', 'people'))}<div class="ra-members">${people}</div>${choice('groups', word('comes in', 'groups'))}<div class="ra-members">${groups}</div>`
         + (others.length ? `<div class="btns"><button type="button" class="b" data-more-groups aria-haspopup="menu">${icon('plus', 14)}${tt('放行一个群', 'Admit a group')}</button></div>` : '')
-        + `<label class="check"><input type="checkbox" data-each${a.admission.each ? ' checked' : ''}><span>${tt('每条消息发出前先问', 'Ask before each message is sent')}</span></label>`
+        + `<label class="check"><input type="checkbox" data-each${a.admission.each ? ' checked' : ''}><span>${word('comes in', 'each')}</span></label>`
         + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn" data-dismiss>${tt('关闭', 'Close')}</button></div>`)
     d.classList.add('ra-dialog')
     const change = async (kind, content) => {
         if (await decide(c.id, object, kind, content, (r) => fail(d, r)) && d.isConnected) { whoDialog(name); c.reload() }
     }
     d.querySelector('[data-dismiss]').onclick = closeDialog
-    $$('[data-way]', d).forEach((b) => { b.onclick = () => menu(b, Object.entries(WAYS).map(([way, label]) => ({ label: tt(...label), checked: a.admission[b.dataset.way] === way, run: () => change('admission', { [b.dataset.way]: way }) })), { align: 'end' }) })
+    $$('[data-way]', d).forEach((b) => { b.onclick = () => menu(b, Object.keys(WORDS.admission).map((way) => ({ label: word('admission', way), checked: a.admission[b.dataset.way] === way, run: () => change('admission', { [b.dataset.way]: way }) })), { align: 'end' }) })
     $$('[data-hears]', d).forEach((b) => { const g = a.groups[Number(b.dataset.hears)]; b.onclick = () => menu(b, Object.entries(hears).map(([one, label]) => ({ label, checked: g.hears === one, run: () => change('admission', { hears: { [g.group]: one } }) })), { align: 'end' }) })
     $$('[data-person]', d).forEach((b) => press(b, () => change('admit', { people: [a.people[Number(b.dataset.person)].participant], admitted: false })))
     $$('[data-group]', d).forEach((b) => press(b, () => change('admit', { groups: [a.groups[Number(b.dataset.group)].group], admitted: false })))
