@@ -9,13 +9,15 @@ import unittest
 from unittest import mock
 
 from test_life_chat import PERSON, TalkCase  # first: it finds the packages
+from test_life_steps import StepsCase, told
 
 from harness_agent.app import exchanged
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world import World
+from world_entries import asked
 
 WORKSPACE = "/App/terminal"
-READS = {"chat": {}, "chats": {}, "life": {}, "workspaces": {}, "consent": {}}
+READS = {"chat": {}, "chats": {}, "life": {}, "workspaces": {}, "consent": {}, "steps": {}}
 AT_ONCE = 0.1  # seconds
 
 
@@ -128,6 +130,35 @@ class WhileAnEventOccursTests(HeldCase):
         self.assertFalse(closing.is_alive())
         storage = self.ada.identity.world_storage
         storage.rename(storage.with_name("moved"))  # nothing holds a file of it
+
+
+class WhileAWakeGoesOnTests(HeldCase, StepsCase):
+    def test_what_the_agent_did_until_now(self):
+        """The wake has made two calls, and something else occurs in the world. What it did, one step of that and that it goes on are given meanwhile."""
+        reached = threading.Event()
+
+        def use(own, call, _stopped):
+            own.did(told("1", "read", "Read notes.md", [self.work / "notes.md"], output="one"))
+            call(asked("/Agent/memory", "create", text="noted"))
+            reached.set()
+            self.go.wait(60)
+
+        self.by_itself(use)
+        self.say("go")
+        self.assertTrue(reached.wait(20))
+        [work], live = self.ask("steps")["works"], self.ask("chat")["live"]
+        self.assertEqual(([self.names(one) for one in work["steps"]], work["state"], live["work"], live["made"]), (["read", "create"], "in progress", work["work"], 2))
+        requests = [("steps", {}), ("steps", {"whole": 1}), ("steps", {"step": work["steps"][1]["step"]}), ("steps", {"work": work["work"], "after": work["steps"][0]["step"]}), ("chat", {}), ("chats", {})]
+        before = [self.ask(route, **body) for route, body in requests]
+        held = self.held(self.ada)
+        self.ada.world_event(exchanged("chat", "message", participant={"platform": "harness", "account": USER}, content={"text": "during"}, id="c2"))
+        self.assertTrue(held.wait(20))
+        for (route, body), known in zip(requests, before):
+            with self.subTest(route, **body):
+                self.assertEqual(self.at_once(route, **body), known)
+        self.go.set()
+        self.settled(self.ada)
+        self.assertEqual({one["state"] for one in self.ask("steps")["works"]}, {"done"})
 
 
 if __name__ == "__main__":

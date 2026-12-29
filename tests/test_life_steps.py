@@ -443,7 +443,7 @@ class StoredWorldTests(StepsCase):
                 self.assertEqual([life.steps.step(one["step"])["step"] for one in steps], [one["step"] for one in steps])
 
 
-del WorkspaceCase, StepsCase
+del WorkspaceCase
 
 if __name__ == "__main__":
     unittest.main()
