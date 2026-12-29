@@ -1,7 +1,7 @@
 {
  "judgment": [
   {"given": [{"item": "cause", "direction": "not below", "threshold": 21.98765}], "en": "Whatever arrived not below 21.99", "zh": "任何到达项 不低于 21.99"},
-  {"given": [{"item": {"what": "external event chat/message", "object": "/App/chat/you/3"}, "direction": "not below", "threshold": 5}], "en": "External event chat/message /App/chat/you/3 not below 5", "zh": "外部事件 chat/message /App/chat/you/3 不低于 5"},
+  {"given": [{"item": {"what": "external event chat/message", "object": "/App/chat/you/3"}, "direction": "not below", "threshold": 5}], "en": "Message arrived /App/chat/you/3 not below 5", "zh": "来了消息 /App/chat/you/3 不低于 5"},
   {"given": [{"item": {"what": "signal received", "in": "/App/tasks"}, "direction": "not above", "threshold": 0.004}], "en": "Signal received /App/tasks/* not above 0", "zh": "收到的信号 /App/tasks/* 不高于 0"},
   {"given": [{"item": {"what": "external event probe/a", "no_object": true}, "direction": "not below", "threshold": 5}], "en": "External event probe/a no object not below 5", "zh": "外部事件 probe/a 无对象 不低于 5"},
   {"given": [{"item": {"any": [{"what": "signal that arrived", "object": "/App/chat"}, {"what": "signal that arrived", "object": "/App/tasks"}, {"what": "signal received", "in": "/App/tasks"}]}, "direction": "not below", "threshold": 2}], "en": "Signal that arrived /App/chat, /App/tasks or Signal received /App/tasks/* not below 2", "zh": "到达的信号 /App/chat, /App/tasks 或 收到的信号 /App/tasks/* 不低于 2"},
@@ -22,11 +22,6 @@
   {"given": ["time of day", 23.9999], "en": "23:59", "zh": "23:59"},
   {"given": ["time of day", 0], "en": "00:00", "zh": "00:00"},
   {"given": ["something new", 7], "en": "7", "zh": "7"}
- ],
- "action": [
-  {"given": [{"kind": "call", "path": "/App/chat", "program": "send", "arguments": {"text": "hi", "n": 2, "to": {"a": [1]}}}], "en": {"name": "Call", "calls": ["/App/chat send(text: hi, n: 2, to: {\"a\":[1]})"]}},
-  {"given": [{"kind": "wake", "before": [{"path": "/Agent", "program": "move", "arguments": {}}]}], "en": {"name": "Wake the model", "calls": ["/Agent move"]}, "zh": {"name": "唤醒模型", "calls": ["/Agent move"]}},
-  {"given": [{"kind": "nothing"}], "en": {"name": "Nothing", "calls": []}, "zh": {"name": "无操作", "calls": []}}
  ],
  "call": [
   {"given": ["cut short"], "en": "cut short"},

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import unittest
 from unittest import mock
 
@@ -67,6 +68,51 @@ class PagesTests(AgentCase):
         self.assertEqual((grown["kind"], grown["action"], [one["item"]["what"] for one in grown["condition"]]), (
             "leaf", {"kind": "call"} | asked("/Agent/memory", "create", text="they said hello"), ["external event chat/message"]))
         self.assertNotEqual(*(shown["nodes"][-1]["condition"][0]["threshold"] for shown in (before, after)))
+
+    def test_what_was_learned_how_often_it_was_triggered_and_how_the_tree_changed(self):
+        first = self.ask("behavior_tree")
+        self.ada.given_ask.answer = lambda context, _call, _stopped: Reply([asked("/Agent/memory", "create", text="they said hello")] if all(entry["from"] == "node" for entry in context) else [])
+        self.say("hello")
+        self.settled(self.ada)
+        still = self.everything(self.ada)
+        shown, was = self.ask("behavior_tree"), {one["node"]: one for one in first["nodes"]}
+        changes = self.ask("behavior_tree_changes")["changes"]
+        new = [one["node"] for one in shown["nodes"] if one["node"] not in was]
+        self.assertTrue(new)
+        for one in shown["nodes"]:
+            suffix = one["node"].removeprefix("/Agent/behavior_tree")
+            self.assertEqual(one["learned"], suffix not in ("", "/1", "/1/1", "/1/2", "/2"), one["node"])
+            self.assertEqual(one["triggers"], len([row for row in self.ask("memory", node=one["node"], limit=100)["records"]]), one["node"])
+            self.assertNotIn("running", one)
+        self.assertGreater(sum(one["triggers"] for one in shown["nodes"]), sum(one["triggers"] for one in first["nodes"]))
+        self.assertEqual((changes[0]["program"], changes[0]["nodes"]), ("grow", new))
+        self.assertEqual((changes[-1]["program"], set(changes[-1]["nodes"])), ("plant", {one["node"] for one in shown["nodes"] if not one["learned"]}))
+        self.assertTrue(all(one["nodes"] for one in changes))  # not that nothing grew
+        self.assertEqual([one["number"] for one in changes], sorted((one["number"] for one in changes), reverse=True))
+        page = self.ask("behavior_tree_changes", limit=["1"])
+        self.assertEqual((page["changes"], page["before"]), (changes[:1], changes[0]["number"]))
+        self.assertEqual(self.ask("behavior_tree_changes", before=str(page["before"]))["changes"], changes[1:])
+        with self.assertRaises(Problem):
+            self.ask("behavior_tree_changes", limit="many")
+        self.assertEqual(self.everything(self.ada), still)
+
+    def test_a_node_is_running_until_what_it_led_to_is_over(self):
+        begun, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def waits(_context, _call, _stopped):
+            begun.set()
+            go.wait(60)
+            return Reply()
+
+        self.ada.given_ask.answer = waits
+        self.say("hello")
+        self.assertTrue(begun.wait(60))
+        running = [one for one in self.ask("behavior_tree")["nodes"] if one.get("running")]
+        self.assertEqual([one["action"]["kind"] for one in running], ["wake"])
+        go.set()
+        self.settled(self.ada)
+        self.assertFalse([one for one in self.ask("behavior_tree")["nodes"] if "running" in one])
 
     def test_the_blackboard(self):
         self.say("hello")

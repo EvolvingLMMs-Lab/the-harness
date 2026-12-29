@@ -79,6 +79,9 @@ def writer_of(record: str, drawn: Callable[[str], float]) -> dict[str, Any]:
     return {"kind": nodes.LEAF, "condition": [_whatever_came(drawn(f"{NAME}/2"))], "action": {"kind": nodes.CALL} | _call("write_record", record=record)}
 
 
+FIRST_NODES = ("", *(f"/{nodes.FIRST}{rest}" for rest in ("", "/1", "/2")), "/2")  # those that a tree begins with (`_plant`), from its path on; every other was added
+
+
 def _whatever_came(draw: float) -> dict[str, Any]:
     return {"item": nodes.CAUSE, "direction": thresholds.NOT_BELOW, "threshold": thresholds.initial(None, thresholds.NOT_BELOW, draw)}
 

@@ -1,7 +1,7 @@
 """What the routes give the pages that show the behavior tree, the blackboard and the memory of an agent, in each situation the pages have to show. The model is a
 `StandIn`; the lives, the service and the routes are the real ones.
 
-What they gave is kept in `agent_page_samples.json`, by which the pages are tested (packages/app/ui/static/js/agent_pages.test.mjs). A test here fails if the routes give
+What they gave is kept in `agent_page_samples.json`, by which the pages are tested (packages/app/ui/static/js/{agent_pages,tree_page}.test.mjs). A test here fails if the routes give
 something of another shape than what is kept there. To write it anew:
 
     HARNESS_WRITE_SAMPLES=1 python -m unittest test_agent_page_samples"""

@@ -1328,6 +1328,7 @@ function shortcuts() {
     keys.onEscape(55, () => app.view === 'calendar' && !app.section && calendar.escape())
     keys.onEscape(60, () => { if (!settings.isOverlay()) return false; settings.closeSettings(app); return true })
     keys.onEscape(65, () => { if (!panel.isOpen() || matchMedia('(min-width: 1040px)').matches) return false; panel.closePanel(app); return true })
+    keys.onEscape(68, () => app.view === 'customizations' && !!app.shell?.escape())
     keys.onEscape(70, () => { const root = $('.app'); if (!root.classList.contains('side-open')) return false; root.classList.remove('side-open'); return true })
     keys.onEscape(90, () => { if (app.view !== 'chat' || !app.busy(app.chat)) return false; composer.stop(app); return true })
     // with a dialog, a menu or the palette open, the keys are theirs
