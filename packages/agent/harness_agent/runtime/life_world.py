@@ -4,9 +4,9 @@
 has a way to another. What the Agent does there it does by itself: its ticks and its wakes are carried out by `AgentExecutions`, and the
 model is asked by `_ask`.
 
-A world begins with what the agent had in files of an earlier version, or an existing one gets it when its Agent becomes the present one: the
-memory with the Agent (`_beginning`), and what was said right after (`LifeChat.bring_over`). When it begins, its chat has a conversation with each other
-participant on this host.
+A world begins with what the agent had in files of an earlier version, the memory with the Agent (`_beginning`), and what was said right after
+(`LifeChat.bring_over`). When it begins, its chat has a conversation with each other participant on this host. A world that an earlier version stored
+becomes as one that begins now when it is opened, before anything happens there (`harness_agent.agent.upgrade`).
 
 The world goes on or it is stopped (`why_stopped`): while whoever runs it has paused it, and while there is no model that can execute in it.
 Then no program is executed: no clock event occurs, and an external event does not enter. It is kept outside the world, in the file `ENTERING`
@@ -37,8 +37,7 @@ from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
 from harness_agent.agent.accessories import OWN_PARTS, shown
-from harness_agent.agent.initial import PERMIT
-from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, renewed
+from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, upgrade
 from harness_agent.agent.executions import Calling
 from harness_agent.agent.wake import Wake
 from harness_agent.agent.nodes import TICK, WAKE
@@ -50,6 +49,7 @@ from harness_agent.memory import earlier_world, state
 from harness_agent.memory.state import read, save
 from harness_agent.runtime import contents, earlier_files, group_platforms
 from harness_agent.runtime.life_calendar import PERSON
+from harness_agent.runtime.life_terminal import is_here
 from harness_agent.runtime.world_ask import AtOnce, ask_of
 from harness_agent.runtime.world_exchange import others_here
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
@@ -211,6 +211,7 @@ class _LifeWorldMixin:
         with World(folder, clock=self.clock, **storages) as world:
             if not world.begun():
                 create_initial_objects(world, agent=initial_agent(self._beginning()), consenting=[PERSON], offered=self.connected.offers())
+            upgrade(world, consenting=[PERSON], is_here=is_here, given=self._beginning, worn=self.identity.worn_at_first, look=self.identity.look_at_first)
         self.calendar.world_changed()
         self.feeds.open(folder)
         self.showcase.open(folder)
@@ -220,7 +221,7 @@ class _LifeWorldMixin:
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
-        self._executions = AgentExecutions(self._ask, on_end=self._wake_ended, worn=self.identity.worn_so_far)
+        self._executions = AgentExecutions(self._ask, on_end=self._wake_ended)
         world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on, model=self.world_model)
         for component in COMPONENTS:
             world.resolve(f"/{APP}/{component.name}")
@@ -306,8 +307,6 @@ class _LifeWorldMixin:
             return
         if not self._world_taken_up:
             if self.world.begun():
-                renewed(self.world, self._beginning)
-                self.consent.renew()  # before the Agent goes on with anything
                 self._executions.resume(self.world)
                 for one in self.world.unfinished():
                     if one.handed_over and one.record.program == READ_AS_TEXT:  # whoever waited for it does not any more
@@ -378,8 +377,6 @@ class _LifeWorldMixin:
     def _world_goes_on(self, execution: UnfinishedExecution) -> None:
         """An execution goes on after what it did took effect (`World`)."""
         if execution.record.path == f"/{AGENT}" and execution.record.program in (TICK, WAKE):
-            if self.consent.renewing:  # it is taken, and gone on with by `resume`, after what is older
-                return
             self._executions(execution)
         elif execution.record.program == READ_AS_TEXT:
             threading.Thread(target=contents.read_as_text, args=(execution, self.closing.is_set), name="read-as-text", daemon=True).start()
@@ -534,7 +531,7 @@ class _LifeWorldMixin:
                 with self.world.reading():
                     agent = self.world.resolve(f"/{AGENT}")
                     there = dict(self.world.components(agent))
-                    if not there or PERMIT not in self.world.content(agent)["programs"]:  # it has not begun, or is of an earlier version yet
+                    if not there:  # it has not begun
                         return
                     worn = [{"name": name} | shown(self.world.content(obj)) for name, obj in there.items() if name not in OWN_PARTS]
             self.identity.copy_accessories(worn)

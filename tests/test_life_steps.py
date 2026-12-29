@@ -14,9 +14,11 @@ from harness_agent.agent import INITIAL_AGENT, Reply, context
 from harness_agent.app import natives
 from harness_agent.app.consent import WITHDRAW
 from harness_agent.app.terminal import NOTE
+from harness_agent.memory.state import Identity
 from harness_agent.runtime.own_tools import OwnTools
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world.backends import WorkDirectory
+from earlier_worlds import STORED, lay
 from test_life_chat import PERSON, PERSON_THERE, on_host
 from test_life_world import until
 from test_world_agent_wake import cause_in
@@ -344,6 +346,20 @@ class InProgressTests(StepsCase):
         self.settled(self.ada)
         work = self.one()
         self.assertEqual((work["state"], len(work["steps"]), work.get("reason")), ("stopped", 1, None))  # it says no more than that it was stopped
+
+
+class StoredWorldTests(StepsCase):
+    def test_what_was_done_with_an_earlier_version(self):
+        """Its records are of the present form once the world is, and are read as those of today."""
+        for version in STORED[1:]:
+            with self.subTest(version):
+                identity = Identity(f"of-{version}")
+                lay(identity, version)
+                life = self.life(identity.id)
+                self.settled(life)
+                steps = [step for work in life.steps.works("main", whole=True)["works"] for step in work["steps"]]
+                self.assertEqual([(one["program"], one["state"]) for one in steps], [("send", "done"), ("create", "done"), ("create", "done")])
+                self.assertEqual([life.steps.step(one["step"])["step"] for one in steps], [one["step"] for one in steps])
 
 
 del WorkspaceCase, StepsCase

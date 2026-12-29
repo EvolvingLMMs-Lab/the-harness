@@ -67,14 +67,14 @@ import sqlite3
 import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
-from harness_agent.world import signals
+from harness_agent.world import signals, upgrade
 from harness_agent.world.arrivals import Arrival, Changes, Creation, arrivals, written
 from harness_agent.world.backends import (NO_OBJECT, NO_PROGRAM, NOT_GIVEN, Backend, Failed, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text, said_to_take)
@@ -83,7 +83,7 @@ from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call
 from harness_agent.world.kept import KeptFields, steps
 from harness_agent.world.model import Model
 from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
-                                          native_own, outgoing_value, shortened)
+                                          native_own, outgoing_text, outgoing_value, shortened)
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
@@ -621,16 +621,21 @@ class World:
 
     def _end(self, number: int, result: Any, failed: str | None) -> None:
         with self._executing():
-            execution, whole = self._going_on(number), None
-            if result is not NOT_GIVEN:
-                whole = copied(result)
-                execution.result = shortened(whole)
-            execution.ended = self.time()
-            execution.failed_later = None if failed is None else shortened(str(failed))
-            self._own.record_again(number, execution.text())
-            self._own.forget_unfinished(number)
+            execution, whole = self._ended(number, result, failed)
         if isinstance(execution.cause, Call) and (awaited := self._awaited.get(execution.cause.number)) is not None:
             awaited.put((number, True, Failed(str(failed)) if failed is not None else whole if result is not NOT_GIVEN else execution.result))
+
+    def _ended(self, number: int, result: Any = NOT_GIVEN, failed: str | None = None) -> tuple[Execution, Any]:
+        """Write down that an execution has ended. Gives it, and the result if there is one."""
+        execution, whole = self._going_on(number), None
+        if result is not NOT_GIVEN:
+            whole = copied(result)
+            execution.result = shortened(whole)
+        execution.ended = self.time()
+        execution.failed_later = None if failed is None else shortened(str(failed))
+        self._own.record_again(number, execution.text())
+        self._own.forget_unfinished(number)
+        return execution, whole
 
     def _hand_over(self, numbers: list[int]) -> None:
         """Give the code outside executions that go on, each once unless it is not taken."""
@@ -683,11 +688,16 @@ class World:
         with self._changing():
             if self._own.begun():
                 raise Refused("this world has begun: it changes only by the execution of programs")
-            state = InitialState(self)
-            try:
+            with closing(InitialState(self)) as state:
                 yield state
-            finally:
-                state._over = True
+
+    @contextmanager
+    def upgrading(self) -> Iterator[Upgrading]:
+        """Only for a world that an earlier version stored: its objects become as the present version creates them. What is done with the `Upgrading` is
+        done without an execution, and is one change: all of it is there when the block ends, or none if the block raises."""
+        with self._changing():
+            with closing(Upgrading(self)) as state:
+                yield state
 
     def _savepoint(self) -> _Savepoint:
         """What the change under way does from now on may be taken back by itself (`ExecutionTree.call`)."""
@@ -1055,34 +1065,29 @@ class World:
         return tuple(found)
 
     def _determine_earlier(self) -> None:
-        """Bring the world to the present format, and determine the strengths of what was created in it before it knew signals, or was in a storage
-        before that was given to the world. All of it is done or, if it cannot be, the files stay as they are."""
-        kept = [name for name, storage in self._backends() if not storage.shared]
-        if self._own.format() == self._own.FORMAT and not set(kept) - self._own.storages():
+        """Bring the files of an earlier version to the present format, and determine the strengths of what was created before the world knew signals, or was in a
+        storage before that was given to the world. All of it is done or, if it cannot be, the files stay as they are."""
+        attached = [storage for storage in self._outside.values() if isinstance(storage, WorldStore)]
+        if not any(map(upgrade.is_earlier, (self._own, *attached))) and not self._without_strengths():
             return
         try:
-            with self._own.transaction():
-                found = self._own.format()  # another opening of it can have done it meanwhile
-                self._own.add_kept()  # what follows can look at files
-                if found == 7:
-                    self._own.add_signals()
-                    self._adopt([name for name, _ in self._backends()])
-                else:
-                    if found == 8:
-                        self._own.add_times()
-                    self._adopt([name for name in kept if name not in self._own.storages()])
-                if found in (7, 8, 9):
-                    self._own.add_permissions()
-                if found == 12:
-                    self._own.add_change_permissions()
-                if found != self._own.FORMAT:
-                    self._own.add_apart()
-                    self._own.set_format()
-                self._own.commit_only()
+            with ExitStack() as open_:
+                for storage in (self._own, *attached):
+                    open_.enter_context(storage.transaction())
+                    if upgrade.is_earlier(storage):  # another opening of it can have done it meanwhile
+                        upgrade.upgrade(storage)
+                self._adopt(self._without_strengths())
+                for storage in (*attached, self._own):
+                    storage.commit_only()
         except Exception as err:
             if isinstance(err, sqlite3.DatabaseError) and getattr(err, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
                 raise
             raise OtherFormat(f"the world could not be brought to the present format, and is as it was: {type(err).__name__}: {err}") from err
+
+    def _without_strengths(self) -> list[str]:
+        """The storages whose objects have none yet. One that is `shared` needs none (`_adopt`), but where the world itself knew no signals."""
+        there = self._own.storages()
+        return [name for name, storage in self._backends() if name not in there and not (there and storage.shared)]
 
     def _adopt(self, names: list[str]) -> None:
         """Determine afterwards, once, the strengths of all objects in some storages that have none. Of an object that an execution
@@ -1667,17 +1672,24 @@ def _check_name(name: str) -> None:
         raise Refused(f"{name!r} cannot name an object: a name is text without '/', and not '.' or '..'")
 
 
-class InitialState:
-    """What a world is given before it begins (`World.initial_state`)."""
+class _State:
+    """What a world is given without an execution, until it is closed."""
 
     def __init__(self, world: World) -> None:
         self._world = world
         self._over = False
 
+    def close(self) -> None:
+        self._over = True
+
     def _changing(self) -> World:
         if self._over:
-            raise Refused("the initial state is complete")
+            raise Refused("what the world is given without an execution is complete")
         return self._world
+
+
+class InitialState(_State):
+    """What a world is given before it begins (`World.initial_state`)."""
 
     def create(self, container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None, *,
                stored_in: str | None = None) -> WorldObject:
@@ -1715,6 +1727,43 @@ class InitialState:
         if world._entrance() not in (None, obj):
             raise Refused("external events already enter at another object")
         world._own.set_entrance(obj.id)
+
+
+class Upgrading(_State):
+    """What the objects of a world become that an earlier version stored (`World.upgrading`)."""
+
+    def create(self, container: WorldObject, name: str, content: Mapping[str, Any]) -> WorldObject:
+        return self._changing()._create(container, name, content)
+
+    def change(self, obj: WorldObject, content: Mapping[str, Any]) -> None:
+        """Give an object this content. Where it is and what it waits for stay."""
+        world = self._changing()
+        stay = {name: value for name, value in world.content(obj).items() if name in ("location", "waits")}
+        world._change(obj, {name: value for name, value in content.items() if name not in ("location", "waits")} | stay)
+
+    def remove(self, obj: WorldObject) -> None:
+        """Remove an object with all it contains."""
+        self._changing()._remove(obj)
+
+    def waits(self, obj: WorldObject, waits: list[dict[str, Any]]) -> None:
+        """Have an object wait for these events, and for no others."""
+        world = self._changing()
+        for wait in [wait for wait in world._waits(obj) if wait not in waits]:
+            world._cancel_wait(obj, wait)
+        for wait in waits:
+            world._wait(obj, wait)
+
+    def begins(self, obj: WorldObject, program: str) -> None:
+        """Have a program of an object executed as a startup, before anything else happens in a world that has begun."""
+        self._changing()._own.add_startup(obj.id, program)
+
+    def end(self, execution: UnfinishedExecution) -> None:
+        """An execution that goes on ends."""
+        self._changing()._ended(execution.number)
+
+    def goes_on_with(self, execution: UnfinishedExecution, value: Any) -> None:
+        """An execution goes on with this value."""
+        self._changing()._own.change_unfinished(execution.number, outgoing_text(value))
 
 
 def open_world(identity, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,

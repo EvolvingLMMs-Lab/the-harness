@@ -228,8 +228,8 @@ export function draw(app, { anchorPrepend = false } = {}) {
         earlier: app.hasMore[chat],
         workspaceName: app.workspaceName,
         asks: own ? consent.rows(app.identity.id, app.identity.name, isWorkspace(chat) ? chat : null) : [],
-        works: app.works[chat],
-        opened: app.opened[chat],
+        works: app.works.get(chat),
+        opened: app.opened.get(chat),
         handoffUrls: (app.handoff && app.handoff[chat]) || null,
     }
     let html

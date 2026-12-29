@@ -27,7 +27,6 @@ test('the items that the last tick was for are marked on the blackboard, one or 
     const several = marked(samples.together)
     assert.equal(several.length, 8)
     for (const row of several) assert.match(row, /^Signal that arrived This tick \/App\/tasks\/\d [\d.]+$/)
-    assert.match(marked(samples.earlier)[0], /^Signal that arrived This tick \/App\/chat [\d.]+$/) // recorded with one cause by an earlier version
     assert.equal(words(blackboardHtml({ items: [], came: [] })), 'Empty')
 })
 
@@ -47,7 +46,6 @@ test('a node says when it is triggered, what it does and what it did last', () =
 test('a tree begins with a node that does nothing for what the agent does itself, and one that wakes the model', () => {
     assert.match(said(samples.beginning, `${TREE}/2`), /^Done in a wake that goes on Nothing · 0 triggers When Done in a wake that goes on strength not below [\d.]+ Does Nothing \/Agent/)
     assert.match(said(samples.beginning, `${TREE}/1`), /^Wake the model 2 triggers When Whatever arrived strength not below /)
-    assert.match(said(samples.earlier, `${TREE}/2`), /Signal that arrived Messages strength not below/)
 })
 
 test('a judgment of several items says each of them', (t) => {
@@ -64,8 +62,8 @@ test('a judgment of several items says each of them', (t) => {
 
 test('the time of day is a time on the blackboard', (t) => {
     t.after(() => setLanguage('en'))
-    const row = () => words(rows(samples.earlier).find((one) => /Time of day|一天里的时刻/.test(one)))
-    const { value } = samples.earlier.blackboard.items.find((one) => one.what === 'time of day')
+    const row = () => words(rows(samples.own).find((one) => /Time of day|一天里的时刻/.test(one)))
+    const { value } = samples.own.blackboard.items.find((one) => one.what === 'time of day')
     assert.equal(row(), `Time of day ${String(Math.floor(value)).padStart(2, '0')}:${String(Math.floor((value % 1) * 60 + 1e-3)).padStart(2, '0')}`)
     setLanguage('zh')
     assert.match(row(), /^一天里的时刻 \d\d:\d\d$/)

@@ -59,8 +59,8 @@ const workspaceOrder = perIdentity('workspaces.order') // paths, as this window 
 const rememberIdentityChat = (identityId, chat) => { if (identityId && chat && !isDraft(chat)) lastChats.set(identityId, chat) }
 
 // What the app keeps for each chat, under the chat's name. A name can come from the address, so these have no prototype: __proto__ is one more name.
-const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping', 'works', 'opened']
-const byChat = () => Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)]))
+const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping']
+const byChat = () => ({ ...Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)])), works: new Map(), opened: new Map() })
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { busy: [], stopping: [] }, chats: [], workspaces: [], chat: 'main',
     ...byChat(),
@@ -416,18 +416,19 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
 const seen = (id, chat) => (isWorkspace(chat) ? Promise.resolve() : agent.opened(id, chat))
 
 // What the agent did for a conversation, from the first message that is held on. While it is read once, that it is to be read again is only noted.
-const readingSteps = Object.create(null)
+const readingSteps = new Map() // by conversation
 async function readSteps(chat = app.chat, { earlier = false } = {}) {
-    const id = app.identity.id, epoch = identityEpoch, going = readingSteps[chat]
+    const id = app.identity.id, epoch = identityEpoch, going = readingSteps.get(chat)
     if (going?.epoch === epoch) {
         going.again = true
         going.earlier ||= earlier
         return going.promise
     }
-    const now = readingSteps[chat] = { epoch, again: true, earlier }
+    const now = { epoch, again: true, earlier }
+    readingSteps.set(chat, now)
     now.promise = (async () => {
         while (now.again && epoch === identityEpoch) {
-            const held = app.works[chat], first = app.records[chat]?.[0], from = app.hasMore[chat] && first ? first.time : 0
+            const held = app.works.get(chat), first = app.records[chat]?.[0], from = app.hasMore[chat] && first ? first.time : 0
             const older = now.earlier && held
             Object.assign(now, { again: false, earlier: false })
             const asked = older ? { since: from, ...(held.length ? { before: held[0].work } : {}) } : held?.length ? steps.toAsk(held) : { since: from }
@@ -435,34 +436,35 @@ async function readSteps(chat = app.chat, { earlier = false } = {}) {
                 const got = await agent.steps(id, chat, { ...asked, ...(before == null ? {} : { before }) }, { signal: identitySignal() })
                 if (epoch !== identityEpoch) return
                 if (!got) break
-                app.works[chat] = steps.withGiven(app.works[chat] || [], got.works, before == null && got.before == null ? asked : {})
+                app.works.set(chat, steps.withGiven(app.works.get(chat) || [], got.works, before == null && got.before == null ? asked : {}))
                 before = got.before
                 if (app.view === 'chat' && app.chat === chat) drawChat({ anchorPrepend: !!older })
             }
-            for (const work of app.works[chat] || []) for (const step of work.steps) readStep(chat, step)
+            for (const work of app.works.get(chat) || []) for (const step of work.steps) readStep(chat, step)
             if (older) now.again = true // what is new since
         }
-    })().finally(() => { if (readingSteps[chat] === now) delete readingSteps[chat] })
+    })().finally(() => { if (readingSteps.get(chat) === now) readingSteps.delete(chat) })
     return now.promise
 }
 // All that is known of a step that is open, once more if something became of it since.
 async function readStep(chat, step) {
-    const epoch = identityEpoch, name = `step ${step.step}`, known = () => app.opened[chat]?.[name]
+    const epoch = identityEpoch, name = `step ${step.step}`, known = () => app.opened.get(chat)?.get(name)
     if (!known() || known().state === step.state) return
     known().state = step.state
     const got = await agent.steps(app.identity.id, chat, { step: step.step }, { signal: identitySignal() })
     if (epoch !== identityEpoch || !known()) return
-    app.opened[chat][name] = got ? got.step : { state: step.state, problem: (failed.get('/api/agent/steps') || {}).error || tt('无法加载', 'Could not load') }
+    app.opened.get(chat).set(name, got ? got.step : { state: step.state, problem: (failed.get('/api/agent/steps') || {}).error || tt('无法加载', 'Could not load') })
     if (app.view === 'chat' && app.chat === chat) drawChat()
 }
 function toggleOpened(name, on) {
-    const opened = app.opened[app.chat] ||= Object.create(null)
-    if (on || name.startsWith('work ')) opened[name] = on
-    else delete opened[name]
+    const opened = app.opened.get(app.chat) || new Map()
+    app.opened.set(app.chat, opened)
+    if (on || name.startsWith('work ')) opened.set(name, on)
+    else opened.delete(name)
     drawChat()
 }
 function toggleStep(name, work) {
-    const step = app.works[app.chat].find((one) => one.work === Number(work)).steps.find((one) => one.step === name), on = !app.opened[app.chat]?.[`step ${name}`]
+    const step = app.works.get(app.chat).find((one) => one.work === Number(work)).steps.find((one) => one.step === name), on = !app.opened.get(app.chat)?.get(`step ${name}`)
     if (on) toggleOpened(`work ${work}`, true) // it stays open when the work is over
     toggleOpened(`step ${name}`, on && {})
     if (on) readStep(app.chat, step)
@@ -647,6 +649,8 @@ app.branched = (draft, chat) => {
     }
     composer.prepare(id, draft, { text: '', files: [] })
     for (const name of BY_CHAT) delete app[name][draft]
+    app.works.delete(draft)
+    app.opened.delete(draft)
     return chat
 }
 // A message of a conversation, wherever it is in it.
@@ -989,7 +993,7 @@ async function list() {
     else sidebar.draw(app)
     if (app.view === 'chat') {
         drawChat()
-        if (app.works[app.chat]?.every(steps.settled) === false) readSteps() // a command can be allowed, or over, without anything new in the conversation
+        if (app.works.get(app.chat)?.every(steps.settled) === false) readSteps() // a command can be allowed, or over, without anything new in the conversation
     } else if (app.view === 'commons') { commons.refresh(app) }
 }
 // The host says when something changed; nothing is read again until it does. The first answer comes
@@ -1233,7 +1237,7 @@ function actions() {
     on('work-all', (n) => toggleOpened(`all ${n.dataset.arg}`, true))
     on('step-toggle', (n) => toggleStep(n.dataset.arg, n.closest('[data-work]').dataset.work))
     on('step-whole', (n) => toggleOpened(`whole ${n.dataset.arg}`, n.getAttribute('aria-expanded') !== 'true'))
-    on('step-copy', (n) => copy(JSON.stringify((app.opened[app.chat]?.[`step ${n.dataset.arg}`] || {}).record ?? null, null, 2)))
+    on('step-copy', (n) => copy(JSON.stringify((app.opened.get(app.chat)?.get(`step ${n.dataset.arg}`) || {}).record ?? null, null, 2)))
     on('agent-page-retry', () => app.shell?.refreshTab())
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })

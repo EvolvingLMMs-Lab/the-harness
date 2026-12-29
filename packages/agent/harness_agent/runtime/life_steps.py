@@ -318,7 +318,7 @@ class LifeSteps:
         """The execution of the wake that a trigger began, None if it began none."""
         world = self._life.world
         begun = world.executions(record["tick"], object=world.resolve(nodes.AGENT), program=WAKE, limit=AT_ONCE)
-        return next((one for one in begun if one.arguments.get("record") == record["record"]), None)
+        return next((one for one in begun if one.arguments["record"] == record["record"]), None)
 
     def called_by(self, begun: Any) -> list[Any]:
         """What a wake, or a tick by its nodes, had executed until now, in that order."""
@@ -552,7 +552,7 @@ class _Reader:
         if (known := self._files.get(path)) is not None:
             return known
         if self._folders is None:
-            places = (self._world.content(obj).get("place", {}) for _, obj in self._world.components(self._world.resolve(TERMINAL)))
+            places = (self._world.content(obj)["place"] for _, obj in self._world.components(self._world.resolve(TERMINAL)))
             self._folders = [self._work, *(Path(place["folder"]) for place in places if "folder" in place)]
         file = self._work / path
         folder = next((folder for folder in sorted(self._folders, key=lambda one: -len(one.parts)) if file.is_relative_to(folder)), None)
