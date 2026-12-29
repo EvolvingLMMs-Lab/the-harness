@@ -604,6 +604,18 @@ def _remove(args):
     return 0
 
 
+def _bench_is_package(name) -> bool:
+    """Whether the bench `name` is in a package of the same name."""
+    from .bench import bench_dirs
+    from .packages import load
+
+    directory = bench_dirs().get(name)
+    try:
+        return directory is not None and load(directory.parent.parent).name == name
+    except (OSError, ValueError):
+        return False
+
+
 def _install(args):
     """harness install: packages, then the services and benches among the names; --update:
     the named packages (default all) to the newest version in their range."""
@@ -621,7 +633,9 @@ def _install(args):
         return 0
     deploy = load_deploy(args.deploy)
     known = set(deploy.services) | set(bench_specs())
-    specs = [name for name in args.names if name not in known]
+    # A project declares packages: there, the name of a bench that its own package brings
+    # (workspace, computer) asks for that package, and for its environment below.
+    specs = [name for name in args.names if name not in known or (args.project and _bench_is_package(name))]
     result = {"installed": [], "problems": []}
     if specs or (not args.names and args.project) or (not args.names and not terminal and packages.project() is not None):
         def consent(found):

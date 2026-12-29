@@ -574,6 +574,28 @@ class CommandTests(Temporary):
         self.assertEqual(code, 0, err)
         self.assertIn("tool 0.1.0 (path:", out)
 
+    def test_a_project_install_declares_a_package_named_like_its_bench(self):
+        """The user has the package already, so its bench is known by the same name: the
+        project still gets its own declaration and lock entry."""
+        folder = make_package(self.root / "sources", "desk", benches=["desk"])
+        (folder / "benches" / "desk" / "bench.toml").write_text(
+            'name = "desk"\nsummary = "a desk"\nkind = "desktop"\nfactory = "benches.desk:make"\n', encoding="utf-8")
+        publish(self.registry_dir, folder, log=self.quiet)
+        self.assertEqual(self.run_cli("install", "desk")[0], 0)
+        (self.work / "harness.toml").write_text("[packages]\n", encoding="utf-8")
+        code, out, err = self.run_cli("install", "--project", "desk", "--json")
+        self.assertEqual(code, 0, err)
+        found = json.loads(out)
+        self.assertEqual([row["name"] for row in found["installed"]], ["desk"])
+        self.assertEqual([row["name"] for row in found["provisioned"]], ["desk"])
+        self.assertIn("desk", tomllib.loads((self.work / "harness.toml").read_text(encoding="utf-8"))["packages"])
+        self.assertIn("desk", Project(self.work).locked())
+        code, out, err = self.run_cli("remove", "desk", "--project")
+        self.assertEqual((code, out.strip()), (0, "removed desk"), err)
+        # For you, the name of a bench that is here still asks only for its environment.
+        code, out, err = self.run_cli("install", "desk", "--json")
+        self.assertEqual((code, json.loads(out)["installed"]), (0, []), err)
+
     def test_packages_that_hold_each_other_back_are_replaced_together(self):
         """What the desktop shell does after an update: the installed browser asks for the older
         computer and the new browser for the newer, so neither can be replaced before the other."""
