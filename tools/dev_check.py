@@ -69,7 +69,7 @@ JS_TESTS: tuple[str, ...] = (
     "plugins/*/tests/*.test.mjs",
     "tests/*.test.mjs",
 )
-LONGEST = 20 * 60  # seconds for one file, so that one that hangs is named and the others are executed; the slow ones have no limit
+SILENT = 10 * 60  # seconds in which a file may write nothing, not even that a test began: one that hangs is named and the others are executed, however slow the computer is. The slow ones have no limit
 
 PYTHONPATH_PARTS: tuple[str, ...] = (
     "src",
@@ -125,24 +125,33 @@ def _run(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path = ROOT)
     return proc.returncode
 
 
-def _run_file(file: str, env: dict[str, str], root: Path, longest: float | None) -> tuple[bool, str, str]:
+def _run_file(file: str, env: dict[str, str], root: Path, silent: float | None) -> tuple[bool, str, str]:
     """Execute one test file. Gives whether it passed, what came of it in a few words, and what it wrote."""
     folder, name = str(Path(file).parent), Path(file).name
     package = [str(root / folder).removesuffix("tests").rstrip("/\\")] if file.startswith("packages/") else []
     env = {**env, "PYTHONPATH": os.pathsep.join([*package, env["PYTHONPATH"]])}
     # Into a file and not a pipe: a process that a test left behind would keep a pipe open.
     with tempfile.TemporaryFile() as out:
-        try:
-            code = subprocess.run([sys.executable, "-m", "unittest", "discover", "-v", "-s", folder, "-p", name],
-                                  cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, timeout=longest).returncode
-        except subprocess.TimeoutExpired:
-            code = None
+        written, code = 0, None
+        with subprocess.Popen([sys.executable, "-m", "unittest", "discover", "-v", "-s", folder, "-p", name],
+                              cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT) as process:
+            while code is None:
+                try:
+                    code = process.wait(silent)
+                except subprocess.TimeoutExpired:
+                    before, written = written, os.fstat(out.fileno()).st_size
+                    if written == before:
+                        process.kill()
+                        break
+                except BaseException:
+                    process.kill()
+                    raise
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
     ran = re.search(r"^Ran (\d+) tests? in", text, re.MULTILINE)
     count, skipped = int(ran[1]) if ran else 0, len(_skipped(text))
     if code is None:
-        return False, f"not over after {longest:g} seconds", text
+        return False, f"nothing came for {silent:g} seconds", text
     if code in (0, 5) and not count and not skipped:  # 5 since Python 3.12
         return False, "no test in it", text
     return code == 0, f"{count} tests" + (f", {skipped} skipped" if skipped else ""), text
@@ -153,7 +162,7 @@ def _skipped(text: str) -> list[str]:
     return [reason for _, reason in re.findall(r" skipped (['\"])(.*)\1\r?$", text, re.MULTILINE)]
 
 
-def run_python_files(files: list[str], *, root: Path = ROOT, verbose: bool = False, longest: float | None = LONGEST) -> int:
+def run_python_files(files: list[str], *, root: Path = ROOT, verbose: bool = False, silent: float | None = SILENT) -> int:
     """Execute these test files one after another, and say at the end which failed and what was skipped."""
     if not files:
         print("No test file is like that.", file=sys.stderr)
@@ -167,7 +176,7 @@ def run_python_files(files: list[str], *, root: Path = ROOT, verbose: bool = Fal
         for file in files:
             print(f"{file} ... ", end="", flush=True)
             began = time.monotonic()
-            passed, what, text = _run_file(file, env, root, longest)
+            passed, what, text = _run_file(file, env, root, silent)
             print(f"{'ok' if passed else 'FAILED'} ({what}, {time.monotonic() - began:.1f} s)", flush=True)
             if not passed:
                 failed.append(file)
@@ -193,7 +202,7 @@ def run_group(group: str, *, base: str = "origin/main", root: Path = ROOT, verbo
                     env=base_env, cwd=root)
 
     if group in PYTHON_TESTS:
-        return run_python_files(chosen(python_test_files(group, root), match, shard), root=root, verbose=verbose, longest=None if group == "slow" else LONGEST)
+        return run_python_files(chosen(python_test_files(group, root), match, shard), root=root, verbose=verbose, silent=None if group == "slow" else SILENT)
 
     if group == "js":
         files = chosen(js_test_files(root), match, shard)

@@ -120,12 +120,16 @@ class ExecutionTests(unittest.TestCase):
         self.assertIn("no test in it", said)
         self.assertEqual(self.executed({})[0], 1)
 
-    def test_a_file_that_is_not_over_in_time_is_a_failure_and_the_next_is_executed(self):
-        code, said = self.executed({"tests/test_a.py": self.case("print('it began', flush=True); time.sleep(60)"), "tests/test_b.py": self.case("pass")}, longest=5)
+    def test_a_file_that_hangs_is_a_failure_and_the_next_is_executed(self):
+        code, said = self.executed({"tests/test_a.py": self.case("print('it began', flush=True); time.sleep(60)"), "tests/test_b.py": self.case("pass")}, silent=3)
         self.assertEqual(code, 1)
-        self.assertRegex(said, r"tests/test_a\.py \.\.\. FAILED \(not over after 5 seconds")
+        self.assertRegex(said, r"tests/test_a\.py \.\.\. FAILED \(nothing came for 3 seconds")
         self.assertIn("it began", said)
         self.assertRegex(said, r"tests/test_b\.py \.\.\. ok")
+
+    def test_one_that_is_only_slow_is_not_stopped(self):
+        code, said = self.executed({"tests/test_a.py": self.case("[(print(n, flush=True), time.sleep(0.5)) for n in range(16)]")}, silent=3)
+        self.assertEqual(code, 0, said)
 
 
 class WorkflowTests(unittest.TestCase):
