@@ -828,6 +828,24 @@ export async function copyImage(src) {
     }
 }
 
+// Where to is asked, as every other program does; a window that cannot ask has its own way with a download.
+export async function saveAs(src, name) {
+    const download = () => {
+        const a = el('a')
+        a.href = src; a.download = name; a.rel = 'noopener noreferrer'; a.hidden = true
+        document.body.append(a); a.click(); a.remove()
+    }
+    if (typeof window.showSaveFilePicker !== 'function') return download()
+    let to
+    try { to = await window.showSaveFilePicker({ suggestedName: name }) } catch (e) { return e.name === 'AbortError' ? undefined : download() }
+    try {
+        const got = await fetch(src)
+        if (!got.ok) throw new Error(`HTTP ${got.status}`)
+        await got.body.pipeTo(await to.createWritable())
+        toast(tt('已保存', 'Saved'))
+    } catch (e) { toast(tt('保存失败', 'Could not save'), { error: true, fix: e.message }) }
+}
+
 // ── lists: a row is what it is (a title and a line under it), its marks, and what can be done with it ──
 export function row({ title, sub = '', marks = '', actions = '', cls = '', attrs = '', more = '' }) {
     return `<div class="li${cls ? ' ' + cls : ''}"${attrs ? ' ' + attrs : ''}><div class="lm"><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</div>`

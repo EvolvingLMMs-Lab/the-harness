@@ -30,12 +30,13 @@ from harness_agent.agent.memory import CHANGES
 from harness_agent.agent.nodes import WAKE
 from harness_agent.agent.situation import came
 from harness_agent.agent.tick import FAILURE
-from harness_agent.agent.wake import NOT_BEGUN, Wake
+from harness_agent.agent.wake import INTERRUPTED, NOT_BEGUN, Wake
 from harness_agent.app.consent import ALLOWED, REQUEST, WAITING
 from harness_agent.app.conversations import MESSAGE, place_of
 from harness_agent.app.exchange import NOT_SENT, SENT
 from harness_agent.app.terminal import ENDED, EXECUTE, FAILED, NOTE, OF_A_WAKE, PATH as TERMINAL, STARTED
 from harness_agent.runtime.own_tools import CHANGING_NOTHING
+from harness_agent.runtime.world_outside import INTERRUPTED as COMMAND_INTERRUPTED
 from harness_agent.world import EXTERNAL_EVENT, WorldError
 from harness_agent.world.blocks import said_in
 from harness_agent.world.events import Call
@@ -51,6 +52,21 @@ KEPT = 500  # works that are over, and wakes, of which the steps are kept while 
 BRIEF = 300  # characters of a text of an argument in a list of steps; all that is recorded is given for one step
 DONE, IN_PROGRESS = "done", "in progress"  # states of a step, besides those of a request and `FAILED`
 NO_STEPS = {*nodes.STEPS, *context.PROGRAMS}  # programs of the Agent of which a tick and a wake consist, and with which nodes write the context of the model
+QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+# Why a program did not do what it was called for, by how the world and its programs say that to the model, without what they quote. The first that fits holds.
+WHY = [(why, re.compile(said)) for why, said in (
+    (NOT_BEGUN, r"^nothing was called|^the world (is|was) closed"),
+    ("no program", r"has no programs?\b|is not a program|^there is no tool"),
+    ("not allowed", r"does not let|called by no model|is not called so|is no action|^only (what|who|the|a wake|\w+ of the Agent)\b|not for a participant|another participant$|does not count|"
+                    r"by who sent it$|for the creator|may not be (changed|removed)"),
+    ("no object", r"^no object |there is no (other |such )?(object|message|post|task|node|work)|contains no (?!nodes)|has no component|\bno such |is gone$|or no longer$|"
+                  r"is no (connection|message|conversation|file)|is not a work$|is (called|worn)( '')?$"),
+    ("taken", r"is taken$|there is an object '' already"),
+    ("not now", r"^('' |the group )is \w+$|\b(it|this one|'') is ''$|\bit is (?!of$)\w+$|now; try again|(is disconnected|not joined)$|already|was answered|answered yet|any more|again since|"
+                r"changed now|under way"),
+    ("not text", r"is not text in UTF-8"),
+    ("arguments", r"^the (arguments|path|name|content|field|link|value|text|bytes) |^(a|an) (path|value|limit|object|new) |cannot name an object"),
+)]
 MORE = re.compile(r"\.\.\. \[(\d+) more\]\Z")
 
 
@@ -186,7 +202,7 @@ class LifeSteps:
         if not goes_on and not steps and ended in (DONE, NOT_BEGUN, None):
             return None
         work = {"work": number, "time": records[0]["time"], "ended": None if goes_on else until, "state": IN_PROGRESS if goes_on else ended or DONE, "steps": steps} | (
-            {"reason": reason} if reason and reason != ended and not goes_on else {}) | ({"not_recorded": missing} if missing else {})
+            {"reason": reason} | ({"why": _why(reason)} if "ended" not in last else {}) if reason and reason != ended and not goes_on else {}) | ({"not_recorded": missing} if missing else {})
         if whole:
             return work | {"models": self._models(work["time"], work["ended"])}
         if not goes_on and all(one["state"] != WAITING for one in steps):
@@ -502,7 +518,7 @@ class _Reader:
         if execution is not None and execution.ended is None:
             return self._step(about, state=IN_PROGRESS, **times)
         if failed is not None:
-            return self._step(about, state=FAILED, reason=str(failed), **times)
+            return self._step(about, state=FAILED, reason=str(failed), why=_why(str(failed), path), **times)
         result = entry.get("result") if execution is None or "result" in entry else execution.result
         if program == EXECUTE and type(result) is int:
             begun = (self._record["tick"], self._record["time"]) if execution is None else (execution.number, execution.time)
@@ -518,7 +534,7 @@ class _Reader:
         found, until = known
         code, output = found.get("exit_code"), found.get("output") or ""
         return {"state": IN_PROGRESS if found["state"] == STARTED else FAILED if found["state"] == FAILED or code else DONE, "command": number, "exit_code": code,
-                "reason": found.get("reason") or (_end_of(output) if code else None), "time": time, "seconds": None if until is None else until - time} | (
+                "reason": found.get("reason") or (_end_of(output) if code else None), "why": INTERRUPTED if found.get("reason") == COMMAND_INTERRUPTED else None, "time": time, "seconds": None if until is None else until - time} | (
                     {} if found["state"] == STARTED else self._outcome(output)) | ({"left_out": found["left_out"]} if found.get("left_out") else {})
 
     def _requested(self, path: str, number: int, time: float | None) -> dict[str, Any]:
@@ -577,6 +593,19 @@ def _outcome(result: Mapping[str, Any]) -> tuple[str | None, str | None]:
     if "ended" in result:
         return result["ended"], result.get("reason")
     return (FAILED if result.get("returned") == FAILURE else DONE if result else None), result.get("reason")
+
+
+def _why(said: str, path: Any = None) -> str:
+    """The kind of a failure that the world put in its own words, as `result` of `harness.words` names it. `path` is the object that was called."""
+    while (wrapped := re.match(r"'\w+' of ('[^']*'): ", said)) is not None:  # a program that was called by another
+        said = said[wrapped.end():]
+    given = re.match(r"(Value|Type|Key)Error: ", said)  # so a program says that it cannot take what it was given
+    bare = QUOTED.sub("''", said[given.end():] if given else said)
+    why = next((why for why, pattern in WHY if pattern.search(bare)), "arguments" if given else FAILED)
+    if why != "no object":
+        return why
+    named = next((one for one in (quoted[1:-1] for quoted in QUOTED.findall(said)) if one.startswith("/")), path)
+    return "no file" if named == "/" or _is_file(named) else why
 
 
 def _readable(value: Any) -> Any:

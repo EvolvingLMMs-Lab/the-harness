@@ -9,7 +9,8 @@ import { mountMoments } from './moments.js'
 import { mountModules } from './modules_workbench.js'
 import { mountAppearance } from './partner_studio.js'
 import { mountRail } from './rail.js'
-import { mountMemory, mountTree } from './agent_pages.js'
+import { mountMemory } from './agent_pages.js'
+import { mountTree } from './tree_page.js'
 import { CUSTOMIZE_TABS } from './shell_logic.js'
 
 export function mountUnifiedShell(app, first = 'messages') {
@@ -61,7 +62,7 @@ export function mountUnifiedShell(app, first = 'messages') {
         if (next === 'messages') talk.refresh({ chats:[], rooms:false })
         else talk.pause()
         if (next === 'moments') feed.refresh()
-        else feed.pause()
+        else feed.leave()
     }
     // The pages of a partner that are drawn here; the others are settings pages (settings.js).
     const PAGES = { appearance: mountAppearance, modules: mountModules, tree: mountTree, memory: mountMemory }
@@ -126,9 +127,10 @@ export function mountUnifiedShell(app, first = 'messages') {
     }
     app.refreshShell = sync
     app.shell = {
-        show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, refreshTab: () => opened?.refresh?.(),
-        openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
+        show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, refreshTab: () => opened?.refresh?.(), escape: () => !!opened?.escape?.(),
+        openDirect: id => { app.openSocial('messages'); talk.openDirect(id) }, escapeMoments: () => feed.escape(),
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
+        find: talk.find, step: talk.step,
         openWork, screenshot: talk.screenshot, inbox: () => rail.inbox.toggle(),
         asks(id) { rail.inbox.sync(); talk.asks(id) },
         openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },

@@ -7,11 +7,12 @@ import threading
 import unittest
 from unittest import mock
 
-from test_tui_agent import Following, Routes  # first: it finds the packages
+from test_life_chat import Routes  # first: it finds the packages
 import test_life_consent as consent
 import test_tui_chat as tui_chat
 from test_life_consent import T
 from test_life_world import until
+from test_tui_agent import Following
 
 from harness import requests
 from harness.tui import agent as life_view, views

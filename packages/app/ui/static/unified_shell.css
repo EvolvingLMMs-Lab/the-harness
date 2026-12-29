@@ -1,6 +1,8 @@
 :root {
     --rail-w: 60px;
 }
+/* The names of the pages are longer words in every other language. */
+:root:not(:lang(zh)) { --rail-w: 76px; }
 
 @media (max-width: 1020px) {
     :root {
@@ -126,7 +128,7 @@
     transition: background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
 }
 .rail-btn.rail-page-btn {
-    width: 48px;
+    width: calc(var(--rail-w) - 12px);
     height: 46px;
     gap: 3px;
     padding: 4px 0;
@@ -385,7 +387,8 @@
     cursor: pointer;
 }
 .us-agent-opt .us-ap-av,
-.us-agent-opt .us-ap-badge {
+.us-agent-opt .us-ap-badge,
+.rail-req-head .us-ap-av {
     width: 24px;
     height: 24px;
     border-radius: var(--face-r);
@@ -474,14 +477,20 @@
 .rail-me[data-status="away"] .rail-me-dot { background:var(--ar-dim); }
 .rail-requests {
     position: absolute; left: calc(var(--rail-w) + 4px); bottom: 14px; z-index: var(--z-palette); outline: 0;
-    width: min(400px, calc(100vw - var(--rail-w) - 20px)); max-height: 76vh; overflow: auto; padding: 14px 16px;
+    width: min(400px, calc(100vw - var(--rail-w) - 20px)); max-height: calc(100% - 28px); overflow: auto; padding: 0 16px 14px;
+    scroll-padding-top: 48px; /* under the title, which stays */
     color: var(--ar-fg); font: var(--fs-13)/1.55 var(--ar-body);
 }
-.rail-requests > strong { font: 600 var(--fs-14)/1.4 var(--ar-body); }
-.rail-requests section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
-.rail-requests h6 { display: flex; align-items: center; gap: 8px; margin: 0; font: 600 var(--fs-13)/1.4 var(--ar-body); }
-.rail-requests h6 span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rail-requests .pe.card.ask { margin: 10px 0 6px; }
+.rail-requests > strong { position: sticky; top: 0; z-index: 1; display: block; padding: 14px 0 10px; border-bottom: 1px solid var(--line-soft); background: var(--ar-surface); font: 600 var(--fs-14)/1.4 var(--ar-body); }
+.rail-requests section { padding: 10px 0; }
+.rail-requests section + section { border-top: 1px solid var(--line-soft); }
+.rail-requests section:last-child { padding-bottom: 0; }
+.rail-req-head { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.rail-req-head :is(h6, span[title]) { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-req-head h6 { font: 600 var(--fs-13)/1.4 var(--ar-body); }
+.rail-req-head span[title] { color: var(--ar-muted); }
+.rail-req-head ~ .rail-req-head { margin-top: 10px; }
+.rail-requests .pe.card.ask { margin-top: 8px; }
 .us-agent-opt:focus-visible { outline:2px solid var(--ar-accent); outline-offset:-2px; }
 
 @media (max-width:699px) {

@@ -10,7 +10,7 @@ import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { confirm, copy, copyImage, ic, menu, said, MODAL_OVERLAY_SELECTOR } from './ui.js'
 import {
-    filterMomentsByAuthor, getUnreadMomentAuthors, interactions, isOwner, momentImage, momentRequests, momentSeconds, timeline, directReceipt, visibleUnread,
+    filterMomentsByAuthor, getUnreadMomentAuthors, interactions, isOwner, momentImage, momentRequests, momentSeconds, timeline, directReceipt, unreadOf,
 } from './moments_logic.js'
 
 const PAGE_SIZE = 24
@@ -74,14 +74,16 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             <div data-mom-top></div>
             <section class="mom-compose">
                 <span class="mom-avatar mom-self"></span>
-                <button type="button" class="mom-prompt"></button>
-                <div class="mom-editor" hidden>
+                <div class="mom-box">
+                    <button type="button" class="mom-prompt"></button>
+                    <div class="mom-editor"><div>
                     <textarea rows="3" maxlength="2000" placeholder="${esc(prompt)}" aria-label="${esc(prompt)}"></textarea>
                     <div class="mom-preview" hidden><img alt="${esc(photoLabel())}">${ic('close', tt('移除图片', 'Remove image'), { attrs: 'data-remove-photo' })}</div>
                     <div class="mom-controls">
                         <button type="button" class="btn quiet" data-discard>${esc(tt('取消', 'Cancel'))}</button>
                         <button type="button" class="btn" data-publish disabled>${esc(publishing)}</button>
                     </div>
+                    </div></div>
                 </div>
                 <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
                 ${ic('image', tt('添加图片', 'Add image'), { attrs: 'data-photo' })}
@@ -93,14 +95,19 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     const find = selector => host.querySelector(selector)
     const canvas = find('.mom-canvas'), top = find('[data-mom-top]'), feed = find('.mom-feed')
     const compose = find('.mom-compose'), notice = find('.mom-notice')
-    const editor = find('.mom-editor'), start = find('.mom-prompt'), publish = find('[data-publish]')
+    const start = find('.mom-prompt'), publish = find('[data-publish]')
     const picker = find('input[type=file]'), input = find('textarea')
     const photo = find('.mom-preview img'), remove = find('[data-remove-photo]')
     const drafts = new Map()
     let replyDrafts = new Map()
     const inView = () => app.view === 'moments' && !document.hidden && canvas.getClientRects().length
         && !document.querySelector(MODAL_OVERLAY_SELECTOR)
-    let posts = [], active = null, limit = PAGE_SIZE, reply = null
+    // What is loaded of everybody's timeline, and of that of the one author who is open (`active`). `limit` is how much of it
+    // to read, `cursor` where it goes on, null when there is no more.
+    const blank = () => ({ posts: [], limit: PAGE_SIZE, cursor: null })
+    let all = blank(), one = blank(), active = null, reply = null
+    const shown = () => active ? one : all
+    const postOf = id => shown().posts.find(p => p.id === id)
     let connected = false, pending = false, picture = '', imageVersion = 0, reading = false
     const identity = id => app.identities?.find(i => i.id === id)
     const name = item => isOwner(author(item))
@@ -115,9 +122,9 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         publish.disabled = !connected || pending || reading || !(picture || input.value.trim())
         for (const el of [input, find('[data-discard]'), remove, find('[data-photo]')]) el.disabled = pending
     }
+    const editing = () => compose.classList.contains('open')
     function edit(open) {
-        editor.hidden = !open
-        start.hidden = open
+        compose.classList.toggle('open', open)
         syncComposer()
         if (open) input.focus()
         else if (!compose.hidden) start.focus({ preventScroll: true })
@@ -158,7 +165,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     }
     compose.oninput = syncComposer
     compose.onkeydown = e => {
-        if (e.key === 'Escape' && !e.isComposing && !editor.hidden) {
+        if (e.key === 'Escape' && !e.isComposing && editing()) {
             e.preventDefault()
             e.stopPropagation()
             edit(false)
@@ -203,25 +210,31 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     let news = [], opened = null
     const looked = () => prefs.get('moments.looked', null)
     function look() {
-        const before = looked(), all = interactions(posts)
+        const before = looked(), { posts } = all, rows = interactions(posts)
         // Nothing was looked at yet on this computer: what is already there is not news.
-        const known = new Set(before?.known || all.map(row => row.key))
-        news = all.filter(row => !known.has(row.key))
+        const known = new Set(before?.known || rows.map(row => row.key))
+        news = rows.filter(row => !known.has(row.key))
         const here = inView(), newest = Math.max(before?.until || 0, ...posts.map(p => momentSeconds(p.created_at)))
         const until = here ? newest : before?.until || 0
         if (!before || until !== before.until) prefs.set('moments.looked', { known:[...known], until })
         onUnread?.(posts.filter(p => p.unread && !isOwner(author(p)) && momentSeconds(p.created_at) > until).length + news.length)
     }
     function openNews() {
-        opened = opened ? null : news
-        if (opened) {
-            prefs.set('moments.looked', { ...looked(), known:interactions(posts).map(row => row.key) })
-            look()
-        }
+        if (opened) return closeNews()
+        opened = news
+        prefs.set('moments.looked', { ...looked(), known:interactions(all.posts).map(row => row.key) })
+        look()
         drawTop()
     }
+    // The list goes by itself once it was looked at: one was gone to, the rest of the page was used, or the list was scrolled past.
+    function closeNews() {
+        if (!opened) return false
+        opened = null
+        drawTop()
+        return true
+    }
     const newsHtml = () => active ? '' : (news.length || opened ? `<button type="button" class="mom-news" data-news aria-expanded="${!!opened}">${esc(tt(`${(opened || news).length} 条新互动`, `${(opened || news).length} new`))}${icon(opened ? 'up' : 'down', 12)}</button>` : '')
-        + (opened ? `<div class="mom-news-list">${opened.map(row => `<button type="button" data-goto="${esc(row.post.id)}"><span class="mom-avatar">${avatar(row.author_id, 28)}</span>
+        + (opened ? `<div class="mom-news-list">${opened.map(row => `<button type="button" data-goto="${esc(row.post.id)}"><span class="mom-avatar" data-author="${esc(row.author_id)}">${avatar(row.author_id, 28)}</span>
             <span><b>${esc(name(row))}</b> ${esc(row.kind === 'like' ? tt('赞了', 'liked') + ' ' + (row.post.text || tt('[图片]', '[Photo]')) : row.text)}</span>${row.time ? `<time>${esc(when(row.time, { age: true, brief: true }))}</time>` : ''}</button>`).join('')}</div>` : '')
     async function deleteOwn(post, comment) {
         if (!await confirm({ title: comment ? tt('删除这条评论？', 'Delete this comment?') : tt('删除这条动态？', 'Delete this moment?'),
@@ -230,14 +243,14 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     }
 
     function drawTop() {
-        const authors = getUnreadMomentAuthors(posts, active)
-        const selected = active && posts.find(p => author(p) === active)
+        const authors = getUnreadMomentAuthors(all.posts, active)
+        const selected = active && [...one.posts, ...all.posts].find(p => author(p) === active)
         const strip = authors.map(p => `<button type="button" data-writer="${esc(author(p))}" aria-pressed="${author(p) === active}">
             <span class="mom-avatar">${avatar(author(p), 42)}${p.unread ? '<i></i>' : ''}</span>
             <span>${esc(name(p))}</span></button>`).join('')
         top.innerHTML = newsHtml() + (strip ? `<div class="mom-unread-strip">${strip}</div>` : '')
             + (active ? `<div class="mom-author-bar"><button type="button" data-back>${icon('arrowLeft')} ${esc(tt('全部动态', 'All moments'))}</button>
-                <span class="mom-avatar">${avatar(active, 24)}</span>${esc(selected ? name(selected) : identity(active)?.name || active)}</div>` : '')
+                <span class="mom-avatar" data-author="${esc(active)}">${avatar(active, 24)}</span>${esc(selected ? name(selected) : identity(active)?.name || active)}</div>` : '')
         compose.hidden = !!active
         find('.mom-self').innerHTML = avatar('owner', 36)
         syncComposer()
@@ -265,11 +278,10 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }).join('')
         const card = sharedCard('moment', p)
         const source = sourceLabel(p.source_ref)
-        const stamp = [when(momentSeconds(p.created_at), { age: true }), p.location].filter(Boolean)
         return `<article class="mom-post" data-moment="${esc(p.id)}">
             <button type="button" class="mom-avatar" data-writer="${esc(author(p))}" aria-label="${esc(by)}">${avatar(author(p), 38)}</button>
             <div class="mom-content">
-                <header><button type="button" data-writer="${esc(author(p))}">${esc(by)}</button>${stamp.map(x => '<span> · ' + esc(x) + '</span>').join('')}</header>
+                <header><button type="button" data-writer="${esc(author(p))}" title="${esc(by)}">${esc(by)}</button><span>· ${esc(when(momentSeconds(p.created_at), { age: true }))}</span></header>
                 ${p.text ? `<div class="mom-text">${esc(p.text)}</div>` : ''}
                 ${card || (source ? '<small class="mom-source">' + esc(tt('来源 · ', 'Source · ') + source) + '</small>' : '')}
                 ${image ? `<button type="button" class="mom-image${wide.has(image) ? ' wide' : ''}"><img src="${esc(image)}" loading="lazy" alt="${esc(photoLabel())}"></button>` : ''}
@@ -285,15 +297,14 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     }
 
     function drawFeed() {
-        const visible = filterMomentsByAuthor(posts, active).slice(0, limit)
+        const { posts, cursor } = shown()
         const previous = find('.mom-reply')
         const focus = previous?.contains(document.activeElement)
-        feed.innerHTML = visible.map(renderPost).join('')
-        if (!visible.length && connected) {
+        feed.innerHTML = posts.map(renderPost).join('')
+        if (!posts.length && connected) {
             feed.innerHTML = '<div class="mom-empty">' + esc(tt('空', 'Empty')) + '</div>'
         }
         if (cursor) feed.insertAdjacentHTML('beforeend', '<button type="button" class="mom-more">' + esc(tt('加载更多', 'Load more')) + '</button>')
-        observeVisible()
         if (reply && previous) {
             const row = Array.from(feed.children).find(el => el.dataset.moment === reply.post)
             row?.querySelector('.mom-content').append(previous)
@@ -305,12 +316,11 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     let lastReceipt = ''
     function accept(result, unavailable) {
         // Leave a focused reply and any pending IME composition untouched on identical polls.
-        const receipt = result && JSON.stringify([result, cursor, app.identities?.map(i => [i.name, avatarRevision(i)])])
+        const receipt = result && JSON.stringify([result, one, all.cursor, app.identities?.map(i => [i.name, avatarRevision(i)])])
         if (receipt && receipt === lastReceipt) return
         lastReceipt = receipt
         connected = !!result
-        posts = result?.posts || []
-        for (const id of seen) if (!posts.some(p => p.id === id && p.unread)) seen.delete(id)
+        all.posts = result?.posts || []
         if (connected) look()
         else onUnread?.(0)
         notice.textContent = ''
@@ -326,56 +336,64 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         drawTop()
         drawFeed()
     }
-    let cursor = null, pageVersion = 0, fetching = false
+    let pageVersion = 0, fetching = false
     let ownerView = app.identity?.id
     const { act, refresh: read } = momentRequests({
         moments: async () => {
-            const version = ++pageVersion
-            const result = await agent.moments(ownerView, { limit })
-            if (version === pageVersion) cursor = result?.cursor || null
+            const version = ++pageVersion, id = active
+            const [result, its] = await Promise.all([agent.moments(ownerView, { limit: all.limit }),
+                id && agent.moments(ownerView, { author_id: id, limit: one.limit })])
+            if (version === pageVersion) {
+                all.cursor = result?.cursor || null
+                const read = id && timeline(its)
+                if (read) Object.assign(one, { posts: read.posts, cursor: its.cursor || null })
+            }
             return result
         },
         momentsAct: (op, body) => agent.momentsAct(op, { ...body, identity:ownerView }),
     }, accept)
     function refresh() {
         if (ownerView !== app.identity?.id) {
-            drafts.set(ownerView, { text:input.value, picture, expanded:!editor.hidden, replies:replyDrafts })
+            drafts.set(ownerView, { text:input.value, picture, expanded:editing(), replies:replyDrafts })
             ownerView = app.identity?.id
             const saved = drafts.get(ownerView)
             drafts.delete(ownerView)
             input.value = saved?.text || ''
             setPicture(saved?.picture || '')
-            editor.hidden = !saved?.expanded
-            start.hidden = !editor.hidden
+            compose.classList.toggle('open', !!saved?.expanded)
             replyDrafts = saved?.replies || new Map()
-            active = reply = cursor = null
+            active = reply = null
             connected = false
             canvas.scrollTop = 0
-            limit = PAGE_SIZE
             lastReceipt = ''
             seen.clear()
-            posts = []
+            all = blank()
+            one = blank()
             feed.replaceChildren()
             drawTop()
         }
-        if (active && inView()) observeVisible()
         if (connected && inView()) look()
-        return read()
+        return read().then(markRead)
     }
     async function nextPage() {
-        if (!cursor || fetching) return
+        const view = shown()
+        if (!view.cursor || fetching) return
         fetching = true
         const version = pageVersion
         try {
-            const result = await agent.moments(ownerView, { before: cursor, limit: PAGE_SIZE })
+            const result = await agent.moments(ownerView, { before: view.cursor, limit: PAGE_SIZE, ...(active ? { author_id: active } : {}) })
             if (version !== pageVersion) return
             if (!Array.isArray(result?.moments)) {
                 said(null, tt('加载更多动态失败', 'Could not load older moments'))
                 return
             }
-            cursor = result.cursor !== cursor ? result.cursor : null
-            limit += PAGE_SIZE
-            accept(timeline({ ...result, moments: [...posts, ...result.moments] }), false)
+            view.posts = timeline({ moments: [...view.posts, ...result.moments] }).posts
+            view.cursor = result.cursor !== view.cursor ? result.cursor : null
+            view.limit += PAGE_SIZE
+            if (view === all) look()
+            drawTop()
+            drawFeed()
+            markRead()
         } finally {
             fetching = false
         }
@@ -391,45 +409,37 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }
     }
     function direct(post) {
-        const receipt = directReceipt(posts.find(p => p.id === post.id))
+        const receipt = directReceipt(postOf(post.id))
         if (!openDirect || !receipt) return
         openDirect(receipt.peer_id, receipt)
     }
     function openAuthor(id) {
         active = id || null
-        reply = null
-        limit = PAGE_SIZE
+        reply = opened = null
+        // what is loaded of it already is there at once, and the rest of it when it was read
+        one = { ...blank(), posts: active ? filterMomentsByAuthor(all.posts, active) : [] }
         drawTop()
         drawFeed()
         canvas.scrollTop = 0
+        if (active) { markRead(); read().then(markRead) }
     }
+    // To look at the timeline of one author is to have seen it up to its newest. `seen`: what the host is being told of.
     const seen = new Set()
-    const observer = new IntersectionObserver(entries => {
-        if (!inView() || ownerView !== app.identity?.id) return
-        const ids = visibleUnread(entries, posts, active, seen)
+    function markRead() {
+        if (!active || !inView() || ownerView !== app.identity?.id) return
+        const ids = unreadOf(one.posts, active).filter(id => !seen.has(id)), view = ownerView
         if (!ids.length) return
-        const view = ownerView
         for (const id of ids) seen.add(id)
-        write('mark_read', { moment_ids: ids }).then(ok => {
-            if (view !== ownerView || ok) return
-            for (const id of ids) seen.delete(id)
-        })
-    }, { root: canvas })
-    function observeVisible() {
-        observer.disconnect()
-        if (active && inView()) for (const row of feed.querySelectorAll('[data-moment]')) observer.observe(row)
+        write('mark_read', { moment_ids: ids }).finally(() => { if (view === ownerView) for (const id of ids) seen.delete(id) })
     }
-    const overlay = new MutationObserver(observeVisible)
+    const overlay = new MutationObserver(markRead)
     for (const layer of document.querySelectorAll('.pg-layer, .pg-settings')) {
         overlay.observe(layer, { attributes:true, attributeFilter:['class'] })
     }
-    document.addEventListener('visibilitychange', observeVisible)
+    document.addEventListener('visibilitychange', markRead)
     canvas.onscroll = () => {
-        if (canvas.scrollHeight - canvas.scrollTop - canvas.clientHeight >= 180) return
-        if (filterMomentsByAuthor(posts, active).length > limit) {
-            limit += PAGE_SIZE
-            drawFeed()
-        } else nextPage()
+        if (opened && find('.mom-news-list').getBoundingClientRect().bottom < canvas.getBoundingClientRect().top) closeNews()
+        if (canvas.scrollHeight - canvas.scrollTop - canvas.clientHeight < 180) nextPage()
     }
     function startReply(row, post, comment) {
         const draftsForView = replyDrafts
@@ -478,17 +488,17 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }
         field.focus()
     }
-    const postIn = row => row && posts.find(p => p.id === row.dataset.moment)
+    const postIn = row => row && postOf(row.dataset.moment)
     const commentIn = (post, target) => list(post.comments).find(c => c.id === target.closest('[data-response]')?.dataset.response)
     canvas.onclick = e => {
         const hit = e.target.closest('button')
+        if (!e.target.closest('[data-news], .mom-news-list')) closeNews()
         if (!hit) return
         if (hit.matches('.mom-more')) return nextPage()
         if (hit.hasAttribute('data-back')) return openAuthor(null)
         if (hit.hasAttribute('data-news')) return openNews()
         if (hit.dataset.goto) {
-            const at = posts.findIndex(p => p.id === hit.dataset.goto)
-            if (at >= limit) { limit = at + 1; drawFeed() }
+            closeNews()
             const row = Array.from(feed.children).find(el => el.dataset.moment === hit.dataset.goto)
             row?.scrollIntoView({ block:'center', behavior:'smooth' })
             row?.animate?.([{ background:'color-mix(in srgb, var(--ar-accent) 14%, transparent)' }, { background:'transparent' }], { duration:1200 })
@@ -505,7 +515,19 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         if (hit.hasAttribute('data-reply') || hit.hasAttribute('data-response')) startReply(row, post, commentIn(post, hit))
         if (hit.matches('.mom-image')) preview(post)
     }
+    // The face of somebody: their timeline, and the conversation with them.
+    function personMenu(e, id) {
+        const items = []
+        if (id !== active) items.push({ label: tt('查看单人时间线', 'View timeline'), icon: 'user', run: () => openAuthor(id) })
+        if (openDirect && !isOwner(id)) items.push({ label: tt('发消息', 'Message'), icon: 'chat', run: () => openDirect(id) })
+        e.preventDefault()
+        const theirs = all.posts.find(p => author(p) === id)
+        if (items.length) menu(null, items, { point: { x: e.clientX, y: e.clientY }, label: name(theirs || { author_id: id }) })
+    }
     canvas.oncontextmenu = e => {
+        const face = e.target.closest('.mom-avatar, .mom-unread-strip button')
+        const whose = face?.dataset.author || face?.closest('[data-writer]')?.dataset.writer
+        if (whose) return personMenu(e, whose)
         const row = e.target.closest('[data-moment]')
         const post = postIn(row)
         if (!post || e.target.closest('input')) return
@@ -524,7 +546,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         } else {
             if (source.text) items.push({ label: tt('复制', 'Copy'), icon: 'copy', run: () => copy(source.text) })
             items.push({ label: tt('回复', 'Reply'), run: () => startReply(row, post, c) })
-            items.push({ label: tt('查看动态', 'View moments'), run: () => openAuthor(author(source)) })
+            items.push({ label: tt('查看单人时间线', 'View timeline'), run: () => openAuthor(author(source)) })
             if (!c && previewQuery('moment', post)) items.push({
                 label: tt('预览共享文件', 'Preview shared file'), icon: 'file',
                 run: () => { if (row.isConnected) showSharedPreview('moment', postIn(row)) },
@@ -540,12 +562,18 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     drawTop()
     refresh()
     return {
-        refresh, openAuthor,
-        pause() { observer.disconnect() },
+        refresh, openAuthor, leave: closeNews,
+        // Esc: the list of what is new, then the timeline of one author.
+        escape() {
+            if (!inView()) return false
+            if (closeNews()) return true
+            if (!active) return false
+            openAuthor(null)
+            return true
+        },
         dispose() {
-            observer.disconnect()
             overlay.disconnect()
-            document.removeEventListener('visibilitychange', observeVisible)
+            document.removeEventListener('visibilitychange', markRead)
         },
     }
 }

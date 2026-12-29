@@ -1,5 +1,7 @@
-// Time-grid layout in pixels: per-category burst folding, and overlaps side by side.
+// Time-grid layout in pixels: per-category burst folding, and overlaps side by side for as long as each has room for its title.
 export const laneCapacity = (width, view) => Math.max(1, Math.min(view === 'week' ? 2 : 4, Math.floor(width / 72)))
+// How many entries can stand beside each other in a column with a few characters of each title to be read.
+export const sideBySide = (width) => Math.max(1, Math.floor(width / 42))
 const byPosition = (a, b) => a.top - b.top || b.bottom - a.bottom
 
 function lanes(items) {
@@ -73,6 +75,7 @@ function foldCategory(items, category, otherItems, capacity, hour, dayBottom) {
                 top,
                 bottom: Math.min(dayBottom, Math.max(top + 24, ...hidden.map((item) => item.bottom))),
                 category,
+                priority: ranked[keep].priority,
                 group: hidden.map((item) => item.entry),
                 _forcedSplit: forcedSplit,
             }
@@ -95,7 +98,7 @@ function foldCategory(items, category, otherItems, capacity, hour, dayBottom) {
     return out
 }
 
-export function layoutTimed(items, capacity, hour, dayBottom) {
+export function layoutTimed(items, capacity, hour, dayBottom, most = Infinity) {
     // Long entries stay on the time axis without gluing successive bursts together.
     const long = [], byCategory = new Map()
     for (const item of items) {
@@ -118,5 +121,23 @@ export function layoutTimed(items, capacity, hour, dayBottom) {
         const rest = categories.slice(i + 1).flatMap((other) => byCategory.get(other))
         visible.push(...foldCategory(byCategory.get(cat), cat, [...visible, ...rest], capacity, hour, dayBottom))
     }
-    return lanes(visible)
+    return lanes(foldCrowded(visible, most))
+}
+
+// Where more than `most` entries go on at one time, those that matter least there become one block that names them.
+function foldCrowded(items, most) {
+    const all = [...items].sort(byPosition)
+    for (;;) {
+        const crowd = all.map(({ top }) => all.filter((item) => item.top <= top && item.bottom > top)).find((some) => some.length > most)
+        if (!crowd) return all
+        const height = (item) => item.bottom - item.top
+        const one = crowd.sort((a, b) => b.priority - a.priority || height(a) - height(b)).slice(0, crowd.length - most + 1)
+        const entries = one.flatMap((item) => item.group || [item.entry])
+        const block = {
+            top: Math.min(...one.map((item) => item.top)), bottom: Math.max(...one.map((item) => item.bottom)),
+            priority: Math.min(...one.map((item) => item.priority)),
+            category: one.every((item) => item.category === one[0].category) ? one[0].category : 'mixed', group: entries,
+        }
+        all.splice(0, all.length, ...[...all.filter((item) => !one.includes(item)), block].sort(byPosition))
+    }
 }

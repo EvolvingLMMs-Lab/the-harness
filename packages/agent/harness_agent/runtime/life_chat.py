@@ -40,6 +40,7 @@ from harness_agent.app.exchange import event_key
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.memory.state import read, save
 from harness_agent.places.chats import MAIN
+from harness_agent.places.commons import reply_excerpt
 from harness_agent.runtime import contents, earlier_files
 from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
 from harness_agent.runtime.world_exchange import PLATFORM
@@ -62,7 +63,7 @@ MAIN_TITLE = "Main conversation"
 TITLE = 80  # characters of the first message of a branch, as its title
 CHANGES = ("edited", "withdrawn", "reactions")  # what became of a message where it was said, as it holds it
 # Fields of the content of a message that a frontend draws.
-DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", OBJECT)
+DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", "reply_preview", OBJECT)
 
 
 def _handed_over(content: dict[str, Any]) -> dict[str, Any]:
@@ -226,6 +227,17 @@ class LifeChat:
         self._life.chats.notify()
         return occurred, id
 
+    def replied(self, to: Any, passage: Any = None) -> dict[str, Any]:
+        """The fields of a message that the person sends as a reply: the path of the message it is `to`, and what this quotes of that one, as in a room of Commons: the `passage`, or how it begins. Nothing
+        if it is no reply. A Problem if there is no such message in a conversation with the person."""
+        if not to:
+            return {}
+        with self._reading():
+            own = self._message_of(str(to))
+            text, files = self._drawn(str(to), own["content"])
+        return {"reply_to": to, "reply_preview": {"id": to, "sender": "owner" if own["sender"] == PERSON else self._life.identity.id,
+                                                  "excerpt": reply_excerpt(text or ", ".join(file["name"] for file in files), str(passage or ""))}}
+
     def entered(self, id: str, occurred: Occurred) -> None:
         """The event of a message with this id has entered, if it has: the frontend that sent it knows it by that."""
         if occurred.entered and (happened := self._life.world_happened(occurred)) is not None:  # else it was not let in
@@ -315,7 +327,7 @@ class LifeChat:
         except ValueError:
             begins = False
         if not begins or (own := self._content(path)) is None:
-            raise Problem(f"there is no message {path!r}", "a branch begins from one of a conversation with this agent", code="no_message")
+            raise Problem(f"there is no message {path!r}", "give the id of one of a conversation with this agent", code="no_message")
         return own
 
     def _to_begin(self) -> dict[str, dict[str, Any]]:
@@ -548,14 +560,15 @@ class LifeChat:
         self._life.chats.notify()
 
     def listing(self, q: str | None = None, about: str | None = None) -> list[dict[str, Any]]:
-        """The conversations: the main one first, then by the last message, the latest first. One that the person does not have shown is `hidden`. `q`: only those whose title or messages hold
+        """The conversations: the main one first, then by the last message, the latest first. The chat has one with each participant from the start: one with
+        another than the person in which nothing was said is not among these. One that the person does not have shown is `hidden`. `q`: only those whose title or messages hold
         that text, each with the place it was found (`match`). `about`: only those that have a message about it."""
         wanted, rows = _on_one_line(q).casefold(), []
         with self._reading():
             for chat, path in self._all().items():
-                if not (page := self.page(chat, limit=1, about=about))["records"] and about is not None:
+                page, meta = self.page(chat, limit=1, about=about), self.meta(chat, about)
+                if not page["records"] and (about is not None or meta["kind"] == "place"):
                     continue
-                meta = self.meta(chat, about)
                 title = meta.get("title") or chat
                 match = None
                 if wanted:

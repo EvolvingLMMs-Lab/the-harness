@@ -25,15 +25,12 @@ function content(row, size) {
 // The trigger always derives from the full roster. A search only affects the open list.
 export function mountPicker(slot, app, { calendar = false, selected = app.identity.id, onSelect } = {}) {
     const rows = pickerRows(app.identities, calendar, {
-        all: tt('全部', 'All'), allSub: tt('所有伙伴 · 只读', 'All calendars · Read only'),
-        me: tt('我', 'Me'), meSub: tt('我安排的日程 · 只读', 'Scheduled by me · Read only'),
+        all: tt('全部', 'All'), allSub: tt('所有伙伴', 'All partners'),
+        me: tt('我', 'Me'), meSub: tt('我安排的日程', 'Scheduled by me'),
         subOf: i => [i.paused && word('life', 'paused'), i.model_provider && modelLabel({ provider: i.model_provider, model: i.model, model_name: i.model_name })].filter(Boolean).join(' · '),
     })
     const current = rows.find(r => r.kind === 'all' ? selected === '' : r.kind === 'owner' ? selected === null : r.id === selected)
     if (!current) return
-    if (calendar) for (const r of rows) {
-        if (r.identity && r.id !== app.identity.id) r.sub = [r.sub, tt('只读', 'Read only')].filter(Boolean).join(' · ')
-    }
     const label = calendar ? tt('选择日历', 'Select calendar') : tt('切换伙伴', 'Switch partner')
     const html = `<button class="us-agent-picker" type="button" aria-haspopup="dialog" aria-expanded="false" data-tip="${label}">`
         + content(current, 28) + `<span class="us-ap-chev">${icon('up', 14)}</span></button>`

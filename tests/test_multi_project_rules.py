@@ -33,9 +33,9 @@ class WorkspaceRulesTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _make_server(self, *, proj_a: Path, proj_b: Path):
-        from harness_agent.memory.state import Identity
+        from harness_agent.memory.state import create
 
-        ident = Identity("default", root=self.data_dir / "agents", create=True)
+        ident = create("default")
         rows = [{"workspace": name, "place": place, "title": title, "state": state} for name, place, title, state in (
             ("a", {"folder": str(proj_a)}, "Alpha", "connected"), ("b", {"folder": str(proj_b)}, "Beta", "connected"),
             ("gone", {"folder": str(self.root)}, "Gone", "disconnected"), ("far", {"ssh": {"target": "ada@far", "folder": "/srv"}}, "Far", "connected"))]

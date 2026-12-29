@@ -71,14 +71,40 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "remaining quota": ("剩余额度", "Remaining quota"),
     },
     "tree": {
-        "cause": ("任何到达项", "Whatever arrived"), "external event": ("外部事件", "External event"), "no object": ("无对象", "no object"), "or": ("或", "or"),
-        "not above": ("不高于", "not above"), "not below": ("不低于", "not below"), "leaf": ("叶", "Leaf"),
+        "cause": ("任何到达项", "Whatever arrived"), "external event": ("外部事件", "External event"), "no object": ("无对象", "no object"), "or": ("或", "or"), "any": ("任一", "any"),
+        "not above": ("不高于", "not above"), "not below": ("不低于", "not below"), "strength": ("强度", "strength"), "leaf": ("叶", "Leaf"),
+        "root": ("行为树", "Behavior tree"), "Selector": ("选择", "Selector"), "Sequence": ("顺序", "Sequence"), "Parallel": ("并行", "Parallel"), "context": ("写入上下文", "Add to context"),
         "wake": ("唤醒模型", "Wake the model"), "call": ("调用", "Call"), "nothing": ("无操作", "Nothing"), "own tool": ("自带工具", "Own tool"),
-        "rewritten": ("已改写", "Rewritten"), "rewrite": ("改写 {count} 次", "{count} rewrite"), "rewrites": ("改写 {count} 次", "{count} rewrites"), "this tick": ("本次处理", "This tick"),
+        "learned": ("成长", "Learned"), "rewritten": ("已改写", "Rewritten"), "rewrite": ("改写 {count} 次", "{count} rewrite"), "rewrites": ("改写 {count} 次", "{count} rewrites"), "this tick": ("本次处理", "This tick"),
+    },
+    # What an object that the Agent or the App contains is called, by its name there.
+    "object": {
+        "chat": ("消息", "Messages"), "group_chat": ("群聊", "Group chats"), "browser": ("浏览器", "Browser"), "terminal": ("终端", "Terminal"), "moments": ("动态", "Moments"),
+        "calendar": ("日历", "Calendar"), "showcase": ("作品", "Showcase"), "tasks": ("任务", "Tasks"), "memory": ("记忆", "Memory"), "behavior_tree": ("行为树", "Behavior tree"),
+        "blackboard": ("黑板", "Blackboard"),
+    },
+    # What happened outside, as the App says it: `<object>/<kind>`.
+    "event": {
+        "chat/message": ("来了消息", "Message arrived"), "chat/changed": ("消息有改动", "Message changed"), "chat/kept": ("补来以前的消息", "Earlier messages arrived"),
+        "chat/sent": ("消息已发出", "Message sent"), "chat/not sent": ("消息没有发出", "Message not sent"),
+        "group_chat/message": ("群里来了消息", "Group message arrived"), "group_chat/joined": ("已加入群", "Joined a group"),
+        "moments/post": ("有新动态", "New moment"), "moments/comment": ("有新评论", "New comment"), "moments/like": ("有人点赞", "New like"),
+        "calendar/create": ("新建了日程", "Event created"), "calendar/change": ("日程有改动", "Event changed"), "calendar/remove": ("日程已移除", "Event removed"),
+        "tasks/create": ("新建了任务", "Task created"), "tasks/claim": ("任务已领取", "Task claimed"), "tasks/told": ("任务有变化", "Task changed"),
+        "browser/opened": ("网页已打开", "Page opened"), "browser/not opened": ("网页没有打开", "Page not opened"), "browser/new item": ("订阅有更新", "New item in a subscription"),
+        "terminal/ended": ("命令已结束", "Command ended"), "terminal/failed": ("命令没有完成", "Command failed"),
+    },
+    # What a call is given, by the name of it.
+    "given": {
+        "text": ("内容", "Text"), "content": ("内容", "Content"), "title": ("标题", "Title"), "to": ("给", "To"), "time": ("时间", "Time"), "record": ("记忆", "Memory"),
+        "command": ("命令", "Command"), "query": ("搜索", "Search"), "url": ("网址", "URL"), "object": ("对象", "Object"), "node": ("节点", "Node"),
     },
     "result": {
         "done": ("完成", "Done"), "failed": ("失败", "Failed"), "stopped": ("已停止", "Stopped"), "not begun": ("未开始", "Not begun"), "interrupted": ("中断", "Interrupted"),
         "in progress": ("进行中", "In progress"), "due": ("需要唤醒", "Due"), "not due": ("无需唤醒", "Not due"), "model": ("模型", "Model"),
+        # Why a program did not do what it was called for (`why` of /api/agent/steps).
+        "no file": ("文件不存在", "File does not exist"), "no object": ("不存在", "Does not exist"), "no program": ("没有这个程序", "No such program"), "arguments": ("参数不对", "Wrong arguments"),
+        "not text": ("不是文本", "Not text"), "not allowed": ("没有权限", "Not allowed"), "taken": ("名称已被占用", "Name already taken"), "not now": ("当前状态不允许", "Not possible now"),
     },
     # What an agent did for a conversation (/api/agent/steps): how long it took, what each step is and what came of it, and how many there were of each kind.
     "took": {
@@ -87,28 +113,33 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     },
     "steps": {
         "read": ("读取 {count}", "Read {count}"), "search": ("搜索 {count}", "Searched {count}"), "edit": ("修改 {count}", "Edited {count}"), "execute": ("执行 {count}", "Ran {count}"),
-        "web": ("网页 {count}", "Web {count}"), "browser": ("浏览器 {count}", "Browser {count}"), "memory": ("记忆 {count}", "Memory {count}"), "message": ("消息 {count}", "Messages {count}"),
-        "calendar": ("日历 {count}", "Calendar {count}"), "task": ("任务 {count}", "Tasks {count}"), "moments": ("动态 {count}", "Moments {count}"), "showcase": ("作品 {count}", "Works {count}"),
-        "app": ("连接 {count}", "Connections {count}"), "tree": ("行为树 {count}", "Behavior tree {count}"), "other": ("其他 {count}", "Other {count}"),
+        "web": ("网页 {count}", "Web {count}"), "app": ("连接 {count}", "Connections {count}"), "other": ("其他 {count}", "Other {count}"),
         "not done": ("未执行 {count}", "Not done {count}"), "not recorded": ("未记录 {count}", "Not recorded {count}"),
     },
+    # What a program or a tool does, said before what it is about; and in `alone` where nothing follows. Which program does what is in `PROGRAMS`.
     "step": {
         "read": ("读取", "Read"), "read output": ("读取输出", "Read output"), "search": ("搜索", "Search"), "edit": ("修改", "Edit"), "create": ("新建", "Create"), "delete": ("删除", "Delete"),
-        "move": ("移动", "Move"), "permissions": ("修改权限", "Change permissions"), "run": ("执行", "Run"), "open": ("打开", "Open"), "subscribe": ("订阅", "Subscribe to"),
-        "unsubscribe": ("取消订阅", "Unsubscribe from"), "write memory": ("写入记忆", "Write memory"), "search memory": ("搜索记忆", "Search memory"), "read memory": ("读取记忆", "Read memory"),
-        "create entry": ("新建日程", "Create entry"), "change entry": ("修改日程", "Change entry"), "delete entry": ("删除日程", "Delete entry"), "read calendar": ("查看日历", "Read calendar"),
-        "send": ("发送消息", "Send message"), "read messages": ("读取消息", "Read messages"), "read contacts": ("查看联系人", "Read contacts"), "admit": ("放行", "Admit"),
-        "read who waits": ("查看等待的人", "Read who waits"), "join": ("加入群", "Join group"), "leave": ("退出群", "Leave group"), "post": ("发布动态", "Post"), "comment": ("评论", "Comment"), "like": ("点赞", "Like"),
-        "read moments": ("查看动态", "Read moments"), "publish": ("发布作品", "Publish work"), "remove work": ("移除作品", "Remove work"), "read works": ("查看作品", "Read works"),
+        "move": ("移动", "Move"), "permissions": ("修改权限", "Change permissions"), "run": ("执行", "Run"), "open": ("打开", "Open"), "search web": ("搜索网页", "Search web"),
+        "subscribe": ("订阅", "Subscribe to"), "unsubscribe": ("取消订阅", "Unsubscribe from"),
+        "write memory": ("写入记忆", "Write memory"), "search memory": ("搜索记忆", "Search memory"), "read memory": ("读取记忆", "Read memory"),
+        "create event": ("新建日程", "Create event"), "change event": ("修改日程", "Change event"), "remove event": ("移除日程", "Remove event"), "read calendar": ("查看日历", "Read calendar"),
+        "send": ("发消息", "Send message"), "send to group": ("发群消息", "Send to group"), "read messages": ("读取消息", "Read messages"), "read contacts": ("查看联系人", "Read contacts"),
+        "admit": ("放行", "Admit"), "read who waits": ("查看等待的人", "Read who waits"), "join": ("加入群", "Join group"), "leave": ("退出群", "Leave group"),
+        "post": ("发动态", "Post moment"), "comment moment": ("评论动态", "Comment on moment"), "like": ("点赞", "Like moment"), "read moments": ("查看动态", "Read moments"),
+        "publish": ("发布作品", "Publish work"), "comment work": ("评论作品", "Comment on work"), "remove work": ("移除作品", "Remove work"), "read works": ("查看作品", "Read works"),
         "create task": ("新建任务", "Create task"), "claim": ("领取任务", "Claim task"), "read tasks": ("查看任务", "Read tasks"), "install": ("安装", "Install"), "disconnect": ("断开", "Disconnect"),
-        "remove": ("移除", "Remove"), "request": ("请求", "Request"), "read connections": ("查看连接", "Read connections"), "read tree": ("查看行为树", "Read behavior tree"),
-        "change tree": ("修改行为树", "Change behavior tree"), "read blackboard": ("查看黑板", "Read blackboard"), "go to": ("前往", "Go to"), "look around": ("查看周围", "Look around"),
-        "wear": ("穿戴", "Wear"), "take off": ("取下", "Take off"), "in order": ("依次调用", "Call in order"),
+        "remove": ("移除", "Remove"), "request": ("请求", "Request"), "read connections": ("查看连接", "Read connections"), "read blackboard": ("查看黑板", "Read blackboard"),
+        "read tree": ("查看行为树", "Read behavior tree"), "add node": ("新增节点", "Add node"), "change node": ("修改节点", "Change node"), "remove node": ("移除节点", "Remove node"),
+        "go to": ("移动到", "Go to"), "look around": ("查看周围", "Look around"), "wear": ("穿戴", "Wear"), "take off": ("取下", "Take off"), "in order": ("依次调用", "Call in order"),
+        "write facts": ("写入当前情况", "Add facts"), "write programs": ("写入可用程序", "Add programs"), "write container": ("写入所在位置", "Add where it is"),
+        "write records": ("写入相关记忆", "Add memories"), "write wakes": ("写入其他唤醒", "Add other wakes"), "write cause": ("写入起因", "Add cause"),
+        "write came": ("写入到达内容", "Add what came"), "write record": ("写入固定记忆", "Add one memory"), "write text": ("写入文字", "Add text"),
         "think": ("思考", "Think"), "switch mode": ("切换模式", "Switch mode"), "use": ("使用", "Use"),
         "line": ("{count} 行", "{count} line"), "lines": ("{count} 行", "{count} lines"), "waiting": ("等待批准", "Waiting for approval"),
         "working": ("工作中", "Working"), "copy": ("复制原始记录", "Copy raw record"),
         "earlier": ("前面 {count} 步", "{count} earlier steps"), "left out": ("省略 {count} 个字符", "{count} characters left out"),
     },
+    "alone": {"run": ("执行命令", "Run command"), "open": ("打开网页", "Open page")},
     # A branch of the conversation.
     "branch": {"from": ("分支自 {title}", "Branched from {title}"), "main": ("主对话", "Main conversation")},
     # What everybody does in the App: tasks, the Showcase, the calendar.
@@ -123,6 +154,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     "calendar": {
         "created by you": ("由你创建", "Created by you"), "created by the agent": ("由助手创建", "Created by assistant"), "created by": ("由 {name} 创建", "Created by {name}"),
         "requested": ("受托执行", "Requested task"), "on its own": ("自主执行", "Autonomous run"),
+        "task": ("任务", "Task"), "reminder": ("提醒", "Reminder"), "goal": ("目标", "Goal"), "plan": ("打算", "Plan"),
     },
     "participant": {"you": ("你", "You"), "agent": ("助手", "Assistant"), "app": ("App", "App")},
     "quota": {
@@ -131,7 +163,10 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     },
 }
 
-# {component: {program: (kind of `steps`, verb of `step`, the arguments that say what it was about, the first that is given)}}. A file is any object that is in none of the components;
+# The kinds of steps in the order in which they are counted: one that is not in `steps` is called as the `object` of that name.
+KINDS = ("read", "search", "edit", "execute", "web", "browser", "memory", "chat", "calendar", "tasks", "moments", "showcase", "app", "behavior_tree", "other", "not done", "not recorded")
+
+# {component: {program: (a kind of `KINDS`, verb of `step`, the arguments that say what it was about, the first that is given)}}. A file is any object that is in none of the components;
 # "connected" is every platform that is connected. A program that is not here is a step of the kind "other" by its own name.
 PROGRAMS: dict[str, dict[str, tuple[str, str, tuple[str, ...]]]] = {
     "file": {
@@ -140,48 +175,52 @@ PROGRAMS: dict[str, dict[str, tuple[str, str, tuple[str, ...]]]] = {
     },
     "terminal": {"execute": ("execute", "run", ("command",)), "request": ("execute", "run", ("command",)), "read": ("read", "read output", ("number",)), "describe": ("read", "read", ())},
     "browser": {
-        "open": ("browser", "open", ("url",)), "search": ("search", "search", ("query",)), "read": ("browser", "read", ("page",)), "describe": ("browser", "read", ()),
+        "open": ("browser", "open", ("url",)), "search": ("search", "search web", ("query",)), "read": ("browser", "read", ("page",)), "describe": ("browser", "read", ()),
         "subscribe": ("browser", "subscribe", ("title", "url")), "unsubscribe": ("browser", "unsubscribe", ("url",)),
     },
     "attachments": {"read": ("read", "read", ()), "read_as_text": ("read", "read", ())},
     "calendar": {
-        "create": ("calendar", "create entry", ("text",)), "change": ("calendar", "change entry", ("text", "entry")), "remove": ("calendar", "delete entry", ("entry",)),
+        "create": ("calendar", "create event", ("text",)), "change": ("calendar", "change event", ("text", "entry")), "remove": ("calendar", "remove event", ("entry",)),
         "read": ("calendar", "read calendar", ()),
     },
     "chat": {
-        "send": ("message", "send", ("participant",)), "read": ("message", "read messages", ("participant",)), "accounts": ("message", "read contacts", ()),
-        "admit": ("message", "admit", ("request",)), "read_request": ("message", "read who waits", ("request",)),
+        "send": ("chat", "send", ("participant",)), "read": ("chat", "read messages", ("participant",)), "accounts": ("chat", "read contacts", ()),
+        "admit": ("chat", "admit", ("request",)), "read_request": ("chat", "read who waits", ("request",)),
     },
     "group_chat": {
-        "send": ("message", "send", ("group",)), "read": ("message", "read messages", ("group",)), "join": ("message", "join", ("group",)), "leave": ("message", "leave", ("group",)),
-        "admit": ("message", "admit", ("request",)), "read_request": ("message", "read who waits", ("request",)),
+        "send": ("chat", "send to group", ("group",)), "read": ("chat", "read messages", ("group",)), "join": ("chat", "join", ("group",)), "leave": ("chat", "leave", ("group",)),
+        "admit": ("chat", "admit", ("request",)), "read_request": ("chat", "read who waits", ("request",)),
     },
     "connected": {
-        "send": ("message", "send", ("to",)), "begin": ("message", "send", ("to",)), "reply": ("message", "send", ()), "read": ("message", "read messages", ()),
-        "admit": ("message", "admit", ("request",)), "read_request": ("message", "read who waits", ("request",)), "request": ("app", "request", ("program",)),
+        "send": ("chat", "send", ("to",)), "begin": ("chat", "send", ("to",)), "reply": ("chat", "send", ()), "read": ("chat", "read messages", ()),
+        "admit": ("chat", "admit", ("request",)), "read_request": ("chat", "read who waits", ("request",)), "request": ("app", "request", ("program",)),
     },
     "moments": {
-        "send": ("moments", "post", ()), "comment": ("moments", "comment", ("post",)), "like": ("moments", "like", ("post",)), "read": ("moments", "read moments", ("post",)),
+        "send": ("moments", "post", ()), "comment": ("moments", "comment moment", ("post",)), "like": ("moments", "like", ("post",)), "read": ("moments", "read moments", ("post",)),
         "read_components": ("moments", "read moments", ()), "read_one": ("moments", "read moments", ()),
     },
     "showcase": {
-        "publish": ("showcase", "publish", ("title",)), "comment": ("showcase", "comment", ("work",)), "remove": ("showcase", "remove work", ("work",)), "read": ("showcase", "read works", ("work",)),
+        "publish": ("showcase", "publish", ("title",)), "comment": ("showcase", "comment work", ("work",)), "remove": ("showcase", "remove work", ("work",)), "read": ("showcase", "read works", ("work",)),
         "read_as_text": ("showcase", "read works", ()), "summary": ("showcase", "read works", ()), "request_install": ("app", "install", ()),
     },
-    "tasks": {"create": ("task", "create task", ("text",)), "claim": ("task", "claim", ("task",)), "read": ("task", "read tasks", ("task",))},
+    "tasks": {"create": ("tasks", "create task", ("text",)), "claim": ("tasks", "claim", ("task",)), "read": ("tasks", "read tasks", ("task",))},
     "app": {
         "connections": ("app", "read connections", ()), "install": ("app", "install", ("title", "what", "connection")), "disconnect": ("app", "disconnect", ("connection",)),
         "remove": ("app", "remove", ("connection",)), "request": ("app", "request", ("program",)),
     },
     "memory": {"create": ("memory", "write memory", ()), "find": ("memory", "search memory", ("text",)), "read": ("memory", "read memory", ("record",))},
     "behavior_tree": {
-        "read": ("tree", "read tree", ("node",)), "add": ("tree", "change tree", ("under",)), "change": ("tree", "change tree", ("node",)), "remove": ("tree", "change tree", ("node",)),
-        "permit": ("tree", "permissions", ("object",)),
+        "read": ("behavior_tree", "read tree", ("node",)), "add": ("behavior_tree", "add node", ("under",)), "change": ("behavior_tree", "change node", ("node",)), "remove": ("behavior_tree", "remove node", ("node",)),
+        "permit": ("behavior_tree", "permissions", ("object",)),
     },
-    "blackboard": {"read": ("tree", "read blackboard", ())},
+    "blackboard": {"read": ("behavior_tree", "read blackboard", ())},
     "agent": {
         "create": ("edit", "create", ("name",)), "move": ("other", "go to", ("step",)), "adjacent_objects": ("other", "look around", ("path",)), "permit": ("other", "permissions", ()),
         "call_in_order": ("other", "in order", ()), "wear": ("other", "wear", ("name",)), "take_off": ("other", "take off", ("name",)), "read": ("other", "read", ()),
+        # With these the nodes write what the model is given.
+        "write_facts": ("other", "write facts", ()), "write_programs": ("other", "write programs", ()), "write_container": ("other", "write container", ()), "write_records": ("other", "write records", ()),
+        "write_wakes": ("other", "write wakes", ()), "write_cause": ("other", "write cause", ()), "write_came": ("other", "write came", ()), "write_record": ("other", "write record", ("record",)),
+        "write": ("other", "write text", ()),
     },
 }
 

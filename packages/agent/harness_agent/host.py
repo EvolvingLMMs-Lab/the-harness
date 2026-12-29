@@ -527,8 +527,9 @@ def stream(server, body):
 def steps(server, body):
     """GET {chat, about?, since?, record?, before?, limit?, work?, after?, whole?}: {chat, works, before}: what the agent did for a conversation, the earliest
     first (`runtime.life_steps`). A work is {work: its number, time, ended, state: "in progress" | "done" | "stopped" | "failed" | "not begun" | "interrupted",
-    reason?, steps, not_recorded?: how many more there were}, and with `whole` also the `models` that executed meanwhile. A step is {step: its name, state:
-    "in progress" | "waiting" | "done" | "failed" | "refused" | "unanswered" | "cancelled", reason?, time?, seconds?, lines?: of what it gave, files?: [{path,
+    reason?, why?, steps, not_recorded?: how many more there were}, and with `whole` also the `models` that executed meanwhile. A step is {step: its name, state:
+    "in progress" | "waiting" | "done" | "failed" | "refused" | "unanswered" | "cancelled", reason?, why?: the name of the reason in `result` of
+    `harness.words`, if it is one that the world says in its own words, time?, seconds?, lines?: of what it gave, files?: [{path,
     name, change?: "created" | "changed" | "removed"}]} with {path, program, arguments} of a program that was called, or {own_tool: its kind, title, input?} of
     a tool of the model itself; `command` and exit_code? of a command; `asked`, "<object>#<number>", of one that was requested; `said`, the path of a message,
     if that is what it sent here.
@@ -634,6 +635,7 @@ def say(server, body):
     in the chat of the agent. `content`: content blocks of the Agent Client Protocol in the order they were said; an attachment is `{"type": "resource_link", "uri", "name"}`
     with the `uri` that `attach` gave. A `text` is the same as one block of text. What has the same `client_id` as before is the same message.
     `about`: the path of the object it is about, such as a workspace, to which the message then contains a link.
+    `reply_to`: the `message_id` of the message it is a reply to, and `quote` the passage of that, if it is to one. The message has both, the passage or how that one begins in `reply_preview`.
     `chat` can also be a branch, or "branch:" and the `id` of a message, from which this message then begins one.
     Gives the `chat` in which it is, and its `message_id`, or `queued`, the id by which it waits, if the world of the agent is stopped."""
     from harness_agent.runtime.world_outside import Held
@@ -642,7 +644,7 @@ def say(server, body):
     object = found.world_chat.sent_in(_one(body.get("chat")) or MAIN)
     if not content or isinstance(content, str) and not content.strip():
         raise ValueError("say something to the agent")
-    besides = _said_besides(body) | ({} if (about := _about(found, body)) is None else {"about": about})
+    besides = _said_besides(body) | found.world_chat.replied(body.get("reply_to"), body.get("quote")) | ({} if (about := _about(found, body)) is None else {"about": about})
     occurred, id = found.world_chat.said(_event(server, found), content, id=str(body.get("client_id") or "").strip() or None, object=object, **besides)
     chat_id = found.world_chat.chat_in(id, object)
     shared = _collect_shared_uris(body)[2]
@@ -783,6 +785,8 @@ def calendar(server, body):
         move     {id, at, until}: update of its times
         remove   {id}
         restore  {id}: create an entry anew with what was in one that was removed (no id: the last one removed)
+
+    An entry that repeats is there once for each of its times, and `first` is its own time: that is what `at` changes.
 
     An entry is an object of the agent's world, and its `id` the path of it; the last step of the path will do. What is
     asked for is done there as what the person at the frontend does (`exchange`)."""
@@ -967,9 +971,11 @@ def commons(server, body):
     """GET {room?, limit?, after?, identity?, path?}: list rooms, members/presence, shared files,
     and selected room messages (or read one shared file when `path` is set).
     POST {action|op: send | react | create_room | room_info | add_room_member | remove_room_member |
-    rename_room | delete_room | delete_message | read_file | write_file |
+    rename_room | delete_room | delete_message | opened | read_file | write_file |
     delete_file, ...}: what the person at the frontend does in the shared local multi-agent Commons. Who it is follows from this
-    route, and nothing in the request says it."""
+    route, and nothing in the request says it. Of each room that the person reads it is said what is new to them: `read_seq`, `unread` and
+    `mentioned` (`CommonsSpace.unread`), until they `opened` it, {room, through?: a seq}."""
+    from harness_agent.identity.presets import read_owner_profile
     from harness_agent.places.commons import CommonsAccessError
 
     space = _commons_space(server)
@@ -985,7 +991,8 @@ def commons(server, body):
                 return {"file": space.read_file(file_path), "files_dir": str(space.files_dir)}
             except ValueError as err:
                 raise Problem(str(err), "pick an existing file in the Commons shared directory", code="no_file") from None
-        rooms = space.list_rooms(actor_id=actor_id)
+        called = ("主人", *filter(None, [read_owner_profile().get("owner_name")]))
+        rooms = [row | space.unread(row["id"], actor_id=actor_id, called=called) if row["can_read"] else row for row in space.list_rooms(actor_id=actor_id)]
         readable_ids = [r["id"] for r in rooms if r.get("can_read", True)]
         if raw_room:
             slug_cand = space._resolve_room_slug(raw_room)
@@ -1091,6 +1098,14 @@ def commons(server, body):
         except ValueError as err:
             raise Problem(str(err), "pick an existing non-default room to delete", code="bad_room") from None
         return {"ok": True, **res}
+    if action == "opened":
+        try:
+            space.opened(room, body.get("through"), actor_id=actor_id)
+        except CommonsAccessError as err:
+            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
+        except (TypeError, ValueError) as err:
+            raise Problem(str(err), "provide an existing room and the seq of a message", code="bad_room") from None
+        return {"ok": True}
     if action == "delete_message":
         if not raw_room:
             raise Problem("room is required", "specify the room containing the message", code="bad_room")
@@ -1118,6 +1133,7 @@ def commons(server, body):
                 sender_name=owner_name,
                 from_owner=True,
                 reply_to=body.get("reply_to"),
+                quote=body.get("quote"),
                 idempotency_key=body.get("idempotency_key"),
                 expected_seq=body.get("expected_seq"),
                 has_shared_artifact=has_art,
@@ -1199,7 +1215,7 @@ def commons(server, body):
         return {"ok": True, **res, "files": space.list_files()}
     raise Problem(
         f"unknown commons action {action!r}",
-        "use send, react, create_room, rename_room, delete_room, delete_message, read_file, write_file, or delete_file",
+        "use send, react, create_room, rename_room, delete_room, delete_message, opened, read_file, write_file, or delete_file",
         code="no_action",
     )
 
@@ -1265,20 +1281,50 @@ def _read_there(server, body, path: str, program: str, **asked) -> tuple[str, ob
     return found.identity.id, read
 
 
+TREE = "/Agent/behavior_tree"
+
+
 def behavior_tree(server, body):
     """GET {identity}: {identity, nodes, rewrites}: the nodes of the behavior tree in the order they are walked, the root first. A node is {node: its path, kind:
     "leaf" | "Selector" | "Sequence" | "Parallel", condition: [{item, direction, threshold}], and action or children: names}. The thresholds are as
     they are now. `item` is "cause" for whatever came, or {what, object | in}, or {what, any: [{what, object | in}]}; the threshold for the clock is {at, given}, else
-    it is a number. A node that was rewritten has as `rewritten` the number of the last record there was then. `rewrites` is how often the tree was rewritten."""
-    from harness_agent.agent.behavior_tree import REWRITES
-    from harness_agent.agent.nodes import REWRITTEN
+    it is a number. A node that was rewritten has as `rewritten` the number of the last record there was then. `rewrites` is how often the tree was rewritten.
+    A node also has `learned`, whether the tree did not begin with it as it is, `triggers`, how often it was triggered, and `running` if what its last trigger led to goes on."""
+    from harness_agent.agent.behavior_tree import FIRST_NODES, REWRITES
+    from harness_agent.agent.nodes import REWRITTEN, TRIGGER
 
-    identity, nodes = _read_there(server, body, "/Agent/behavior_tree", "read")
-    there = _life(server, body)._content_there
+    identity, nodes = _read_there(server, body, TREE, "read")
+    found = _life(server, body)
+    there = found._content_there
+    latest = found.world_gives("/Agent/memory", "find", kind="trigger", limit=20) or {"records": []}
+    running = {one["node"] for one in latest["records"] if one.get("result") is None}
     for node in nodes:
         if rewritten := (there(node["node"]) or {}).get(REWRITTEN):
             node[REWRITTEN] = rewritten["records"]
-    return {"identity": identity, "nodes": nodes, "rewrites": (there("/Agent/behavior_tree") or {}).get(REWRITES, 0)}
+        node["learned"] = bool(rewritten) or node["node"].removeprefix(TREE) not in FIRST_NODES
+        node["triggers"] = found.times_executed(node["node"], TRIGGER)
+        if node["node"] in running:
+            node["running"] = True
+    return {"identity": identity, "nodes": nodes, "rewrites": (there(TREE) or {}).get(REWRITES, 0)}
+
+
+def behavior_tree_changes(server, body):
+    """GET {identity, before?, limit?}: {identity, changes, before}: how the behavior tree changed, the latest first: {number, time, program: "plant" | "grow" | "add" | "change" |
+    "remove", nodes: the paths of those it is about, given: the arguments}. Of a long argument only the beginning is there.
+    `before` is what to give for those that follow, None if there are none."""
+    try:
+        before, limit = (int(value) if (value := _one(body.get(name))) not in (None, "") else None for name in ("before", "limit"))
+    except ValueError:
+        raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
+    from harness_agent.agent.behavior_tree import FIRST_NODES
+
+    found = _life(server, body)
+    changes, before = found.tree_changes(TREE, before, min(max(limit or 30, 1), 100))
+    for one in changes:
+        if one["program"] == "plant":
+            _, now = _read_there(server, body, TREE, "read")
+            one["nodes"] = [node["node"] for node in now if node["node"].removeprefix(TREE) in FIRST_NODES]
+    return {"identity": found.identity.id, "changes": changes, "before": before}
 
 
 def blackboard(server, body):
@@ -1516,7 +1562,8 @@ def _moments_store(server):
 
 
 def moments(server, body):
-    """GET {identity?, before?, limit?}: shared bidirectional Moments timeline, as the person at the frontend has it.
+    """GET {identity?, author_id?, before?, limit?}: shared bidirectional Moments timeline, or what `author_id` posted there, as the person at the
+    frontend has it.
     POST {op: publish | like | comment | delete | delete_comment | mark_read, ...}: what the person at the frontend does there. Who it is
     follows from this route, and nothing in the request says it."""
     store = _moments_store(server)
@@ -1538,7 +1585,7 @@ FIND_LIMIT = 20
 def find(server, body):
     """GET {q}: what holds that text, newest first, over every identity on this machine: `messages`
     (of its chats, {identity, chat, seq, ...}; of the rooms the owner reads, {room, id, ...}), `chats`
-    by their title, and `events` of the calendars."""
+    by their title ({identity, chat, title}; {room, title}), and `events` of the calendars."""
     wanted = " ".join(str(_one(body.get("q")) or "").split())
     if not wanted:
         return {"messages": [], "events": [], "chats": []}
@@ -1554,6 +1601,8 @@ def find(server, body):
     for room in space.list_rooms(actor_id="owner"):
         if not room.get("can_read", True):
             continue
+        if needle in room["title"].casefold():
+            chats.append({"room": room["id"], "title": room["title"]})
         for row in space.read_room(room["id"], limit=1000, actor_id="owner")["messages"]:
             text = " ".join(str(row.get("text") or "").split())
             at = text.casefold().find(needle)
@@ -1660,7 +1709,7 @@ def artifact_preview(server, body):
 api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications": notifications, "settings": settings, "life": life, "chats": chats, "chat": chat,
        "stream": stream, "steps": steps, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
-       "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
+       "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "behavior_tree_changes": behavior_tree_changes, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
        "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,
        "presets": presets, "avatar": avatar, "usage": usage, "recover": recover}
 

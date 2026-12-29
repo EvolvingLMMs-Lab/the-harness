@@ -114,14 +114,5 @@ export function directReceipt(post) {
         source_moment_id: post.id, moment_excerpt: String(post.text || '').split(/\s+/).filter(Boolean).join(' ').slice(0, 160) }
 }
 
-// Author selection is not a read receipt. Report only rows in the active scrollport.
-export function visibleUnread(entries, posts, active, pending) {
-    if (!active || isOwner(active)) return []
-    const ids = new Set()
-    for (const { isIntersecting, intersectionRect, target } of entries) {
-        if (!isIntersecting || !target.isConnected || !intersectionRect.width || !intersectionRect.height) continue
-        const id = target.dataset.moment
-        if (!pending.has(id) && posts.some(p => p.id === id && p.unread && p.author_id === active)) ids.add(id)
-    }
-    return [...ids]
-}
+// The posts of one author that the owner has not seen; the owner's own are never among them.
+export const unreadOf = (posts, id) => isOwner(id) ? [] : posts.filter(p => p.unread && p.author_id === id).map(p => p.id)

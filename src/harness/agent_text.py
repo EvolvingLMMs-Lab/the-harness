@@ -12,7 +12,7 @@ import json
 import math
 
 from .core.format import number, when
-from .words import OWN_TOOLS, PROGRAMS, WORDS, word
+from .words import KINDS, OWN_TOOLS, PROGRAMS, WORDS, word
 
 EXTERNAL, CLOCK, TIME_OF_DAY = "external event ", "clock", "time of day"
 
@@ -27,7 +27,10 @@ def last(path) -> str:
 def what_text(what) -> str:
     """What an item is of: a signal, an event, or a quantity of the world."""
     name = str(what or "")
-    return f"{word('tree', 'external event')} {name[len(EXTERNAL):]}" if name.startswith(EXTERNAL) else word("item", name)
+    if not name.startswith(EXTERNAL):
+        return word("item", name)
+    event = name[len(EXTERNAL):]
+    return word("event", event) if event in WORDS["event"] else f"{word('tree', 'external event')} {event}"
 
 
 def _hours(hours: float) -> str:
@@ -295,6 +298,11 @@ def _said_of(value, language: str) -> str:
     return last(text) if text.startswith("/") else text
 
 
+def why_text(failed: dict, language: str = "en") -> str:
+    """Why a step or a work failed: by the kind of failure where the world refused it, which says that in words for the model, and else as whoever failed said it."""
+    return word("result", failed["why"], language) if failed.get("why") else " ".join(str(failed.get("reason") or "").split())
+
+
 def step_text(step: dict, language: str = "en") -> dict:
     """One step in words: {kind, verb, object, outcome, failed}."""
     files = step.get("files") or ()
@@ -317,14 +325,14 @@ def step_text(step: dict, language: str = "en") -> dict:
     state, code, lines = step.get("state"), step.get("exit_code"), step.get("lines")
     failed, ended, outcome = state == "failed", "" if code is None else word("command", "ended", language, code=code), []
     if failed:
-        outcome += [ended, " ".join(str(step.get("reason") or "").split()) or ("" if ended else word("command", "failed", language))]
+        outcome += [ended, why_text(step, language) or ("" if ended else word("command", "failed", language))]
     elif state == "waiting":
         outcome.append(word("step", "waiting", language))
     elif state == "done":
         outcome.append(word("step", "line" if lines == 1 else "lines", language, count=lines) if lines and kind in ("read", "search", "execute", "web") else ended)
     elif state != "in progress":
         outcome.append(word("answered", state, language))
-    return {"kind": kind, "verb": word("step", verb, language), "object": about, "outcome": " · ".join(filter(None, outcome)), "failed": failed}
+    return {"kind": kind, "verb": word("step" if about or verb not in WORDS["alone"] else "alone", verb, language), "object": about, "outcome": " · ".join(filter(None, outcome)), "failed": failed}
 
 
 def step_words(step: dict) -> str:
@@ -344,7 +352,7 @@ def steps_done(work: dict) -> list[dict]:
 def counts_text(work: dict, language: str = "en") -> str:
     """How many steps of each kind there were, and how many that were asked for and not allowed, or not yet."""
     kinds = ["not done" if one.get("state") in ("waiting", "refused", "unanswered", "cancelled") else step_text(one)["kind"] for one in steps_done(work)] + ["not recorded"] * (work.get("not_recorded") or 0)
-    return " · ".join(word("steps", kind, language, count=kinds.count(kind)) for kind in WORDS["steps"] if kind in kinds)
+    return " · ".join(word("steps", kind, language, count=kinds.count(kind)) if kind in WORDS["steps"] else f"{word('object', kind, language)} {kinds.count(kind)}" for kind in KINDS if kind in kinds)
 
 
 def work_text(work: dict, language: str = "en") -> dict:
@@ -352,7 +360,7 @@ def work_text(work: dict, language: str = "en") -> dict:
     over = work.get("ended") is not None
     state = "" if work["state"] == "done" else word("result", work["state"], language)
     took = word("took", "took", language, time=took_text(work["ended"] - work["time"], language)) if over else ""
-    return {"text": " · ".join(filter(None, (took, counts_text(work, language)))), "state": state, "reason": str(work.get("reason") or "")}
+    return {"text": " · ".join(filter(None, (took, counts_text(work, language)))), "state": state, "reason": why_text(work, language)}
 
 
 # -- what is said to it ----------------------------------------------------------------------

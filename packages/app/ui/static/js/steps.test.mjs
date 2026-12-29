@@ -43,6 +43,12 @@ test('a step says what it was about and why it failed, and opened what came of i
     assert.match(long, /All 30 lines/)
     assert.match(html({ ...wrong, output: lines, record: {} }, { 'whole 1.0': true }), /line 0\n/)
     assert.match(long, /data-act="step-copy" data-arg="1.0"/)
+
+    const refused = step('1.0', { path: '/none.md', program: 'read', arguments: {}, files: [{ path: 'C:/w/none.md', name: 'none.md' }], state: 'failed', exit_code: null, reason: "no object '/none.md'", why: 'no file' })
+    const opened = workHtml(work(1, [refused]), { 'work 1': true, 'step 1.0': { ...refused, record: {} } })
+    assert.match(opened, /did-o">File does not exist</)
+    assert.doesNotMatch(opened, /no object/) // that is in the raw record
+    assert.doesNotMatch(opened, /open-file/) // there is none to open
 })
 
 test('a file is opened by its name, with what became of it, and nothing takes the place of what changed in it', () => {

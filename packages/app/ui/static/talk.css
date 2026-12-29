@@ -88,7 +88,10 @@
 .tk-bubble { overflow-wrap:anywhere; line-height:1.6; user-select:text; }
 .tk-bubble:not(.md) { white-space:pre-wrap; }
 .tk-bubble.md>:not(:last-child) { margin-bottom:6px; }
-.tk-sticker { width:128px; height:128px; object-fit:contain; }
+.tk-content .msg-att-images { max-width:100%; justify-content:flex-start; }
+.tk-mine .msg-att-images { justify-content:flex-end; }
+.tk-sticker .msg-att-img { border:0; border-radius:0; background:transparent; }
+.tk-sticker .msg-att-img img { object-fit:contain; }
 .tk-reactions { display:flex; flex-wrap:wrap; gap:4px; }
 .tk-mine .tk-bubble { background:var(--ar-raise); border-color:color-mix(in srgb,var(--ar-accent) 47%,transparent); }
 .tk-content .cm-mention { color:var(--ar-accent); }
@@ -103,6 +106,8 @@
 .msg-main-wrap button.tk-end.tk-new { padding:0 13px 0 10px; color:var(--ar-accent); }
 .msg-main-wrap [data-tk=retry] { color:var(--tk-hot)!important; }
 .tk-compose { position:relative; flex:none; height:var(--tk-height,110px); max-height:55%; display:flex; flex-direction:column; padding:6px 16px 10px; gap:6px; border-top:1px solid var(--tk-edge); }
+/* What is said about a message stands over the field, not on it. */
+:root:has(.app[data-unified-page="messages"]) .toasts { bottom:calc(min(var(--tk-height,110px),55vh) + 20px); }
 .tk-grip { position:absolute; height:8px; top:-4px; left:0; width:100%; cursor:ns-resize; touch-action:none; }
 .tk-grip:hover { background:color-mix(in srgb,var(--ar-accent) 12%,transparent); }
 .tk-tools { gap:2px; }
@@ -146,7 +151,7 @@
 .menu.tk-reactions-menu .mi:nth-child(-n+5) { display:flex; padding:4px; justify-content:center; text-align:center; font-size:var(--fs-20); }
 .menu.tk-reactions-menu .mi:nth-child(-n+5) .mk { display:none; }
 .menu.tk-reactions-menu .ms { display:grid; grid-template-columns:repeat(5,36px); }
-.menu.tk-reactions-menu .mi { grid-column:1/-1; }
+.menu.tk-reactions-menu :is(.mi,hr) { grid-column:1/-1; }
 .menu.tk-reactions-menu .mi:nth-child(-n+5) { grid-column:auto; }
 .menu.tk-reactions-menu .mi.danger { font-size:var(--fs-12); }
 /* Nothing is open yet: the stage is quiet, with no head, no composer and no Send. */
