@@ -74,7 +74,9 @@ class IdentityTests(TestCase):
             identity.rename("two\nlines")
 
     def test_resolve_never_guesses_between_several(self):
-        self.assertEqual(state.resolve(root=self.root), "default")  # none yet: default is made
+        with self.assertRaisesRegex(IdentityError, "agent new"):  # none yet, and none is made
+            state.resolve(root=self.root)
+        state.create("default", root=self.root)
         self.assertEqual(state.resolve(root=self.root), "default")  # the only one
         state.create("work", root=self.root)
         with self.assertRaisesRegex(IdentityError, "several identities"):

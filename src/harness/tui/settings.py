@@ -724,42 +724,9 @@ async def identities_view(host, current: str | None):
 
         try:
             if key == "n":
-                new_id = await views.ask(
-                    t("新身份 ID（字母/数字/连字符，创建后不可修改）", "New identity id (letters, digits, hyphens; fixed once made)", lang),
-                    hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
-                )
-                if not new_id or not new_id.strip():
-                    continue
-                display = await views.ask(
-                    t("显示名（留空使用 ID）", "Display name (empty: use id)", lang),
-                    hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
-                )
-                if display is None:
-                    continue
-                model_val = await _pick_model(host, t("默认模型", "Default model", lang), "", lang, allow_default=True)
-                if model_val is None:
-                    continue
-                limit_raw = await views.ask(
-                    t("24 小时上限（美元，留空不限）", "24-hour limit in US$ (empty: no limit)", lang),
-                    "", hint=t("Enter 下一步 · Esc 取消", "Enter next · Esc cancel", lang),
-                )
-                if limit_raw is None:
-                    continue
-                said = await views.ask(
-                    t("它是谁（可留空）", "Who it is (optional)", lang),
-                    hint=t("Enter 创建 · Esc 取消", "Enter create · Esc cancel", lang),
-                )
-                if said is None:
-                    continue
-                body = {
-                    "action": "new",
-                    "id": new_id.strip(),
-                    **({"name": display.strip()} if display.strip() else {}),
-                    **({"model": model_val} if model_val else {}),
-                    **({"limit": float(limit_raw)} if limit_raw.strip() else {}),
-                    **({"text": said.strip()} if said.strip() else {}),
-                }
-                await asyncio.to_thread(change, body)
+                from .new_agent import new_agent
+
+                await new_agent(host, lang)
             elif row is None:
                 continue
             elif key == "enter":

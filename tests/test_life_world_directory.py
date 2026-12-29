@@ -80,6 +80,13 @@ class DirectoryCase(WorkspaceCase):
             self.settled(life)
         return life
 
+    def anew(self, id="ada"):
+        """The life of another agent of this id, of whose world nothing has been said."""
+        self.service.close_life(id)
+        state.delete(id)
+        state.create(id)
+        return self.opened(id)
+
     def closed(self, life):
         """Close a life of which nothing goes on when it is opened again."""
         self.settled(life)
@@ -225,33 +232,6 @@ class PlaceTests(DirectoryCase):
             state.create("new", display="New", work_directory=self.root / "x" / "y")
         self.assertEqual(((self.root / "x").exists(), state.identities()), (False, ["ada", "bo", "di"]))
 
-    def test_the_first_agent_gets_a_directory_in_the_first_setup(self):
-        state.create("default")
-        life, chosen = self.opened("default"), self.root / "chosen"
-
-        def setup(**more):
-            with contextlib.redirect_stdout(io.StringIO()):
-                agent_host.api["identity"](self.server, {"action": "setup", "id": "default", **more})
-            return self.opened("default")
-
-        life.world_model.change(limit=7)
-        (life.identity.world_directory / "left.txt").write_bytes(b"x")
-        life = setup(work_directory=str(chosen))
-        self.assertEqual((life.identity.world_directory, self.names(life), life.world_model.change()["limit"]), (chosen, [APP, AGENT], 7.0))
-        self.assertFalse((life.identity.directory / "world").exists())
-        (chosen / "left.txt").write_bytes(b"x")
-        life = setup(text="You are Default.", work_directory=str(chosen))  # where it is: nothing else is chosen, but the world begins with the text
-        self.assertEqual((self.names(life), life.world_model.change()["limit"], [one.name for one in chosen.iterdir()]), ([APP, AGENT], 7.0, [STORAGE]))
-        life = setup(work_directory=str(self.root / "second"), avatar_preset="#112233")  # and the look that is chosen with it is that of the new Agent
-        self.assertEqual(self.content(life, "/Agent/color")["color"], "#112233")
-        self.assertEqual((life.identity.world_directory, list(chosen.iterdir()), self.names(life)), (self.root / "second", [], [APP, AGENT]))
-        agent_host.api["say"](self.server, {"identity": "default", "text": "hi"})
-        self.settled(life)
-        before = self.everything(life)
-        with self.assertRaisesRegex(Problem, "begun already"):
-            setup(work_directory=str(self.root / "third"))
-        self.assertEqual((self.everything(life).keys(), life.identity.world_directory, (self.root / "third").exists()), (before.keys(), self.root / "second", False))
-
     def test_a_directory_that_is_gone_is_not_made_anew(self):
         state.create("di", work_directory=self.root / "chosen")
         life = self.opened("di")
@@ -305,16 +285,6 @@ class PlaceTests(DirectoryCase):
             self.assertNotIn(aside.name, self.names(life))
             with self.assertRaises(NoSuchObject):
                 self.content(life, f"/{aside.name}")
-
-    def test_begun_anew_nothing_is_there_but_the_quota(self):
-        for life, world in self.places():
-            self.lived(life)
-            life.world_model.change(limit=7)
-            self.closed(life)
-            life.identity.begin_anew("You are new.")
-            self.assertEqual([*on_disk(world)], [STORAGE, f"{STORAGE}/model.json"])
-            life = self.opened(life.identity.id)
-            self.assertEqual((self.names(life), life.world_model.change()["limit"], life.identity.world_directory), ([APP, AGENT], 7.0, world))
 
     def test_a_backup_has_all_of_it_wherever_it_is(self):
         for life, world in self.places():
@@ -382,8 +352,7 @@ class EarlierTests(DirectoryCase):
         for wrote_down in (True, False):
             with self.subTest(wrote_down=wrote_down):
                 if not wrote_down:
-                    self.ada.identity.begin_anew(None) if self.service.close_life("ada") is None else None
-                    self.ada = self.opened()
+                    self.ada = self.anew()
                 self.ada.world_model.change(limit=7)
                 found = self.before(wrote_down=wrote_down)
                 self.assertEqual(open_model(Identity("ada"), clock=self.ada.clock).change()["limit"], 7.0)  # also as long as it is not opened
@@ -479,9 +448,7 @@ class EarlierTests(DirectoryCase):
                     if named:
                         self.assertEqual(on_disk(named), kept)
                         shutil.rmtree(named)
-                    self.service.close_life("ada")
-                    self.ada.identity.begin_anew(None)
-                    self.ada = self.opened()
+                    self.ada = self.anew()
                     if whole:
                         break
             self.assertTrue(whole)
@@ -585,9 +552,7 @@ class EarlierTests(DirectoryCase):
                     self.assertEqual(self.opened("cy").identity.world_directory, named)
                     self.closed(self.opened("cy"))
                     state.delete("cy")
-                self.service.close_life("ada")
-                self.ada.identity.begin_anew(None)
-                self.ada = self.opened()
+                self.ada = self.anew()
 
     def same_files(self, life, before, *, empty):
         """All of them are there. A backup of an earlier version has no folder in which there is nothing."""

@@ -167,11 +167,11 @@ try {
         check(btn.hidden === true, theme + ': stop button hides once idle')
         check(stateEl.textContent === '', theme + ': header clears once idle')
 
-        // With no configured model, the wizard and composer take turns offering setup.
+        // With no configured model, the first run and composer take turns offering setup.
         const pick = $('.pg-compose [data-act="model-pick"]')
         await onboarding.start(app)
         const later = $('[data-later]')
-        check(visible(later) && !visible(pick), theme + ': only the wizard prompts for a model')
+        check(visible(later) && !visible(pick), theme + ': only the first run prompts for a model')
         later.click()
         check(!visible(later) && visible(pick), theme + ': deferring setup restores the model picker')
         check($('.pg-compose .send').disabled, theme + ': Send remains disabled without a model')

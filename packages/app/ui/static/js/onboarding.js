@@ -5,18 +5,15 @@
 // it runs under the owner's own plan, no key; one that is not on this computer is listed with
 // how to get it, and the rest of the ACP Registry is one row further), a provider's key found
 // here, a local model, or a key typed now. The one chosen is asked for one word and kept only
-// when it answers. Step
-// two says it stays on and opens the chat, where it asks for its own name and manner. "Later"
+// when it answers. Step two is the card by which every agent is made (new_agent.js). "Later"
 // leaves it for now; the composer then says that a model is still to be chosen.
 import { esc, tt, modelName } from './i18n.js'
 import { get, post } from './api.js'
 import { $$, dialog, closeDialog, refocus, press, steps, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
-import { openBotWizard } from './bot_wizard.js'
+import { newAgent, newAgentSteps } from './new_agent.js'
 
-const NAMES = () => [tt('模型', 'Model'), tt('基本信息', 'Basics'), tt('性格与主动性', 'Style'), tt('称呼与人设', 'Persona')]
 const WAIT = (ms) => new Promise((done) => setTimeout(done, ms))
-const KIND = { hermes: 'Hermes', openclaw: 'OpenClaw' }
 
 // An agent as a source of the model: whether it can be tried as it is, and what is said of it
 // (signed in and under whose plan, or how to sign in, or how to get it).
@@ -89,7 +86,8 @@ function options(f) {
 }
 
 export async function modelDialog(app, { first = false, setDefault = first, provider: wantProvider = '', model: wantModel = '', after } = {}) {
-    const f = (await found()) || { agents: [], keys: [], local: [], elsewhere: [], providers: [] }
+    const [got, offered] = await Promise.all([found(), first && !app.identity.id ? get('/api/agent/presets') : null])
+    const f = got || { agents: [], keys: [], local: [], elsewhere: [], providers: [] }
     const providers = f.providers || []
     const { all: opts, start: defaultStart } = options(f)
     const freshIdx = opts.findIndex((o) => o.fresh)
@@ -107,13 +105,11 @@ export async function modelDialog(app, { first = false, setDefault = first, prov
     }
     const question = tt('模型来源', 'Model source')
     const showDefaultToggle = !first && !setDefault
-    const d = dialog(`${first ? steps(NAMES(), 0) : ''}<h5>${question}</h5>
+    const d = dialog(`${offered ? steps(newAgentSteps(offered), 0) : ''}<h5>${question}</h5>
 <div role="radiogroup" aria-label="${esc(question)}">${opts.map((o, i) => `<button type="button" class="opt${i === start ? ' on' : ''}" role="radio" aria-checked="${i === start}" tabindex="${i === start ? 0 : -1}"${i === start ? ' autofocus' : ''} data-i="${i}"><b>${esc(o.title)}</b>${o.note ? `<small>${esc(o.note)}</small>` : ''}</button>`).join('')}</div>
 <div class="opt-extra"></div>
 ${showDefaultToggle ? `<label class="check opt-default"><input type="checkbox" data-set-default><span>${tt('同时设为全局默认模型', 'Also set as global default model')}</span></label>` : ''}
 <div class="kept" hidden></div>
-
-${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-import>${tt(`检测到本机已有 ${KIND[f.elsewhere[0]] || f.elsewhere[0]} 身份 · 导入`, `Found local ${KIND[f.elsewhere[0]] || f.elsewhere[0]} agent · Import`)}</button>` : ''}
 <div class="row"><span class="res" role="status"></span>${first ? `<button type="button" class="btn quiet" data-later>${tt('稍后再选模型', 'Choose a model later')}</button>` : `<button type="button" class="btn quiet" data-cancel>${tt('取消', 'Cancel')}</button>`}<button type="button" class="btn" data-try data-default>${tt('测试连接', 'Test connection')}</button></div>`, {
         onClose: () => { cleanupExtra(); cleanupKept() },
     })
@@ -435,11 +431,10 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
     })
     showExtra()
     refocus(d)
-    if (d.querySelector('[data-import]')) d.querySelector('[data-import]').onclick = () => importDialog(app)
     if (later) later.onclick = () => { closeDialog(); if (app.modelHint) app.modelHint() }
     if (cancel) cancel.onclick = closeDialog
     press(btn, async () => {
-        if (btn.dataset.next) { if (first) return identityStep(app, d, f); closeDialog(); if (app.modelHint) app.modelHint(); return after && after() }
+        if (btn.dataset.next) { if (first && !app.identity.id) return newAgent(app, { first }); if (first) post('/api/app/onboarded', {}); closeDialog(); if (app.modelHint) app.modelHint(); return after && after() }
         const o = opts[chosen]
         const body = { provider: o.provider, model: o.model, ...(o.name ? { name: o.name } : {}) }
         if (o.more) {
@@ -490,42 +485,8 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
 }
 
 
-export function identityStep(app, d, f) {
-    return openBotWizard(app, {
-        mode: 'onboarding',
-        existingDialog: d,
-        found: f,
-        onAddProvider: (draft) => modelDialog(app, {
-            after: async () => {
-                if (app.modelHint) await app.modelHint()
-                openBotWizard(app, { mode: 'onboarding', found: f, initial: draft })
-            },
-        }),
-    })
-}
-
-// Bringing an OpenClaw or Hermes agent over, or adopting a shared one (a link, a file or a
-// character card): its name and who it is come, nothing else.
-export async function importDialog(app) {
-    const here = ((await get('/api/app/elsewhere')) || {}).found || []
-    const d = dialog(`<h5>${tt('从 OpenClaw 或 Hermes 导入', 'Import from OpenClaw or Hermes')}</h5>
-${here.map((f) => `<button type="button" class="opt" data-kind="${esc(f.kind)}"><b>${esc(KIND[f.kind] || f.kind)}</b><small>${esc(f.folder)}</small></button>`).join('') || `<p class="note">${tt('这台电脑上没有找到 OpenClaw 或 Hermes。', 'No OpenClaw or Hermes agent on this computer.')}</p>`}
-<label><span>${tt('或从外部导入', 'Or import from')}</span><input class="field" placeholder="${tt('分享链接、文件或角色卡', 'a share link, a file or a character card')}"></label>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('关闭', 'Close')}</button><button type="button" class="btn" data-default>${tt('导入', 'Import')}</button></div>`)
-    let kind = here.length ? here[0].kind : null
-    $$('[data-kind]', d).forEach((b, i) => { b.classList.toggle('on', i === 0); b.onclick = () => { kind = b.dataset.kind; $$('[data-kind]', d).forEach((x) => x.classList.toggle('on', x === b)) } })
-    d.querySelector('[data-no]').onclick = closeDialog
-    press(d.querySelector('[data-default]'), async () => {
-        const source = d.querySelector('input').value.trim(), res = d.querySelector('.res')
-        res.innerHTML = '<span class="spin"></span>'
-        const r = source ? await post('/api/agent/take', { action: 'adopt', source }) : kind ? await post('/api/app/elsewhere', { kind }) : { ok: false, error: tt('请选择一项或输入来源', 'Select an option or enter a source') }
-        if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
-        const made = r.data.identity || r.data.id
-        res.innerHTML = `<span class="c-done">✓ ${tt('新身份', 'new identity')} ${esc(made || '')}</span>`
-        if (app && app.refresh) app.refresh()
-    })
-}
-
+// The first run: what is lacking of a model and an agent, in this order.
 export async function start(app) {
     if (await needed()) await modelDialog(app, { first: true })
+    else if (!app.identity.id) await newAgent(app, { first: true })
 }

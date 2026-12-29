@@ -1,4 +1,4 @@
-"""How a new agent is made: the choices of the wizard and the draft of the text that says who it is (`presets.py`), avatars, uploads and
+"""How a new agent is made: the choices that a persona is drafted from and the draft of the text that says who it is (`presets.py`), avatars, uploads and
 `GET/POST /api/agent/avatar`, and `harness agent new`."""
 from __future__ import annotations
 
@@ -44,13 +44,8 @@ class BotCreatorSsotTests(unittest.TestCase):
     def test_presets_catalog_defaults_custom_hex_and_synthesis(self):
         from harness_agent.identity import presets
 
-        cat = presets.catalog_payload()
-        self.assertEqual(cat["defaults"]["disposition"], "active")
-        self.assertEqual(cat["defaults"]["base_style"], "default")
-        self.assertEqual(cat["defaults"]["characteristics"]["emoji"], "less")
-        self.assertEqual(len(cat["avatars"]), 8)
-        self.assertEqual([one["id"] for one in cat["dispositions"]], ["active", "quiet", "observant", "reserved"])
-        self.assertEqual({lang: set(lines) for lang, lines in presets._DISPOSITION_LINES.items()}, dict.fromkeys(("zh", "en"), {one["id"] for one in cat["dispositions"]}))
+        first = {one["id"]: one["value"] for one in presets.PERSONA}
+        self.assertEqual((first["disposition"], first["style"], first["emoji"], len(presets.AVATAR_PRESETS)), ("active", "default", "less", 8))
 
         # Custom hex colors accepted alongside the 8 named presets
         self.assertEqual(presets.normalize_avatar_preset("#FF6B9D"), "#ff6b9d")
@@ -60,12 +55,7 @@ class BotCreatorSsotTests(unittest.TestCase):
 
         # Bilingual synthesis emits pure personality/disposition traits ONLY (zero procedural scripts or tool names)
         soul_zh = presets.synthesize(
-            {
-                "disposition": "active",
-                "base_style": "friendly",
-                "characteristics": {"warmth": "more", "length": "less", "pushback": "more", "emoji": "less"},
-                "traits": ["calm", "rigorous", "witty", "direct", "curious", "sarcastic"],
-            },
+            {"disposition": "active", "style": "friendly", "warmth": "more", "length": "less", "pushback": "more", "emoji": "less", "traits": ["calm", "rigorous", "witty", "direct", "curious"]},
             name="Nova",
             lang="zh",
         )
@@ -74,10 +64,10 @@ class BotCreatorSsotTests(unittest.TestCase):
         self.assertIn("不要一味迎合", soul_zh)
         for forbidden in ("初次见面", "编号问卷", "USER.md", "end_turn_silent", "接入项目目录"):
             self.assertNotIn(forbidden, soul_zh)
-        # 6th trait (`sarcastic`) is capped out at MAX_TRAIT_TAGS=5
-        self.assertNotIn("俏皮反讽", soul_zh)
+        with self.assertRaises(ValueError):  # more than there may be
+            presets.checked({"traits": ["calm", "rigorous", "witty", "direct", "curious", "sarcastic"]})
 
-        soul_quiet_en = presets.synthesize({"disposition": "quiet", "base_style": "candid"}, name="Flint", lang="en")
+        soul_quiet_en = presets.synthesize({"disposition": "quiet", "style": "candid"}, name="Flint", lang="en")
         self.assertIn("Reserved, quiet, and measured", soul_quiet_en)
         self.assertIn("direct and straightforward", soul_quiet_en)
         for forbidden in ("end_turn_silent", "USER.md", "questionnaire", "icebreaker"):
@@ -85,17 +75,13 @@ class BotCreatorSsotTests(unittest.TestCase):
 
     def test_avatar_presets_custom_hex_png_upload_clone_and_card_v3(self):
         from harness_agent import host
-        from harness_agent.identity import cards, presets
+        from harness_agent.identity import cards
         from harness_agent.memory import state
 
         # Bot 1 with custom hex color
         b1 = state.create("nova", display="Nova", avatar_preset="#ff6b9d")
         self.assertEqual(b1.avatar_preset, "#ff6b9d")
         self.assertFalse(b1.avatar_info()["has_avatar"])
-
-        # Catalog suggests next unused preset color
-        cat = presets.catalog_payload()
-        self.assertEqual(cat["suggested_avatar"], "ghost-cyan")
 
         # Upload real PNG avatar via host.avatar POST
         png = _make_tiny_png()

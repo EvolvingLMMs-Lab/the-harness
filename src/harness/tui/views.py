@@ -245,10 +245,10 @@ async def confirm(title: str, text: str = "", yes: str = "Yes", no: str = "No") 
 
 
 async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc cancel", secret: bool = False,
-              *, placeholder: str = "") -> str | None:
+              *, placeholder: str = "", lines: bool = False) -> str | None:
     """One line typed full screen (a setting's value): the text, None when cancelled.
-    `secret`: what is typed is not shown."""
-    field = Buffer(multiline=False)
+    `secret`: what is typed is not shown. `lines`: it has more than one, and Ctrl+J begins another."""
+    field = Buffer(multiline=lines)
     field.text = default
     field.cursor_position = len(default)  # typing goes on from the end of what is there
 
@@ -257,11 +257,13 @@ async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc canc
 
     bound = _bound("Select", {"select:accept": lambda event: event.app.exit(result=field.text),
                               "select:cancel": close}, close)
+    if lines:
+        bound.add("c-j")(lambda event: field.insert_text("\n"))
     processors = [PasswordProcessor()] if secret else []
     if placeholder:
         processors.append(AfterInput(lambda: "" if field.text else placeholder, style="class:dim"))
-    body = Window(BufferControl(field, input_processors=processors), height=1,
-                  get_line_prefix=lambda *_: "› ")
+    body = Window(BufferControl(field, input_processors=processors), height=None if lines else 1, wrap_lines=lines,
+                  get_line_prefix=lambda number, wrapped: "› " if not number and not wrapped else "  ")
     app = Application(Layout(HSplit([Window(FormattedTextControl([("class:title", title)]), height=1), body,
                                      Window(FormattedTextControl([("class:dim", hint)]), height=1)]),
                              focused_element=body), key_bindings=bound, style=STYLE, full_screen=True)

@@ -8,7 +8,7 @@ import { derive } from '../../../../avatar/packs/iris-studio-v1/look/portrait.mj
 import { gene } from '../../../../avatar/packs/iris-studio-v1/look/field.mjs'
 import daily from '../../../../avatar/packs/iris-studio-v1/look/seeds.mjs'
 import { Face } from './partner_face.js'
-import { birthFace, faceOf, initialFace, wornBy } from './partner_recipe.js'
+import { faceOf, initialFace, wornBy } from './partner_recipe.js'
 
 globalThis.location = { search: '' }
 globalThis.navigator ??= { language: 'en' }
@@ -40,20 +40,19 @@ test('a studio recipe and a user picture are distinct on write', () => {
     assert.deepEqual(avatarPayload({ upload: 'image' }), { avatar_source: 'uploaded', avatar_png_b64: 'image' })
 })
 
-test('a picture that is worn is shown as it is; without one a partner has its look, or that of its id', async () => {
+test('a picture that is worn is shown as it is; without one a partner has its look', async () => {
     const who = outfit()
     assert.match(renderAvatarHtml({ ...who, avatar_source: 'uploaded', has_avatar: true, picture: 'abc', accessories: [] }), /^<img .*src="\/api\/app\/avatar\?identity=river&(amp;)?v=abc"/)
     assert.match(renderAvatarHtml(who, { previewDataUrl: 'picked' }), /^<img .*src="picked"/)
     globalThis.requestAnimationFrame = () => {}
-    const bare = { id: 'bare', name: 'Bare', avatar_source: 'preset', avatar_preset: 'ghost-mint' }
+    const bare = { id: 'bare', name: 'Bare', avatar_source: 'preset', avatar_preset: 'ghost-mint', accessories: [{ name: 'hair', hair: 'bob' }] }
     assert.match(renderAvatarHtml(bare), /^<span class="gh-wait"/)
     for (let i = 0; i < 400 && !/^<img/.test(renderAvatarHtml(bare)); i++) await new Promise(r => setTimeout(r, 5))
     const drawn = renderAvatarHtml(bare)
     assert.match(drawn, /^<img .*src="blob:[^"]+".* data-birth-id="bare">$/)
     assert.equal(renderAvatarHtml({ ...bare, name: 'Renamed', model: 'other' }), drawn)
     assert.match(renderAvatarHtml(null), /^<span class="gh-badge"/)
-    assert.deepEqual(birthFace('bare'), birthFace('bare'))
-    assert.notDeepEqual(birthFace('bare'), birthFace('river'))
+    assert.match(renderAvatarHtml({ id: 'unknown', name: 'Unknown' }), /^<span class="gh-badge"/) // its look is the host's to say
     delete globalThis.requestAnimationFrame
 })
 

@@ -10,7 +10,6 @@ import json
 import time
 from contextlib import contextmanager
 from functools import partial
-from pathlib import Path
 
 from harness.sdk import Problem
 from harness_agent.memory import state
@@ -38,13 +37,6 @@ def elsewhere() -> list:
     from harness_agent.identity.take import found_elsewhere
 
     return found_elsewhere()
-
-
-def bring_over(kind: str) -> dict:
-    """A new identity from one of them: persona, memory and skills, never its tokens or keys."""
-    from harness_agent.identity.take import import_from
-
-    return import_from(str(kind))
 
 
 def background(server):
@@ -101,7 +93,6 @@ def dialogue(server, body):
 
 
 def identities(server, body):
-    state.first()
     return Agent.list()
 
 
@@ -128,21 +119,6 @@ def _detach_commons(server, ident_id: str) -> None:
         space.unregister_feed_listener(ident_id)
     if hasattr(space, "unregister_member"):
         space.unregister_member(ident_id)
-
-
-def _is_untouched_default(server, ident_id: str) -> bool:
-    """Whether it is the identity there is from the first start on, and nobody has said or connected anything there."""
-    if ident_id != "default":
-        return False
-    folder = state.agents_root() / "default"
-    if not folder.is_dir() or state.read(folder / "places.json", []) or (folder / "sessions" / "chats.db").is_file() \
-            or any((folder / "memory").glob("*.md")) or any((folder / "sessions").glob("*/events.jsonl")):
-        return False
-    if (Identity(ident_id, create=False).world_storage / "app.db").is_file():
-        service = (getattr(server, "background", None) or {}).get("agent")
-        live = service.running(ident_id) if service is not None else None
-        return live is not None and not live.world_chat.has_any() and not live.entering() and not live.world_terminal.rows()
-    return True
 
 
 def _decode_avatar_png(raw_b64) -> bytes | None:
@@ -202,7 +178,7 @@ def avatar(server, body):
     each of these gives it something there and puts that on it, as an event; if the world is stopped it `waits` until that goes on, and what the agent does not let is `refused`: then what was given is
     there, and not worn. With `wear` false all is only given.
     - `accessories`, {take_off: [name], give: [...], wear: [{name, decor | hair | wear | face | eyes, colors?, ...}]};
-    - `avatar_png_b64` of an uploaded picture, or `avatar_preset`, takes the place of the one that it wears; one that was drawn from a recipe is kept for the card of the agent, and changes nothing;
+    - `avatar_png_b64` of an uploaded picture, or `avatar_preset`, takes the place of the one that it wears; one that was drawn from what it wears (`avatar_source` "generated") is kept for the card of the agent, and changes nothing;
     - `clear`: the look that its id gives it.
     Of an agent whose world has not begun, a picture and a preset are what it begins with."""
     from http import HTTPStatus
@@ -248,27 +224,33 @@ def avatar(server, body):
 
 
 def presets(server, body):
-    """GET: what the wizard for a new agent offers: avatars, dispositions, styles, characteristics, traits, the defaults and `owner_name`.
-    POST {action: "synthesize", spec, name?, owner_name?, lang?, custom_text?}: {text}, a draft of who it is, from these choices."""
-    from harness_agent.identity import presets as presets_mod
+    """GET: what there is to choose for a new agent: `title`, `fields` and `persona`, the choices that a persona is drafted from (`harness_agent.identity.creation`).
+    POST {action: "synthesize", persona: {choice: value}, name?, lang?, text?}: {text}, a draft of who it is, from these choices."""
+    from harness_agent.identity import creation, presets as presets_mod
 
     action = _one(body.get("action"))
     if action == "synthesize":
-        return {"text": presets_mod.synthesize(body.get("spec") if isinstance(body.get("spec"), dict) else {}, name=str(body.get("name") or ""),
-                                               owner_name=str(body.get("owner_name") or ""), lang=str(body.get("lang") or "zh"),
-                                               extra_text=str(body.get("custom_text") or ""))}
+        try:
+            chosen = presets_mod.checked(body.get("persona") or {})
+        except ValueError as error:
+            raise Problem(str(error), code="no_choice") from None
+        if owner := chosen.get("owner_name"):
+            presets_mod.save_owner_profile(owner)
+        return {"text": presets_mod.synthesize(chosen, name=str(body.get("name") or ""), lang=body.get("lang"), extra_text=str(body.get("text") or ""))}
     if action:
         raise Problem(f"no action {action!r} for presets", "the action is synthesize", code="no_action")
-    return presets_mod.catalog_payload()
+    return creation.offered()
 
 
-def _first_settings(body: dict) -> dict:
-    """The settings that a new identity has a value of its own for."""
-    found = dict(body["settings"]) if isinstance(body.get("settings"), dict) else {}
+def _chosen(body: dict) -> dict:
+    """What a frontend gives for a new agent, as `creation.create` takes it."""
+    settings = dict(body["settings"]) if isinstance(body.get("settings"), dict) else {}
     for key in ("model", "reasoning_effort", "model_options"):
         if body.get(key) not in (None, "", {}):
-            found[f"agent.{key}"] = body[key]
-    return found
+            settings[f"agent.{key}"] = body[key]
+    return {name: body.get(name) for name in ("name", "id", "text", "persona", "lang", "limit", "work_directory", "accessories")} | {
+        "avatar": _decode_avatar_png(body.get("avatar_png_b64")), "avatar_preset": str(body.get("avatar_preset") or "").strip() or None,
+        "avatar_source": str(body.get("avatar_source") or "").strip() or None, "settings": settings}
 
 
 @contextmanager
@@ -280,117 +262,57 @@ def _workspace_refusals():
         raise Problem(str(error), error.fix, code="workspace_refused") from None
 
 
-def _checked_identity_settings(init_settings: dict) -> list[tuple]:
-    """(section, key, value) of each setting that an identity can have; raises, before anything is changed, if it cannot have that value."""
-    from harness.sdk import check_setting, settings_schema
-
-    found = []
-    for full_key, raw_value in init_settings.items():
-        if raw_value is None or raw_value == "":
-            continue
-        section_name, dot, key = str(full_key).partition(".")
-        if not dot:
-            section_name, key = "agent", section_name
-        spec = (settings_schema.get(section_name) or {}).get(key)
-        if spec is None or spec.scope != "identity":
-            continue
-        found.append((section_name, key, check_setting(section_name, key, raw_value)))
-    return found
-
-
-def _begin_life(server, ident_id: str) -> None:
+def _begin_life(server, ident_id: str):
+    """Has a new agent live from now on. Its life, or None if none runs in this host."""
     service = (getattr(server, "background", None) or {}).get("agent")
-    if service is not None:
+    if service is None:
+        return None
+    try:
+        return service.life(ident_id)
+    except Exception:  # why it does not start is said when it is opened
+        return None
+
+
+def _new(server, body) -> dict:
+    """A new agent, which lives from now on: {identity, name, folder}. With a `workspace`, a folder or a machine as `workspaces` takes it or as it is typed, that is connected; if it cannot be, the
+    agent is there all the same, and `problem` says why."""
+    from harness.sdk import workspaces as places
+    from harness_agent.identity import creation
+
+    with _workspace_refusals():
         try:
-            service.life(ident_id).model_changed()
-        except Exception:  # why it does not start is said when it is opened
-            pass
+            target = creation.create(_chosen(body))
+        except (state.IdentityError, state.WorkspaceError):
+            raise
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            raise Problem(str(error), code="not_created") from None
+    life, made, place = _begin_life(server, target.id), {"identity": target.id, "name": target.name, "folder": str(target.directory)}, body.get("workspace")
+    if place:
+        try:
+            if life is None:
+                raise Problem("the agent does not live in this session host", "the-harness agent workspaces connect connects it", code="no_life")
+            life.world_terminal.connect(_event(server, life, "terminal"), places.place_of(place) if isinstance(place, str) else place)
+        except Problem as problem:
+            made["problem"] = problem.as_dict()
+    return made
 
 
 def identity_change(server, body):
-    """POST {action: new | use | rename | delete | setup, id, name?, new_id?, text?, work_directory?, owner_name?, avatar_preset?, avatar_png_b64?, ...}: what
-    harness agent new, use, rename and delete do, and the first run; returns the identities after it. `text` says who a new agent is: its
-    world, which has not begun, begins with it as the first record of the memory of the Agent. `work_directory` is a folder, empty or not there yet, for that world."""
-    from harness_agent.identity import presets as presets_mod
-
+    """POST {action: new, <what is chosen of `presets`' fields>}: a new agent, see `_new`. POST {action: use | rename | delete, id, name?}: what harness agent use, rename and delete do;
+    returns the identities after it."""
     action, name = body.get("action"), body.get("id")
-    if owner_name := str(body.get("owner_name") or "").strip():
-        presets_mod.save_owner_profile(owner_name)
-    look = {"avatar_preset": str(body.get("avatar_preset") or "").strip() or None, "avatar_bytes": _decode_avatar_png(body.get("avatar_png_b64")),
-            "avatar_source": str(body.get("avatar_source") or "").strip() or None}
-
-    def created(id, display):
-        try:
-            with _workspace_refusals():
-                return state.create(id, display=display, settings=_first_settings(body) or None, text=body.get("text"),
-                                    work_directory=body.get("work_directory"), **look)
-        except state.IdentityError:
-            raise
-        except (ValueError, TypeError, KeyError, OSError) as err:
-            raise Problem(str(err), "check avatar_source", code="invalid_avatar") from None
-
     if action == "new":
-        target = created(name, body.get("name"))
-        if body.get("name") or body.get("text"):
-            state.save(target.directory / "named.json", {"at": time.time(), "source": "new"})
-        _change_quota(target, body)
-        _begin_life(server, target.id)
-    elif action == "use":
+        return _new(server, body)
+    if action == "use":
         state.use(name)
     elif action == "rename":
-        target = Identity(name, create=False)
-        target.rename(body.get("name"))
-        state.save(target.directory / "named.json", {"at": time.time(), "source": "rename"})
+        Identity(name, create=False).rename(body.get("name"))
     elif action == "delete":
         _close_life(server, name)
         state.delete(name)
         _detach_commons(server, name)
-    elif action == "setup":
-        current, display = str(name or state.resolve()).strip(), str(body.get("name") or "").strip()
-        new_id, text = str(body.get("new_id") or "").strip(), str(body.get("text") or "").strip()
-        if new_id and new_id != current:
-            target = created(state.identifier(new_id), display or new_id)
-            state.use(new_id)
-            if _is_untouched_default(server, current):
-                _close_life(server, current)
-                state.delete(current)
-                _detach_commons(server, current)
-        else:
-            target = Identity(current, create=False)
-            settings, directory = _checked_identity_settings(_first_settings(body)), None
-            if given := str(body.get("work_directory") or "").strip():
-                if Path(given).expanduser().resolve() != target.world_directory:
-                    with _workspace_refusals():
-                        directory = state.usable_work_directory(given, besides=target.id)
-            look = {"clear": bool(body.get("clear_avatar")), **look}
-            chosen = look["clear"] or look["avatar_preset"] or look["avatar_bytes"] is not None
-            untouched = bool(text or chosen or directory is not None) and _is_untouched_default(server, current)
-            if (text or directory is not None) and not untouched:
-                raise Problem("this agent has begun already", "tell it in the conversation" if directory is None else "create another agent to choose a work directory", code="begun")
-            if untouched:  # it is created only now: its world begins with what was chosen
-                _close_life(server, current)
-                target.begin_anew(text, directory)
-            if display:
-                target.rename(display)
-            if chosen and target.has_begun():
-                _give_look(server, target, {"take_off": [], "give": [], "wear": []}, wear=True, **look)
-            elif chosen:
-                _look(target, **look)
-            for section, key, value in settings:
-                target.set_setting(key, value, section)
-        if display or new_id or text or look["avatar_preset"] or look["avatar_bytes"] is not None:
-            state.save(target.directory / "named.json", {"at": time.time(), "source": "onboarding"})
-        _change_quota(target, body)
-        app = getattr(server, "app", None)
-        if body.get("autostart") is not None and hasattr(app, "settings"):
-            try:
-                app.settings.update({"agent": {"autostart": bool(body["autostart"])}})
-            except Exception:
-                pass
-        _begin_life(server, target.id)
     else:
-        raise Problem(f"no action {action!r} for identities",
-                      "the actions are new, use, rename, delete and setup", code="no_action")
+        raise Problem(f"no action {action!r} for identities", "the actions are new, use, rename and delete", code="no_action")
     return Agent.list()
 
 
@@ -411,7 +333,7 @@ def _give_look(server, target: Identity, change: dict, *, wear: bool, clear: boo
     from harness_agent.identity.presets import normalize_avatar_preset
 
     worn = target.accessories()
-    drawn = avatar_bytes is not None and (avatar_source == "generated" or avatar_source is None and look.recipe(avatar_bytes) is not None)
+    drawn = avatar_bytes is not None and (avatar_source == "generated" or avatar_source is None and bool(look.worn_with(avatar_bytes)))
     take_off, new = [*change["take_off"]], [*change["wear"]]
     if clear:
         take_off += [one["name"] for one in worn if set(one) & set(SHOWN) - {"title"}]
@@ -922,16 +844,18 @@ def _set(found, section: str, key: str, value) -> None:
 
 
 def take(server, body):
-    """POST {action: share | card | backup | restore | adopt | retire | unretire, ...}: taking
-    it along, as harness agent share / adopt / backup / restore / retire / unretire do (a
+    """POST {action: share | card | backup | restore | adopt | import | retire | unretire, ...}: taking
+    it along, as harness agent share / adopt / import / backup / restore / retire / unretire do (a
     frontend shows share's preview first: preview true). restore takes the backup's file as the
     page read it ({name, data: its content in base64, passphrase, replace}), as harness agent
     restore FILE takes the file."""
     from harness_agent.identity import take as taking
 
     action = _one(body.get("action"))
-    if action == "adopt":
-        return taking.adopt(body["source"], id=body.get("id"), log=lambda *a, **k: None)
+    if action in ("adopt", "import"):
+        made = taking.adopt(body["source"], id=body.get("id"), log=lambda *a, **k: None) if action == "adopt" else taking.import_from(body["kind"], body.get("folder"), id=body.get("id"))
+        _begin_life(server, made["identity"])
+        return made
     if action == "restore":
         return _restore(server, body, taking)
     if action == "retire":
@@ -965,7 +889,7 @@ def take(server, body):
     if action == "backup":
         return taking.backup(identity, body["path"], body["passphrase"], with_keys=bool(body.get("with_keys")))
     raise Problem(f"no action {action!r} for taking an identity along", "the actions are share, card, backup, "
-                  "restore, adopt, retire and unretire", code="no_action")
+                  "restore, adopt, import, retire and unretire", code="no_action")
 
 
 def _restore(server, body, taking):

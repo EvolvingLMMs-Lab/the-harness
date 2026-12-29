@@ -7,9 +7,10 @@ description: "给 agent 一个长久的名字，说明它是谁，让多个身�
 
 ## 第一个身份
 
-第一个身份的 id 是 `default`。和它说话：
+没有自动出现的身份，第一个和之后的每一个都这样新建：首次使用时，应用和终端都先问模型，再新建它。也可以在这里新建，然后和它说话：
 
 ```sh
+the-harness agent new --name "Nova"
 the-harness agent say "Remember that pull requests are written in English"
 the-harness agent
 ```
@@ -26,9 +27,11 @@ the-harness agent rename "小林" --identity work
 the-harness agent list
 ```
 
-新身份可以带一段说明它是谁的文字：`--text "..."`。它是记忆里的第一条记录，模型每次被唤醒都会看到。`--style` 按一种基本风格写出这段文字；`--card FILE` 从角色卡（Character Card V3、V2 或 V1，`.png` 或 `.json`）里取：名字，描述、性格和 system prompt，PNG 角色卡还提供头像。角色卡的其他字段忽略。
+新身份可以带一段说明它是谁的文字：`--text "..."`。它是记忆里的第一条记录，模型每次被唤醒都会看到。`--style`、`--disposition`、`--traits` 等人设选项会写出这段文字（`the-harness agent new --help` 里有全部选项）；`--card FILE` 从角色卡（Character Card V3、V2 或 V1，`.png` 或 `.json`）里取：名字，描述、性格和 system prompt，PNG 角色卡还提供头像。角色卡的其他字段忽略。
 
-`--work-directory 文件夹` 选定它的工作目录：一个空的或还不存在的文件夹。在应用里新建时也可以选。选定后不能改；不选就是身份文件夹里的 `world`。
+`--work-directory 文件夹` 选定它的工作目录：一个空的或还不存在的文件夹。选定后不能改；不选就是身份文件夹里的 `world`。`--workspace 文件夹` 连接一个它干活的文件夹，`--limit` 是它的模型 24 小时内的上限，`--model` 和 `--avatar` 是它的模型和形象。
+
+应用（**新建伙伴**）、终端聊天（`/agent`，再按 `n`）和 `the-harness agent new` 的字段相同，建出来的 agent 也相同。
 
 ## 命令作用于哪个身份
 

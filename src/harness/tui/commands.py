@@ -1402,7 +1402,7 @@ class Commands:
         """/commons [room | send <room> <text> | reply <room> <id> <text> | react/unreact <room> <id> <reaction> | new <room> | rename <room> <title> | delete <room> | delmsg <room> <id> | files | read <path>]:
         inspect or join the local multi-agent Commons rooms and shared files (same SSOT as Desktop App & CLI)."""
         parts = str(words or "").strip().split()
-        ident = (self.identity or {}).get("id") or "default"
+        ident = (self.identity or {}).get("id") or ""
 
         async def run():
             host = self._host()
@@ -1542,7 +1542,7 @@ class Commands:
         and in each workspace, and whose consent counts there. Enter on one answers it, or changes that."""
         async def run():
             conversation = self.conversation
-            found = await self._request(life.Client(self._host(), (self.identity or {}).get("id") or "default").get, "consent")
+            found = await self._request(life.Client(self._host(), (self.identity or {}).get("id") or "").get, "consent")
             waits, rules = requests.unanswered(found), requests.rules(found)
             lines = [requests.line(one, found) for one in waits]
             lines += [f"{requests.name_of(one['object'], found)[:24]:<24} {requests.rule_text(one)}" for one in rules]
@@ -1611,7 +1611,7 @@ class Commands:
 
         async def run():
             host = self._host()
-            client = life.Client(host, (self.identity or {}).get("id") or "default")
+            client = life.Client(host, (self.identity or {}).get("id") or "")
             here = getattr(self.conversation, "about", None)
 
             def opened(row):
@@ -1649,7 +1649,7 @@ class Commands:
     def do_feeds(self, words):
         """/feeds [list | add <url> | poll | remove <id>]: manage world subscriptions."""
         parts = str(words or "").strip().split()
-        ident = (self.identity or {}).get("id") or "default"
+        ident = (self.identity or {}).get("id") or ""
 
         async def run():
             host = self._host()

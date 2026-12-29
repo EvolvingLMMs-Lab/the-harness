@@ -1,8 +1,9 @@
 """Serve this checkout's app from a throwaway folder, filled with content that breaks layouts.
 
-    python .claude/skills/ui-review/scripts/host.py [--port N] [--language zh|en]
+    python .claude/skills/ui-review/scripts/host.py [--port N] [--language zh|en] [--new]
 
-No model is called and nothing of the user's is read: the folder is new and removed at the end.
+No model is called and nothing of the user's is read: the folder is new and removed at the end. With --new it is
+a computer on which the app was never opened: no model, no agent, and an agent of OpenClaw to bring over.
 """
 import argparse
 import json
@@ -27,9 +28,11 @@ SAID = ["好", "https://example.com/workspaces/acme/projects/q3-launch/docs/" + 
 def fill(server):
     import harness_agent.host as agent
     from harness_agent.app import exchanged
+    from harness_agent.identity import presets
 
+    presets.save_owner_profile("Alex")
     for name, title in PEOPLE:
-        agent.identity_change(server, {"action": "new", "id": name, "name": title, "owner_name": "Alex", "text": title})
+        agent.identity_change(server, {"action": "new", "id": name, "name": title, "text": title})
     lives = server.background["agent"]
     person, now = {"platform": "harness", "account": "@user"}, time.time()
     for name, count in (("long", 600), ("solid", 14), ("markup", 14), ("j", 1)):
@@ -77,15 +80,17 @@ def main():
     options = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     options.add_argument("--port", type=int, default=0)
     options.add_argument("--language", choices=("zh", "en"), default="zh")
+    options.add_argument("--new", action="store_true")
     chosen = options.parse_args()
     with tempfile.TemporaryDirectory(prefix="ui-review-", ignore_cleanup_errors=True) as folder:
         for name in list(os.environ):
             if name.startswith("HARNESS_") or name.endswith(("_API_KEY", "_TOKEN")):
                 del os.environ[name]
-        os.environ.update(HARNESS_HOME=f"{folder}/home", HARNESS_DATA=f"{folder}/data")
+        os.environ.update(HARNESS_HOME=f"{folder}/home", HARNESS_DATA=f"{folder}/data", HOME=folder, USERPROFILE=folder)
         sys.path[:0] = [str(ROOT / "src"), *(str(p) for p in (ROOT / "packages").iterdir() if p.is_dir())]
 
         import harness
+        from harness.host import login
         from harness.host.server import HostServer, TaskHost, free_port, mark_data
         from harness.paths import data
         from harness.settings import Settings, change
@@ -98,17 +103,25 @@ def main():
 
         Life._ask = no_model
         os.fsync = lambda fd: None
+        login.install = login.uninstall = lambda: {}  # what starts with this computer is the user's
         data().mkdir(parents=True)
-        model = {"provider": "acp:claude-acp", "model": "default"}
-        (data() / "models.json").write_text(json.dumps([{**model, "base_url": None, "name": "Claude Code", "enabled": True}]))
-        (data() / "onboarded.json").write_text(json.dumps({"at": time.time(), "version": harness.__version__}))
         Settings(data()).update({"general": {"language": chosen.language}})
-        change(data(), lambda s: s.setdefault("model", {}).update(model))
+        if chosen.new:
+            openclaw = Path(folder, ".openclaw", "workspace")
+            openclaw.mkdir(parents=True)
+            (openclaw / "SOUL.md").write_text("Dry.", encoding="utf-8")
+            (openclaw / "IDENTITY.md").write_text("- **Name:** Clawd\n", encoding="utf-8")
+        else:
+            model = {"provider": "acp:claude-acp", "model": "default"}
+            (data() / "models.json").write_text(json.dumps([{**model, "base_url": None, "name": "Claude Code", "enabled": True}]))
+            (data() / "onboarded.json").write_text(json.dumps({"at": time.time(), "version": harness.__version__}))
+            change(data(), lambda s: s.setdefault("model", {}).update(model))
         app = TaskHost(data())
         mark_data(app.directory)
         with HostServer(("127.0.0.1", chosen.port or free_port()), app, token="ui-review", idle=10**9) as server:
             server.start_background()
-            fill(server)
+            if not chosen.new:
+                fill(server)
             print(f"data in {folder}")
             print(f"http://127.0.0.1:{server.server_address[1]}/?token=ui-review", flush=True)
             try:

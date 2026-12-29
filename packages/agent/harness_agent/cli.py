@@ -8,7 +8,7 @@
     harness agent requests             what waits for your consent, and what is allowed (you decide in the app or the terminal chat)
     harness agent stop [--chat CHAT]   stop what it is doing for the conversation (as Esc does)
     harness agent pause | resume       stop its world, and let it go on
-    harness agent new ID [--name NAME] [--text TEXT | --card FILE]
+    harness agent new [ID] [--name NAME] [--text TEXT | --card FILE]  a new one; new --help lists all there is to choose
     harness agent use ID               the current identity
     harness agent list [-v]            the identities (-v: key fingerprints)
     harness agent about [-v]           this identity
@@ -29,6 +29,7 @@ Each acts on --identity, else the current identity, else the only one; with seve
 none chosen a terminal asks and a script fails. `harness agent "TEXT"` is the earlier form
 of say and keeps working for one release."""
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -154,15 +155,7 @@ def _parser(prog: str = "the-harness ghost"):
     stop = commands.add_parser("stop", parents=[common], help="stop what it is doing for a conversation")
     stop.add_argument("--chat", default="main", help="the conversation (default: the main one)")
     stop.add_argument("--workspace", help="only what it is doing for that one")
-    new = commands.add_parser("new", parents=[common], help="a new identity")
-    new.add_argument("id", help="its id: letters, digits, _ and -; it never changes")
-    new.add_argument("--name", help="its display name, in any language (default: the id)")
-    new.add_argument("--text", help="who it is: the first record of its memory")
-    new.add_argument("--card", type=Path, help="a character card (.png or .json): name, text, avatar")
-    new.add_argument("--style", choices=("default", "professional", "friendly", "candid", "efficient", "cynical"), help="a text from this base style")
-    new.add_argument("--owner-name", help="what you are called")
-    new.add_argument("--avatar", help="ghost preset id, custom #rrggbb hex color, or path to a .png avatar")
-    new.add_argument("--work-directory", type=Path, metavar="FOLDER", help="its work directory: a folder that is empty or not there yet; it never changes (default: world in its own folder)")
+    _new_parser(commands.add_parser("new", parents=[common], help="a new identity"))
     use = commands.add_parser("use", parents=[common], help="choose the current identity")
     use.add_argument("id")
     listed = commands.add_parser("list", parents=[common], help="the identities")
@@ -248,32 +241,13 @@ def _print(args, value, text):
 def _run(args):
     command = args.command
     if command == "new":
-        from harness_agent.identity import cards, presets
-
-        card = cards.read(args.card) if args.card else None
-        owner, text = (args.owner_name or "").strip(), args.text or (cards.soul(card) if card else None)
-        if owner:
-            presets.save_owner_profile(owner)
-        if not text and (args.style or owner):
-            text = presets.synthesize({"base_style": args.style or "default"}, name=args.name or args.id, owner_name=owner, lang="en")
-        avatar = Path(card["avatar"]).read_bytes() if card and card["avatar"] else None
-        preset = str(args.avatar or "").strip() or None
-        if preset and not presets.is_valid_avatar_preset(preset):
-            if not Path(preset).is_file():
-                raise IdentityError(f"avatar preset/color or PNG file not found: {preset}")
-            preset, avatar = None, Path(preset).read_bytes()
-        identity = state.create(args.id, display=args.name or (card["name"] if card else None), text=text, avatar_preset=preset, avatar_bytes=avatar,
-                                work_directory=args.work_directory and args.work_directory.expanduser().absolute())
-        _print(args, identity.to_dict(), f"new identity {identity.id} ({identity.name}): {identity.directory}"
-               + ("" if state.current() else f"\nthe-harness agent use {identity.id} makes it the current one"))
-        return 0
+        return _new(args)
     if command == "use":
         state.use(args.id)
         identity = Identity(args.id, create=False)
         _print(args, identity.to_dict(), f"current identity: {identity.id} ({identity.name})")
         return 0
     if command == "list":
-        state.first()   # a new user has the identity `default`, here as everywhere
         chosen = state.current()
         rows = [{**Identity(name, create=False).to_dict(verbose=args.verbose), "current": name == chosen}
                 for name in state.identities()]
@@ -299,6 +273,62 @@ def _run(args):
         _print(args, identity.to_dict(), f"{identity.id} is now called {identity.name}")
         return 0
     return _dialogue(args, identity)
+
+
+def _new_parser(new) -> None:
+    """The options of `new`: the id, a character card, and each of the fields that every frontend has for a new agent (`harness_agent.identity.creation`)."""
+    from harness_agent.identity.creation import FIELDS
+    from harness_agent.identity.presets import PERSONA
+
+    helps = {"name": "its name, in any language (default: the id)", "avatar": "a color: a preset or #rrggbb; or a picture: the path of a .png", "model": "an entry of the model list (default: the one in use)",
+             "text": "who it is: the first record of its memory", "workspace": "a folder it works in, or HOST:FOLDER", "limit": "what its model may use in 24 hours, in dollars",
+             "work_directory": "where its world is: a folder that is empty or not there yet; it never changes (default: world in its own folder)"}
+    new.add_argument("id", nargs="?", help="its id: letters, digits, _ and -; it never changes (default: from the name)")
+    for field in FIELDS:
+        if field["id"] != "id":
+            new.add_argument("--" + field["id"].replace("_", "-"), help=helps[field["id"]], **({"type": float} if field["kind"] == "money" else {}))
+    for one in PERSONA:
+        options = [option["id"] for option in one.get("options", ())]
+        new.add_argument("--" + one["id"].replace("_", "-"), help=one["label"]["en"].lower() + (f", up to {one['most']}: {', '.join(options)}" if one["kind"] == "some" else ""),
+                         **({"choices": options} if one["kind"] == "one" else {"nargs": "+", "metavar": "TRAIT"} if one["kind"] == "some" else {}))
+    new.add_argument("--card", type=Path, help="a character card (.png or .json): name, text, avatar")
+
+
+def _new(args) -> int:
+    from harness_agent.frontends import make
+    from harness_agent.identity import cards
+    from harness_agent.identity.creation import FIELDS
+    from harness_agent.identity.presets import PERSONA, normalize_avatar_preset
+
+    given = {field["id"]: value for field in FIELDS if (value := getattr(args, field["id"])) is not None} | {"action": "new", "lang": "en"}
+    if persona := {one["id"]: value for one in PERSONA if (value := getattr(args, one["id"])) is not None}:
+        given["persona"] = persona
+    if "work_directory" in given:
+        given["work_directory"] = str(Path(given["work_directory"]).expanduser().absolute())
+    if "workspace" in given:
+        from harness.sdk import workspaces
+
+        given["workspace"] = workspaces.place_of(given["workspace"])
+    picture = None
+    if avatar := given.pop("avatar", None):
+        if normalize_avatar_preset(avatar):
+            given["avatar_preset"] = avatar
+        elif not Path(avatar).expanduser().is_file():
+            raise IdentityError(f"avatar preset/color or PNG file not found: {avatar}")
+        else:
+            picture = Path(avatar).expanduser()
+    if args.card:
+        card = cards.read(args.card)
+        given = {"name": card["name"], "text": cards.soul(card)} | given
+        picture = picture or (None if card["avatar"] is None or "avatar_preset" in given else Path(card["avatar"]))
+    if picture is not None:
+        given["avatar_png_b64"] = base64.b64encode(picture.read_bytes()).decode()
+    made = make("identity", given)
+    if "problem" in made:
+        print(f"the workspace was not connected: {made['problem']['error']}", file=sys.stderr)
+    _print(args, Identity(made["identity"], create=False).to_dict(), f"new identity {made['identity']} ({made['name']}): {made['folder']}"
+           + ("" if state.current() else f"\nthe-harness agent use {made['identity']} makes it the current one"))
+    return 0
 
 
 def _over_the_host(args):
@@ -529,7 +559,10 @@ def _take_run(args, take):
                                                        if result.get("install") else ""))
         return 0
     if command == "adopt":
-        result = take.adopt(args.source, id=args.new_id, log=lambda text: print(text, file=sys.stderr))
+        from harness_agent.frontends import make
+
+        here = Path(args.source).expanduser()
+        result = make("take", {"action": "adopt", "source": str(here.absolute()) if here.exists() else args.source, "id": args.new_id})
         _print(args, result, f"✓ new identity {result['identity']} ({result['name']}) · new key")
         return 0
     if command == "backup":
@@ -566,7 +599,9 @@ def _take_run(args, take):
                  else f"✓ {identity.id} ({identity.name}) is already active")
         _print(args, result, label)
         return 0
-    result = take.import_from(args.kind, args.folder, id=args.new_id)
+    from harness_agent.frontends import make
+
+    result = make("take", {"action": "import", "kind": args.kind, "folder": str(Path(args.folder).expanduser().absolute()) if args.folder else None, "id": args.new_id})
     _print(args, result, f"✓ new identity {result['identity']} ({result['name']}) from {args.kind}: "
            f"no memory, skills, channel tokens or keys\n  {result['suggest']}")
     return 0

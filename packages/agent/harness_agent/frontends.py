@@ -49,6 +49,18 @@ def connect():
     return Host.connect()
 
 
+def make(name: str, body: dict) -> dict:
+    """What the route `/api/agent/<name>` gives that makes an agent. The session host does it, so the agent lives at once; if none runs, and none is needed for what is asked, this process
+    does it by the same route, and the agent lives when a host starts."""
+    from harness.sdk import Host
+
+    if (host := Host.connect(start=bool(body.get("workspace")))) is not None:
+        return host.post(f"/api/agent/{name}", body, 120)
+    from harness_agent.host import api
+
+    return api[name](None, body)
+
+
 class Client:
     """The /api/agent routes for one identity."""
 
