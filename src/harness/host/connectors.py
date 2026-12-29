@@ -681,7 +681,7 @@ def agents(*, registry: bool = False, directory=None, wait: bool = True) -> list
             continue
         known = rows.get(row["provider"], {})
         rows[row["provider"]] = {"id": row["provider"], "name": row["name"].removeprefix("custom/"), "kind": "acp",
-                                 "source": known.get("source") if known.get("source") == "custom" else "found",
+                                 "source": known["source"] if known and not row.get("command", True) else "found",
                                  "state": "connected" if known.get("state") == "connected" else "found",
                                  "version": known.get("version"),
                                  **({"installed_version": known.get("installed_version")} if known.get("installed_version") else {}),
@@ -696,11 +696,13 @@ def agent_add(name: str, argv=None, *, env=()) -> dict:
     """Connect an agent: with `argv`, a command of your own that speaks ACP (named `name`:
     it becomes acp:custom/<name>); without, the ACP Registry's agent `name`, whose pinned
     adapter is installed. {id}."""
+    from .. import onboarding
+
     name = str(name or "").strip().removeprefix("acp:")
     try:
         if argv:
             return {"id": _hook("agent_add")(name, list(argv), list(env or ()))}
-        _hook("agent_ready")(f"acp:{name}", None)
+        onboarding.prepare_agent(f"acp:{name}", lambda message: None)
         return {"id": f"acp:{name}"}
     except Problem:
         raise
@@ -752,6 +754,14 @@ def agent_sign_in(identifier: str, method=None, log=None):
     from .. import onboarding
 
     return onboarding.sign_in(_agent_id(identifier), method, log)
+
+
+def agent_sign_in_stop(identifier: str) -> dict:
+    """End the sign-in to an agent that waits for its user."""
+    from .. import onboarding
+
+    onboarding.stop_sign_in(_agent_id(identifier))
+    return {"stopped": True}
 
 
 def _agent_id(identifier: str) -> str:

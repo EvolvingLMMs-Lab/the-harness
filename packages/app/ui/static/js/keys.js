@@ -17,7 +17,7 @@ import { SHELL_PAGES } from './shell_logic.js'
 
 export const SHORTCUTS = [
     ...SHELL_PAGES.map(p => ({ ...p, id: 'page-' + p.id, where: 'app', group: 'general' })),
-    { id: 'palette', keys: ['mod+k', 'mod+p'], where: 'app', group: 'general', zh: '搜索与命令', en: 'Search and commands' },
+    { id: 'palette', keys: ['mod+k', 'mod+p'], where: 'app', group: 'general', zh: '全局搜索', en: 'Search' },
     { id: 'shortcuts', keys: ['mod+/'], where: 'app', group: 'general', zh: '快捷键', en: 'Keyboard shortcuts' },
     { id: 'settings', keys: ['mod+,'], where: 'app', group: 'general', zh: '设置', en: 'Settings' },
     { id: 'sidebar', keys: ['mod+b'], where: 'app', group: 'general', zh: '收起或展开左栏', en: 'Hide or show the sidebar' },

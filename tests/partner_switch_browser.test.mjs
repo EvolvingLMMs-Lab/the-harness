@@ -26,6 +26,7 @@ const answers = {
     '/api/agent/life': () => ({ busy: [], stopping: [] }),
     '/api/agent/chats': () => ({ chats: [{ chat: 'main', kind: 'main', title: 'Main conversation' }] }),
     '/api/agent/workspaces': () => ({ workspaces: [] }),
+    '/api/agent/steps': (q) => ({ chat: q.get('chat'), works: [], before: null }),
     '/api/agent/commons': () => ({ rooms: [] }),
     '/api/agent/chat': (q) => { host.chats.push(q.get('identity')); return { chat: 'main', meta: {}, records: [{ seq: 1, event: 'reply', time: 1, text: 'hello from ' + q.get('identity') }], has_more: false, oldest_seq: 1, busy: false, stopping: false, waiting: [] } },
 }

@@ -14,6 +14,7 @@ import helpers  # noqa: F401
 
 from harness.core import format as formats
 from harness.tui import agent as life_view, calendar, connectors, settings as tui_settings, usage, views, world
+from harness.words import word
 
 
 class Client:
@@ -508,7 +509,9 @@ class WorldTests(unittest.IsolatedAsyncioTestCase):
 
 class StatusTests(unittest.TestCase):
     def test_spending_in_the_status_line(self):
-        self.assertEqual(life_view.spend({"spent_today": 0.4567}), "$0.46 today")
+        self.assertEqual(life_view.spend({"spent_today": 0.4567, "quota": {"limit": None, "left": 100}}), ["$0.46 today"])
+        self.assertEqual(life_view.spend({"spent_today": 0.4567, "quota": {"limit": 5.0, "left": 90}}), ["$0.46 today", "24-hour limit $5"])
+        self.assertEqual(life_view.spend({"budget_available": False, "spent_today": None, "quota": {"limit": 5.0, "left": 90}}), ["24-hour limit $5"])
 
 
 class SettingsTests(unittest.IsolatedAsyncioTestCase):
@@ -535,7 +538,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(only, [])
 
     def test_a_setting_sits_on_the_page_the_app_has_it_on(self):
-        for name, page in (("agent.autostart", "general"), ("access.capabilities", "profile"), ("limits.max_steps", "safety"),
+        for name, page in (("agent.autostart", "general"), ("access.capabilities", "tools"), ("limits.max_steps", "safety"),
                            ("physical.level", "safety"), ("privacy.level", "safety"), ("agent.model", "profile"),
                            ("model.reasoning_effort", "model"), ("learning.mode", "skills"),
                            ("packages.registry", "packages"), ("data.keep_days", "about"),
@@ -656,7 +659,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "confirm", side_effect=AssertionError("going on asks nothing")):
             await tui_settings.identities_view(host, "neon")
-        self.assertEqual(["Identity paused" in row for row in shown[0]], [True, False])
+        self.assertEqual([word("life", "paused") in row for row in shown[0]], [True, False])
         host.post.assert_called_once_with("/api/agent/resume", {"identity": "neon"})
 
 
@@ -677,28 +680,30 @@ class NewAgentTests(unittest.IsolatedAsyncioTestCase):
         host, lists, picks = mock.Mock(), [], iter(picks)
         host.get.return_value = self.OFFERED
         host.post.side_effect = post or (lambda path, body, *_: {"text": "Drafted."} if path.endswith("presets") else {"identity": "ada", "name": "Ada"})
+        self.tops = []
 
         async def browse(title, rows, **given):
             lists.append((title, [getattr(row, "text", row) for row in rows]))
+            self.tops.append("".join(part for _, part in given.get("top") or ()))
             picked = next(picks)
             return None if picked is None else ("enter", picked)
 
-        with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "ask", side_effect=answered(*answers)), mock.patch.object(views, "failed", new=mock.AsyncMock()) as failed:
+        with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "ask", side_effect=answered(*answers)):
             made = await new_agent(host, "en")
-        return made, host, lists, failed
+        return made, host, lists
 
     async def test_what_is_chosen_is_sent_as_it_is(self):
-        made, host, lists, _ = await self.form([0, 3, 3, 4], ["Ada", "7"])
+        made, host, lists = await self.form([0, 4, 4, 5], ["Ada", "7"])
         self.assertEqual(made, {"id": "ada", "name": "Ada"})
-        self.assertEqual((lists[0][0], [row.split("  ")[0] for row in lists[0][1]]), ("Title", ["Called", "Look", "Who", "More", "Create"]))
-        self.assertEqual([row.split("  ")[0] for row in lists[2][1]], ["Called", "Look", "Who", "Money", "Create"])
+        self.assertEqual((lists[0][0], [row.split("  ")[0] for row in lists[0][1]]), ("Title", ["Called", "Look", "Who", "Write it for me…", "More", "Create"]))
+        self.assertEqual([row.split("  ")[0] for row in lists[2][1]], ["Called", "Look", "Who", "Write it for me…", "Money", "Create"])
         self.assertEqual(host.post.call_args.args[:2], ("/api/agent/identity", {"action": "new", "lang": "en", "name": "Ada", "limit": 7.0}))
 
     async def test_a_persona_is_drafted_from_the_choices(self):
-        made, host, _, _ = await self.form([0, 2, 4, None, 4], ["Ada", "Drafted, and mine."])
+        made, host, _ = await self.form([0, 2, 3, 3, 5], ["Ada", "Mine.", None])
         self.assertEqual([call.args[:2] for call in host.post.call_args_list], [
             ("/api/agent/presets", {"action": "synthesize", "persona": {"mood": "calm", "tags": [], "you": "Alex"}, "name": "Ada", "lang": "en"}),
-            ("/api/agent/identity", {"action": "new", "lang": "en", "name": "Ada", "text": "Drafted, and mine."})])
+            ("/api/agent/identity", {"action": "new", "lang": "en", "name": "Ada", "text": "Drafted.\n\nMine."})])
 
     async def test_a_name_that_is_needed_is_asked_for_and_a_refusal_keeps_what_was_chosen(self):
         answers = iter([ValueError("no"), {"identity": "ada", "name": "Ada"}])
@@ -708,14 +713,40 @@ class NewAgentTests(unittest.IsolatedAsyncioTestCase):
                 raise answer
             return answer
 
-        made, host, _, failed = await self.form([4, 4, 4], ["Ada"], post)
-        self.assertEqual((made["id"], failed.await_count, host.post.call_count), ("ada", 1, 2))
+        made, host, _ = await self.form([5, 5, 5], ["Ada"], post)
+        self.assertEqual((made["id"], self.tops, host.post.call_count), ("ada", ["", "", "✗ It was not created. Try again"], 2))
         self.assertEqual(host.post.call_args_list[0], host.post.call_args_list[1])
 
     async def test_left_nothing_is_made(self):
-        made, host, _, _ = await self.form([None], [])
+        made, host, _ = await self.form([None], [])
         self.assertIsNone(made)
         host.post.assert_not_called()
+
+
+class AskTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_text_that_cannot_be_is_said_and_typing_goes_on(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        async def check(text):
+            return "Taken" if text == "Nova" else ""
+
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            real, apps = views.Application, []
+            with mock.patch.object(views, "Application", side_effect=lambda *a, **k: apps.append(real(*a, **k)) or apps[-1]):
+                task = asyncio.ensure_future(views.ask("Name", check=check))
+                await asyncio.sleep(0.1)
+                pipe.send_text("Nova\r")
+                await asyncio.sleep(0.2)
+                said = apps[0].layout.container.children[2]
+                self.assertFalse(task.done())
+                self.assertEqual((said.filter(), said.content.content.text()), (True, [("class:error", "✗ Taken")]))
+                pipe.send_text(" 2")
+                await asyncio.sleep(0.1)
+                self.assertFalse(said.filter())
+                pipe.send_text("\r")
+                self.assertEqual(await asyncio.wait_for(task, 3), "Nova 2")
 
 
 class BrowseTests(unittest.IsolatedAsyncioTestCase):

@@ -12,6 +12,7 @@ from test_life_world import until
 from harness import agent_text
 from harness.cli import GHOST_COMMANDS
 from harness.problems import Problem
+from harness.words import word
 from harness_agent import cli
 from harness_agent.sdk import Ghost
 
@@ -59,12 +60,12 @@ class GhostCommandTests(TalkCase):
         self.assertEqual(json.loads(self.run_(cli.usage, "--json", "--range", "week")[1])["quota"], self.ask("usage")["quota"])
 
     def test_it_is_stopped_and_goes_on(self):
-        self.assertEqual(self.ghost("pause"), "ada · Identity paused\n")
+        self.assertEqual(self.ghost("pause"), f"ada · {word('life', 'paused')}\n")
         self.assertTrue(self.ada.paused)
-        self.assertRegex(self.ghost("list"), r"ada +ada +Identity paused\n")
+        self.assertRegex(self.ghost("list"), rf"ada +ada +{word('life', 'paused')}\n")
         self.assertEqual(self.ghost("say", "later", "--no-wait"), "waits until ada goes on\n")
-        self.assertNotIn("paused", self.ghost("resume"))
-        self.assertNotIn("paused", self.ghost("list"))
+        self.assertNotIn(word("life", "paused"), self.ghost("resume"))
+        self.assertNotIn(word("life", "paused"), self.ghost("list"))
         self.assertFalse(self.ada.paused)
         with mock.patch("harness_agent.sdk.Ghost._client", lambda ghost: self.client()):
             ghost = Ghost.__new__(Ghost)

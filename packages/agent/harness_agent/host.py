@@ -225,6 +225,7 @@ def avatar(server, body):
 
 def presets(server, body):
     """GET: what there is to choose for a new agent: `title`, `fields` and `persona`, the choices that a persona is drafted from (`harness_agent.identity.creation`).
+    POST {action: "check", <what is chosen of the fields>}: {wrong}, the problem of each field that cannot be as it is, by its id; nothing is made.
     POST {action: "synthesize", persona: {choice: value}, name?, lang?, text?}: {text}, a draft of who it is, from these choices."""
     from harness_agent.identity import creation, presets as presets_mod
 
@@ -237,8 +238,10 @@ def presets(server, body):
         if owner := chosen.get("owner_name"):
             presets_mod.save_owner_profile(owner)
         return {"text": presets_mod.synthesize(chosen, name=str(body.get("name") or ""), lang=body.get("lang"), extra_text=str(body.get("text") or ""))}
+    if action == "check":
+        return {"wrong": {field: problem.as_dict() for field, problem in creation.wrong(body).items()}}
     if action:
-        raise Problem(f"no action {action!r} for presets", "the action is synthesize", code="no_action")
+        raise Problem(f"no action {action!r} for presets", "the actions are check and synthesize", code="no_action")
     return creation.offered()
 
 
@@ -306,7 +309,7 @@ def identity_change(server, body):
     if action == "use":
         state.use(name)
     elif action == "rename":
-        Identity(name, create=False).rename(body.get("name"))
+        Agent(Identity(name, create=False).id).rename(body.get("name"))
     elif action == "delete":
         _close_life(server, name)
         state.delete(name)
@@ -388,10 +391,10 @@ def usage(server, body):
     for source in span.pop("by_source"):
         if source["kind"] == "chat":
             by_chat.append({"chat": source["id"], "there": source["id"] == MAIN, "title": titles.get(source["id"], source["id"]),
-                            **{key: source[key] for key in ("cost_usd", "plan_usd", "calls", "seconds", "last")}})
+                            **{key: source[key] for key in ("cost_usd", "plan_usd", "calls", "unknown_calls", "seconds", "last")}})
         else:
             by_task.append({"title": source.get("title") or titles.get(source["id"]),
-                            **{key: source[key] for key in ("kind", "id", "whose", "cost_usd", "plan_usd", "calls", "seconds", "last")}})
+                            **{key: source[key] for key in ("kind", "id", "whose", "cost_usd", "plan_usd", "calls", "unknown_calls", "seconds", "last")}})
     today = {**account.day(), "budget_available": budget_ok}
     return {"identity": identity.id, "budget_available": budget_ok, **span, "by_chat": by_chat, "by_task": by_task,
             "today": today, "quota": quota, **({"week": account.week()} if _one(body.get("week")) else {})}
@@ -435,7 +438,8 @@ def _going_on(found, chat: str, about: str | None = None) -> dict:
     """What goes on for a conversation, in the answers of `chat` and `stream`. `state` and `problem` are those of `life`; `waiting` are the
     messages that enter when the world goes on, {id, text, queued: the time, files, about?}, in the order they were sent."""
     chats = found.world_chat
-    return {"live": chats.live(chat, about), "busy": chats.busy(chat, about), "stopping": chats.stopping(chat, about),
+    # What it does now is asked last: that waits for the world, and meanwhile the wake can be over.
+    return {"busy": chats.busy(chat, about), "stopping": chats.stopping(chat, about), "live": chats.live(chat, about),
             "state": found.state(), "problem": found.problem, "waiting": chats.waiting(chat, about)}
 
 
@@ -521,6 +525,30 @@ def stream(server, body):
             return
 
     return _serve
+
+
+def steps(server, body):
+    """GET {chat, about?, since?, record?, before?, limit?, work?, after?, whole?}: {chat, works, before}: what the agent did for a conversation, the earliest
+    first (`runtime.life_steps`). A work is {work: its number, time, ended, state: "in progress" | "done" | "stopped" | "failed" | "not begun" | "interrupted",
+    reason?, why?, steps, not_recorded?: how many more there were}, and with `whole` also the `models` that executed meanwhile. A step is {step: its name, state:
+    "in progress" | "waiting" | "done" | "failed" | "refused" | "unanswered" | "cancelled", reason?, why?: the name of the reason in `result` of
+    `harness.words`, if it is one that the world says in its own words, time?, seconds?, lines?: of what it gave, files?: [{path,
+    name, change?: "created" | "changed" | "removed"}]} with {path, program, arguments} of a program that was called, or {own_tool: its kind, title, input?} of
+    a tool of the model itself; `command` and exit_code? of a command; `asked`, "<object>#<number>", of one that was requested; `said`, the path of a message,
+    if that is what it sent here.
+    - `since=<time>`: those that began then or later. `record=<number>`: those to which something was added since the record with this number.
+      `before=<number>`: those that precede, at most `limit`; `before` in the answer is what to give next, null if there are none.
+    - `work=<number>&after=<step>`: of that work only the steps that follow this one; it has `after` then.
+    - `whole=1`: all that is known of each step, with the text that it gave as `output` and as the world has it as `record`, in place of the beginning of it.
+    GET {step}: {step}: the same for one."""
+    found, name = _life(server, body), _one(body.get("chat")) or MAIN
+    if (one := _one(body.get("step"))) is not None:
+        return {"step": found.steps.step(one)}
+    try:
+        asked = {key: kind(value) for key, kind in (("since", float), ("record", int), ("before", int), ("limit", int), ("work", int), ("after", str)) if (value := _one(body.get(key))) not in (None, "")}
+    except ValueError:
+        raise Problem("since, record, before, limit and work are numbers", "refresh the page", code="not_read") from None
+    return {"chat": name} | found.steps.works(name, _about(found, body), whole=_flag(body.get("whole")), **asked)
 
 
 def stop(server, body):
@@ -806,10 +834,9 @@ def settings(server, body):
             _set(found, section, key, body.get("value"))
         except ValueError as error:
             spec = (settings_schema.get(section) or {}).get(key)
-            raise Problem(str(error), "" if spec is None else
-                          ("it is set for the whole computer (Settings, or the-harness config set without --identity)"
-                           if spec.scope != "identity" else "give a value of its kind, or null for the global one"),
-                          code="no_setting" if spec is None else "global_setting" if spec.scope != "identity"
+            raise Problem(str(error), "" if spec is None or spec.scope == "identity" else
+                          "it is set for the whole computer (Settings, or the-harness config set without --identity)",
+                          zh=getattr(error, "zh", ""), code="no_setting" if spec is None else "global_setting" if spec.scope != "identity"
                           else "setting_value") from None
     schema = {f"{section}.{key}": describe_setting(section, key, spec) for section, keys in settings_schema.items()
               for key, spec in keys.items() if spec.scope == "identity"}
@@ -1311,16 +1338,33 @@ def blackboard(server, body):
 
 
 def memory(server, body):
-    """GET {identity, text?, node?, before?, limit?}: {identity, records, before}: the records of the memory, the latest first. A record is
+    """GET {identity, text?, node?, kind?, before?, limit?}: {identity, records, before}: the records of the memory, the latest first. A record is
     {record: its path, time} with the text of one that the model made, or with {node, tick, cause: {what, object, value, each?}, result} of a trigger;
-    the value is None if it was the clock event, and the result is None until it is over. `text`: only those that hold it. `before` is what to give for those that follow, None if there are none."""
-    asked = {name: value for name in ("text", "node") if (value := _one(body.get(name)))}
+    the value is None if it was the clock event, and the result is None until it is over. `text`: only those that hold it. `kind`: "text" for only those that the model made,
+    "trigger" for only those of triggers. `before` is what to give for those that follow, None if there are none. An agent that did not begin yet has no records.
+    `objects`: what a person knows the objects by that these records name, by their paths (`LifeChat.told`).
+    GET {identity, record: the path of one that the model made}: {identity, record, made_in, objects}: the record of the trigger that led to it, None if that is not known."""
+    if path := _one(body.get("record")):
+        found = _life(server, body)
+        made_in = found.memory_made_in(path)
+        led = None if made_in is None else {"record": made_in} | _read_there(server, body, made_in, "read", brief=True)[1]
+        return {"identity": found.identity.id, "record": path, "made_in": led, "objects": _named_in(found, [led] if led else [])}
+    asked = {name: value for name in ("text", "node", "kind") if (value := _one(body.get(name)))}
     try:
         asked |= {name: int(value) for name in ("before", "limit") if (value := _one(body.get(name))) not in (None, "")}
     except ValueError:
         raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
+    found = _life(server, body)
+    if found.world is not None and found._content_there("/Agent/memory") is None:
+        return {"identity": found.identity.id, "records": [], "before": None, "objects": {}}
     identity, read = _read_there(server, body, "/Agent/memory", "find", **asked)
-    return {"identity": identity, **read}
+    return {"identity": identity, **read, "objects": _named_in(found, read["records"])}
+
+
+def _named_in(found, records) -> dict:
+    """What a person knows the objects by that some records of the memory name."""
+    causes = [one for record in records if (cause := record.get("cause")) for one in cause.get("each") or [cause]]
+    return found.world_chat.told([path for record in records for path in record.get("about") or ()] + [path for one in causes if (path := one.get("object"))])
 
 
 def workspaces(server, body):
@@ -1682,7 +1726,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications": notifications, "settings": settings, "life": life, "chats": chats, "chat": chat,
-       "stream": stream, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
+       "stream": stream, "steps": steps, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
        "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "behavior_tree_changes": behavior_tree_changes, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
        "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,

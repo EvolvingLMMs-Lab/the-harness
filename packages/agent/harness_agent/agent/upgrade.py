@@ -6,6 +6,7 @@ before anything else happens there, and it is made once: the Agent has the versi
 with its thresholds, and what a participant or the model decided or wrote. What nothing could come of any more is not:
 - a node that grew is as one that grows now, or it is removed, and what it handled comes to the last node again: none wakes the model, each is for objects that it names, or for what is about none, and none was for the clock;
 - one that grew to do nothing until some time after that does so without that end;
+- the threshold of the last node, if that is not triggered any more by whatever comes: it begins anew;
 - an Agent from before there were ticks had nothing of its own, and begins as in a new world.
 
 With another version of what is created there, `initial.VERSION` is one more, and what is not said by the fresh contents is added here. No other code is to ask of which version something is."""
@@ -146,6 +147,11 @@ class _Agent:
             name = str(behavior_tree.last_name(own, dict(self._world.components(selector))) + 1)
             self._state.change(selector, own | {"children": [name, *own["children"]]})
             self._state.create(selector, name, nodes.content(behavior_tree.of_own_doings(self._world.drawn), tree.id, agent, self._world.time()))
+
+        last = read_tree(self._world, tree).last
+        condition = last.condition if nodes.holds_for_the_least(last.condition) else behavior_tree.for_the_rest(self._world.drawn)
+        obj = self._world.resolve(last.path)
+        self._state.change(obj, self._world.content(obj) | {"condition": condition, "computed_until": self._world.time(), nodes.HANDLES_REST: True})
 
     def _node(self, obj: WorldObject, path: str, grew: tuple[int, float] | None) -> bool:
         """Have a node be as it is now, with those that it contains. `grew` is the number of the execution by which what this is in grew, and when, None if it did not. Gives whether the node stays."""

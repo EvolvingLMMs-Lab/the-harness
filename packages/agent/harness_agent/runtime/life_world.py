@@ -39,6 +39,7 @@ from harness.sdk import Preempted, SpendingLimit
 from harness_agent.agent.accessories import OWN_PARTS, shown
 from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, upgrade
 from harness_agent.agent.executions import Calling
+from harness_agent.agent.wake import Wake
 from harness_agent.agent.nodes import TICK, WAKE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_conversations, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
@@ -66,6 +67,7 @@ CHANGES_TREE = (PLANT, "grow", "add", "change", "remove")  # the programs of the
 LISTED = 50  # objects at once, if the asker does not say
 LISTED_AT_MOST = 200
 SHOWN_FILE = 1_000_000  # bytes; of a larger file only the size is shown
+TO_CREATE = 10.0  # seconds, more than the creation of a record of the memory takes
 
 # Why the world is stopped. The names are what a frontend is given as the state.
 PAUSED = "paused"
@@ -220,12 +222,13 @@ class _LifeWorldMixin:
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
-        self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched())
+        self._executions = AgentExecutions(self._ask, on_end=self._wake_ended)
         world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on, model=self.world_model)
         for component in COMPONENTS:
             world.resolve(f"/{APP}/{component.name}")
         world.resolve(f"/{AGENT}")
         self.world_chat.open(folder)
+        self.steps.open()
         self._world_taken_up = False
 
     def _beginning(self) -> dict[str, Any]:
@@ -424,6 +427,10 @@ class _LifeWorldMixin:
             self.problem = None
         return reply
 
+    def _wake_ended(self, wake: Wake) -> None:
+        self.steps.ended(wake)
+        self._world_touched()
+
     def _world_touched(self) -> None:
         """Something can have been done in the world by another thread than that of the loop: have the loop look, and the frontends."""
         if not self._world_touch_told.is_set():
@@ -602,6 +609,20 @@ class _LifeWorldMixin:
         """What a program that only reads gives, for a frontend. Nothing is executed for the world (`World.given_by`). None if no world is open."""
         with self._world_lock:
             return None if self.world is None else self.world.given_by(path, program, arguments)
+
+    def memory_made_in(self, path: str) -> str | None:
+        """The path of the record of the trigger that led to a record of the memory which the model made, for a frontend. None if it was not made in a wake, or is gone."""
+        with self._world_lock:
+            record = self._content_there(path)
+            if record is None or "text" not in record:
+                return None
+            world, memory = self.world, self.world.resolve(path.rpartition("/")[0])
+            began = record["time"] - TO_CREATE  # the execution that creates a record begins before it
+            made = next((one for one in world.executions(object=memory, program="create", since=began, limit=100) if one.result == path), None)
+            if made is None or getattr(made.cause, "program", None) != WAKE:
+                return None
+            wake = next(world.executions(made.cause.number - 1, limit=1), None)
+            return None if wake is None or wake.program != WAKE else wake.arguments["record"]
 
     def times_executed(self, path: str, program: str) -> int:
         """How often a program of an object was executed, for a frontend."""

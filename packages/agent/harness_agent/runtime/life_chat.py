@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING, Any
 from harness.sdk import Problem
 from harness_agent.world import blocks
 from harness_agent.agent.nodes import TICK
-from harness_agent.agent.situation import came
 from harness_agent.agent.wake import FAILED, NOT_BEGUN, STOPPED, Wake
 from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
 from harness_agent.app.chat import BRANCHED_FROM, NAME as CHAT, NAMED, NOW_IN, goes_with, said_in
@@ -39,6 +38,7 @@ from harness_agent.app.conversations import ABOUT as OBJECT, KEPT, MESSAGE, READ
 from harness_agent.app.attachments import STORED, stored
 from harness_agent.app.exchange import event_key
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
+from harness_agent.app.participants import MADE_BY
 from harness_agent.memory.state import read, save
 from harness_agent.places.chats import MAIN
 from harness_agent.places.commons import reply_excerpt
@@ -108,6 +108,13 @@ def _began_from(store: ObjectStore, branch: str) -> tuple[str, int]:
     return store.entry(conversation)[1], int(number)
 
 
+def _says(own: dict[str, Any]) -> str:
+    """The first line of what an object says, by its content, or else its name."""
+    content = own.get("content")
+    said = (own.get("title"), own.get("name"), content if isinstance(content, str) else blocks.text_of(content), next((one["name"] for one in blocks.others_in(content) if one.get("name")), None), own.get("text"), own.get("url"))
+    return next((line[:TITLE] for one in said if isinstance(one, str) and (line := _on_one_line(one.strip().partition("\n")[0]))), "")
+
+
 class LifeChat:
     def __init__(self, life: Life) -> None:
         self._life = life
@@ -134,6 +141,35 @@ class LifeChat:
                           if (own := self._content(path) or {}).get("messages")}
             save(self._file, self._read)
         self._shown = read(folder / SHOWN, {}, recover=True)
+
+    # What an object is, for a person.
+
+    def told(self, paths: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """What a person knows the objects at some paths by, for the frontends; of one that says nothing of itself, or is not there, there is nothing. `text`: the first
+        line of what it says, or its name; `by`: the participant who made it; `path`: which object says that, itself or the one it is in; `time`, if it has one;
+        `chat` and `seq`: the message that it is, or is in, if the frontends list that conversation; `file`: true for one that is attached. Executes nothing."""
+        with self._reading():
+            listed, found = set(self._all().values()), {}
+            for path in dict.fromkeys(paths):
+                if one := self._told(path, listed):
+                    found[path] = one
+        return found
+
+    def _told(self, path: str, listed: set[str]) -> dict[str, Any]:
+        steps, one, by = path.split("/"), {}, None
+        while len(steps) > 3 and steps[1] in (AGENT, APP):  # up to what a component contains
+            here = "/".join(steps)
+            own = self._content(here) or {}
+            if not one and (said := _says(own)):
+                one = {"text": said, "path": here, **({"time": own["time"]} if type(own.get("time")) in (int, float) else {}), **({"file": True} if "file" in own else {})}
+            by = by or next((of for name in MADE_BY if isinstance(of := own.get(name), dict) and (of == AGENT_ITSELF or "account" in of)), None)
+            if "sender" in own and (conversation := here.rpartition("/")[0]) in listed:
+                one |= {"chat": self.chat_of(conversation), "seq": self._seq(here)}
+                break
+            steps.pop()
+        if one.get("text") and by:
+            one["by"] = {"platform": PLATFORM, "account": self._life.identity.id} if by == AGENT_ITSELF else by
+        return one if one.get("text") else {}
 
     # What the messages are about.
 
@@ -561,14 +597,15 @@ class LifeChat:
         self._life.chats.notify()
 
     def listing(self, q: str | None = None, about: str | None = None) -> list[dict[str, Any]]:
-        """The conversations: the main one first, then by the last message, the latest first. One that the person does not have shown is `hidden`. `q`: only those whose title or messages hold
+        """The conversations: the main one first, then by the last message, the latest first. The chat has one with each participant from the start: one with
+        another than the person in which nothing was said is not among these. One that the person does not have shown is `hidden`. `q`: only those whose title or messages hold
         that text, each with the place it was found (`match`). `about`: only those that have a message about it."""
         wanted, rows = _on_one_line(q).casefold(), []
         with self._reading():
             for chat, path in self._all().items():
-                if not (page := self.page(chat, limit=1, about=about))["records"] and about is not None:
+                page, meta = self.page(chat, limit=1, about=about), self.meta(chat, about)
+                if not page["records"] and (about is not None or meta["kind"] == "place"):
                     continue
-                meta = self.meta(chat, about)
                 title = meta.get("title") or chat
                 match = None
                 if wanted:
@@ -618,7 +655,7 @@ class LifeChat:
         """The conversations to which wakes that go on belong, with these: something that caused one is the conversation, or is in it."""
         executions, found = self._life._executions, {}
         for wake in [] if executions is None else executions.wakes:
-            chats = {conversation for path in self._caused_by(wake) if (conversation := self._conversation_of(path)) is not None}
+            chats = {conversation for path in self._life.steps.caused_by(wake) if (conversation := self._conversation_of(path)) is not None}
             for chat in dict.fromkeys(map(self.chat_of, sorted(chats))):
                 found.setdefault(chat, []).append(wake)
         return found
@@ -631,11 +668,6 @@ class LifeChat:
         last = max((place for place, step in enumerate(steps) if place > 2 and ":" in step), default=0)
         return "/".join(steps[:last + 1]) if last else None
 
-    @staticmethod
-    def _caused_by(wake: Wake) -> list[str]:
-        """The paths of the objects that what caused a wake is about."""
-        return [one["object"] for one in came(wake.tick.situation) if one["object"]] if wake.tick.situation else []
-
     def _wakes(self, chat: str, about: str | None = None) -> list[Wake]:
         """The wakes that go on for a conversation; with `about`, those that one of its messages about that object caused, or the object itself, as a
         workspace does when a command is over."""
@@ -643,7 +675,7 @@ class LifeChat:
             return self.replying().get(chat, [])
         executions, path, found = self._life._executions, self.path(chat), []
         for wake in [] if executions is None else executions.wakes:
-            objects = self._caused_by(wake)
+            objects = self._life.steps.caused_by(wake)
             if any(f"{of}/".startswith(f"{about}/") for of in objects):
                 found.append(wake)
             elif numbers := {int(of[len(path) + 1:].split("/")[0]) for of in objects if of.startswith(f"{path}/")}:
@@ -661,13 +693,11 @@ class LifeChat:
         return bool(self._wakes(chat, about))
 
     def live(self, chat: str, about: str | None = None) -> dict[str, Any] | None:
-        """The wake that goes on for a conversation as a frontend draws it, with the last call it made; None if there is none."""
+        """The wake that goes on for a conversation as a frontend draws it, with where it is now (`LifeSteps.now`); None if there is none."""
         wake = next((one for one in self._wakes(chat, about) if one.execution is not None), None)
         if wake is None:
             return None
-        call = wake.made[-1] if wake.made else None
-        return {"job": f"wake {wake.execution.number}", "text": "", "reasoning": "", "since": wake.execution.record.time,
-                **({"step": {"skill": call["program"], "label": f"{call['path']} {call['program']}"}} if call else {})}
+        return {"job": f"wake {wake.execution.number}", "text": "", "reasoning": "", "since": wake.execution.record.time} | self._life.steps.now(wake)
 
     def waiting(self, chat: str, about: str | None = None) -> list[dict[str, Any]]:
         """The messages of a conversation that enter when the world goes on."""

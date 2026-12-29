@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from harness_agent.world.backends import ANY, ITSELF, NOT_GIVEN, Failed, NoSuchObject, NoSuchProgram, Refused, WorldError, takes
+from harness_agent.world.backends import ANY, ITSELF, NO_PROGRAM, NOT_GIVEN, RAISED, Failed, NoSuchObject, NoSuchProgram, Refused, WorldError, takes
 from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
 from harness_agent.world.sandbox import SandboxAbort, load_source
 
@@ -413,7 +413,7 @@ class ExecutionTree:
         world = self._world
         path = world.path(obj)
         if not isinstance(name, str):
-            raise NoSuchProgram(f"{path!r} has no program {name!r}")
+            raise NoSuchProgram(NO_PROGRAM.format(path=path, name=name))
         execution = Execution(
             self._first + len(self.executions), cause, obj, path, name, copied(dict(arguments)),
             changed=[Changed("changed", obj, path)] if changed else [], time=world.time(),
@@ -450,7 +450,7 @@ class ExecutionTree:
                 raise me._failure from err
             if err is me._failed_call:  # it did nothing about it: the reason is the same for its own caller
                 raise
-            raise Failed(f"{name!r} of {execution.path!r}: {_said(err)}") from err
+            raise Failed(RAISED.format(program=name, path=execution.path, said=_said(err))) from err
         finally:
             self._depth -= 1
             me._fail(Refused("the execution is over"))

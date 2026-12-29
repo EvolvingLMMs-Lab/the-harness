@@ -34,9 +34,9 @@ test('a node says when it is triggered, what it does and what it did last', () =
     const { nodes } = samples.together.behavior_tree, records = samples.together.memory.records.filter((one) => one.node === `${TREE}/3`)
     assert.ok(records.length)
     const html = nodeOf(samples.together, `${TREE}/3`, { records }), text = words(html)
-    assert.match(text, /^Remember Call · 1 trigger Learned When Signal that arrived Tasks\/1 .* Does Remember Text Something is here Recent triggers Signal that arrived .* Done \/Agent\/behavior_tree\/1\/3$/)
+    assert.match(text, /^Write memory Call · 1 trigger Learned When Signal that arrived Tasks\/1 .* Does Write memory Text Something is here Recent triggers Signal that arrived .* Done \/Agent\/behavior_tree\/1\/3$/)
     assert.doesNotMatch(text, /[{}[\]"]|Selector|leaf/)
-    assert.match(said(samples.together, `${TREE}/1`), /Whatever arrived strength not below [\d.]+ Does Wake the model Before that Add the facts /)
+    assert.match(said(samples.together, `${TREE}/1`), /Whatever arrived strength not below [\d.]+ Does Wake the model Before that Add facts /)
     const inside = nodes.length - 1
     assert.match(said(samples.together, TREE), new RegExp(`^Behavior tree Selector · \\d+ triggers When None Contains ${inside} `))
     assert.equal(nodeOf(samples.together, TREE).match(/data-bt-go="/g).length, inside)
@@ -101,10 +101,10 @@ test('a change says what happened to how many nodes, and those that are gone are
         { number: 1, time: 1, program: 'plant', nodes: [TREE, `${TREE}/1`], given: {} },
     ]
     const text = words(changesHtml(changes, root))
-    for (const one of [/^Removed a node .{0,40} Send a message Removed a node/, /Removed a node .* behavior tree\/1\/70/i, /Changed a node .* Remember/, /Added a node .* Send a message/, /Grew 2 nodes .* Remember, Send a message/, /The first nodes .* Behavior tree, Wake the model/]) assert.match(text, one)
+    for (const one of [/^Removed a node .{0,40} Send message Removed a node/, /Removed a node .* behavior tree\/1\/70/i, /Changed a node .* Write memory/, /Added a node .* Send message/, /Grew 2 nodes .* Write memory, Send message/, /The first nodes .* Behavior tree, Wake the model/]) assert.match(text, one)
     const open = changesHtml(changes, root, { selected: 6, more: true })
     assert.equal(open.match(/data-bt-go="/g).length, 1) // the one that is there can be gone to
-    assert.match(words(open), /Remember Send a message Removed/)
+    assert.match(words(open), /Write memory Send message Removed/)
     assert.match(open, /data-bt-earlier/)
     assert.deepEqual(changedNodes(changes.find((one) => one.program === 'add'), root, changes).map(({ there, node }) => [there, node.kind]), [[false, 'leaf']])
     assert.equal(words(changesHtml([], root)), 'Empty')

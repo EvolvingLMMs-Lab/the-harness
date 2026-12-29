@@ -3,7 +3,8 @@
 CHOICE, REPLACEABLE: all of this file. Whoever is not in it takes a threshold as a value that only the seven operations here can read, and has
 neither a formula nor a number of them. Each only computes. `what` is what the value is of (`situation`), None if the judgment does not say of
 what: it is of whatever came. That is all they are told of a judgment; which node it is of they do not know. What the others rely on: one of
-whatever came holds for all that can come when it begins without a number. After that it changes as every other does.
+whatever came holds for all that can come when it begins without a number. After that it changes as every other does, and holds for all that can
+come as long as each change of it that makes it harder is told that it is to be `for_the_least`.
 
     initial(what, direction, draw, number, ...)     the threshold that a new judgment begins with, perturbed whether or not a number is given
         seconds                                     for the clock only: neither the perturbation nor all triggers and wakes there can be make it
@@ -15,13 +16,13 @@ whatever came holds for all that can come when it begins without a number. After
                                                     is the one it had; what was read of it can be given back, also of the clock
     holds(threshold, what, direction, value)        whether the condition holds for a value
     triggered(threshold, what, direction)           after the node was triggered
-    after_wake(threshold, what, direction, due, was)  after a wake that the node began, whether or not the model was due to be woken. `was` is the
+    after_wake(threshold, what, direction, due, was, for_the_least)  after a wake that the node began, whether or not the model was due to be woken. `was` is the
                                                     threshold when that wake's trigger came, before it changed by that; None if it is not known
-    passed(threshold, what, direction, seconds)     after a time
+    passed(threshold, what, direction, seconds, for_the_least)  after a time
     inherited(threshold, source, target, draw, values)  of a node that another produced. `source` and `target` are `(what, direction)` of
                                                     the old and the new condition; the new one holds for each of the `values`
 
-A `draw` is a number at least 0 and below 1, from the world.
+A `draw` is a number at least 0 and below 1, from the world. `for_the_least` is whether one that holds for the least strength there is has to go on doing so, however hard it gets.
 
 A threshold is a number on the scale of the value it is compared with, which goes from 0 to the greatest value there is of that (`situation.greatest`). All hardness is a
 share of that scale, from 0 to 1 on it. So nothing here depends on how large the greatest strength is: a strength is only ever compared as a share of it.
@@ -37,8 +38,9 @@ goes on all the while, so a node that is triggered often stays near the easy end
 often or how long ago that was.
 
 The hard end is `HARDEST` whatever is judged, whatever came as well as what a judgment names: beyond every value. A node that wakes the model for nothing again and
-again, or that is not triggered for very long, holds for nothing in the end. What it handled is then left to others. Nothing keeps a node easy but that
-it is triggered. Only as the time passes one of the clock or of the time of day goes to another end, `WITHIN_HARDEST`, and what is beyond that stays. So neither a
+again, or that is not triggered for very long, holds for nothing in the end. What it handled is then left to others. One that is `for_the_least` has another end, the least strength
+there is, and goes there in the same way: it gets harder too, and stays short of that. CHOICE, REPLACEABLE: that it can come as near to it as to any other end.
+Nothing else keeps a node easy but that it is triggered. Only as the time passes one of the clock or of the time of day goes to another end, `WITHIN_HARDEST`, and what is beyond that stays. So neither a
 trigger nor the time takes the time of day out of its range.
 
 After a trigger the threshold is always easier to hold, and after a wake for which the model was due easier once more. After one for which it was
@@ -132,20 +134,20 @@ def triggered(threshold: Any, what: str | None, direction: str) -> Any:
     return _moved(threshold, what, direction, lambda hardness: _easier(hardness, TRIGGERED))
 
 
-def after_wake(threshold: Any, what: str | None, direction: str, due: bool, was: Any = None) -> Any:
+def after_wake(threshold: Any, what: str | None, direction: str, due: bool, was: Any = None, *, for_the_least: bool = False) -> Any:
     def moved(hardness: float) -> float:
         if due:
             return _easier(hardness, DUE)
         # What the trigger did is taken back.
         taken = hardness / (1 - TRIGGERED) - hardness if was is None else _hardness(was, what, direction) * TRIGGERED
-        return _harder(hardness, hardness + max(taken, 0), NOT_DUE, HARDEST)
+        return _harder(hardness, hardness + max(taken, 0), NOT_DUE, _hard_end(for_the_least))
 
     return _moved(threshold, what, direction, moved)
 
 
-def passed(threshold: Any, what: str | None, direction: str, seconds: float) -> Any:
+def passed(threshold: Any, what: str | None, direction: str, seconds: float, *, for_the_least: bool = False) -> Any:
     def moved(hardness: float) -> float:
-        end = WITHIN_HARDEST if what in (CLOCK, TIME_OF_DAY) else HARDEST
+        end = WITHIN_HARDEST if what in (CLOCK, TIME_OF_DAY) else _hard_end(for_the_least)
         return hardness if seconds <= 0 else _harder(hardness, hardness, 1 - 2.0 ** (-seconds / HALF_WAY), end)
 
     return _moved(threshold, what, direction, moved)
@@ -177,6 +179,10 @@ def _check(number: Any) -> None:
 def _least() -> float:
     """The hardness of the least strength there is."""
     return signals.LEAST_RECEIVED / signals.MOST
+
+
+def _hard_end(for_the_least: bool) -> float:
+    return _least() if for_the_least else HARDEST
 
 
 def _harder(hardness: float, before: float, share: float, end: float) -> float:

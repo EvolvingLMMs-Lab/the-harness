@@ -61,7 +61,7 @@ test('a request shows the whole command, where it is executed, and who requests 
     await host(t, shown({ requests: [ask(1, { arguments: { command: 'echo "<b>"\nrm x', seconds: 9 }, where: { here: true, folder: '/a <b>' } }), ask(2, { by: { id: '9', path: '/tool' } })] }))
     const [first, second] = html()
     assert.ok(first.includes('echo &quot;&lt;b&gt;&quot;\nrm x</pre>') && first.includes('/a &lt;b&gt; · 9 s') && first.includes('Ada · '))
-    assert.ok(second.includes('Work directory') && second.includes('/tool · '))
+    assert.ok(second.includes('Own folder') && second.includes('/tool · '))
     assert.deepEqual([...first.matchAll(/data-act="([^"]+)"/g)].map((m) => m[1]), ['ask-once', 'ask-always', 'ask-refuse'])
 })
 
@@ -71,7 +71,7 @@ test('what the model asks itself is answered by one of the options it gives', as
     const sent = await host(t, given)
     const [command, permission] = html()
     assert.ok(command.includes('Run command') && !command.includes('ask-choose'))
-    assert.ok(permission.includes('Permission request') && permission.includes('Edit files\n/x/a.txt</pre>') && permission.includes('>Allow &lt;all&gt;</button>') && !permission.includes('ask-cost'))
+    assert.ok(permission.includes('Approval') && permission.includes('Edit files\n/x/a.txt</pre>') && permission.includes('>Allow &lt;all&gt;</button>') && !permission.includes('ask-cost'))
     assert.deepEqual([...permission.matchAll(/data-act="([^"]+)" data-arg="([^"]+)"/g)].map((m) => m.slice(1)), [['ask-choose', 'a&quot;1'], ['ask-choose', 's'], ['ask-choose', 'n']])
     await press('ask-choose', one, 'ada', 's')
     assert.deepEqual(sent, [['ada', T, 'choose', { request: 4, option: 's' }]])
@@ -134,25 +134,25 @@ test('the place of the confirmation has the one sentence that holds there', asyn
         confirmed.push(layer.html.match(/<p class="say">([^<]*)</)[1])
         closeDialog()
     }
-    assert.deepEqual(confirmed, ['The Agent will run commands here without asking you; they can do anything you can do on this computer.',
+    assert.deepEqual(confirmed, ['It will run commands here without asking you; they can do anything you can do on this computer.',
         'Commands run on ada@far and can change anything your account there can change.'])
     setLanguage('zh')
     t.after(() => setLanguage('en'))
     assert.deepEqual([consent.costOf(HERE), consent.costOf(HERE, true), consent.costOf(THERE)], ['同意之后，这条命令能做你在这台电脑上能做的任何事。',
-        '之后 Agent 在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。', '这条命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。'])
+        '之后它在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。', '这条命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。'])
 })
 
 test('who may is seen, allowed and withdrawn where the commands are executed', async (t) => {
     const sent = await host(t, shown({ objects: [object(T, HERE), object(PAPERS, HERE, 'agent')] }))
     assert.match(consent.pickHtml('ada', 'main'), /Ask first/)
-    assert.match(consent.pickHtml('ada', PAPERS), /Always allow/)
+    assert.match(consent.pickHtml('ada', PAPERS), /Don't ask/)
     assert.equal(consent.pickHtml('ada', 'qq/1'), null)
     const items = (path) => Object.fromEntries(consent.ruleItems('ada', path, 'x').filter((one) => one.label).map((one) => [one.label, one]))
     await items(PAPERS)['Ask first'].run()
     items(T)['Ask first'].run()
-    items(PAPERS)['Always allow'].run()
+    items(PAPERS)["Don't ask"].run()
     assert.deepEqual(sent, [['ada', PAPERS, 'withdraw', { program: 'execute' }]], 'what is so already is not sent')
-    items(T)['Always allow'].run()
+    items(T)["Don't ask"].run()
     layer.buttons['[data-yes]'].onclick()
     await new Promise((done) => setTimeout(done, 5))
     assert.deepEqual(sent[1], ['ada', T, 'allow', { program: 'execute' }])
@@ -161,7 +161,7 @@ test('who may is seen, allowed and withdrawn where the commands are executed', a
 
 test('whose consent counts is added and removed, and the reason of the host is shown', async (t) => {
     const sent = await host(t, shown({ objects: [object(T, HERE, 'nobody', [ME, { platform: 'mail', account: 'a@b' }])] }))
-    const open = () => consent.ruleItems('ada', T, 'Work directory').find((one) => one.icon === 'users').run()
+    const open = () => consent.ruleItems('ada', T, 'Own folder').find((one) => one.icon === 'users').run()
     open()
     assert.ok(layer.html.includes('>You<') && layer.html.includes('>mail:a@b<'))
     layer.buttons.input.value = 'Bo'
@@ -186,7 +186,7 @@ test('whose consent counts is added and removed, and the reason of the host is s
     assert.deepEqual(['bo', 'mail:a@b', 'x: y', 'nobody'].map((text) => consent.participantOf(text, app.identities)), [BO, { platform: 'mail', account: 'a@b' }, null, null])
 })
 
-test('what was answered stays, with what became of it, in the place of its command', async (t) => {
+test('what was answered stays, with what became of it, but what is a step of the agent is shown only there', async (t) => {
     const done = { number: 4, state: 'ended', exit_code: 3, reason: null }
     await host(t, shown({ requests: [ask(9, { object: PAPERS })], answered: [over(1, 'refused'), over(2, 'allowed', { object: PAPERS, command: done }), over(3, 'allowed', { command: { ...done, state: 'started' } }), over(5, 'allowed')] }))
     const [refused, exited, running, gone, waits] = html()
@@ -197,12 +197,17 @@ test('what was answered stays, with what became of it, in the place of its comma
     assert.match(waits, /ask-once/)
     const asks = consent.rows('ada', 'Ada', PAPERS)
     const feed = renderFeed([{ seq: 1, event: 'user', text: 'a', time: 50 }, { seq: 2, event: 'user', text: 'b', time: 500 }],
-        { chat: PAPERS, name: 'Ada', asks, commands: [{ ...done, command: 'c2', time: 102 }, { ...done, number: 6, command: 'other', time: 103 }] })
-    assert.deepEqual(feed.map((row) => (row.match(/data-(?:seq|ask|command)="[^"]*"/) || [])[0]),
-        ['data-seq="1"', `data-ask="${PAPERS}#2"`, 'data-command="6"', 'data-seq="2"', `data-ask="${PAPERS}#9"`])
+        { chat: PAPERS, name: 'Ada', asks })
+    const kinds = (rows) => rows.map((row) => (row.match(/data-(?:seq|ask|work)="[^"]*"/) || [])[0])
+    assert.deepEqual(kinds(feed), ['data-seq="1"', `data-ask="${PAPERS}#2"`, 'data-seq="2"', `data-ask="${PAPERS}#9"`])
+    const requested = (number, state) => ({ step: `4.${number}`, path: PAPERS, program: 'request', arguments: { command: `c${number}` }, state, asked: `${PAPERS}#${number}` })
+    const works = [{ work: 4, time: 60, ended: null, state: 'in progress', steps: [requested(2, 'done'), requested(9, 'waiting')] }]
+    const once = renderFeed([{ seq: 1, event: 'user', text: 'a', time: 50 }, { seq: 2, event: 'user', text: 'b', time: 500 }], { chat: PAPERS, name: 'Ada', asks, works })
+    assert.deepEqual(kinds(once), ['data-seq="1"', 'data-work="4"', 'data-seq="2"', `data-ask="${PAPERS}#9"`])
+    assert.match(once[1], /c2[\s\S]*c9[\s\S]*Waiting for approval/)
     t.mock.method(agent, 'workspace', async (_id, path, { number }) => ({ command: { ...done, number, output: `out of ${path === PAPERS}` } }))
     await press('ask-toggle', over(2, 'allowed', { object: PAPERS }))
-    assert.ok(html(PAPERS)[0].includes('<p>Ada → You · Work directory</p>'))
+    assert.ok(html(PAPERS)[0].includes('<p>Ada → You · Own folder</p>'))
     assert.match(html(PAPERS)[0], /<pre tabindex="0">out of true<\/pre>/)
     await press('ask-toggle', over(2, 'allowed', { object: PAPERS }))
     assert.doesNotMatch(html(PAPERS)[0], /<pre/)

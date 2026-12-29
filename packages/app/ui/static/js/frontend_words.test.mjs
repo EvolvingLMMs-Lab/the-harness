@@ -31,6 +31,9 @@ const SAID = {
     rule: (rule) => ({ on: consent.allowed(rule), text: consent.whoMay(rule) }),
     workspace: workspaces.stateOf, command: workspaces.became, task: stateLabel,
     quota: quotaText, 'typed quota': typed, content: contentOf,
+    step: text.stepText, 'step words': text.stepWords, work: text.workText, took: text.tookText,
+    // What a program does has one name, on the page of the behavior tree and among the steps.
+    does: (path, program) => { const { verb } = text.stepText({ path, program, arguments: {} }), [{ name }] = text.callsText({ kind: 'call', path, program }); assert.equal(name, verb); return name },
 }
 
 test('every kind of case is said here', () => assert.deepEqual(Object.keys(cases).sort(), Object.keys(SAID).sort()))

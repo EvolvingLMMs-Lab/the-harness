@@ -8,7 +8,7 @@ same objects, which the records name.
 
 The tree has programs to `add`, `change` and `remove` a node, for the model and for the actions of nodes, and one to `read` the nodes. By `permit` the Agent lets
 another object call the first three. Whoever calls them, the tree is rewritten: all of a node can change, the number of a threshold too, in one call that takes effect as a whole or not at
-all. Any node can be changed or removed. What has to be so is only how the tree is then (`_rewritten`): there is a node that handles what no other does, and no Selector,
+all. Any node can be changed or removed. What has to be so is only how the tree is then (`_rewritten`): there is a node that handles what no other does, whatever comes, and no Selector,
 Sequence or Parallel is without nodes. The tree changes its nodes by programs that they have for that (`insert`, `change`, `remove`), and nobody else can call these.
 CHOICE, REPLACEABLE: a node that comes to be in another Selector, Sequence or Parallel is a new one, with the condition, the thresholds and the action that it had; one that only gets
 another place among the same, or becomes what contains it as it was, stays the same.
@@ -62,7 +62,12 @@ def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
     the model for whatever came and no other node handles, and writes all there is to the context. `drawn` gives the number of the world for a name."""
     writes = [_call(name) for name in ("write_facts", *STEPS, "write_cause")]
     return {"kind": nodes.SELECTOR, "condition": [], "children": [of_own_doings(drawn),
-        {"kind": nodes.LEAF, "condition": [_whatever_came(drawn(f"{NAME}/1/1"))], "action": {"kind": nodes.WAKE_MODEL, "before": writes}}]}
+        {"kind": nodes.LEAF, "condition": for_the_rest(drawn), "action": {"kind": nodes.WAKE_MODEL, "before": writes}, nodes.HANDLES_REST: True}]}
+
+
+def for_the_rest(drawn: Callable[[str], float]) -> list[dict[str, Any]]:
+    """The condition with which the node that handles what no other does begins."""
+    return [_whatever_came(drawn(f"{NAME}/1/1"))]
 
 
 def of_own_doings(drawn: Callable[[str], float]) -> dict[str, Any]:
@@ -150,7 +155,7 @@ def _change(me: Any, arguments: dict[str, Any]) -> list[str]:
     if path not in there:
         raise ValueError(NO_SUCH_NODE)
     given = {name: value for name, value in arguments.items() if name != "node"}
-    change = _Change(me, there, path, given)
+    change = _Change(me, there, before.last.path, path, given)
     created = _have(me, there, path, change.node, time)
     for moved in sorted(change.moved, key=lambda one: one.count("/"), reverse=True):
         if me.path(moved) is not None:
@@ -194,6 +199,11 @@ NO_REST = ("there would be no node that handles what no other does: a leaf that 
            "Selector, and what contains that is only Selectors in which it is the last and Parallels, all without a condition")
 
 
+def _not_for_all(node: Node) -> str:
+    return (f"{node.path} would be the node that handles what no other does, and would not be triggered by the weakest signal that can come: its threshold would be "
+            f"{node.condition[0]['threshold']:g}, and can be {signals.LEAST_RECEIVED:g} at most")
+
+
 def _as_it_is(me: Any, time: float | None = None) -> tuple[Tree, float]:
     """The tree with its thresholds as they are at a time, now if none is given, and that time."""
     time = me.time() if time is None else time
@@ -210,13 +220,18 @@ def _root(me: Any) -> str:
 
 
 def _rewritten(me: Any, before: Tree, time: float, only_order: bool = False) -> None:
-    """The tree was rewritten, from what it was `before`. It is refused if it is not as it has to be. In each node that is triggered for something else now, or does something
+    """The tree was rewritten, from what it was `before`. It is refused if it is not as it has to be. If another node handles now what no other does, it is written in both. In each node that is triggered for something else now, or does something
     else, it is written what it covers at this moment, and which record is the last (`growth`); not if only the order of nodes changed."""
     after, _ = _as_it_is(me, time)
     if empty := [node.path for node in after.each() if node.kind != nodes.LEAF and not node.children]:
         raise ValueError(f"there would be no node in {empty[0]}: that one can be removed, or changed")
     if not after.way:
         raise ValueError(NO_REST)
+    if not nodes.holds_for_the_least(after.last.condition):  # CHOICE, REPLACEABLE: that this is refused, and the threshold not made another
+        raise ValueError(_not_for_all(after.last))
+    if (last := after.last.path) != before.last.path:
+        for path in {before.last.path} & {node.path for node in after.each()} | {last}:
+            me.call(path, "change", {nodes.HANDLES_REST: path == last, "time": time})
     own = me.content()
     me.change(own | {REWRITES: own.get(REWRITES, 0) + 1})
     if only_order:
@@ -230,13 +245,14 @@ def _rewritten(me: Any, before: Tree, time: float, only_order: bool = False) -> 
 
 class _Change:
     """A change of the node at a path that is `given`, found from the nodes that are `there`. `node` is what there is to be at that path: its fields, with whole nodes as its `children`, of which one that
-    stays has its path as `at`. `moved` has the paths of the nodes that are elsewhere now. `with_parts` is whether a node that was there is given with parts that change."""
+    stays has its path as `at`. `last` is the path of the one that handles what no other does. `moved` has the paths of the nodes that are elsewhere now. `with_parts` is whether a node that was there is given with parts that change."""
 
-    def __init__(self, me: Any, there: dict[str, Node], path: str, given: dict[str, Any]) -> None:
+    def __init__(self, me: Any, there: dict[str, Node], last: str, path: str, given: dict[str, Any]) -> None:
         self._me, self._there, self._path, self._draw = me, there, path, _draws(me)
         self._named = set(self._names(given.get("children")))  # what is said of a node by name counts, and not where it would stay
         self._taken: set[str] = set()
         self._agent = me.path(mine(me, ".."))
+        self._last = last
         self.moved: list[str] = []
         self.with_parts = False
         depth = path.count("/") - me.path().count("/")
@@ -269,8 +285,8 @@ class _Change:
         self._taken.add(path)
         was = self._there[path]
         if path == self._path:
-            kind = nodes.kind_of
-            was = Node(path, was.kind, [one | {"threshold": thresholds.inherited(one["threshold"], kind(one), kind(one), self._draw())} for one in was.condition],
+            kind, values = nodes.kind_of, [signals.LEAST_RECEIVED] if path == self._last else []  # the new one has to hold for this too, whatever is drawn
+            was = Node(path, was.kind, [one | {"threshold": thresholds.inherited(one["threshold"], kind(one), kind(one), self._draw(), values)} for one in was.condition],
                        was.action, was.children, was.succeeds)
             return self._whole(given, was, None, depth)
         self.with_parts = self.with_parts or bool(given)
@@ -388,12 +404,16 @@ def last_name(own: dict[str, Any], inside: Iterable[str]) -> int:
 
 
 def _change_node(me: Any, arguments: dict[str, Any]) -> None:
-    """Have these `fields` in place of all there were, with the thresholds as they are at a `time`. Or have it written what was so when the tree was rewritten (`nodes.REWRITTEN`)."""
+    """Have these `fields` in place of all there were, with the thresholds as they are at a `time`. Or have it written what was so when the tree was rewritten (`nodes.REWRITTEN`), or whether this
+    is the node that handles what no other does (`nodes.HANDLES_REST`) from a `time` on: until then its thresholds changed as those of what it was."""
     own = me.content()
     if "fields" in arguments:
         own = {name: value for name, value in own.items() if name not in nodes.FIELDS} | arguments["fields"]
         if "computed_until" in own:
             own["computed_until"] = max(arguments["time"], own["computed_until"])
+    if nodes.HANDLES_REST in arguments:
+        own |= {"condition": nodes.up_to(own, arguments["time"]), "computed_until": max(arguments["time"], own["computed_until"])}
+        own = {name: value for name, value in own.items() if name != nodes.HANDLES_REST} | ({nodes.HANDLES_REST: True} if arguments[nodes.HANDLES_REST] else {})
     me.change(own | {name: arguments[name] for name in (nodes.REWRITTEN,) if name in arguments})
 
 
@@ -408,7 +428,7 @@ def _remove_node(me: Any, arguments: dict[str, Any]) -> None:
 @takes(optional={"time": "to have the thresholds as they are then, in seconds since the epoch; now if not given"})
 def _read_node(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     own = me.content()
-    return nodes.fields(own | {"condition": nodes.up_to(own["condition"], arguments.get("time", me.time()) - own["computed_until"])})
+    return nodes.fields(own | {"condition": nodes.up_to(own, arguments.get("time", me.time()))})
 
 
 def _agent(me: Any) -> str:
@@ -420,7 +440,7 @@ def _change_thresholds(me: Any, change: Callable[[int, dict[str, Any]], Any]) ->
     """Have each threshold of this node be what `change` gives for the place of its judgment and the judgment, after they are computed up to now. Reading, computing and
     writing are one step. Gives the condition as it was."""
     own, now = me.content(), me.time()
-    before = nodes.up_to(own["condition"], now - own["computed_until"])
+    before = nodes.up_to(own, now)
     condition = [judgment | {"threshold": change(place, judgment)} for place, judgment in enumerate(before)]
     me.change(own | {"condition": condition, "computed_until": max(now, own["computed_until"])})
     return before
@@ -437,11 +457,11 @@ def _settle(me: Any, arguments: dict[str, Any]) -> None:
     """A wake that this node began has ended, and the model was `due` to be woken or was not. `condition` is that of this node when it was triggered. If it was
     determined anew or rewritten since, what a judgment was then is known only if the one at its place judges the same."""
     only_in(me, _agent(me), nodes.CONCLUDE)
-    then = arguments["condition"]
+    then, last = arguments["condition"], me.content().get(nodes.HANDLES_REST, False)
 
     def changed(place: int, judgment: dict[str, Any]) -> Any:
         same = place < len(then) and all(then[place][name] == judgment[name] for name in ("item", "direction"))
-        return thresholds.after_wake(judgment["threshold"], *nodes.kind_of(judgment), arguments["due"], then[place]["threshold"] if same else None)
+        return thresholds.after_wake(judgment["threshold"], *nodes.kind_of(judgment), arguments["due"], then[place]["threshold"] if same else None, for_the_least=last)
 
     _change_thresholds(me, changed)
 

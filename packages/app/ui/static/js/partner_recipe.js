@@ -1,6 +1,7 @@
 import { Face } from './partner_face.js'
 
-export const validUpload = file => file?.size > 0 && file.size <= 8 * 1024 ** 2
+export const UPLOAD_BYTES = 8 * 1024 ** 2
+export const validUpload = file => file?.size > 0 && file.size <= UPLOAD_BYTES
     && ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
 
 // The first of a model's names that belongs to a family with a look of its own.

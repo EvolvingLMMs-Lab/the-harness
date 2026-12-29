@@ -4,7 +4,7 @@
 // host's {error, fix, log}: what went wrong, what to do, where the log is), so that the
 // page says it instead of showing that part empty. A host that does not answer at all is told
 // to whoever listens (onReach): the frame then says so and keeps asking.
-import { tt } from './i18n.js'
+import { language, tt } from './i18n.js'
 import { at } from './workspaces.js'
 
 const KEY = 'harness.token'
@@ -40,7 +40,9 @@ function problem(status, data, fallback) {
             fix: tt('前端版本高于后台服务，请更新 The Harness 并重启服务。', 'The UI is newer than the host. Update The Harness and restart the service.') }
     }
     const fix = said.fix || (status === 401 ? tt('用 the-harness app 打印的地址重新打开（地址里带着会话密钥）。', 'Open the address the-harness app prints again (it carries the session key).') : '')
-    return { status, error: said.error || fallback, fix, log: said.log || '', code: said.code || '' }
+    // The host says it in English, and in Chinese where it can. A Chinese page has no English sentence after a Chinese one.
+    const chinese = language() === 'zh' && said.error_zh
+    return { status, error: chinese || said.error || fallback, fix: chinese ? '' : fix, log: said.log || '', code: said.code || '' }
 }
 
 // Whether the host answers at all: null, or the problem of the request that found it gone.
@@ -124,8 +126,10 @@ export const sessionKey = () => token
 // or the path of a workspace, for the messages of the main conversation about it (workspaces.js).
 export const agent = {
     // The messages after number `after`, and what goes on for the conversation:
-    // {chat, meta, records, has_more, oldest_seq, busy, stopping, state, problem, live: null | {step, since}, waiting: [{id, text, queued, files, about?}]}.
+    // {chat, meta, records, has_more, oldest_seq, busy, stopping, state, problem, live: null | {since, work, made, step?}, waiting: [{id, text, queued, files, about?}]}.
     chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, ...at(chat), after, ...extra }, { low: true, ...opts }),
+    // What it did for the conversation: {works, before}; `asked`: {since, record, before, work, after}. With {step}: {step}, all that is known of that.
+    steps: (identity, chat, asked = {}, opts = {}) => get('/api/agent/steps', { identity, ...at(chat), ...asked }, opts),
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => ask('/api/agent/pulse', { identity, seen }, opts),
     chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),

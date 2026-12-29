@@ -37,7 +37,7 @@ test('a node shows that it has a condition, was learned, and how many calls belo
     assert.deepEqual(['/t/1', '/t/2'].map((path) => /st-gate/.test(node(path))), [true, false])
     assert.deepEqual(['/t/1', '/t/2'].map((path) => /st-learned/.test(node(path))), [false, true])
     assert.match(node('/t/1/1'), /st-calls[\s\S]*>\+2</)
-    assert.match(node('/t/2'), />Send a message</)
+    assert.match(node('/t/2'), />Send message</)
     assert.doesNotMatch(svg, /undefined|NaN|<b>/)
 })
 

@@ -1,5 +1,5 @@
 // Global MCP setup, Bot Access pills, directory browsing in Settings › Global › MCP,
-// and inline ACP management in Settings › Global › Models & Agents.
+// and inline ACP management in Settings › Global › Models & External Agents.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'

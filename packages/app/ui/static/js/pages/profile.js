@@ -1,9 +1,8 @@
-// Settings › Profile (Identity): portrait, display name, id, folder & key fingerprint, the model of its
-// own (saved at once), the work directory, whether it may use the web, and backup/share/delete.
+// Customize › Profile: the look, the name, the persona it was given, its model (saved at once) and its own
+// folder; its files and key among what is advanced; and backup, sharing and deletion.
 import { esc, tt, word } from '../i18n.js'
 import { post } from '../api.js'
 import { flash, lock, row, ic } from '../ui.js'
-import { settingTitle } from '../names.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
 import { renderAvatarHtml } from '../avatars.js'
@@ -50,17 +49,19 @@ export async function draw(ctx) {
     const dataActions = await dataPage.drawIdentityActions(ctx)
     const face = ctx.app?.identities?.find((item) => item.id === ctx.id) || { id: ctx.id, name: ctx.name }
     const wsSnap = (about && about.workspace) || null
-    const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
-        + `<div class="sr" data-avatar-row><div><b id="sr-avatar">${tt('形象', 'Appearance')}</b></div><div class="ctl"><button type="button" class="pf-face" data-face aria-label="${tt('形象装扮', 'Appearance')}"${dataPage.isIdentityRetired(ctx) ? ' disabled' : ''}>${renderAvatarHtml(face, { size: 56 })}</button></div></div>`
-        + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small${ctx.name === ctx.id ? ' hidden' : ''}>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
-        + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
+    if (about) ctx.advanced.push(fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)), fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)))
+    const overview = `<div class="sr" data-avatar-row><div><b id="sr-avatar">${tt('形象', 'Look')}</b></div><div class="ctl"><button type="button" class="pf-face" data-face aria-label="${tt('形象', 'Look')}"${dataPage.isIdentityRetired(ctx) ? ' disabled' : ''}>${renderAvatarHtml(face, { size: 56 })}</button></div></div>`
+        + `<div class="sr" data-rename><div><b id="sr-rename">${tt('名字', 'Name')}</b><small${ctx.name === ctx.id ? ' hidden' : ''}>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
+        + (about?.persona ? `<div class="sr long"><div><b>${tt('人设', 'Persona')}</b></div><div class="ctl">${personaHtml(about.persona)}</div></div>` : '')
+        + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('模型', 'Model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
         + (wsSnap ? fact(word('workspace', 'work directory'), `${wsSnap.path} · ${wsSnap.used_mb} MB`, copy(wsSnap.path)) : '')
-        + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
 
-    const web = ctx.group(settingTitle('access.capabilities', ctx.spec('access.capabilities')), ['access.capabilities'])
-
-    return dataPage.drawRetiredNotice(ctx) + overview + web + dataActions
+    return dataPage.drawRetiredNotice(ctx) + overview + dataActions
 }
+
+const LONG = 280 // characters of a persona that are shown before it is opened
+export const personaHtml = (text) => (text.length <= LONG && text.split('\n').length <= 6 ? `<p class="pf-persona">${esc(text)}</p>`
+    : `<details class="fold pf-persona"><summary><span>${esc(text)}</span><i>${tt('展开', 'Show all')}</i><i>${tt('收起', 'Show less')}</i></summary></details>`)
 
 export function wire(ctx, pane) {
     const look = pane.querySelector('[data-face]')

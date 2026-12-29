@@ -6,7 +6,8 @@ Besides its programs there is one more field in it, `computed_until`: the time u
 since then does to them is computed whenever they are needed (`up_to`), and is written when they change for another reason. What changes in a
 leaf by itself is its condition, with that time, each time by a program of its own; and it can become a Selector (`split`). All of a node can change when the
 tree is rewritten (`behavior_tree`), and then `REWRITTEN` says what it covered at that moment. A Parallel can have `succeeds`:
-`ONE` if it succeeds as soon as one of its nodes does; else all have to.
+`ONE` if it succeeds as soon as one of its nodes does; else all have to. In the one that handles what no other does (`way_to_the_rest`) there is `HANDLES_REST`. That follows from where
+it is in the tree, and is written in it whenever that is another one (`behavior_tree`): so whoever computes its thresholds knows that they have to hold for whatever comes.
 
 A condition is a list of judgments, and holds if each of them does. A judgment is `{"item": item, "direction": direction, "threshold":
 threshold}`: the item is on the blackboard, and its value is `NOT_BELOW` or `NOT_ABOVE` the threshold (`thresholds`). `item` names it,
@@ -33,6 +34,7 @@ from typing import Any
 
 from harness_agent.agent import situation, thresholds
 from harness_agent.app.component import ANYONE, having, native, only
+from harness_agent.world import signals
 
 LEAF = "leaf"
 SELECTOR = "Selector"
@@ -51,6 +53,7 @@ SUCCEEDS = "succeeds"
 ONE = "one"
 FIELDS = ("kind", "condition", "action", SUCCEEDS, "children")
 REWRITTEN = "rewritten"  # {"records": the number of the last record then, "covered": what it was triggered for then (`tick.Reach`)}
+HANDLES_REST = "handles_rest"  # true in the node that handles what no other does, and in no other
 LAST_NAME = "last_name"  # the greatest number that named a node in this one, if one was removed: none is used again
 
 AGENT = "/Agent"
@@ -137,11 +140,17 @@ def kind_of(judgment: dict[str, Any]) -> tuple[str | None, str]:
     return None if judgment["item"] == CAUSE else judgment["item"]["what"], judgment["direction"]
 
 
-def up_to(condition: list[dict[str, Any]], seconds: float) -> list[dict[str, Any]]:
-    """A condition as it is so many seconds after its thresholds were computed."""
+def up_to(content: dict[str, Any], time: float) -> list[dict[str, Any]]:
+    """The condition of a node as it is at a time, from the content of the node."""
+    condition, seconds = content["condition"], time - content["computed_until"]
     if seconds <= 0:
         return condition
-    return [judgment | {"threshold": thresholds.passed(judgment["threshold"], *kind_of(judgment), seconds)} for judgment in condition]
+    return [judgment | {"threshold": thresholds.passed(judgment["threshold"], *kind_of(judgment), seconds, for_the_least=content.get(HANDLES_REST, False))} for judgment in condition]
+
+
+def holds_for_the_least(condition: list[dict[str, Any]]) -> bool:
+    """Whether a condition of whatever came holds for the least that can come."""
+    return all(holds_for(judgment, signals.LEAST_RECEIVED) for judgment in condition)
 
 
 def holds(condition: list[dict[str, Any]], now: dict[str, Any]) -> bool:

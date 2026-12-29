@@ -88,19 +88,11 @@ class ChannelTests(Runtime):
             self.assertEqual(channel.name(), "stable", text)
 
     def test_each_channel_has_a_login_item_of_its_own(self):
-        self.assertEqual((login.NAME, login.LABEL, login.UNIT),
+        self.assertEqual((login.task(), login.label(), login.unit()),
                          ("The Harness host", "com.lmms-lab.harness.host", "harness-host.service"))
         self.mark("dev\n0.87.0-dev.412\n")
-        try:
-            dev = importlib.reload(login)
-            named = (dev.NAME, dev.LABEL, dev.UNIT)
-        finally:
-            # the module as every other test has it: read again on the stable channel
-            (self.runtime / "channel").unlink()
-            channel._marker.cache_clear()
-            importlib.reload(login)
-        self.assertEqual(named, ("The Harness Dev host", "com.lmms-lab.harness.dev.host", "harness-dev-host.service"))
-        self.assertEqual(login.NAME, "The Harness host")
+        self.assertEqual((login.task(), login.label(), login.unit()),
+                         ("The Harness Dev host", "com.lmms-lab.harness.dev.host", "harness-dev-host.service"))
 
 
 class TerminalCommandTests(Runtime):

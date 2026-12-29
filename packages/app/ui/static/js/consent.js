@@ -126,7 +126,7 @@ const byText = (one, name) => (one.by?.path === '/Agent' ? name : one.by?.path |
 function card(id, one, name = '') {
     const { seconds } = one.arguments, held = heldFor(id, one), open = rule(id, one.object, one.program), why = failureOf(id, one)
     // The model asks for a permission itself, for a tool of its own: the answers are the options that it gives.
-    const asked = one.options, title = asked ? tt('请求许可', 'Permission request') : isCommand(one) ? tt('执行命令', 'Run command') : programText(one.program)
+    const asked = one.options, title = asked ? tt('审批', 'Approval') : isCommand(one) ? tt('执行命令', 'Run command') : programText(one.program)
     const kept = held && { [ONCE]: word('answer', ONCE), [REFUSE]: word('answer', REFUSE), [ALLOW]: word('answer', ALLOW), [CHOOSE]: exact(asked?.find((o) => o.optionId === held.content.option)?.name) }[held.kind]
     const act = (kind, label, cls = '', arg = null) => `<button type="button"${cls} data-act="ask-${kind}"${arg == null ? '' : ` data-arg="${esc(arg)}"`}>${esc(label)}</button>`
     const place = [placeText(id, one), seconds && tt(`${seconds} 秒`, `${seconds} s`)].filter(Boolean).join(' · ')
@@ -157,10 +157,10 @@ function answered(id, one, name) {
 // What waits for the person, each as its card, for a place that has said whose they are: {request, html}.
 export const cards = (id) => waiting(id).map((request) => ({ request, html: card(id, request) }))
 
-// The rows of an identity's requests, of one object or of all: {time, html, object, command: the number of what was executed}, those that wait at the end.
+// The rows of an identity's requests, of one object or of all: {time, key: which one it is, html, object}, those that wait at the end.
 export function rows(id, name, object = null) {
     const { requests, answered: over } = of(id), here = (one) => !object || one.object === object
-    return [...over.filter(here).map((one) => ({ time: one.answered, key: keyOf(one), html: answered(id, one, name), object: one.object, command: one.command?.number })),
+    return [...over.filter(here).map((one) => ({ time: one.answered, key: keyOf(one), html: answered(id, one, name), object: one.object })),
         ...requests.filter(here).map((one) => ({ time: Infinity, key: keyOf(one), html: card(id, one, name), object: one.object }))]
 }
 
@@ -211,7 +211,7 @@ export function ruleItems(id, object, title) {
             run: () => found.who === 'nobody' || found.held === WITHDRAW ? always(id, object, { where: found.where }) : null },
         ...(found.who === 'anyone' ? [{ label: ruleText('anyone'), checked: true }] : []),
         '-',
-        { label: tt('谁能同意…', 'Who can approve…'), icon: 'users', run: () => people(id, object, title) },
+        { label: tt('谁能答应…', 'Who can approve…'), icon: 'users', run: () => people(id, object, title) },
     ]
 }
 
@@ -222,7 +222,7 @@ export function rulesDialog(id, object, title) {
         const open = rule(id, object, program)
         return `<div><span title="${esc(program)}">${esc(programText(program))}${open.held ? ` · ${esc(word('consent', 'held'))}` : ''}</span>${selectText(whoMay(open), program)}</div>`
     }).join('')}</div>`
-        + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-people>${esc(tt('谁能同意…', 'Who can approve…'))}</button><button type="button" class="btn" data-dismiss>${esc(tt('关闭', 'Close'))}</button></div>`)
+        + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-people>${esc(tt('谁能答应…', 'Who can approve…'))}</button><button type="button" class="btn" data-dismiss>${esc(tt('关闭', 'Close'))}</button></div>`)
     d.classList.add('ra-dialog')
     const res = d.querySelector('.res'), failed = (r) => { res.innerHTML = `<span class="c-failed">${esc(r.error)}</span>` }
     d.querySelector('[data-dismiss]').onclick = closeDialog
@@ -251,7 +251,7 @@ export function participantOf(text, identities = []) {
     return platform ? { platform, account } : null
 }
 
-function people(id, object, title) {
+export function people(id, object, title) {
     const all = of(id).objects.find((o) => o.object === object)?.consenting || []
     const d = dialog(`<h5>${esc(word('consent', 'who'))} · ${esc(title)}</h5><div class="ra-members">${all.map((one, n) => {
         const name = participantText(one)
