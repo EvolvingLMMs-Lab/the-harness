@@ -251,6 +251,25 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "is a number"):
             settings.check("limits", "max_steps", float("nan"))
         self.assertEqual((settings.check("limits", "max_steps", "25"), settings.check("limits", "max_steps", 25.0)), (25, 25))
+    def test_show_for_an_identity_reads_past_what_is_no_section(self):
+        """the-harness mcp add leaves a list at the top of the file (connectors), also when
+        the server is removed again: it has no settings to compare."""
+        import json
+        from pathlib import Path
+
+        Path(self.folder, "config.toml").write_text('connectors = []\n\n[agent]\nreasoning_effort = "high"\n',
+                                                    encoding="utf-8")
+
+        class Host:
+            def get(self, path):
+                return {"values": {"agent.reasoning_effort": "high"}, "own": {}}
+
+        with patch("harness.host.Host.connect", return_value=Host()):
+            status, out = self.config("show", "agent", "--identity", "work", "--all", "--json")
+            text = self.config("show", "--identity", "work")[1]
+        row = next(row for row in json.loads(out) if row["setting"] == "agent.reasoning_effort")
+        self.assertEqual((status, row["value"], row["changed"]), (0, "high", False))
+        self.assertIn("agent.reasoning_effort", text)
 
     def test_an_identity_value_equal_to_the_one_it_would_have_is_not_marked_changed(self):
         import json

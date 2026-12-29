@@ -2531,7 +2531,9 @@ def _config(words) -> int:
         mine, without = {}, {}
         if args.identity:
             # What each setting is for an identity with no value of its own: the global one.
-            without = {f"{section}.{name_}": value for section, keys in values.items() for name_, value in keys.items()}
+            # (What is at the top of the file and no section, the MCP servers' list, has none.)
+            without = {f"{section}.{name_}": value for section, keys in values.items() if isinstance(keys, dict)
+                       for name_, value in keys.items()}
             host, name = own(args.identity)
             found = host.get(f"/api/agent/settings?identity={name}")
             mine = found["own"]
