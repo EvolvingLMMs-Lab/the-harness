@@ -65,7 +65,7 @@ button[aria-busy="true"]::after { content: ''; position: absolute; right: 3px; t
 .st-acts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 8px; }
 .b { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--line-card); font: 500 var(--fs-13) var(--ar-body); color: var(--ar-fg); background: var(--ar-surface); }
 .b:hover { border-color: var(--ar-accent); }
-.b:disabled { opacity: .5; border-color: var(--ar-line); }
+.b:disabled, .lb:disabled { opacity: .5; border-color: var(--ar-line); }
 /* the host does not answer: said across the top of the chat while the page keeps asking */
 .pg-reach { flex: none; display: flex; align-items: center; gap: 10px; margin: 0 var(--stage-gap, 8px) var(--stage-gap, 8px) 0; padding: 8px 14px; background: color-mix(in srgb, var(--ar-outcome-failed) 14%, var(--ar-bg)); border: 1px solid color-mix(in srgb, var(--ar-outcome-failed) 50%, transparent); border-radius: var(--r-md); font-size: var(--fs-13); color: var(--ar-fg); }
 .pg-reach .i { color: var(--ar-outcome-failed); }
@@ -1523,6 +1523,7 @@ button.ob:hover { text-decoration: underline; text-underline-offset: 2px; }
 .pk-up .spin { margin-right: 6px; }
 .pk-up.failed > span { color: var(--ar-outcome-failed); }
 .pk-up ul { flex-basis: 100%; margin: 0; padding: 0; list-style: none; }
+[data-pk-up] .pk-up { padding: 4px 8px; }
 .pk-up li b { color: var(--ar-fg); font-weight: 500; }
 .ag-more { display: flex; justify-content: center; padding: 14px 0 0; }
 

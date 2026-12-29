@@ -9,12 +9,13 @@ import { isRemote } from './workspaces.js'
 const SPOKEN = ['chat', 'group_chat', 'moments'] // where what somebody says is an object
 
 const lastOf = (path) => path.split(/[\\/]/).filter(Boolean).at(-1) || path
+const fileName = (name) => `${tt('文件', 'File')} · ${name}`
 const isFile = (path) => !/^\/(App|Agent)(\/|$)/.test(path)
 
 // By its path alone: whose conversation, which workspace, or the part of the world that it is in.
 export function objectName(path) {
     const [, holder, kind, inside] = String(path || '').split('/')
-    if (isFile(String(path || ''))) return lastOf(String(path || ''))
+    if (isFile(String(path || ''))) return fileName(lastOf(String(path || '')))
     if (holder !== 'App' || !inside) return objectText(`/${holder}/${kind || ''}`)
     const told = decodeURIComponent(inside), [platform, account] = told.split(/:(.*)/s)
     if (kind === 'chat') return account ? participantText({ platform, account }) : told
@@ -26,7 +27,8 @@ export function objectSaid(path, told) {
     if (!told) return objectName(path)
     const kind = path.split('/')[2], said = told.by && !told.file && (told.chat || SPOKEN.includes(kind)) ? `${participantText(told.by)}${tt('：', ': ')}${told.text}` : told.text
     if (told.chat && !told.file) return said
-    return [told.file ? tt('文件', 'File') : word('object', kind), said, kind === 'calendar' && told.time ? when(told.time) : ''].filter(Boolean).join(' · ')
+    if (told.file) return fileName(said)
+    return [word('object', kind), said, kind === 'calendar' && told.time ? when(told.time) : ''].filter(Boolean).join(' · ')
 }
 
 // Whether there is a place in the app that shows it.

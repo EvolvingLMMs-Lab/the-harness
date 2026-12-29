@@ -72,7 +72,7 @@ test('what it remembered is its words; opened, what it is about and when it was 
     const { records, objects } = samples.external.memory, one = records.find((record) => record.text), made = records.find((record) => record.result?.calls.some((call) => call.result === one.record))
     assert.equal(line(rememberedHtml(one)).replace(/^\S+ /, ''), one.text)
     const html = rememberedHtml(one, { open: true, made, objects }), text = words(html)
-    assert.match(text, /About You: test it Terminal plan\.md notes\.md Written during Message arrived You: test it Read, Write memory, Edit, Run command Done /)
+    assert.match(text, /About You: test it Terminal File · plan\.md File · notes\.md Written during Message arrived You: test it Read, Write memory, Edit, Run command Done /)
     assert.doesNotMatch(text, /There are notes.*There are notes|\/App\/|\/Agent\//) // neither that it is itself nor where anything is kept
     assert.match(text, /Written during .* Done /)
     assert.match(words(rememberedHtml(one, { open: true, made: null })), /Written during —$/)

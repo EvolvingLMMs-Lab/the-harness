@@ -27,7 +27,7 @@ test('an object is called by what it says: who said which sentence, which file, 
 
 test('one that is gone is called by where it was, and never by its path', () => {
     assert.deepEqual(['/App/chat/harness:@user/41', '/App/terminal/C%3A%5Cwork%5Cshop', '/App/tasks/9', '/Agent/memory/7', '/C:/work/shop/notes.md', '/App/chat'].map((path) => objectName(path)),
-        ['You', 'Terminal · shop', 'Tasks · 9', 'Memory', 'notes.md', 'Messages'])
+        ['You', 'Terminal · shop', 'Tasks · 9', 'Memory', 'File · notes.md', 'Messages'])
 })
 
 test('one that the app can show goes there, and another is only named', () => {
