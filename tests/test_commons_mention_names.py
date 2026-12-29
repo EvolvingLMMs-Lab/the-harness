@@ -45,6 +45,17 @@ class MentionNameTests(unittest.TestCase):
         self.assertEqual(self.mentions("@second again", sender_name="second"), ["second"])
         self.assertEqual(self.mentions("@First by its name"), ["default"])
 
+    def test_a_renamed_identity_is_mentioned_by_its_new_name(self):
+        agent_host.identity_change(None, {"action": "new", "id": "second", "name": "Wren"})
+        self.space.register_member("second", Identity("second", create=False).name)
+        server = SimpleNamespace(background={"agent": SimpleNamespace(_commons=self.space, lives={})})
+        agent_host.identity_change(server, {"action": "rename", "id": "second", "name": "Lark"})
+        self.assertEqual([row["name"] for row in self.space.members() if row["id"] == "second"], ["Lark"])
+        self.assertEqual(self.mentions("@Lark checking"), ["second"])
+        agent_host.identity_change(server, {"action": "new", "id": "third", "name": "Rook"})  # one that is no member is not made one
+        agent_host.identity_change(server, {"action": "rename", "id": "third", "name": "Crow"})
+        self.assertNotIn("third", [row["id"] for row in self.space.members()])
+
 
 if __name__ == "__main__":
     unittest.main()

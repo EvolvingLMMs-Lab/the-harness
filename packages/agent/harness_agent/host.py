@@ -130,6 +130,15 @@ def _detach_commons(server, ident_id: str) -> None:
         space.unregister_member(ident_id)
 
 
+def _name_in_commons(server, target) -> None:
+    """The Commons calls a member what its identity is called now: a room lists it by that name, and `@` and that name mentions it."""
+    space = getattr((getattr(server, "background", None) or {}).get("agent"), "_commons", None)
+    if space is None:
+        return
+    if (row := next((row for row in space.members() if row["id"] == target.id), None)) is not None and row["name"] != target.name:
+        space.register_member(target.id, target.name, online=bool(row.get("online")))
+
+
 def _is_untouched_default(server, ident_id: str) -> bool:
     """Whether it is the identity there is from the first start on, and nobody has said or connected anything there."""
     if ident_id != "default":
@@ -341,6 +350,7 @@ def identity_change(server, body):
         target = Identity(name, create=False)
         target.rename(body.get("name"))
         state.save(target.directory / "named.json", {"at": time.time(), "source": "rename"})
+        _name_in_commons(server, target)
     elif action == "delete":
         _close_life(server, name)
         state.delete(name)
@@ -372,6 +382,7 @@ def identity_change(server, body):
                 target.begin_anew(text, directory)
             if display:
                 target.rename(display)
+                _name_in_commons(server, target)
             if chosen and target.has_begun():
                 _give_look(server, target, {"take_off": [], "give": [], "wear": []}, wear=True, **look)
             elif chosen:
