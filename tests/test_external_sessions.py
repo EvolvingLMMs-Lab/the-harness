@@ -129,6 +129,27 @@ class AcpClientTests(unittest.TestCase):
                 finally:
                     session.close()
 
+    def test_a_request_is_named_only_when_it_can_be_answered(self):
+        """Who is told the id of a request answers it at once: until the state says that it waits, that is refused."""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            session = AcpSession(directory / "trace", "acp:test", directory, [sys.executable, "-c", ""])
+            session.status, emit, seen = "RUNNING", session.trace.emit, []
+
+            def emitting(event, **fields):
+                seen.append((event, session.status, session.approval_id))
+                return emit(event, **fields)
+
+            with patch.object(session.trace, "emit", emitting):
+                first = session.offer("tool", "first", {"allow_once": "allow"}, lambda _choice: None)
+                second = session.offer("tool", "second", {"allow_once": "allow"}, lambda _choice: None)
+                session.confirm(True, request_id=first)
+                session.confirm(True, request_id=second)
+            self.assertEqual(seen[:2], [("confirmation_request", "RUNNING", None), ("state", "WAITING_FOR_CONFIRMATION", first)])
+            self.assertEqual([one for one in seen if one[1] == "RUNNING"][1:], [("state", "RUNNING", None)])
+            self.assertIn(("state", "WAITING_FOR_CONFIRMATION", second), seen)
+            session.close()
+
     def test_host_starts_acp_without_a_harness_model_and_routes_approval(self):
         with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",
                                                                return_value=Path(temporary)):
