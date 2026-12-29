@@ -299,7 +299,7 @@ def _said_of(value, language: str) -> str:
 
 
 def why_text(failed: dict, language: str = "en") -> str:
-    """Why a step or a work failed: by the kind of failure where the world refused it, which says that in words for the model, and else as whoever failed said it."""
+    """Why a step or a work failed: in our words where the world said it, which has words for the model, and else as whoever failed said it."""
     return word("result", failed["why"], language) if failed.get("why") else " ".join(str(failed.get("reason") or "").split())
 
 
@@ -360,7 +360,7 @@ def work_text(work: dict, language: str = "en") -> dict:
     over = work.get("ended") is not None
     state = "" if work["state"] == "done" else word("result", work["state"], language)
     took = word("took", "took", language, time=took_text(work["ended"] - work["time"], language)) if over else ""
-    return {"text": " · ".join(filter(None, (took, counts_text(work, language)))), "state": state, "reason": why_text(work, language)}
+    return {"text": " · ".join(filter(None, (took, counts_text(work, language)))), "state": state, "reason": "" if work.get("why") == work["state"] else why_text(work, language)}
 
 
 # -- what is said to it ----------------------------------------------------------------------

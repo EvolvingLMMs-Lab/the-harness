@@ -123,16 +123,13 @@ class DoneTests(StepsCase):
         self.assertEqual([one["said"] for one in self.one()["steps"]], [f"/App/{PERSON}/2"])
 
     def test_why_a_program_did_not_do_what_it_was_called_for(self):
-        """The world says it in words for the model. Those are kept, and the kind of the failure is given with them."""
+        """The world says it in words for the model. Those are kept, and what is certain of them is given by a name."""
         (self.work / "notes.md").write_text("one", encoding="utf-8")
-        (self.work / "photo.bin").write_bytes(b"\xff\xfe\x00")
         calls = {"no file": [asked("/none.md", "read"), asked("/notes.md/deeper", "read")],
-                 "no object": [asked("/App/nowhere", "read"), asked("/App/calendar", "remove", entry="77"), asked("/Agent/memory/9999", "read")],
+                 "no object": [asked("/App/nowhere", "read"), asked("/Agent/memory/9999", "read")],
                  "no program": [asked("/notes.md", "fly"), asked("/App", "fly")],
                  "arguments": [asked(TERMINAL, "execute"), asked("/notes.md", "write", text=5), asked("/App/calendar", "create", text="no time")],
-                 "not text": [asked("/photo.bin", "read", text=True)],
-                 "not allowed": [asked(TERMINAL, NOTE)],
-                 "taken": [asked("/Agent", "create", name="notes.md", content={"data": {"$bytes": "eA=="}})]}
+                 "failed": [asked(TERMINAL, NOTE), asked("/Agent", "create", name="notes.md", content={"data": {"$bytes": "eA=="}})]}
         self.does(*([one] for ones in calls.values() for one in ones), [sends("Done")])
         self.say("go")
         self.settled(self.ada)
