@@ -130,6 +130,28 @@ class SingleHostTests(unittest.TestCase):
         self.assertEqual(refused.exception.code, "host_hidden")
         self.assertIn(str(self.data), str(refused.exception))
 
+    def test_host_status_says_a_host_runs_that_its_address_file_does_not_name(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from harness import cli
+        from harness.core.procs import file_lock
+        from harness.host import serving_file
+
+        serving_file(self.data).parent.mkdir(parents=True)
+        address_file(self.data).write_text("{", encoding="utf-8")
+        said = {}
+        with mock.patch.dict(os.environ, {DATA_ENV: str(self.data), HOME_ENV: str(self.folder / "home")}), \
+                file_lock(serving_file(self.data)):
+            for words in (["status"], ["status", "--json"]):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(cli._host_command(words), 0)
+                said[len(words)] = out.getvalue()
+        self.assertIn("a session host runs", said[1])
+        self.assertIn(str(address_file(self.data)), said[1])
+        self.assertEqual(json.loads(said[2])["url"], None)
+
 
 if __name__ == "__main__":
     unittest.main()

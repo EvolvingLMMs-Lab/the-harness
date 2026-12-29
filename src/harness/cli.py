@@ -1833,6 +1833,15 @@ def _host_command(words) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a console whose code page lacks ✓ or →
     host = Host.connect(start=False)
+    if "stop" not in words and host is None and serving():
+        # One runs that host.json does not name (yet): it is no host that is absent.
+        pid = serving_pid()
+        if "--json" in words:
+            output({"pid": pid, "url": None, "address": "unreadable"})
+        else:
+            print(f"a session host runs for {data()}" + (f" (process {pid})" if pid else "")
+                  + f"; {address_file()} does not name it, and the host writes it again within 30 seconds")
+        return 0
     if "stop" in words:
         if host is None and serving():
             # One runs that host.json does not name: it writes the file again (HostServer.watch), and is stopped then.
