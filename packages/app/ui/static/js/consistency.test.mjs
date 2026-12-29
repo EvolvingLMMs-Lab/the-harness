@@ -89,7 +89,7 @@ test('bySource hides redundant unresolved default entries when provider has name
 
 test('all GUI model pickers use unified openModelPicker/openModelConfigPopover with zero raw <select> pickers', () => {
     const modelFiles = [
-        'js/bot_wizard.js',
+        'js/new_agent.js',
         'js/pages/model.js',
         'js/pages/profile.js',
     ]

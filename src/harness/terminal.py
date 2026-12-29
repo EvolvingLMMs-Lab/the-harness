@@ -59,6 +59,7 @@ COMMANDS = {
     "terminal-setup": Command(note="Install a Shift+Enter key binding for newlines in VS Code, Cursor, Windsurf, "
                                    "Alacritty or Zed"),
     "tree": Command(note="The identity's behavior tree"),
+    "blackboard": Command(note="The identity's blackboard"),
     "memory": Command(words="[N]", aliases=("instructions",),
                       note="An identity's memory; in a session, the instruction files (N: open that one)"),
     "skills": Command(note="The skills on this computer"),
@@ -84,7 +85,7 @@ COMMANDS = {
     "channels": Command(aliases=("platforms",), note="The identity's channel accounts"),
     "mcp": Command(note="The MCP servers: list, add, test, turn off, remove"),
     "acp": Command(aliases=("external-agents",), note="The external agents (ACP): add, test, remove"),
-    "ghost": Command(aliases=("agent", "profile"), note="Ghost Bots (identities): use, new, rename, delete"),
+    "ghost": Command(aliases=("agent", "profile"), note="Ghost Bots (identities): use, new, rename, pause, delete"),
     "timeline": Command(note="The timeline of this conversation: who did what when"),
     "transcript": Command(note="The transcript: every step in detail"),
     "environment": Command(note="Where this conversation works; choose where the next one does"),

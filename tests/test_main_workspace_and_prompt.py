@@ -52,7 +52,7 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
             with self.assertRaises(agent_state.WorkspaceError, msg=f"expected rejection for {bad!r}"):
                 agent_state.create("other", work_directory=bad)
         self.assertEqual(agent_state.identities(), ["custom-bot"])
-        self.assertEqual(agent_host._first_settings({"work_directory": str(chosen)}), {})
+        self.assertEqual(agent_host._chosen({"work_directory": str(chosen)})["settings"], {})
 
 
 if __name__ == "__main__":

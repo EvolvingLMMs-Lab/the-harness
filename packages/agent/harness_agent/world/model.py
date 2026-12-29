@@ -41,7 +41,7 @@ from harness.sdk import Preempted, RequestCancellation, SpendingLimit, atomic_wr
 from harness_agent.world.backends import NOT_GIVEN
 
 # What can be tuned, all of it here. Dollars are at list prices.
-LIMITS = (1.0, 1000.0)            # the 24 hour limits that can be set; None: no limit, the default
+LIMITS = spending.QUOTA_DOLLARS   # the 24 hour limits that can be set; None: no limit, the default
 KEPT_SHARE = 1 / 3                # of the limit, that is kept at most; the rest comes back in 24 hours
 START_SHARE = 0.05                # of what is kept at most, that has to be there for an execution to begin
 DEBT_SHARE = 0.25                 # of what is kept at most, that is still owed after using too much
@@ -149,11 +149,7 @@ class Model:
         With neither nothing is changed. Gives what a settings page shows: {limit, left (0 to 100), next (when the
         model can execute again, None if it can now)}."""
         if limit is not NOT_GIVEN:
-            if limit is not None:
-                if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not LIMITS[0] <= limit <= LIMITS[1]:
-                    raise ValueError(f"the 24 hour limit is a number of dollars from {LIMITS[0]:g} to {LIMITS[1]:g}, "
-                                     "or none")
-                limit = float(limit)
+            limit = checked_limit(limit)
         if (fill or limit is not NOT_GIVEN) and not self._path.parent.is_dir():
             raise ValueError(f"the world is not there: {self._path.parent.parent}")
         if limit is not NOT_GIVEN:
@@ -399,6 +395,15 @@ def _parameters(function: Callable[..., Any]) -> Callable[[str], bool]:
         return lambda _name: False
     every = any(one.kind == one.VAR_KEYWORD for one in parameters.values())
     return lambda name: every or name in parameters
+
+
+def checked_limit(limit: Any) -> float | None:
+    """A 24 hour limit that can be set, None if there is to be none; else a ValueError."""
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not LIMITS[0] <= limit <= LIMITS[1]:
+        raise ValueError(f"the 24 hour limit is a number of dollars from {LIMITS[0]:g} to {LIMITS[1]:g}, or none")
+    return float(limit)
 
 
 def open_model(identity: Any, *, clock: Callable[[], float]) -> Model:

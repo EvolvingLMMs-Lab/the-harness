@@ -1,7 +1,7 @@
 // Settings › Usage (Identity): KPI strip with what is left of the model's quota,
 // daily activity chart, and tabbed breakdown (By chat / By model / By type) with search,
 // sorting, hide-deleted filter, Top-N pagination, and click-to-open chat navigation.
-import { esc, tt, usd, formatDuration, modelName, language } from '../i18n.js'
+import { esc, tt, usd, formatDuration, modelName, word } from '../i18n.js'
 import { failed } from '../api.js'
 import { $, on, empty, problem, radios, mark, selectTriggerHtml, wireSelect } from '../ui.js'
 import { filterUsageRows, quotaText } from '../settings_logic.js'
@@ -50,17 +50,17 @@ function bars(days) {
 
 function quotaCard(quota) {
     if (!quota) return ''
-    const text = quotaText(quota, language() === 'zh')
-    const name = quota.limit == null ? '' : `${tt('剩余', 'Left')} · `
+    const text = quotaText(quota)
+    const name = quota.limit == null ? '' : `${word('quota', 'left')} · `
     return `<div class="kpi kpi-budget"><div class="kpi-top"><b>${esc(name ? text.left : text.limit)}</b>`
         + `<button type="button" class="lb" data-act="settings" data-arg="budget">${quota.limit == null ? tt('设上限', 'Set limit') : tt('调整', 'Edit')}</button></div>`
         + (name ? `<div class="meter compact"><i style="width:${quota.left}%"></i></div>` : '')
-        + `<span>${name}${tt('24 小时上限', '24-hour limit')}${name ? ` ${esc(text.limit)}` : ''}</span></div>`
+        + `<span>${name}${word('quota', 'limit')}${name ? ` ${esc(text.limit)}` : ''}</span></div>`
 }
 
 function rowLabel(u, r) {
     if (tab === 'chats') {
-        const base = r.chat === 'main' ? tt('主对话', 'Main conversation') : (r.title || r.chat)
+        const base = r.chat === 'main' ? word('branch', 'main') : (r.title || r.chat)
         return r.there === false ? `${base} ${tt('（已删）', '(deleted)')}` : base
     }
     if (tab === 'models') return modelName(r.model) || r.model || '—'

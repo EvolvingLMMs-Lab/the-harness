@@ -29,6 +29,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode
 
+from harness.sdk import agent_text, requests, spending, workspaces
+from harness.sdk import word as called
 from harness_agent.memory import state
 from harness_agent.places.channels import channels  # noqa: F401  (the host route /api/agent/channels)
 from harness_agent.memory.state import IdentityError
@@ -45,6 +47,18 @@ def connect():
     from harness.sdk import Host
 
     return Host.connect()
+
+
+def make(name: str, body: dict) -> dict:
+    """What the route `/api/agent/<name>` gives that makes an agent. The session host does it, so the agent lives at once; if none runs, and none is needed for what is asked, this process
+    does it by the same route, and the agent lives when a host starts."""
+    from harness.sdk import Host
+
+    if (host := Host.connect(start=bool(body.get("workspace")))) is not None:
+        return host.post(f"/api/agent/{name}", body, 120)
+    from harness_agent.host import api
+
+    return api[name](None, body)
 
 
 class Client:
@@ -87,7 +101,7 @@ class Client:
         said = {"chat": chat, "text": text, **({"about": about} if about else {})}
         if files:
             # Files of this computer go with the message: attached first, then named by where they are.
-            sent = self.post("say", {**said, "content": content_with(text, [self.attach(path, chat) for path in files])})
+            sent = self.post("say", {**said, "content": agent_text.content_of(text, [self.attach(path, chat) for path in files])})
             if not wait:
                 return sent
             raise ValueError("a message with files is sent without waiting (wait=False); its answer is in the chat")
@@ -121,6 +135,13 @@ class Client:
     def memory(self, text=None, node=None, before=None, limit=None) -> dict:
         return self.get("memory", text=text, node=node, before=before, limit=limit)
 
+    def pause(self) -> dict:
+        """Stop its world: what is sent to it enters when it goes on."""
+        return self.post("pause")
+
+    def resume(self) -> dict:
+        return self.post("resume")
+
     def usage(self, week=False, range=None, start=None, end=None) -> dict:
         return self.get("usage", week=1 if week else None, range=range, **{"from": start, "to": end})
 
@@ -146,18 +167,17 @@ class Client:
         return self.get("channels", account=account)["channels"]
 
     def channel_kinds(self) -> dict:
-        """{kinds: [declaration], problems, from}: what the installed packages provide."""
+        """{kinds: [declaration], mcp: [declaration], problems, from}: what the installed packages provide, and the servers of tools."""
         found = self.get("channels")
-        return {key: found.get(key) for key in ("kinds", "problems", "from")}
+        return {key: found.get(key) for key in ("kinds", "mcp", "problems", "from")}
 
     def channel(self, action, **fields) -> dict:
         return self.post("channels", {"action": action, **{k: v for k, v in fields.items() if v is not None}})
 
-
-def content_with(text: str, attached: list) -> list:
-    """The content of a message: the words, and then what was attached for it, each as `attach` gave it."""
-    return [*([{"type": "text", "text": text}] if text.strip() else []),
-            *({"type": "resource_link", "uri": one["uri"], "name": one["name"]} for one in attached)]
+    def people(self) -> tuple:
+        """What it is called, and the identities there are: for who did something (agent_text.participant_text)."""
+        identities = self.host.get("/api/agent/identities") or []
+        return next((one["name"] for one in identities if one["id"] == self.identity and one.get("name")), self.identity), identities
 
 
 def _iso(value):
@@ -226,7 +246,7 @@ def day_name(seconds) -> str:
 
 
 def calendar_rows(week: dict) -> list:
-    """The week as rows the terminal shows: {day, time, mark, kind, title, tail, id, planned}."""
+    """The week as rows the terminal shows: {day, time, mark, title, tail, id, planned}."""
     rows = []
     now = time.time()
     for entry in week.get("entries") or ():
@@ -236,24 +256,20 @@ def calendar_rows(week: dict) -> list:
         if kind == "reaction" or (who == "tree" and kind not in ("asleep", "paused")):
             continue
         if kind in ("asleep", "paused"):
-            label, mark = ("paused", "⏸") if kind == "paused" else ("asleep", "☾")
+            mark = "⏸" if kind == "paused" else "☾"
             tail = "now" if entry.get("live") else f"until {clock(entry['end'])}"
         elif planned:
-            label = {"owner": "yours", "agent": "planned"}.get(entry.get("by"), entry.get("by") or "")
             mark = MARKS["done"] if entry.get("outcome") == "done" else "·"
-            tail = entry.get("kind") if entry.get("kind") not in ("task", None) else ""
-            if entry.get("missed"):
-                # Put at a time that had passed: it never came due, and nothing was done for it.
-                tail = " · ".join(part for part in (tail, "missed") if part)
+            # Missed: put at a time that had passed; it never came due, and nothing was done for it.
+            tail = " · ".join(part for part in (agent_text.calendar_who(entry), kind if kind not in ("task", None) else "", "missed" if entry.get("missed") else "") if part)
         else:
-            label = {"owner": "owner", "tree": "tree", "own": "own"}.get(who, who or kind or "")
             outcome = entry.get("outcome")
             mark = MARKS["refused"] if entry.get("refused") else MARKS.get(outcome or "", "·")
-            tail = " · ".join(part for part in (outcome if outcome not in (None, "done", "refused") else "",
+            tail = " · ".join(part for part in (agent_text.calendar_who(entry), outcome if outcome not in (None, "done", "refused") else "",
                                                  "safety refused" if entry.get("refused") else "",
                                                  entry.get("note") or "") if part)
-        rows.append({"day": day_name(entry["start"]), "time": clock(entry["start"]), "mark": mark, "kind": label,
-                     "title": str(entry.get("title") or ""), "tail": str(tail or ""), "id": entry.get("id"),
+        rows.append({"day": day_name(entry["start"]), "time": clock(entry["start"]), "mark": mark,
+                     "title": str(entry.get("title") or (called("life", "paused") if kind == "paused" else "")), "tail": str(tail or ""), "id": entry.get("id"),
                      "planned": planned, "upcoming": planned and entry["start"] > now, "start": entry["start"]})
     return rows
 
@@ -293,7 +309,7 @@ def _calendar_line(row, with_day=False) -> str:
     when = f"{row['day'][:3]} {row['time']}" if with_day else row["time"]
     tail = f"  {row['tail']}" if row["tail"] else ""
     ident = f"  [{_number(row['id'])}]" if row["planned"] and row.get("id") else ""
-    return f"  {when:<9} {row['mark']:<2} {row['kind']:<8} {row['title'][:48]:<48}{tail}{ident}"
+    return f"  {when:<9} {row['mark']:<2} {row['title'][:48]:<48}{tail}{ident}"
 
 
 def calendar_main(arguments=None):
@@ -383,9 +399,6 @@ def said(text, language="en") -> str:
     return str((text or {}).get(language) or "") if isinstance(text, dict) else str(text or "")
 
 
-WAYS = {"ask first": "ask", "only those listed": "listed", "everyone": "everyone"}  # how the command line calls how it is decided who comes in
-
-
 def channel_lines(rows, kinds=None) -> list:
     """The accounts as the terminal lists them. `kinds`: what harness channels kinds gives
     ({kinds, from}), to say where channels come from when there is nothing to list."""
@@ -395,31 +408,34 @@ def channel_lines(rows, kinds=None) -> list:
             return ["no channel accounts yet: the-harness channels add KIND (" + ", ".join(k["kind"] for k in found) + ")"]
         return ["no channel accounts, and no channel is installed.", said((kinds or {}).get("from"))
                 or "Channels come from packages: the-harness install NAME."]
-    lines = [f"  {'account':<14} {'kind':<12} {'state':<14} {'people':<18} groups"]
+    lines = [f"  {'account':<14} {'kind':<12} {'state':<14} {'people':<24} groups"]
     for row in rows:
         ways, listed = row.get("admission") or {}, {what: len(row.get(what) or ()) for what in ("people", "groups")}
-        who = {what: f"{WAYS.get(ways.get(what), ways.get(what))} · {listed[what]}" if row.get("speaks") else "" for what in listed}
-        state = str(row["state"]) + ("" if row["state"] != "connected" or row.get("online") else " · offline")
-        lines.append(f"  {row['account']:<14} {str(row.get('kind')):<12} {state:<14} {who['people']:<18} {who['groups']}".rstrip())
+        who = {what: f"{called('admission', ways.get(what))} · {listed[what]}" if row.get("speaks") else "" for what in listed}
+        state = agent_text.channel_state(row)
+        lines.append(f"  {row['account']:<14} {str(row.get('kind')):<12} {state:<14} {who['people']:<24} {who['groups']}".rstrip())
         if row.get("values"):
             lines.append("  " + " " * 14 + " " + " · ".join(f"{key} {value}" for key, value in row["values"].items()))
         if row.get("problem") or row.get("reason"):
             lines.append(f"  {'':<14} {row.get('problem') or row['reason']}")
     for row in rows:
         for one in row.get("asking") or ():
-            lines.append(f"  {one['request']} · {row['account']} · {one['name']} · {one['said']} message(s) · asks to come in")
+            lines.append(f"  {one['request']} · {row['account']} · {one['name']} · {agent_text.messages_text(one['said'])} · {called('channel', 'waiting')}")
             lines += [f"    {said['name']}: {said['text']}" for said in one.get("words") or ()]
     return lines
 
 
+def kinds_of(found) -> list:
+    """What can be connected: the kinds of channel, and the servers of tools, declared in the same way."""
+    return [*(found.get("kinds") or ()), *(found.get("mcp") or ())]
+
+
 def kind_lines(found) -> list:
     """The kinds of channel and what each asks for (harness channels kinds)."""
-    kinds = found.get("kinds") or []
-    if not kinds:
-        return ["no channel is installed.", said(found.get("from"))]
-    lines = []
+    kinds = kinds_of(found)
+    lines = [] if found.get("kinds") else ["no channel is installed.", said(found.get("from"))]
     for kind in kinds:
-        lines.append(f"{kind['kind']}  {said(kind['name'])} · package {kind['package']}")
+        lines.append(f"{kind['kind']}  {said(kind['name'])}" + (f" · package {kind['package']}" if kind.get("package") else ""))
         if said(kind.get("about")):
             lines.append(f"  {said(kind['about'])}")
         for field in kind["fields"]:
@@ -514,9 +530,10 @@ def channels_main(arguments=None):
         values = _field_values(rest)
         if args.command == "kinds":
             from harness_agent.places import channels as channels_module
+            from harness_agent.runtime.life_connected import LifeConnected
 
             found_kinds, problems = channels_module.kinds()
-            found = {"kinds": list(found_kinds.values()), "problems": problems, "from": channels_module.FROM}
+            found = {"kinds": list(found_kinds.values()), "mcp": LifeConnected.server_kinds(), "problems": problems, "from": channels_module.FROM}
             _print(args, found, kind_lines(found))
             return 0
         client = _client(args)
@@ -556,7 +573,7 @@ def _channel_add(args, client, values):
     found = client.channel_kinds()
     again = next((row for row in client.channels() if row["account"] == args.kind and row["state"] in ("disconnected", "not connected")), None)
     wanted = again["kind"] if again else args.kind
-    kind = next((row for row in found["kinds"] if row["kind"] == wanted), None)
+    kind = next((row for row in kinds_of(found) if row["kind"] == wanted), None)
     if kind is None and not args.address:
         # A package that provides this kind is installed first, as the settings allow.
         from harness.sdk import ensure_package
@@ -566,13 +583,13 @@ def _channel_add(args, client, values):
         except (ValueError, OSError, RuntimeError):
             pass  # nothing provides it, or nothing may be installed: said below, with where channels come from
         found = client.channel_kinds()
-        kind = next((row for row in found["kinds"] if row["kind"] == wanted), None)
+        kind = next((row for row in kinds_of(found) if row["kind"] == wanted), None)
     if kind is None:
         raise ValueError(f"no installed package provides a channel called {args.kind!r}. " + said(found.get("from")))
     if talk:
         print(f"{said(kind['name'])}: which identity answers on this account? ✓ {client.identity}", file=sys.stderr)
         for field in kind["fields"]:
-            if field["id"] in values or again and field["id"] in again["values"]:
+            if field["id"] in values or again and field["id"] not in again["asks"]:
                 continue
             choices = " / ".join(f"[{c['value']}]" if c["value"] == field.get("default") else str(c["value"])
                                  for c in field.get("choices") or ())
@@ -603,71 +620,63 @@ def _channel_add(args, client, values):
         _print(args, answer, [f"{account} is added; it has not logged in yet. the-harness channels shows when it has"])
         return 1
     if row["state"] != "connected":
-        _print(args, answer, [f"✗ {account} · not connected" + (f": {row['reason']}" if row.get("reason") else "")])
+        _print(args, answer, [f"✗ {account} · {agent_text.channel_state(row)}" + (f": {row['reason']}" if row.get("reason") else "")])
         return 1
-    _print(args, answer, [f"✓ {account} · connected"])
+    _print(args, answer, [f"✓ {account} · {called('channel', 'connected')}"])
     return 0
 
 
 def who_lines(row) -> list:
     """Who comes in on an account."""
-    lines = [f"  {row['account']} · people {WAYS[row['admission']['people']]} · groups {WAYS[row['admission']['groups']]} · each message {'ask' if row['admission'].get('each') else 'no'}"]
+    way = row["admission"]
+    lines = ["  " + " · ".join([row["account"], *(f"{called('comes in', what)}: {called('admission', way[what])}" for what in ("people", "groups")),
+                                f"{called('comes in', 'each')}: {'on' if way.get('each') else 'off'}"])]
     lines += [f"  person {one['participant']['account']:<24} {one['name']}" for one in row["people"]]
-    lines += [f"  group  {one['group']:<24} {one['name']} · {one['hears']}" for one in row["groups"]]
+    lines += [f"  group  {one['group']:<24} {one['name']} · {called('hears', one['hears'])}" for one in row["groups"]]
     there = {one["group"] for one in row["groups"]}
     lines += [f"  group  {one['id']:<24} {one.get('name') or ''} · not admitted" for one in row.get("known_groups") or () if one["id"] not in there]
     return lines
 
 
-def _item(item) -> str:
-    """What a judgment is about, or what caused a tick, in one line."""
-    if item == "cause":
-        return item
-    where = f" {item['object']}" if item.get("object") else f" in {item['in']}" if item.get("in") else " (no object)" if item.get("no_object") else ""
-    return f"{item['what']}{where}" + (" (cause)" if item.get("cause") else "")
+def memory_lines(found) -> list:
+    """The records of the memory, and what to give for those that follow."""
+    return [f"  {agent_text.record_row(one)[:160]}" for one in found["records"]] + ([f"  --before {found['before']}"] if found["before"] else []) or ["  empty"]
 
 
-def _action(action) -> str:
-    return f"{action['path']} {action['program']}" if action["kind"] == "call" else action["kind"]
+def request_lines(found) -> list:
+    """What waits for the person's consent, and what is allowed without: it is decided in the app or in the terminal chat.
+    Of the objects those are shown by which something is done outside: where commands are executed, the connections, and the App itself."""
+    lines = [f"  {requests.line(one, found)}" for one in requests.unanswered(found)]
+    rules = [f"  {requests.name_of(one['object'], found)[:24]:<24} {requests.program_text(rule['program']):<34} {requests.rule_text(rule)}"
+             for one in found.get("objects") or () if one["object"] == requests.APP or one.get("title") or requests.EXECUTE in (one.get("programs") or {})
+             for rule in requests.may(found, one["object"])]
+    return [*(lines or ["  empty"]), *([""] if rules else []), *rules]
 
 
-def tree_lines(nodes) -> list:
-    """The nodes in the order they are walked, each under the one that contains it."""
-    lines = []
-    for node in nodes:
-        judgments = [f"{_item(one['item'])} {one['direction']} "
-                     f"{clock(one['threshold']['at']) if isinstance(one['threshold'], dict) else format(one['threshold'], '.1f')}"
-                     for one in node["condition"]]
-        does = f"  ->  {_action(node['action'])}" if "action" in node else ""
-        depth = node["node"].count("/") - nodes[0]["node"].count("/")
-        lines.append(f"{'  ' * depth}{node['node'].rpartition('/')[2]}. {node['kind']}" + (f"  {' and '.join(judgments)}" if judgments else "") + does)
-    return lines
+def message_lines(records, name) -> list:
+    """The messages of a conversation, each with its number."""
+    return [f"  {row['seq']:>5}  {agent_text.when(row.get('time'))}  {name if row['event'] == 'reply' else row.get('name') or called('participant', 'you')}: {' '.join(str(row.get('text') or '').split())}"[:160]
+            for row in records] or ["  empty"]
 
 
-def memory_lines(records) -> list:
-    lines = []
-    for one in records:
-        if "text" in one:
-            said = " ".join(one["text"].split())
-        else:
-            result = one["result"] or {}
-            said = f"{one['node']}  {_item(one['cause'])}  {result.get('ended') or result.get('returned') or 'running'}"
-        lines.append(f"  {day_name(one['time'])} {clock(one['time'])}  {said}"[:160])
-    return lines or ["  empty"]
+def usage_lines(answer) -> list:
+    """What was spent today and over the stretch that is asked for, and the quota."""
+    today, tasks = answer["today"], answer["by_task"]
+    head = [f"Today ({today['date']}): {today['calls']} calls"] if not answer["budget_available"] else spending.report(today)
+    sources = [*({"kind": "chat", "id": one["chat"], **one} for one in answer["by_chat"]), *tasks]
+    span = answer | {"by_source": sorted(sources, key=lambda one: (-one["cost_usd"], -one["calls"]))}
+    return [*head, *(f"{name}: {value}" for name, value in spending.quota_rows(answer["quota"])), *(spending.span_lines(span) if answer["range"] != "today" else [])]
 
 
 def workspace_lines(rows) -> list:
-    from harness.sdk import workspaces
-
-    return [f"  {row['title'][:28]:<28} {workspaces.state_of(row) or 'connected':<12} {workspaces.where(row)}" for row in rows]
+    return [f"  {row['title'][:28]:<28} {workspaces.state_of(row):<12} {workspaces.where(row)}" for row in rows]
 
 
 def window_lines(messages, commands) -> list:
     """What was said about a workspace and what was executed there, by time."""
-    rows = [(row["time"], f"{'you' if row['event'] == 'user' and row.get('from_owner', True) else row.get('name') or 'it'}: {row['text']}") for row in messages]
+    rows = [(row["time"], f"{called('participant', 'you') if row['event'] == 'user' and row.get('from_owner', True) else row.get('name') or called('participant', 'agent')}: {row['text']}") for row in messages]
     for one in commands:
-        state = f"by {one['by']}" if one.get("by") else "running" if one["state"] == "started" else f"exit {one['exit_code']}" if one["state"] == "ended" else f"{one['state']}: {one['reason']}"
-        rows.append((one["time"], f"$ {one['command']}  · {state}"))
+        rows.append((one["time"], f"$ {requests.exact(one['command'])}  · {workspaces.became(one)}" + (f": {one['reason']}" if one["state"] == "failed" and one.get("reason") else "")))
     return [f"  {day_name(when)} {clock(when)}  {text}" for when, text in sorted(rows, key=lambda row: row[0])]
 
 
@@ -686,11 +695,11 @@ def library_main(words) -> int:
     def run():
         client = _client(args)
         if args.what == "tree":
-            nodes = client.behavior_tree()
-            _print(args, nodes, tree_lines(nodes))
+            found = client.get("behavior_tree")
+            _print(args, found["nodes"], agent_text.tree_rows(found))
         else:
             found = client.memory(args.query, before=args.before, limit=args.limit)
-            _print(args, found, memory_lines(found["records"]) + ([f"  --before {found['before']}"] if found["before"] else []))
+            _print(args, found, memory_lines(found))
         return 0
 
     return _guard("library", run)
@@ -787,13 +796,12 @@ def showcase_main(arguments=None) -> int:
         what = args.what or "list"
         if what == "list":
             res = client.get("showcase")
-            lines = [f"{_number(it['id'])} · {it['title']} [{it.get('kind', 'file')}] · {it['by']}{_not_published(it)}" for it in (res.get("items") or [])]
-            _print(args, res, lines or ["(empty)"])
+            _print(args, res, [agent_text.work_row(one, *client.people()) for one in res.get("items") or []] or ["(empty)"])
         elif what == "read":
             res = client.get("showcase", id=args.id)
-            it = res.get("item") or {}
-            _print(args, res, [f"{it.get('title', '')} · {it.get('by', '')}", "", str(it.get("content") or it.get("preview") or "")]
-                   + ["", *(f"{one['by']}: {one['text']}" for one in it["comments"])] * bool(it.get("comments")))
+            it, people = res.get("item") or {}, client.people()
+            _print(args, res, [f"{it.get('title', '')} · {agent_text.participant_text(it.get('by'), *people)}", "", str(it.get("content") or it.get("preview") or "")]
+                   + ["", *(agent_text.comment_row(one, *people) for one in it["comments"])] * bool(it.get("comments")))
         elif what == "publish":
             res = client.post("showcase", {"action": "publish", "title": args.title, "path": args.path, "content": args.content, "name": args.name, "summary": args.summary})
             _print(args, res, [f"published {_number(res['item']['id'])}: {res['item']['title']}"])
@@ -806,10 +814,6 @@ def showcase_main(arguments=None) -> int:
         return 0
 
     return _guard("showcase", run)
-
-
-def _not_published(item) -> str:
-    return "" if item.get("state") in (None, "published") else f" · {item['state']}"
 
 
 def tasks_main(arguments=None) -> int:
@@ -828,8 +832,8 @@ def tasks_main(arguments=None) -> int:
         client = _client(args)
         if args.what in (None, "list"):
             res = client.get("tasks")
-            _print(args, res, [f"{_number(one['id'])} · {' '.join(one['text'].split())} [{one['state']}] · {one['by']}"
-                               + (f" → {one['claimed_by']}" if one["claimed_by"] else "") for one in res["tasks"]] or ["(empty)"])
+            people = client.people()
+            _print(args, res, [agent_text.task_row(one, *people) for one in res["tasks"]] or ["(empty)"])
             return 0
         path = args.id if args.what == "claim" and "/" in args.id else f"/App/tasks/{args.id}" if args.what == "claim" else None
         res = client.post("exchange", {"component": "tasks", "kind": args.what, "object": path,

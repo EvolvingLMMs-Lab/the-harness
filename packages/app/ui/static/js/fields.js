@@ -17,6 +17,7 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
     if (!type) return '' // a setting this host does not have
     const label = settingTitle(name, spec, title)
     const hint = settingHint(spec)
+    if (type === 'map' && spec.labels) return switchRows(name, spec, value)
     const id = `sr-${name}`.replace(/[^A-Za-z0-9_-]/g, '-')
     const offered = choices || choicesOf(spec, only)
     const range = (type === 'int' || type === 'float') && Array.isArray(spec.bounds) ? spec.bounds : []
@@ -49,9 +50,16 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
         + `<div><b id="${id}">${esc(label)}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}</b>${hint ? `<small>${esc(hint)}</small>` : ''}</div><div class="ctl">${control}</div></div>`
 }
 
+// A map of switches: a row for each that the host names. One that is not in the map is on, and one that the host does not name is kept.
+function switchRows(name, spec, value) {
+    return Object.entries(spec.labels).map(([key, words]) => `<div class="sr" data-name="${esc(name)}" data-type="switch" data-switch="${esc(key)}" data-map="${esc(JSON.stringify(value || {}))}">`
+        + `<div><b>${esc(said(words))}</b></div><div class="ctl">${toggle((value || {})[key] !== false, said(words))}</div></div>`).join('')
+}
+
 // save(name, value) → the result of the request ({ok} or {ok: false, error, fix});
 // rules(name, told) opens the editor of a list of rules and tells `told` the list after each change.
 export function wireSettings(pane, save, rules) {
+    const maps = {} // of a map of switches, each saves the whole, one after another
     $$('.sr[data-name]', pane).forEach((row) => {
         const { name, type } = row.dataset
         const holder = row.querySelector('.ctl')
@@ -60,6 +68,15 @@ export function wireSettings(pane, save, rules) {
             else flash(holder, (r && r.error) || tt('保存失败', 'Failed to save'), { error: true, fix: (r && r.fix) || '' })
             return !!(r && r.ok)
         }
+        const switchTo = (want) => {
+            const map = maps[name] ||= { value: JSON.parse(row.dataset.map), saved: Promise.resolve() }
+            return map.saved = map.saved.then(async () => {
+                const next = { ...map.value, [row.dataset.switch]: want }
+                const r = await save(name, next)
+                if (r && r.ok) map.value = next
+                return r
+            })
+        }
         const edit = row.querySelector('[data-rules]')
         if (edit) edit.onclick = () => rules(name, (list) => { row.querySelector('[data-count]').textContent = count(list.length) })
         const t = row.querySelector('.tog')
@@ -67,7 +84,7 @@ export function wireSettings(pane, save, rules) {
             t.onclick = () => {
                 if (t.getAttribute('aria-busy') === 'true') return
                 const want = !t.classList.contains('on')
-                lock(t, save(name, want).then((r) => { if (done(r)) { t.classList.toggle('on', want); t.setAttribute('aria-checked', want ? 'true' : 'false') } }))
+                lock(t, (type === 'switch' ? switchTo(want) : save(name, want)).then((r) => { if (done(r)) { t.classList.toggle('on', want); t.setAttribute('aria-checked', want ? 'true' : 'false') } }))
             }
         }
         const selBtn = row.querySelector('[data-select][data-choices]')

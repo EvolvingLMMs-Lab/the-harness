@@ -5,7 +5,6 @@ counts calls without a price apart instead of as $0."""
 import time
 from types import SimpleNamespace
 import unittest
-from unittest import mock
 from unittest.mock import Mock
 
 import helpers  # noqa: F401  (source paths)
@@ -55,34 +54,37 @@ class CostHiddenTests(unittest.TestCase):
             line = "".join(text for _, text in chat._status())
         self.assertIn("工作 (work) · today $0.46 · 1 unpriced calls", line)
 
-    def test_usage_command_shows_spending_and_changes_the_quota(self):
+    def test_the_usage_command_changes_the_quota_through_the_host(self):
+        import asyncio
         import tempfile
-        from harness.spending import Account
         with tempfile.TemporaryDirectory() as folder:
-            account = Account(folder)
-            account.charge(SimpleNamespace(model="m"), {"cost_usd": 1.25}, {"kind": "task", "id": "r1", "title": "fix CI"})
-            chat = self.chat()
+            model, posted = Model(folder, clock=time.time), []
+
+            def post(name, body):
+                posted.append((name, body))
+                return {"quota": model.change(**body)}
+
+            chat, notes, tasks = self.chat(), [], []
             chat.identity = {"id": "work", "name": "work", "account": folder}
-            printed = []
-            chat._print = lambda *lines: printed.extend(str(line) for line in lines)
-            model = Model(folder, clock=time.time)
-            with mock.patch("harness.extensions.first", return_value=lambda _id: model):
-                chat.do_usage("")
-                self.assertIn("$1.25", printed[0])
-                self.assertTrue(any("fix CI" in line for line in printed))
-                self.assertEqual(printed[-2:], ["24-hour limit: No limit", "Left: 100%"])
-                chat.do_usage("limit 3")
-                self.assertEqual(printed[-2:], ["24-hour limit: $3", "Left: 100%"])
-                use(model, 0.5)
-                chat.do_usage("fill")
-                self.assertEqual(printed[-2:], ["24-hour limit: $3", "Left: 100%"])
-                chat.do_usage("limit none")
-                self.assertEqual(printed[-2:], ["24-hour limit: No limit", "Left: 100%"])
-            chat.identity = None
-            notes = []
             chat.note = lambda text, style="dim": notes.append(text)
-            chat.do_usage("")
-            self.assertIn("per agent identity", notes[0])
+            chat.app.create_background_task = tasks.append
+            chat._client = lambda: SimpleNamespace(identity="work", post=post)
+
+            def usage(words):
+                chat.do_usage(words)
+                while tasks:
+                    asyncio.run(tasks.pop())
+                return notes[-1]
+
+            self.assertEqual(usage("limit 3"), "24-hour limit $3 · Left 100%")
+            use(model, 0.5)
+            self.assertEqual(usage("fill"), "24-hour limit $3 · Left 100%")
+            self.assertEqual(usage("limit none"), "24-hour limit No limit · Left 100%")
+            for wrong in ("limit 0.5", "limit 1001", "limit x", "limit nan"):
+                self.assertIn("Enter 1–1000, or leave empty for no limit", usage(wrong))
+            self.assertEqual(posted, [("usage", {"limit": 3.0}), ("usage", {"fill": True}), ("usage", {"limit": None})])
+            chat.identity = None
+            self.assertIn("per agent identity", usage(""))
 
     def chat(self):
         chat = bare_chat(status="IDLE", model="deepseek/deepseek-v4.1-flash")

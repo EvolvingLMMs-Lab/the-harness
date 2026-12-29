@@ -2,25 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Face } from './partner_face.js'
 import { readFileSync } from 'node:fs'
-import { faceModel, addRecipe, birthFace, dressing, faceOf, initialFace, switchFace, validUpload, wornBy, newId } from './partner_recipe.js'
+import { faceModel, dressing, faceOf, initialFace, switchFace, validUpload, wornBy } from './partner_recipe.js'
 
 globalThis.location ??= { search: '' }
 globalThis.navigator ??= { language: 'en' }
 const { outfitChange, outfitStatus } = await import('./partner_studio.js')
 
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const seed = '12345678-0000-4000-a000-123456789abc'
 const deep = initialFace('deepseek', seed)
 
-// The recipe in a PNG, as the host reads it.
-function recipeIn(bytes) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
-    for (let i = 8; i < bytes.length; i += 12 + view.getUint32(i)) {
-        if (view.getUint32(i + 4) === 0x67625243) return JSON.parse(new TextDecoder().decode(bytes.subarray(i + 8, i + 8 + view.getUint32(i))))
-    }
-}
-
-test('a look goes into objects and out of them as it was, and into the picture for its card', () => {
+test('a look goes into objects and out of them as it was', () => {
     for (const model of ['DeepSeek', 'Claude', 'gpt-5', 'Gemini', 'Grok', 'Qwen', 'Kimi', '豆包', 'local']) {
         const face = initialFace(model, seed)
         for (const one of [face, Face.tint(face, 'eyes', 'left', '#123456'), Face.random(face, seed), Face.pick(face, 'hair', 'bare'), Face.pick(face, 'face', 'slim')]) {
@@ -29,9 +20,6 @@ test('a look goes into objects and out of them as it was, and into the picture f
             assert.equal(Face.url(faceOf(worn)), Face.url(one))
             assert.deepEqual(wornBy(faceOf(worn)), worn)
         }
-        const recipe = recipeIn(addRecipe(png, { ...face, model: 'secret-provider', name: 'secret-holder' }))
-        assert.ok(!JSON.stringify(recipe).includes('secret-'))
-        assert.deepEqual(wornBy(recipe), wornBy(face))
     }
 })
 test('what is worn can hold anything, and only what can be drawn is', () => {
@@ -69,9 +57,7 @@ test('changing model keeps manual choices and birth pigment, automatic shape fol
     assert.equal(dressed.colors['eyes.right'], undefined)
     assert.deepEqual(Face.pick(dressed, 'wear', 'p1'), dressed)
 })
-test('name collisions, non-latin names and uploaded file limits', () => {
-    assert.notEqual(newId('A', [{ id: 'a' }]), 'a')
-    assert.match(newId('蓝蓝', []), /^[a-z0-9][a-z0-9_-]{0,47}$/)
+test('uploaded file limits', () => {
     assert.ok(validUpload({ type: 'image/jpeg', size: 8 * 1024 ** 2 }))
     assert.ok(!validUpload({ type: 'image/png', size: 8 * 1024 ** 2 + 1 }))
     assert.ok(!validUpload({ type: 'image/svg+xml', size: 100 }))
@@ -160,7 +146,7 @@ test('what can be drawn is the same for the host', () => {
     const table = source.slice(source.indexOf('DRAWN = {'), source.indexOf('ALSO = {'))
     const host = Object.fromEntries([...table.matchAll(/^    "(\w+)": \{([\s\S]*?)\}/gm)].map(([, field, rows]) =>
         [field, Object.fromEntries([...rows.matchAll(/"([^"]+)": "([^"]+)"/g)].map(found => found.slice(1)))]))
-    const faces = [initialFace('claude', 'a'), ...Array.from({ length: 200 }, (_, i) => birthFace('partner-' + i))]
+    const faces = [initialFace('claude', 'a'), ...Array.from({ length: 200 }, (_, i) => initialFace('', 'partner-' + i))]
     const here = tab => Object.fromEntries(faces.flatMap(face => Face.options(face, tab)).map(one => [one.id, one.en]))
     for (const field of ['decor', 'wear', 'face', 'eyes']) assert.deepEqual(host[field], here(field))
     for (const id of Object.keys({ ...here('hair'), ...here('bangs') })) assert.ok(host.hair[id], id)

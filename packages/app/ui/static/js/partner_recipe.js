@@ -1,14 +1,5 @@
 import { Face } from './partner_face.js'
 
-export function newId(name, identities) {
-    const text = String(name).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
-    const base = /^[a-z0-9]/.test(text) ? text.slice(0, 40) : 'partner-' + crypto.randomUUID().slice(0, 8)
-    const taken = new Set(identities.map(a => a.id))
-    let id = base, n = 1
-    while (taken.has(id)) id = base + '-' + ++n
-    return id
-}
-
 export const validUpload = file => file?.size > 0 && file.size <= 8 * 1024 ** 2
     && ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
 
@@ -22,13 +13,6 @@ export function initialFace(model, seed = crypto.randomUUID()) {
     const face = Face.make(model, seed)
     face.model = Face.template(model) < 0 ? '' : Face.family(model)
     return face
-}
-
-// A partner without a saved look has the one its id gives it: the same everywhere, and the same
-// after its model is changed.
-export function birthFace(id) {
-    const seed = [...String(id)].reduce((h, c) => (31 * h + c.codePointAt(0)) >>> 0, 17).toString(16)
-    return initialFace('', seed)
 }
 
 export function switchFace(face, model, manual) {
@@ -102,35 +86,6 @@ export function dressing(was, face, accessories = wornBy(was)) {
     }
 }
 
-// The host stores PNGs verbatim. An ancillary private PNG chunk carries only
-// the drawing recipe, for whoever begins with that look (harness_agent.identity.look).
-// The last uppercase letter marks it unsafe to copy after image transformations.
-const type = 0x67625243 // gbRC
-const fields = ['version','variation','seed','birthSeed','template','hair','bangs','coveredHair','wear','face','eyes','decor','colors']
-function crc(bytes) {
-    let c = 0xffffffff
-    for (const byte of bytes) {
-        c ^= byte
-        for (let i = 0; i < 8; i++) c = (c >>> 1) ^ ((c & 1) ? 0xedb88320 : 0)
-    }
-    return (c ^ 0xffffffff) >>> 0
-}
-export function addRecipe(bytes, face) {
-    const recipe = Object.fromEntries(fields.map(key => [key, face[key]]))
-    const data = new TextEncoder().encode(JSON.stringify(recipe))
-    if (data.length > 16384) throw new RangeError('recipe')
-    const n = bytes.length - 12
-    const out = new Uint8Array(bytes.length + 12 + data.length)
-    const view = new DataView(out.buffer)
-    out.set(bytes.subarray(0, n))
-    view.setUint32(n, data.length)
-    view.setUint32(n + 4, type)
-    out.set(data, n + 8)
-    view.setUint32(n + 8 + data.length, crc(out.subarray(n + 4, n + 8 + data.length)))
-    out.set(bytes.subarray(n), n + data.length + 12)
-    return out
-}
-
 export async function portraitPng(face) {
     const img = new Image()
     img.src = Face.url(face, 512)
@@ -138,12 +93,5 @@ export async function portraitPng(face) {
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 512
     canvas.getContext('2d').drawImage(img, 0, 0, 512, 512)
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
-    const bytes = addRecipe(new Uint8Array(await blob.arrayBuffer()), face)
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(reader.result)
-        reader.onerror = () => reject(reader.error)
-        reader.readAsDataURL(new Blob([bytes], { type: 'image/png' }))
-    })
+    return canvas.toDataURL('image/png')
 }

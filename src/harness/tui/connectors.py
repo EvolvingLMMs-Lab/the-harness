@@ -23,12 +23,13 @@ from shlex import join, split
 import time
 from urllib.parse import urlencode
 
+from .. import requests
+from ..agent_text import channel_state, messages_text
+from ..words import WORDS, word
 from . import views
-from .requests import ALLOW, RULES, WITHDRAW, reason, rule_name
 
 TITLES = {"channels": "Channels", "mcp": "MCP servers", "acp": "External agents"}
-STATES = {"connected": "online", "unavailable": "its package is gone"}  # one that says itself is not here
-WAYS = (("ask first", "Ask first"), ("only those listed", "Only those listed"), ("everyone", "Everyone"))
+WAYS = tuple(WORDS["admission"])  # how it is decided who comes in
 HINT = "↑ ↓ move · Enter open · a add · t test · x remove · esc back"
 # A server's state (host/connectors.py mcp_row) in words.
 MCP_STATES = {"off": "off", "waiting": "waiting for the browser", "sign_in": "sign-in needed", "untested": "not tested",
@@ -54,12 +55,6 @@ def asks(entry) -> str:
     if entry.get("command"):
         return "runs here"
     return "no sign-in" if entry.get("auth") == "none" else "remote"
-
-
-def state_of(row) -> str:
-    if row.get("state") == "connected" and not row.get("online"):
-        return "offline"
-    return STATES.get(row.get("state"), str(row.get("state")))
 
 
 def en(words) -> str:
@@ -90,20 +85,20 @@ def listing(found: dict) -> tuple[list, list, list]:
     channels = found.get("channels")
     group("channels", "" if channels is not None else "of an agent identity: the-harness --identity ID")
     if channels is not None and not problem("channels"):
-        kinds = {kind["kind"]: kind for kind in channels.get("kinds") or ()}
+        kinds = {kind["kind"]: kind for kind in kinds_of(channels)}
         for row in channels.get("channels") or ():
             kind = en((kinds.get(row.get("kind")) or {}).get("name")) or en(row.get("name")) or str(row.get("kind"))
             values = ", ".join(f"{key} {value}" for key, value in (row.get("values") or {}).items())
-            rows.append(" · ".join(filter(None, (f"{str(row.get('title') or row['account'])[:22]:<22} {kind[:16]:<16} {state_of(row):<14}", row.get("reason") if row.get("state") != "connected" else "", values))))
+            rows.append(" · ".join(filter(None, (f"{str(row.get('title') or row['account'])[:22]:<22} {kind[:16]:<16} {channel_state(row):<14}", row.get("reason") if row.get("state") != "connected" else "", values))))
             items.append(("account", row))
             for request in row.get("asking") or ():
-                rows.append(f"  {request['name']} · {request['said']} message{'' if request['said'] == 1 else 's'} · asks to come in")
+                rows.append(f"  {request['name']} · {messages_text(request['said'])} · {word('channel', 'waiting')}")
                 items.append(("request", row, request))
         for kind, why in (channels.get("problems") or {}).items():
             headers.append(len(rows))
             rows.append(f"  {kind}: its declaration does not read ({why})")
             items.append(("group", "channels"))
-        rows.append("＋ Add a channel" if channels.get("kinds") or channels.get("mcp") else "＋ Add a channel (no channel package is installed yet)")
+        rows.append("＋ Add a channel" if kinds else "＋ Add a channel (no channel package is installed yet)")
         items.append(("add", "channels"))
     group("mcp")
     if not problem("mcp"):
@@ -191,10 +186,13 @@ async def _menu(title, about, actions) -> str | None:
 
 # -- channels ------------------------------------------------------------------------------
 
+def kinds_of(channels: dict) -> list:
+    """What can be connected: the kinds of channel and the servers of tools, declared in the same way."""
+    return [*(channels.get("kinds") or ()), *(channels.get("mcp") or ())]
+
+
 async def _add_channel(host, client, channels, note):
-    kinds = [*(channels.get("kinds") or ()), *({"kind": one["what"], "name": one["title"], "about": one.get("about"), "fields": [
-        {"id": row["name"], "label": row.get("label") or row["name"], "kind": "secret" if row.get("secret") else "text", "required": not row.get("optional")} for row in one["inputs"]]}
-        for one in channels.get("mcp") or ())]
+    kinds = kinds_of(channels)
     if not kinds:
         await views.read("Add a channel", en(channels.get("from")) or "Channels come from channel packages; none is installed.")
         return
@@ -273,13 +271,13 @@ async def _decide(client, account, kind, content):
     """The person decides who comes in on a connection."""
     answer = await _wait("Saving", lambda: client.post("consent", {"object": f"/App/{account}", "kind": kind, "content": content}))
     if not (answer.get("entered") or answer.get("waits")):
-        raise ValueError(reason(answer.get("reason")))
+        raise ValueError(requests.reason(answer.get("reason")))
 
 
 async def _asks(client, row, request):
     """Somebody asks to come in: what they said, and the answers."""
     said = "\n".join(f"{one['name']}: {one['text']}" for one in request.get("words") or ())
-    action = await _menu(f"{request['name']} · {row.get('title') or row['account']}", said, [("admit", "Admit"), ("refuse", "Refuse"), ("later", "Later")])
+    action = await _menu(f"{request['name']} · {row.get('title') or row['account']}", said, [*((name, word("comes in", name)) for name in ("admit", "refuse")), ("later", "Later")])
     if action in ("admit", "refuse"):
         await _decide(client, row["account"], "admit", {"request": request["request"], "admitted": action == "admit"})
 
@@ -290,26 +288,26 @@ async def _who(client, account):
     while True:
         row, = (await _wait("Reading", lambda: client.get("channels", account=account)))["channels"]
         way = row["admission"]
-        listed = [("people", one, one["name"]) for one in row["people"]] + [("groups", one, f"{one['name']} · {'mentions only' if one['hears'] == 'addressed' else 'all messages'}") for one in row["groups"]]
+        listed = [("people", one, one["name"]) for one in row["people"]] + [("groups", one, f"{one['name']} · {word('hears', one['hears'])}") for one in row["groups"]]
         there = {one["group"] for one in row["groups"]}
         others = [one for one in row.get("known_groups") or () if one["id"] not in there]
-        lines = [f"People   {dict(WAYS)[way['people']]}", f"Groups   {dict(WAYS)[way['groups']]}", f"Ask before each message   {'on' if way.get('each') else 'off'}",
+        lines = [*(f"{word('comes in', what):<33} {word('admission', way[what])}" for what in ("people", "groups")), f"{word('comes in', 'each'):<33} {'on' if way.get('each') else 'off'}",
                  *(f"[x] {label}" for _, _, label in listed), *(f"[ ] {one.get('name') or one['id']}" for one in others)]
-        picked = await views.choose("Who comes in", lines, current=at, hint="↑↓ move · Enter change · Esc back")
+        picked = await views.choose(word("comes in", "title"), lines, current=at, hint="↑↓ move · Enter change · Esc back")
         if picked is None:
             return
         at = picked
         if picked < 2:
             what = ("people", "groups")[picked]
-            which = await views.choose(what.capitalize(), [label for _, label in WAYS], current=[name for name, _ in WAYS].index(way[what]))
+            which = await views.choose(word("comes in", what), [word("admission", name) for name in WAYS], current=WAYS.index(way[what]))
             if which is not None:
-                await _decide(client, account, "admission", {what: WAYS[which][0]})
+                await _decide(client, account, "admission", {what: WAYS[which]})
         elif picked == 2:
             await _decide(client, account, "admission", {"each": not way.get("each")})
         elif picked - 3 < len(listed):
             what, one, label = listed[picked - 3]
-            hears = [] if what == "people" else [("all", "All messages"), ("addressed", "Mentions only")]
-            action = await _menu(one["name"], "", [*hears, ("remove", "Admit no more")])
+            hears = [] if what == "people" else list(WORDS["hears"])
+            action = await _menu(one["name"], "", [*((name, word("hears", name)) for name in hears), ("remove", "Admit no more")])
             if action == "remove":
                 await _decide(client, account, "admit", {what: [one["participant"] if what == "people" else one["group"]], "admitted": False})
             elif action:
@@ -323,33 +321,32 @@ async def _rules(client, account):
     at = 0
     while True:
         found = await _wait("Reading", lambda: client.get("consent"))
-        own = next(one for one in found["objects"] if one["object"] == f"/App/{account}")
-        names = list(own["programs"])
-        picked = await views.choose("What the agent may do", [f"{rule_name({'program': name}):<34} {RULES[own['programs'][name]]}" for name in names], current=at, hint="↑↓ move · Enter change · Esc back")
+        rules = requests.may(found, f"/App/{account}")
+        picked = await views.choose(word("consent", "may"), [f"{requests.program_text(rule['program']):<34} {requests.rule_text(rule)}" for rule in rules], current=at, hint="↑↓ move · Enter change · Esc back")
         if picked is None:
             return
         at = picked
-        await _decide(client, account, WITHDRAW if own["programs"][names[picked]] != "nobody" else ALLOW, {"program": names[picked]})
+        await _decide(client, account, requests.WITHDRAW if requests.allowed(rules[picked]) else requests.ALLOW, {"program": rules[picked]["program"]})
 
 
 async def _account(client, channels, row, key, note):
-    kind = next((kind for kind in channels.get("kinds") or () if kind["kind"] == row.get("kind")), {})
+    kind = next((kind for kind in kinds_of(channels) if kind["kind"] == row.get("kind")), {})
     account, off = row["account"], row.get("state") in ("disconnected", "not connected")
     fields = [field for field in kind.get("fields") or () if not field.get("at_first")]
     if key in ("t", "x"):
         action = {"t": "test", "x": "remove"}[key]
     else:
-        about = "\n".join([f"state    {state_of(row)}", *([f"reason   {row['reason']}"] if row.get("reason") else []), *[f"{name:<8} {value}" for name, value in (row.get("values") or {}).items()]])
+        about = "\n".join([f"state    {channel_state(row)}", *([f"reason   {row['reason']}"] if row.get("reason") else []), *[f"{name:<8} {value}" for name, value in (row.get("values") or {}).items()]])
         action = await _menu(f"{row.get('title') or account}", about, [
-            *([("connect", "Connect")] if off else [("test", "Test it")]), *([("who", "Who comes in")] if row.get("speaks") else []), ("rules", "What the agent may do"),
+            *([("connect", "Connect")] if off else [("test", "Test it")]), *([("who", word("comes in", "title"))] if row.get("speaks") else []), ("rules", word("consent", "may")),
             *([("set", "Change a value")] if fields and not off else []), *([] if off else [("disconnect", "Disconnect")]), ("remove", "Remove")])
     if action == "test":
         result = (await _wait(f"Testing {account}", lambda: client.post("channels", {"action": "test", "account": account})))["result"]
         await views.read(f"{account} answers", "\n".join(f"{name:<8} {value}" for name, value in result.items()))
     elif action == "connect":
         values = {}
-        for field in [field for field in kind.get("fields") or () if field.get("kind") == "secret"]:
-            if (value := await _field(field, None)) is None:
+        for field in [field for field in kind.get("fields") or () if field["id"] in (row.get("asks") or ())]:
+            if (value := await _field(field, field.get("default"))) is None:
                 return
             if value:
                 values[field["id"]] = value
@@ -371,7 +368,7 @@ async def _account(client, channels, row, key, note):
     elif action == "disconnect":
         await _wait("Disconnecting", lambda: client.post("channels", {"action": "disconnect", "account": account}))
         note(f"disconnected {account}")
-    elif action == "remove" and await views.confirm(f"Remove {account} from {client.identity}? Everything in it is gone, and that cannot be undone.", yes="Remove"):
+    elif action == "remove" and await views.confirm(f"Remove {account} from {client.identity}? {word('cost', 'remove')}", yes="Remove"):
         await _wait("Removing", lambda: client.post("channels", {"action": "remove", "account": account}))
         note(f"removed {account}")
 

@@ -7,9 +7,10 @@ description: "给 agent 一个长久的名字，说明它是谁，让多个身�
 
 ## 第一个身份
 
-第一个身份的 id 是 `default`。和它说话：
+没有自动出现的身份，第一个和之后的每一个都这样新建：首次使用时，应用和终端都先问模型，再新建它。也可以在这里新建，然后和它说话：
 
 ```sh
+the-harness agent new --name "Nova"
 the-harness agent say "Remember that pull requests are written in English"
 the-harness agent
 ```
@@ -26,9 +27,11 @@ the-harness agent rename "小林" --identity work
 the-harness agent list
 ```
 
-新身份可以带一段说明它是谁的文字：`--text "..."`。它是记忆里的第一条记录，模型每次被唤醒都会看到。`--style` 按一种基本风格写出这段文字；`--card FILE` 从角色卡（Character Card V3、V2 或 V1，`.png` 或 `.json`）里取：名字，描述、性格和 system prompt，PNG 角色卡还提供头像。角色卡的其他字段忽略。
+新身份可以带一段说明它是谁的文字：`--text "..."`。它是记忆里的第一条记录，模型每次被唤醒都会看到。`--style`、`--disposition`、`--traits` 等人设选项会写出这段文字（`the-harness agent new --help` 里有全部选项）；`--card FILE` 从角色卡（Character Card V3、V2 或 V1，`.png` 或 `.json`）里取：名字，描述、性格和 system prompt，PNG 角色卡还提供头像。角色卡的其他字段忽略。
 
-`--work-directory 文件夹` 选定它的工作目录：一个空的或还不存在的文件夹。在应用里新建时也可以选。选定后不能改；不选就是身份文件夹里的 `world`。
+`--work-directory 文件夹` 选定它的工作目录：一个空的或还不存在的文件夹。选定后不能改；不选就是身份文件夹里的 `world`。`--workspace 文件夹` 连接一个它干活的文件夹，`--limit` 是它的模型 24 小时内的上限，`--model` 和 `--avatar` 是它的模型和形象。
+
+应用（**新建伙伴**）、终端聊天（`/agent`，再按 `n`）和 `the-harness agent new` 的字段相同，建出来的 agent 也相同。
 
 ## 命令作用于哪个身份
 
@@ -91,9 +94,17 @@ the-harness agent say "and then the photos" --no-wait    # 发出就返回
 the-harness agent say "What changed?" --workspace papers # 关于某个工作区
 the-harness agent stop                                   # 停下它正在为这个对话做的事，和 Esc 一样
 the-harness agent chats                                  # 主对话，以及已连接平台上的对话
+the-harness agent branch                                 # 各条消息和它们的编号
+the-harness agent branch 12 "换一种做法"                   # 从其中一条分支，以这句话开始
+the-harness agent pause                                  # 暂停；发给它的消息等到继续时才送达
+the-harness agent resume
 the-harness agent tree                                   # 它的行为树
+the-harness agent blackboard                             # 行为树据以判断的各项，现在的值
 the-harness agent memory -q ferry                        # 记忆里含有某个词的记录
+the-harness agent requests                               # 等你同意的请求，以及哪些已经允许
 ```
+
+同意与否在应用或终端聊天里定，没有命令能代你同意。
 
 它的工作区：
 

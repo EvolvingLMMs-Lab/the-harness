@@ -141,7 +141,7 @@ to = "address"                   # this argument names an account that something
 the-harness install ./example-chat          # the package's folder
 the-harness channels kinds                  # the kind and its fields
 the-harness channels add chat --dm pairing  # asks for the rest in a terminal
-the-harness channels                        # the accounts, and who asks to come in
+the-harness channels                        # the accounts, and who waits to come in
 ```
 
 同样的步骤，页面用 `GET` 和 `POST /api/agent/channels`，Python 用 `Agent.channel_kinds()`、`channel_add()`、`channels()`（[Python API](/docs/zh-cn/extend/python-api/)）。

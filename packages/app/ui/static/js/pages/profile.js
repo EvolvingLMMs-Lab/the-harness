@@ -1,8 +1,9 @@
 // Settings › Profile (Identity): portrait, display name, id, folder & key fingerprint, the model of its
 // own (saved at once), the work directory, whether it may use the web, and backup/share/delete.
-import { esc, tt } from '../i18n.js'
+import { esc, tt, word } from '../i18n.js'
 import { post } from '../api.js'
-import { flash, lock, row, ic, toggle } from '../ui.js'
+import { flash, lock, row, ic } from '../ui.js'
+import { settingTitle } from '../names.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
 import { renderAvatarHtml } from '../avatars.js'
@@ -10,12 +11,6 @@ import { renderAvatarHtml } from '../avatars.js'
 export const identity = true
 let modelsList = []
 let globalLlm = {}
-
-const WEB = [['web_search', '联网搜索', 'Web search'], ['browser', '打开网页', 'Open web pages']]
-
-// The switches by name; a name that is not there is on, and names this page does not know are kept.
-export const allowed = (switches, name) => (switches || {})[name] !== false
-export const switched = (switches, name, on) => ({ ...(switches || {}), [name]: on })
 
 export async function draw(ctx) {
     const [about, gotModels, appStatus] = await Promise.all([
@@ -59,11 +54,10 @@ export async function draw(ctx) {
         + `<div class="sr" data-avatar-row><div><b id="sr-avatar">${tt('形象', 'Appearance')}</b></div><div class="ctl"><button type="button" class="pf-face" data-face aria-label="${tt('形象装扮', 'Appearance')}"${dataPage.isIdentityRetired(ctx) ? ' disabled' : ''}>${renderAvatarHtml(face, { size: 56 })}</button></div></div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small${ctx.name === ctx.id ? ' hidden' : ''}>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
         + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
-        + (wsSnap ? fact(tt('工作目录', 'Work directory'), `${wsSnap.path} · ${wsSnap.used_mb} MB`, copy(wsSnap.path)) : '')
+        + (wsSnap ? fact(word('workspace', 'work directory'), `${wsSnap.path} · ${wsSnap.used_mb} MB`, copy(wsSnap.path)) : '')
         + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
 
-    const web = `<div class="lg">${tt('联网', 'Web')}</div>`
-        + WEB.map(([name, zh, en]) => row({ title: tt(zh, en), actions: toggle(allowed(ctx.value('access.capabilities'), name), tt(zh, en), `data-web="${name}"`) })).join('')
+    const web = ctx.group(settingTitle('access.capabilities', ctx.spec('access.capabilities')), ['access.capabilities'])
 
     return dataPage.drawRetiredNotice(ctx) + overview + web + dataActions
 }
@@ -82,18 +76,6 @@ export function wire(ctx, pane) {
             flash(name.parentElement, tt('已保存', 'Saved'))
             ctx.app.reloadIdentities()
         }))
-    }
-    let saving = Promise.resolve() // one after another: each saves the whole map
-    for (const button of pane.querySelectorAll('[data-web]')) {
-        button.onclick = () => {
-            const on = button.getAttribute('aria-checked') !== 'true'
-            saving = saving.then(() => ctx.save('access.capabilities', switched(ctx.value('access.capabilities'), button.dataset.web, on))).then((r) => {
-                if (!r.ok) return flash(button.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
-                button.setAttribute('aria-checked', String(on))
-                button.classList.toggle('on', on)
-            })
-            lock(button, saving)
-        }
     }
     const btn = pane.querySelector('[data-own-model]')
     if (btn) {

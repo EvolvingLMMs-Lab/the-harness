@@ -261,6 +261,9 @@ FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent
              "agents": "external-agents", "mcp": "mcp-server"}
 # harness library's words that are an agent identity's (the agent package's library_command).
 AGENT_LIBRARY = ("tree", "memory")
+# What completion offers after `ghost`: the commands of the agent package, which is not imported for it (a test holds them the same).
+GHOST_COMMANDS = ("new", "use", "list", "about", "share", "adopt", "backup", "restore", "retire", "unretire", "import", "say", "rename", "delete", "tree",
+                  "blackboard", "memory", "chats", "branch", "requests", "stop", "pause", "resume", "workspaces")
 
 
 def _package_command(name: str, arguments) -> int:
@@ -979,8 +982,8 @@ LEFT = object()
 
 
 def _first_run(*, only_model: bool = False) -> bool:
-    """Go through the first run in this terminal (tui/first.py): whether a model is in use
-    at its end. False: the user left it, and nothing was changed."""
+    """Go through the first run in this terminal (tui/first.py): whether there is what a chat needs
+    at its end. False: the user left it."""
     from . import __version__, tui
     from .packages import activate
     from .paths import data
@@ -993,7 +996,7 @@ def _first_run(*, only_model: bool = False) -> bool:
 
 
 def _setup(words: list) -> int:
-    """harness setup: the first run again (the model, an agent to bring over, running in the
+    """harness setup: the first run again (the model, the first agent, running in the
     background). harness model, harness setup model: the model only. harness model --list:
     what on this computer can be the model, as JSON."""
     from . import onboarding
@@ -1001,7 +1004,7 @@ def _setup(words: list) -> int:
 
     rest = words[1:]
     if rest in (["-h"], ["--help"]) or (rest and rest[0] not in ("model", "--list")):
-        for line in ("usage: the-harness setup [model]    the first run again: the model, an agent to bring over, the background",
+        for line in ("usage: the-harness setup [model]    the first run again: the model, the first agent, the background",
                      "       the-harness model            choose the model: an agent signed in here, a provider's key, a local model",
                      "       the-harness model --list     what on this computer can be the model (JSON)"):
             print(line)
@@ -1542,7 +1545,7 @@ def _default(args):
     if continued is None and not _coding(args).get("agent") and not getattr(args, "model", None):
         start.warning = _ready_model(interactive=True, recovery=True)
         if start.warning is LEFT:
-            return 0  # the first run was left: nothing was changed, and no chat opens
+            return 0  # the first run was left: no chat opens
         if getattr(args, "effort", None) is not None and start.model_entry is None:
             start.warning = (start.warning or "") + " --effort was not applied; choose a model, then use /effort LEVEL."
     # After the model's readiness, which names a configuration that does not read.
@@ -1909,7 +1912,16 @@ def _identity(args):
 
 
 def _choose_identity(found):
-    """Ask which identity (a terminal; the chat has not opened yet)."""
+    """Ask which identity (a terminal; the chat has not opened yet). With none here, one is made."""
+    if not found:
+        import asyncio
+
+        from .host import Host
+        from .tui.new_agent import new_agent
+
+        if (made := asyncio.run(new_agent(Host.connect(log=_note)))) is None:
+            raise KeyboardInterrupt  # left, as with ctrl+c: nothing opens and nothing went wrong
+        return made["id"]
     print("Several agent identities and none chosen (the-harness agent use ID remembers one):", file=sys.stderr)
     for index, name in enumerate(found, 1):
         print(f"  {index}. {name}", file=sys.stderr)
@@ -1930,7 +1942,7 @@ def _choose_identity(found):
 
 # What each command of the core is, in one line, in the order harness --help shows them.
 DAILY = (
-    ("setup", "the first run again: the model, an agent to bring over, the background"),
+    ("setup", "the first run again: the model, the first agent, the background"),
     ("model", "choose the model: an agent signed in here, a provider's key, a local model"),
     ("status", "version, model, identity, session host and what is connected"),
     ("doctor", "what is missing on this computer, each with its fix"),
@@ -2160,6 +2172,8 @@ def _answer_as_identity(args, text: str) -> int:
 
     host = Host.connect(log=_note)
     rows = host.get("/api/agent/identities")
+    if not rows:
+        raise UsageError("there is no agent yet: the-harness agent new --name NAME, or the-harness setup in a terminal")
     wanted = getattr(args, "identity", None) or next((row["id"] for row in rows if row.get("current")), None) \
         or (rows[0]["id"] if len(rows) == 1 else None)
     if wanted is None:
@@ -2727,10 +2741,7 @@ def _completion(words) -> int:
               "channels": ("list", "kinds", "add", "set", "who", "test", "disconnect", "remove"),
               "calendar": ("list", "add", "update", "move", "remove", "restore"),
               "sessions": ("list", "ls", "show", "stop", "resume", "attach"),
-              "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "stop",
-                        "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
-              "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "stop",
-                        "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
+              "ghost": GHOST_COMMANDS, "agent": GHOST_COMMANDS,
               "library": ("ls", "show", *AGENT_LIBRARY), "logs": ("list", "host"),
               "usage": ("--range", "--week", "--limit", "--fill")}
     first = sorted(known_commands() - {"chat", "rpc", "help"})

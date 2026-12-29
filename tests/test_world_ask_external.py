@@ -187,7 +187,7 @@ for line in sys.stdin:
     log("received", method=method, params=params, result=message.get("result"), error=message.get("error"), cwd=os.getcwd())
     if method == "initialize":
         send({"id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}, **plan.get("session", {})},
-              "promptCapabilities": plan.get("takes", {})}, "agentInfo": {"name": "stand-in", "version": plan.get("version", "0")}}})
+              "promptCapabilities": plan.get("takes", {})}, "agentInfo": {"name": plan.get("name", "stand-in"), "version": plan.get("version", "0")}}})
     elif method == "session/new" and plan.get("new") == "fail":
         send({"id": ident, "error": {"code": -32603, "message": "no session today"}})
     elif method == "session/new":
@@ -401,14 +401,14 @@ class ContentTests(ExternalCase):
         _, picture, _, note = self.comes(("cat.png", PNG), ("a.txt", b"tea"), takes=took)
         self.assertEqual((picture["type"], base64.b64decode(picture["data"]), note["resource"]["text"]), ("image", PNG, "tea"))
 
-    def test_a_pdf_only_of_the_adapter_of_which_it_is_known(self):
-        took = {"image": True, "embeddedContext": True}
-        for version, agent, whole in (("0.115.1", CLAUDE, True), ("0.116.0", CLAUDE, False)):
-            with self.subTest(version):
-                given = self.comes(("plan.pdf", PDF), takes=took, version=version, agent=agent)
+    def test_a_pdf_since_the_version_of_the_adapter_that_gives_it_to_its_model(self):
+        took, claude, codex = {"image": True, "embeddedContext": True}, "@agentclientprotocol/claude-agent-acp", "@agentclientprotocol/codex-acp"
+        for agent, name, version, whole in ((CLAUDE, claude, "0.98.0", False), (CLAUDE, claude, "0.99.0", True), (CLAUDE, claude, "0.120.1", True), (CLAUDE, claude, "of today", False),
+                                            ("acp:custom/claude-dev", claude, "0.120.1", True), ("acp:custom/claude-dev", "another", "0.120.1", False), (CODEX, codex, "2.18.0", False)):
+            with self.subTest(agent=agent, name=name, version=version):
+                given = self.comes(("plan.pdf", PDF), takes=took, name=name, version=version, agent=agent)
                 self.assertEqual(coded(PDF) in json.dumps(given), whole)
                 self.assertEqual(["its text" in json.dumps(given), "does not take" in json.dumps(given)], [not whole, False])
-        self.assertEqual(content.KNOWN["codex-acp"].blobs, frozenset())
 
     def test_what_it_did_not_declare(self):
         given = self.comes(("cat.png", PNG), ("a.txt", b"tea"), ("plan.pdf", PDF), ("song.mp3", b"ID3" + PNG[8:]))
@@ -571,7 +571,7 @@ class SessionTests(ExternalCase):
         code.pop("agents.py")  # the sub-agents of a task, which are bounded and no model of a world
         for name in ("auth.json", "disallowedTools", "disableBuiltInTools", "settingSources", "strictMcpConfig", "model_catalog_json", "os.link"):
             self.assertEqual([file for file, text in code.items() if name in text], [], name)
-        own = code["conversation.py"] + code["acp_runtime.py"] + code["tool_bridge.py"]
+        own = code["conversation.py"] + code["acp_runtime.py"] + code["tool_bridge.py"] + code["adapters.py"]
         self.assertNotRegex(own, r"sandbox|set_mode|CODEX_HOME|approval_policy")
         # One connection, for the session of a task as for that of a wake.
         for what in (r"= Peer\(", r'"session/request_permission"', r'"session/prompt"', r'"session/cancel"', r'"session/update"'):

@@ -174,8 +174,6 @@ class SettingTests(Base):
                 cli.main(["new", "scout", "--work-directory", str(folder)])
 
         for ask in (lambda: self.host.post("/api/agent/identity", {"action": "new", "id": "scout", "name": "Scout", "work_directory": str(owners)}),
-                    lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "name": "Changed", "work_directory": str(owners)}),
-                    lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "new_id": "scout", "work_directory": str(owners)}),
                     lambda: Agent.new("scout", work_directory=str(owners)), lambda: new(owners)):
             with self.assertRaises((Problem, state.WorkspaceError)) as refused:
                 ask()
@@ -269,6 +267,6 @@ class SettingTests(Base):
         # earlier version kept. Tuning few people need is marked, not hidden.
         hidden = sorted(f"{section}.{key}" for section, keys in described.items() for key, found in keys.items()
                         if not found["shown"])
-        self.assertEqual(hidden, ["access.capabilities", "model.think_interval", "model.think_while_acting"])
+        self.assertEqual(hidden, ["model.think_interval", "model.think_while_acting"])
         self.assertTrue(described["computer"]["vm_accel"]["advanced"])
         self.assertFalse(described["computer"]["mode"]["advanced"])

@@ -9,9 +9,11 @@ the first time you use it.
 
 ## The first identity
 
-The first identity has the id `default`. Talk to it:
+No identity is there until you make one, and the first is made like every other: the first run asks for it after the model, in the
+app and in the terminal. Or make it here, and talk to it:
 
 ```sh
+the-harness agent new --name "Nova"
 the-harness agent say "Remember that pull requests are written in English"
 the-harness agent
 ```
@@ -33,12 +35,16 @@ the-harness agent list
 ```
 
 A new identity can be given a text that says who it is, with `--text "..."`. It is the first record of its memory, and the
-model is given it each time it wakes. `--style` writes such a text from a base style, and `--card FILE` takes it from a
+model is given it each time it wakes. `--style`, `--disposition`, `--traits` and the other choices of a persona write such a text
+(`the-harness agent new --help` lists them), and `--card FILE` takes it from a
 character card (Character Card V3, V2 or V1, as `.png` or `.json`): its name, its description, personality and system
 prompt, and for a PNG card the avatar. Other fields of the card are ignored.
 
-`--work-directory FOLDER` chooses its work directory: a folder that is empty or not there yet. The app asks for it when an agent
-is created. It stays the same from then on; without it the work directory is `world` in the identity's own folder.
+`--work-directory FOLDER` chooses its work directory: a folder that is empty or not there yet. It stays the same from then on;
+without it the work directory is `world` in the identity's own folder. `--workspace FOLDER` connects a folder it works in, `--limit`
+is what its model may use in 24 hours, and `--model` and `--avatar` are its model and its look.
+
+The app (**New partner**), the terminal chat (`/agent`, then `n`) and `the-harness agent new` have the same fields and make the same agent.
 
 ## Which identity a command uses
 
@@ -116,9 +122,17 @@ the-harness agent say "and then the photos" --no-wait    # sends it and returns
 the-harness agent say "What changed?" --workspace papers # about a workspace
 the-harness agent stop                                   # stops what it is doing for the conversation, as Esc does
 the-harness agent chats                                  # the main conversation, and those on connected platforms
+the-harness agent branch                                 # the messages, each with its number
+the-harness agent branch 12 "Try it another way"          # a branch from one of them, begun with this
+the-harness agent pause                                  # stops it; what is sent waits until it goes on
+the-harness agent resume
 the-harness agent tree                                   # its behavior tree
+the-harness agent blackboard                             # what its behavior tree judges by, as it is now
 the-harness agent memory -q ferry                        # the records of its memory that hold a word
+the-harness agent requests                               # what waits for your consent, and what is allowed
 ```
+
+You consent in the app or in the terminal chat; no command does.
 
 Its workspaces:
 

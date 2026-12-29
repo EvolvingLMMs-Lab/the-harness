@@ -189,7 +189,7 @@ class BroughtTests(EarlierFilesCase):
 
     def test_a_text_the_agent_was_given_counts_more_than_the_persona_file(self):
         self.persona("SOUL.md", "Dry humour.")
-        self.identity.begin_with("Warm.")
+        self.identity.begin_with(text="Warm.")
         self.assertEqual([text for text, _ in self.remembered(self.opened())], ["Warm."])
 
     def test_the_file_from_before_the_database_and_what_is_only_in_its_log(self):

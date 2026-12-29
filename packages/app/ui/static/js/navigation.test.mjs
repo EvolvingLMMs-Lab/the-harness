@@ -148,7 +148,7 @@ test('Profile shows an id only where it differs from the name, and the working c
     let worktrees = []
     t.mock.method(globalThis, 'fetch', async (url) => ({ ok: true, json: async () => (String(url).startsWith('/api/agent/worktrees') ? { worktrees } : {}) }))
     const draw = (name) => profile.draw({
-        id: 'default', name, app: { identity: { id: 'default' } }, get: async (url) => (url === '/api/app/about' ? { workspace: { path: '/homes/a & b/world', used_mb: 1.5 } } : {}), setting: () => '', value: () => '',
+        id: 'default', name, app: { identity: { id: 'default' } }, get: async (url) => (url === '/api/app/about' ? { workspace: { path: '/homes/a & b/world', used_mb: 1.5 } } : {}), setting: () => '', group: () => '', spec: () => ({}), value: () => '',
     })
     const html = await draw('default')
     assert.match(html, /Work directory[\s\S]*\/homes\/a &amp; b\/world · 1\.5 MB/)
@@ -265,11 +265,23 @@ test('settings.renderNav wraps scrollable sections inside .nav-scroll and narrow
     assert.match(narrowSlice, /\.pg-settings nav \.nav-scroll\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/, 'narrow .nav-scroll must scroll horizontally on a single line')
 })
 
-test('the web switches of a partner: a missing name is on, and the names the page does not know stay', async () => {
-    const { allowed, switched } = await import('./pages/profile.js')
-    const kept = { desktop: false, web_search: true }
-    assert.deepEqual(['web_search', 'browser', 'desktop'].map((name) => allowed(kept, name)), [true, true, false])
-    assert.deepEqual(switched(kept, 'web_search', false), { desktop: false, web_search: false })
-    assert.deepEqual(switched(undefined, 'browser', false), { browser: false })
-    assert.equal(kept.web_search, true)
+test('a map of switches: a row for each that the host names, a missing one is on, and what the host does not name stays', async () => {
+    const { settingRow, wireSettings } = await import('./fields.js')
+    const spec = { type: 'map', labels: { web_search: { en: 'Web search', zh: '联网搜索' }, browser: { en: 'Open web pages', zh: '打开网页' } } }
+    const html = settingRow({ name: 'access.capabilities', spec, value: { desktop: false, web_search: false } })
+    assert.deepEqual([...html.matchAll(/data-switch="(\w+)"[\s\S]*?<b>([^<]+)<[\s\S]*?aria-checked="(\w+)"/g)].map((found) => found.slice(1)), [['web_search', 'Web search', 'false'], ['browser', 'Open web pages', 'true']])
+
+    const button = (on) => ({ attributes: { 'aria-checked': String(on) }, getAttribute(name) { return this.attributes[name] ?? null }, setAttribute(name, value) { this.attributes[name] = value }, removeAttribute(name) { delete this.attributes[name] },
+        on, classList: { contains: () => false, toggle() {}, add() {}, remove() {} } })
+    const [search, pages] = [button(true), button(true)]
+    search.classList.contains = pages.classList.contains = () => true
+    const map = JSON.stringify({ desktop: false, web_search: true })
+    const holder = { querySelector: () => null, append() {}, appendChild() {} }
+    const row = (key, tog) => ({ dataset: { name: 'access.capabilities', type: 'switch', switch: key, map }, querySelector: (selector) => ({ '.tog': tog, '.ctl': holder })[selector] || null })
+    const saved = []
+    wireSettings({ querySelectorAll: () => [row('web_search', search), row('browser', pages)] }, async (_name, value) => { saved.push(value); return { ok: saved.length > 1, error: 'no' } })
+    search.onclick()
+    pages.onclick()
+    await new Promise((done) => setTimeout(done, 20))
+    assert.deepEqual(saved, [{ desktop: false, web_search: false }, { desktop: false, web_search: true, browser: false }], 'one that was not saved is not in what is saved after it')
 })

@@ -10,7 +10,7 @@
 import { mountUnifiedShell } from './unified_shell.js'
 import { SHELL_PAGES, isPartnerPage } from './shell_logic.js'
 import { get, post, failed, onReach, unreachable, agent } from './api.js'
-import { esc, tt, when, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
+import { esc, tt, when, setLanguage, onLanguageChange, SECTIONS, sectionName, word } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { sortIdentities } from './settings_logic.js'
@@ -29,7 +29,7 @@ import * as settings from './settings.js'
 import * as calendar from './calendar.js'
 import * as commons from './commons.js'
 import * as onboarding from './onboarding.js'
-import { openBotWizard } from './bot_wizard.js'
+import { newAgent } from './new_agent.js'
 import { refreshPortraitTheme } from './avatars.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
@@ -730,7 +730,7 @@ app.showStatus = () => {
         [tt('身份', 'Identity'), app.identity.name || app.identity.id],
         [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy(app.chat) ? tt('运行中', 'Running') : tt('空闲', 'Idle'))],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
-        workspace ? [tt('工作区', 'Workspace'), whereOf(workspace)] : [tt('工作目录', 'Work directory'), home ? home.path : '—'],
+        workspace ? [tt('工作区', 'Workspace'), whereOf(workspace)] : [word('workspace', 'work directory'), home ? home.path : '—'],
     ]
     const d = dialog(`<h5>${tt('状态', 'Status')}</h5>`
         + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`
@@ -888,19 +888,16 @@ app.identityGone = async (id) => {
     return useIdentity((left.find((i) => i.current) || left[0]).id)
 }
 
-async function newIdentity(initial = {}) {
-    return openBotWizard(app, {
-        mode: 'new',
-        initial,
-        onAddProvider: (draft) => onboarding.modelDialog(app, {
-            after: async () => {
-                await app.modelHint()
-                newIdentity(draft)
-            },
-        }),
-    })
+// An agent was made, or brought over: it is opened where the page is. The page of a computer that had none goes on with it.
+let firstAgent = null
+app.agentMade = async (id) => {
+    if (firstAgent) return firstAgent(id)
+    if (app.shell?.page === 'messages') {
+        await app.reloadIdentities()
+        app.shell.openDirect(id)
+    } else await useIdentity(id)
 }
-app.newIdentity = newIdentity
+app.newIdentity = () => newAgent(app)
 
 // ── following the life: the list and the life ──
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -1339,7 +1336,7 @@ async function main() {
     const [setRaw, idRows, catalog] = await Promise.all([
         get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'),
     ])
-    app.ownerProfile = { owner_name: catalog?.defaults?.owner_name || '' }
+    app.ownerProfile = { owner_name: (catalog?.persona || []).find((one) => one.id === 'owner_name')?.value || '' }
     const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []
     setLanguage((app.values.general || {}).language)
@@ -1363,6 +1360,20 @@ async function main() {
     get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
     await loadIdentity(idRows)
     await plugins.sync(app)
+    let born = null
+    if (!app.identity.id && Array.isArray(idRows)) {
+        app.view = 'chat'; app.shell.show('work')
+        const made = new Promise((resolve) => { firstAgent = resolve })
+        $('.app').classList.add('no-agent')
+        $('.pg-feed').innerHTML = `<div class="pg-empty start"><button type="button" class="b" data-act="new-agent">${icon('plus')}${tt(catalog?.title?.zh, catalog?.title?.en)}</button></div>`
+        on('new-agent', () => newAgent(app))
+        await onboarding.start(app)
+        born = await made
+        firstAgent = null
+        $('.app').classList.remove('no-agent')
+        app.view = firstPage === 'messages' || firstPage === 'moments' ? firstPage : 'chat'; app.shell.show(firstPage)
+        await loadIdentity()
+    }
     if (!app.identity.id) {
         // No identity to show: the host says why (a package it left out, or the request's own failure).
         app.view = 'chat'; app.shell.show('work')
@@ -1379,7 +1390,8 @@ async function main() {
         const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), windows())
         if (!chat && (!view || view === 'messages' || view === 'moments')) {
             app.chat = initialChat
-            app.openSocial(view || 'messages')
+            if (born && view !== 'moments') app.shell.openDirect(born)
+            else app.openSocial(view || 'messages')
         } else await openChat(initialChat)
         if (view === 'calendar') openCalendar()
         else if (view === 'customize') openCustomizations('appearance')

@@ -117,15 +117,16 @@ The lists that open over the whole terminal (`/model`, `/workspaces`, `/config`,
 | `/help` | what it is, the shortcuts, the commands and the skills |
 | `/workspaces [open NAME \| connect PLACE \| disconnect NAME \| main]` (`/workspace`) | the workspaces of the agent ([above](#workspaces)) |
 | `/requests` (`/consent`) | the commands that wait for your consent, and where they are allowed ([above](#command-requests)) |
-| `/branch` | a branch from the last message: it begins with what you say next, and the conversation it is from stays as it is |
+| `/branch` | a branch from one of the messages, the last first: it begins with what you say next, and the conversation it is from stays as it is |
 | `/sessions` | the main conversation, its branches, and those on connected platforms, which are read here; in a session, the sessions that run |
 | `/resume [conversation]` (`/continue`) | the conversation that is named, or pick one |
 | `/tree` | the agent's behavior tree |
+| `/blackboard` | the items its behavior tree judges by, as they are now |
 | `/memory` | the records of the agent's memory; in a session, the instruction files (`N`: open that one) |
 | `/calendar` | the agent's calendar |
 | `/channels` (`/platforms`) | the agent's accounts on chat platforms |
 | `/tasks [create TEXT \| claim ID]`, `/showcase`, `/feeds`, `/commons` | tasks, the Showcase, subscriptions, the groups on this computer |
-| `/agent` (`/ghost`, `/profile`) | the identities: use, new, rename, delete |
+| `/agent` (`/ghost`, `/profile`) | the identities: use, new, rename, pause, delete |
 | `/usage [week \| month \| limit DOLLARS \| fill]` (`/cost`, `/stats`) | what the identity spent; its 24-hour limit |
 | `/model [model]` (`/models`) | the model the agent uses: the one named, or pick one; the picker also edits the list |
 | `/effort [level]` | the reasoning effort, from the levels the model has |
@@ -172,12 +173,13 @@ Each of these opens over the whole terminal, shows the same data as the app's pa
 |---|---|
 | `/calendar` | The agent's calendar: what is planned and by whom, what was done and how it ended, when it was paused. `d` `w` `m` show a day, a week, a month; `t` today; `n` and `p` the next stretch and the one before; `c` creates; Enter opens an entry, `e` edits it; `x` or Delete removes it; `z` undoes; `/` searches titles and notes. An entry put at a time already past is marked `◌ missed`: it was never due. |
 | `/tree` | The nodes of the behavior tree, each with its condition and what it does; Enter shows one in full. Read only. |
-| `/memory` | The records of the memory, the latest first; Enter shows one. Read only. |
+| `/blackboard` | The items the behavior tree judges by, each with its value and object; those the last tick was for are marked. `r` reads them again. Read only. |
+| `/memory` | The records of the memory, the latest first; Enter shows one, `/` searches their text. Read only. |
 | `/usage` | What the identity spent: `t` today, `w` the last 7 days, `m` the last 30; `c` by conversation, `o` by model, `k` by task, `a` all. A call under your own plan is counted as a call, not as dollars. `l` changes the 24-hour limit, `f` fills it up. |
-| `/channels`, `/mcp`, `/acp` | One list in three groups: channels (of the identity), MCP servers and external agents. `a` adds to the group the cursor is in, `t` tests, `x` removes, Enter opens a row. A channel comes from a channel package: the kinds offered, each question and every word are what the package declares. With none installed, the list says where channels come from. |
+| `/channels`, `/mcp`, `/acp` | One list in three groups: channels (of the identity), MCP servers and external agents. `a` adds to the group the cursor is in, `t` tests, `x` removes, Enter opens a row. One that was disconnected is connected again from its row, and asks only for what is not kept, such as a password. A channel comes from a channel package: the kinds offered, each question and every word are what the package declares. With none installed, the list says where channels come from. |
 | `/config`, `/permissions` | Every setting by its name, under the page the app has it on, its value in words; typing searches; Enter changes one. The settings few people need come last on their page, under "Advanced". A setting of an identity is changed for the identity that is open. |
 | `/model` | The enabled models, each with the source it comes from and its effort levels; **More models of …** asks a source for every model it offers and keeps the one you pick; **Add a source** takes one from what is on this computer (an agent signed in, a key, a local model): it is tried with one call that keeps nothing, kept only when you say so, and an agent then asks which of its models. |
-| `/agent` | The identities: Enter makes one current and opens it here, `n` makes a new one, `r` renames, `x` deletes after saying what goes. |
+| `/agent` | The identities: Enter makes one current and opens it here, `n` makes a new one, `r` renames, `p` pauses or resumes, `x` deletes after saying what goes. |
 
 ## Customize the keys
 

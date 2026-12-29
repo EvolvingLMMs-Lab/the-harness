@@ -20,8 +20,8 @@ from harness.tui import agent as life_view, views
 from harness_agent import cli, frontends
 from harness_agent.agent import Reply
 from harness_agent.runtime.world_exchange import USER
-from test_life_chat import on_host
-from test_tui_agent import Following, Routes
+from test_life_chat import Routes, on_host
+from test_tui_agent import Following
 from test_tui_recovery import chat as bare_chat
 from test_world_agent_wake import cause_in
 from world_entries import asked
@@ -94,7 +94,7 @@ class WindowTests(FrontendCase):
         self.assertEqual((window.title, "by the way" in self.shown(following.records)), ("papers", False))
         self.assertEqual(self.shown(window.transcript_records()), ["do it", "$ echo hi", "done"])
         command = next(row for row in window.transcript_records() if row["event"] == "command")
-        self.assertEqual(life_view.lines(command), [("$ echo hi  · exit 0", "dim"), ("  hi", "dim")])
+        self.assertEqual(life_view.lines(command), [("$ echo hi  · Exit 0", "dim"), ("  hi", "dim")])
         self.assertEqual([one for _, one in life_view.details([command])][0][1:], ["          hi"])
         again, before = self.follow(self.path)
         self.assertTrue(until(lambda: len(self.shown(before.records)) == 3))
@@ -139,7 +139,7 @@ class WindowTests(FrontendCase):
         with mock.patch.object(views, "choose", choose):
             run("")
         self.assertEqual([line.split()[0] for line in rows], ["Main", "papers", "notes"])
-        self.assertIn("disconnected", rows[2])
+        self.assertIn("Disconnected", rows[2])
         self.assertEqual(switched[-1][1], "papers")
 
 
@@ -156,9 +156,9 @@ class CommandLineTests(FrontendCase):
         self.assertEqual(self.run_line("say", "do it", "--workspace", "papers").split("\n"), ["done", "", "by the way", ""])
         self.assertTrue(until(lambda: self.ask("workspaces", workspace=self.path)["workspace"]["commands"][0]["state"] == "ended"))
         shown = self.run_line("workspaces", "show", "papers").splitlines()
-        self.assertEqual([line.split("  ", 2)[-1] for line in shown[1:]], ["you: do it", "$ echo hi  · exit 0", "it: done"])
+        self.assertEqual([line.split("  ", 2)[-1] for line in shown[1:]], ["You: do it", "$ echo hi  · Exit 0", "Assistant: done"])
         self.assertIn("disconnected notes", self.run_line("workspaces", "disconnect", "notes"))
-        self.assertEqual([line.split()[:2] for line in self.run_line("workspaces").splitlines()], [["papers", "connected"], ["notes", "disconnected"]])
+        self.assertEqual([line.split()[:2] for line in self.run_line("workspaces").splitlines()], [["papers", "Connected"], ["notes", "Disconnected"]])
         self.assertEqual([row["title"] for row in json.loads(self.run_line("workspaces", "list", "--json"))], ["papers", "notes"])
         self.ada.pause()
         self.assertIn("goes on", self.run_line("workspaces", "connect", str(self.folder("notes"))))

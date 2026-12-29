@@ -9,6 +9,7 @@ agent keeps running in the background. The lines it leaves in the terminal say w
 chosen; the lists and the waiting line are erased once answered.
 """
 
+import asyncio
 import shutil
 import threading
 import time
@@ -23,6 +24,7 @@ from prompt_toolkit.styles import Style
 
 from .. import onboarding, providers
 from ..problems import lines as problem_lines
+from .new_agent import new_agent
 
 STYLE = Style.from_dict({"title": "bold", "pick": "bold reverse", "dim": "#8a8a8a", "ok": "#5faf5f", "bad": "#d75f5f",
                          "key": "bold"})
@@ -391,37 +393,40 @@ def background_step() -> None:
         say(("class:dim", "  Runs while the-harness is open"))
 
 
-def bring_step() -> None:
-    """An agent of another product found on this computer: bring it over, when the user says so."""
+def agent_step() -> bool:
+    """The first agent of this computer: one of another product that is found here, when the user says so, or one that is chosen as every other is (new_agent.py). Whether there is one at
+    the end; a computer that has an agent is asked nothing."""
     from ..extensions import first
+    from ..host import Host
 
-    find, bring = first("elsewhere"), first("bring_over")
-    if find is None or bring is None:
-        return
+    find = first("elsewhere")
+    if find is None:  # without the package of the agent
+        return True
     try:
-        here = find()
-    except (OSError, ValueError):
-        return
-    for row in here:
-        name = {"openclaw": "OpenClaw", "hermes": "Hermes"}.get(row["kind"], row["kind"])
-        picked = select(f"An agent of {name} is on this computer. Bring it over?",
-                        ["Yes", "Not now"],
-                        leave="Esc for not now")
-        if picked != 0:
-            continue
-        try:
-            made = wait(f"bringing over the {name} agent", lambda log, kind=row["kind"]: bring(kind))
-            say(("class:ok", "✓ "), f"It is the identity {made.get('id') or name.lower()}",
-                ("class:dim", "  (the-harness agent list shows them; stop the one in " + name + " so that both do not answer)"))
-        except KeyboardInterrupt:
-            return
-        except Exception as error:  # noqa: BLE001 - said; the first run goes on without it
-            failed(error)
+        host = wait("starting the session host", lambda log: Host.connect(log=log))
+        if host.get("/api/agent/identities"):
+            return True
+        for row in find():
+            name = {"openclaw": "OpenClaw", "hermes": "Hermes"}.get(row["kind"], row["kind"])
+            if select(f"An agent of {name} is on this computer. Bring it over?", ["Yes", "Not now"], leave="Esc for not now") == 0:
+                made = wait(f"bringing over the {name} agent", lambda log, kind=row["kind"]: host.post("/api/agent/take", {"action": "import", "kind": kind}, 120.0))
+                say(("class:ok", "✓ "), made["name"], ("class:dim", f"  (stop the one in {name} so that both do not answer)"))
+                return True
+        made = asyncio.run(new_agent(host))
+    except KeyboardInterrupt:
+        return False
+    except Exception as error:  # noqa: BLE001 - said; the chat asks for one again
+        failed(error)
+        return False
+    if made is None:
+        return False
+    say(("class:ok", "✓ "), made["name"])
+    return True
 
 
 def run(directory, *, version: str = "", only_model: bool = False) -> bool:
-    """Go through the first run in this terminal. Whether a model is in use at its end
-    (False: the user left; nothing was changed)."""
+    """Go through the first run in this terminal: the model, then the agent, then the background. Whether there
+    is what a chat needs at its end (False: the user left)."""
     if not only_model:
         say(("class:title", f"The Harness {version}".rstrip()))
         say("")
@@ -431,9 +436,10 @@ def run(directory, *, version: str = "", only_model: bool = False) -> bool:
         return False
     if only_model:
         return True
-    bring_step()
-    background_step()
     onboarding.done(directory)
+    if not agent_step():
+        return False
+    background_step()
     say("")
     for line in onboarding.next_steps():
         say(("class:dim", line))

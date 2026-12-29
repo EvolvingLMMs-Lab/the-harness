@@ -16,7 +16,7 @@ import { mountPicker } from './agent_picker.js'
 import { calendarScope } from './shell_logic.js'
 import { quotaText } from './settings_logic.js'
 import { sashHtml } from './sash.js'
-import { esc, tt, outcome, usd, language } from './i18n.js'
+import { esc, tt, outcome, usd, word } from './i18n.js'
 import { get, post, failed } from './api.js'
 import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
 import { icon } from './icons.js'
@@ -544,8 +544,8 @@ function card(e, target, container = null) {
     $$('.pc-ev.sel').forEach((n) => n.classList.remove('sel')); target.classList.add('sel')
     const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome
     const c = cls(e)
-    const what = e.planned ? (e.by === 'owner' ? tt('由你创建', 'Created by you') : e.by === 'agent' ? tt('由助手创建', 'Created by assistant') : tt(`由 ${e.by} 创建`, `Created by ${e.by}`))
-        : e.who === 'owner' ? tt('受托执行', 'Requested task') : tt('自主执行', 'Autonomous run')
+    const what = e.planned ? (e.by === 'owner' ? word('calendar', 'created by you') : e.by === 'agent' ? word('calendar', 'created by the agent') : word('calendar', 'created by', { name: e.by }))
+        : word('calendar', e.who === 'owner' ? 'requested' : 'on its own')
     const kind = e.planned ? (KINDS.find((k) => k[0] === e.kind) || [e.kind, e.kind === 'plan' ? '它的打算' : e.kind, e.kind === 'plan' ? 'its own plan' : e.kind]) : null
     const box = container || el('div', 'pc-pop card')
     box.classList.add('card')
@@ -802,9 +802,9 @@ async function quota() {
     if (!box) return
     box.hidden = !now || now.limit == null
     if (box.hidden) return
-    const text = quotaText(now, language() === 'zh')
+    const text = quotaText(now)
     box.querySelector('i').style.width = `${now.left}%`
-    box.querySelector('small').textContent = `${tt('剩余', 'Left')} ${text.left}`
+    box.querySelector('small').textContent = `${word('quota', 'left')} ${text.left}`
 }
 
 // ── moving around, and the keys ──

@@ -58,6 +58,7 @@ import time
 from harness.sdk import Problem
 from harness.sdk import atomic_write, data
 from harness_agent.identity import cards, look
+from harness_agent.identity.creation import create
 from harness_agent.memory import earlier_world, state
 from harness_agent.memory.state import Identity, IdentityError, read, save
 from harness_agent.world.backends import WorkDirectory, is_link
@@ -78,20 +79,6 @@ PBKDF2_ROUNDS = 600_000
 
 def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
-
-
-def _id_of(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "-", str(text)).strip("-_")[:48] or "agent"
-
-
-def _free_id(wanted: str, root=None) -> str:
-    base = _id_of(wanted)
-    if not re.match(r"[A-Za-z0-9]", base):
-        base = "agent-" + base
-    found, chosen, number = set(state.identities(root)), base, 2
-    while chosen in found or (state.agents_root(root) / chosen).exists():
-        chosen, number = f"{base}-{number}", number + 1
-    return chosen
 
 
 # -- what goes ---------------------------------------------------------------------------
@@ -156,7 +143,7 @@ def collect(identity) -> dict[str, bytes]:
 
 
 def _picture(identity) -> bytes | None:
-    """The picture that the Agent wears, or its avatar with the recipe of what it wears now: with that the world of whoever adopts it begins."""
+    """The picture that the Agent wears, or its avatar with what it wears now: with that the world of whoever adopts it begins."""
     if (worn := identity.worn_picture()) is not None:
         return worn
     file = identity.directory / "avatar.png"
@@ -271,8 +258,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
     note = {"from": text, "time": time.time()}
     if _is_card(local):
         card = cards.read(local)
-        identity = state.create(_free_id(id or card["name"], root), display=card["name"], text=cards.soul(card), root=root,
-                                avatar_bytes=None if card["avatar"] is None else Path(card["avatar"]).read_bytes())
+        identity = create({"id": id, "name": card["name"], "text": cards.soul(card), "avatar": None if card["avatar"] is None else Path(card["avatar"]).read_bytes()}, root=root)
         return _told(identity, note | {"kind": "character card", "name": card["name"]})
     github = re.match(r"^github:([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?(?:#(.*))?$", text)
     spec = f"git:github.com/{github.group(1)}/{github.group(2)}" + (f"#{github.group(3)}" if github.group(3) else "") \
@@ -290,8 +276,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
                     pass
                 break
         soul, avatar = folder / "SOUL.md", folder / "avatar.png"
-        identity = state.create(_free_id(id or folder.name, root), display=state.display_name(folder), root=root,
-                                text=_strip(_text(soul)) if soul.is_file() else None, avatar_bytes=avatar.read_bytes() if avatar.is_file() else None)
+        identity = create({"id": id, "name": state.display_name(folder), "text": _strip(_text(soul)) if soul.is_file() else None, "avatar": avatar.read_bytes() if avatar.is_file() else None}, root=root)
         return _told(identity, note | {"kind": "package", "origin": origin, **package})
 
 
@@ -697,8 +682,8 @@ def import_from(kind, folder=None, *, id=None, root=None) -> dict:
     elif (folder / "profile.yaml").is_file():
         found = re.search(r"(?m)^display_name:\s*[\"']?(.+?)[\"']?\s*$", _text(folder / "profile.yaml"))
         display = found.group(1) if found else None
-    wanted = id or display or (folder.parent.name if kind == "openclaw" and folder.name == "workspace" else folder.name)
-    identity = state.create(_free_id(wanted.lstrip("."), root), display=display, root=root, text="\n\n".join(one for one in texts if one) or None)
+    called = display or (folder.parent.name if kind == "openclaw" and folder.name == "workspace" else folder.name).lstrip(".")
+    identity = create({"id": id, "name": called, "text": "\n\n".join(one for one in texts if one)}, root=root)
     save(identity.directory / "adopted.json", {"kind": kind, "from": str(folder), "time": time.time()})
     stop = {"openclaw": "openclaw gateway stop", "hermes": "hermes gateway stop"}[kind]
     return {"identity": identity.id, "name": identity.name, "not_brought": ["memory", "skills", "channel tokens", "keys", "configuration"],

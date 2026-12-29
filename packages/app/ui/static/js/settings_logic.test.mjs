@@ -155,10 +155,11 @@ test('filterIdentities matches resolved model_name in addition to id and name', 
 
 test('the quota is shown with the time only while nothing is left', async () => {
     const { quotaText, quotaLimit } = await import('./settings_logic.js')
+    const { word } = await import('./i18n.js') // in the language of this computer
     const at = new Date(2026, 0, 2, 14, 5).getTime() / 1000
     const none = { limit: null, left: 100, next: null }
-    assert.deepEqual(quotaText(none), { limit: 'No limit', left: '100%' })
-    assert.deepEqual(quotaText({ ...none, limit: 10, left: 0, next: at }, true), { limit: '$10', left: '0% · 14:05' })
+    assert.deepEqual(quotaText(none), { limit: word('quota', 'none'), left: '100%' })
+    assert.deepEqual(quotaText({ ...none, limit: 10, left: 0, next: at }), { limit: '$10', left: '0% · 14:05' })
     assert.deepEqual(['', '  ', '1', '12.5', '1000'].map(quotaLimit), [null, null, 1, 12.5, 1000])
     assert.deepEqual(['0', '0.5', '1001', '-3', 'x'].map(quotaLimit), Array(5).fill(undefined))
 })

@@ -14,10 +14,22 @@
 .ps-card h5 { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-16); margin: 0 0 22px }
 .ps-card .ps-body { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr) }
 .dlg.ps-card label { margin: 0; gap: 14px; font-size: var(--fs-13) }
-.dlg.ps-card label>span:first-child { min-width: 64px; color: var(--ar-muted) }
+.dlg.ps-card label>span:first-child { min-width: 128px; color: var(--ar-muted) }
 .dlg.ps-card label>button { min-width: 0; flex: 1 }
 .ps-card .field { flex: 1; min-width: 0; width: auto }
-.dlg.ps-card .ps-text { align-items: baseline }
+.dlg.ps-card .imp { margin: -10px 0 16px; padding: 0 }
+.ps-card .ps-text { display: grid; gap: 6px }
+.ps-card .ps-text > span { display: flex; align-items: center; justify-content: space-between; color: var(--ar-muted); font-size: var(--fs-13) }
+.dlg.ps-card .ps-text button.btn { min-width: 0; height: auto; padding: 2px 8px; font-size: var(--fs-12); color: var(--ar-accent) }
+.dlg.ps-card .ps-more { justify-self: start; padding: 2px 0; border: 0; background: none; color: var(--ar-muted); font: 500 var(--fs-13) var(--ar-body); cursor: pointer }
+.ps-card .ps-more::after { content: "▾"; margin-left: 6px }
+.ps-card .ps-more[aria-expanded=true]::after { content: "▴" }
+.ps-card .ps-more:hover { color: var(--ar-fg) }
+.dlg.ps-card .ps-auto { margin-top: 14px }
+.ps-choice { display: grid; gap: 6px; font-size: var(--fs-13) }
+.ps-choice > span { color: var(--ar-muted) }
+.ps-choice > div { display: flex; flex-wrap: wrap; gap: 6px }
+.dlg.ps-card .ps-persona { gap: 12px; max-height: 62vh; overflow-y: auto }
 .dlg.ps-card textarea.field { font-family: var(--ar-body) }
 .ps-card textarea { min-height: 74px; max-height: 23vh; resize: vertical; line-height: 1.55 }
 .ps-name, .ps-foot, .ps-pop:not([hidden]), .ps-workspace { display: flex; align-items: center; gap: 8px }
@@ -27,7 +39,7 @@
 .ps-name [data-portrait] svg { position: absolute; right: -3px; bottom: -3px; color: white; background: #293242; padding: 3px; box-sizing: border-box; border-radius: 50% }
 .ps-pop:not([hidden]) { position: absolute; top: 54px; left: 0;  z-index: 4;  padding: 7px; gap: 4px; max-width: 100%; flex-wrap: wrap }
 .ps-workspace { font-size: var(--fs-13); gap: 14px }
-.ps-workspace > span { min-width: 64px; color: var(--ar-muted) }
+.ps-workspace > span { min-width: 128px; color: var(--ar-muted) }
 .dlg.ps-card .ps-workspace button.btn { flex: 1; display: block; min-width: 0; text-align: left; font-weight: 400; color: var(--ar-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .ps-foot { justify-content: flex-end; padding-top: 18px; border-top: 1px solid var(--ps-line); margin-top: 18px }
 .ps-status { font-size: var(--fs-12); line-height: 1.4; color: var(--ar-muted); overflow-wrap: anywhere }

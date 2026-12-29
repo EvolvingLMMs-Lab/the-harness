@@ -110,6 +110,13 @@ class IdentityError(ValueError):
     elsewhere."""
 
 
+class NoIdentity(IdentityError):
+    """There is no agent here yet."""
+
+    def __init__(self) -> None:
+        super().__init__("there is no agent yet: the-harness agent new NAME makes one")
+
+
 def is_identifier(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value) is not None
 
@@ -218,14 +225,6 @@ def usable_work_directory(target, root=None, *, besides: str | None = None) -> P
     return directory
 
 
-def first(root=None) -> str | None:
-    """Make the first identity, `default`, when there is none yet; its id then, else None.
-    A new user has one identity from the first start on, in every frontend."""
-    if identities(root):
-        return None
-    return Identity("default", root=root).id
-
-
 def current(root=None):
     """The current identity (harness agent use), or None when none is chosen or it is gone."""
     path = agents_root(root) / ".current"
@@ -241,8 +240,8 @@ def use(name, root=None) -> None:
 
 def resolve(name=None, *, root=None, ask=None, allow_retired=False) -> str:
     """The id a command acts on: `name` (--identity); else the current identity; else the
-    only one. With several and none chosen, `ask(ids)` picks one (a terminal) or, without
-    it, IdentityError (a script): nothing is guessed. With none at all, `default` is created.
+    only one. With several and none chosen, or none at all, `ask(ids)` picks or makes one (a terminal) or, without
+    it, IdentityError (a script): nothing is guessed, and none is made.
     One that was retired here (it moved to another computer) is refused, saying so, unless
     `allow_retired` is true."""
     chosen = _resolve(name, root=root, ask=ask)
@@ -273,12 +272,10 @@ def _resolve(name=None, *, root=None, ask=None) -> str:
         identifier(name)
         if name in found:
             return name
-        if name == "default" and not found:
-            return Identity("default", root=root).id
         raise IdentityError(f"no identity {name!r}" + (f" (there are: {', '.join(found)})" if found else "")
                             + f": the-harness agent new {name}")
-    if not found:
-        return Identity("default", root=root).id
+    if not found and ask is None:
+        raise NoIdentity()
     chosen = current(root)
     if chosen:
         return chosen
@@ -288,7 +285,7 @@ def _resolve(name=None, *, root=None, ask=None) -> str:
         raise IdentityError(f"several identities ({', '.join(found)}) and none chosen: give --identity ID, "
                             "or choose one with the-harness agent use ID")
     picked = ask(found)
-    if picked not in found:
+    if picked not in identities(root):
         raise IdentityError("no identity chosen")
     return picked
 
@@ -296,6 +293,9 @@ def _resolve(name=None, *, root=None, ask=None) -> str:
 def terminal_choice(found):
     """Ask on a terminal which identity to use (resolve's ask)."""
     import sys
+
+    if not found:
+        raise NoIdentity()
     print("Several identities; which one?", file=sys.stderr)
     for index, name in enumerate(found, 1):
         print(f"  {index}. {name} ({display_name(agents_root() / name)})", file=sys.stderr)
@@ -408,38 +408,9 @@ class Identity:
 
     # What the memory of the Agent has at first.
 
-    def begin_with(self, text) -> None:
-        """The world of this identity, which has none yet, begins with this text as the first record in the memory of the Agent."""
-        if text and str(text).strip():
-            save(self.directory / BEGINNING, read(self.directory / BEGINNING, {}, recover=True) | {"text": str(text).replace("\r\n", "\n").strip()})
-
-    def begin_anew(self, text, work_directory: Path | None = None) -> None:
-        """The same for one whose world has nothing in it that anybody did: with nothing of what is there it begins once more, at `work_directory` if that is given
-        (`usable_work_directory`). Its quota stays."""
-        from harness_agent.memory import earlier_world
-
-        earlier_world.upgrade(self)
-        old = self.world_directory
-        new = old if work_directory is None else work_directory
-        if new != old:
-            (new / STORAGE).mkdir(parents=True, exist_ok=True)
-            if (quota := old / STORAGE / "model.json").is_file():
-                shutil.copy2(quota, new / STORAGE)
-            self.choose_world(new)
-        for one in list(old.iterdir()) if old.is_dir() else ():
-            if new != old and overlaps(one, new):
-                continue
-            if new == old and one.name == STORAGE:
-                for kept in one.iterdir():
-                    if kept.name != "model.json":
-                        remove(kept)
-            else:
-                remove(one)
-        if new != old and old == self._default_world():
-            old.rmdir()
-        for name in (ACCESSORIES, WORN_PICTURE):
-            (self.directory / name).unlink(missing_ok=True)
-        self.begin_with(text)
+    def begin_with(self, **what) -> None:
+        """What the world of this identity, which has none yet, begins with: `text`, the first record in the memory of the Agent, and `worn`, its look and accessories (`accessories.create`)."""
+        save(self.directory / BEGINNING, read(self.directory / BEGINNING, {}, recover=True) | what)
 
     def has_begun(self) -> bool:
         """Whether there is an Agent in a world: from then on what it is and what it wears is only changed there."""
@@ -479,13 +450,6 @@ class Identity:
         return avatar_iris, avatar_assets
 
     @staticmethod
-    def _png_has_recipe_chunk(png_bytes: bytes) -> bool:
-        """Detect embedded `gbRC` recipe chunk written by `partner_studio.js` / `partner_recipe.js`."""
-        from harness_agent.identity import look
-
-        return look.recipe(png_bytes) is not None
-
-    @staticmethod
     def _normalize_avatar_source(value) -> str:
         clean = str(value or "").strip().lower()
         if clean not in ("generated", "uploaded", "preset"):
@@ -517,13 +481,15 @@ class Identity:
         return seed
 
     def _infer_default_avatar_source(self) -> str:
+        from harness_agent.identity import look
+
         avatar_path = self.directory / "avatar.png"
         if avatar_path.is_file():
             try:
                 raw_png = avatar_path.read_bytes()
             except OSError:
                 raw_png = b""
-            return "generated" if self._png_has_recipe_chunk(raw_png) else "uploaded"
+            return "generated" if look.worn_with(raw_png) else "uploaded"
         cfg = getattr(self, "config", None)
         if not isinstance(cfg, dict):
             cfg = read(self.directory / "identity.json", {})
@@ -552,7 +518,7 @@ class Identity:
             raw = read(target, None) if target.is_file() else None
             earlier = raw.get("skin_mount_state") if isinstance(raw, dict) else None
             if isinstance(earlier, dict) and earlier.get("mounts"):  # an earlier version had what is worn here: the world begins with it now
-                save(self.directory / BEGINNING, read(self.directory / BEGINNING, {}, recover=True) | {"mounts": earlier["mounts"]})
+                self.begin_with(mounts=earlier["mounts"])
             if isinstance(raw, dict):
                 try:
                     skin = avatar_iris.IrisSkin.from_dict(earlier["skin"] if isinstance(earlier, dict) else raw["skin"])
@@ -637,19 +603,16 @@ class Identity:
         return _no_accessories(self._look_at_first()) if brought == 3 else self.worn_at_first()
 
     def _look_at_first(self) -> list[dict]:
-        """What its picture was drawn with, or what its id gives it. A picture that was not drawn here is worn itself, over that, and so is a color that was chosen."""
+        """What was chosen for it, or what its id gives it. A picture that is no drawing of that is worn itself, over it, and so is a color that was chosen."""
         from harness_agent.identity import look
         from harness_agent.identity.presets import normalize_avatar_preset
 
-        source, picture = self._ensure_avatar_iris()["avatar_source"], self._png()
-        worn = None if picture is None or source == "uploaded" else look.worn_in(look.recipe(picture) or {})
-        if worn is not None:
-            return worn
-        worn = look.born_with(self.id)
-        if picture is not None:
-            worn.append(picture_to_wear(picture))
-        elif color := normalize_avatar_preset(self.config.get("avatar_preset")):
-            worn.append(color_to_wear(color))
+        source, picture, chosen = self._ensure_avatar_iris()["avatar_source"], self._png(), read(self.directory / BEGINNING, {}, recover=True).get("worn")
+        worn = chosen or look.born_with(self.id)
+        if picture is not None and (source == "uploaded" or not chosen):
+            return [*worn, picture_to_wear(picture)]
+        if picture is None and (color := normalize_avatar_preset(self.config.get("avatar_preset"))):
+            return [*worn, color_to_wear(color)]
         return worn
 
     def _png(self) -> bytes | None:
@@ -709,11 +672,12 @@ class Identity:
         raw_png = bytes(png_bytes)
         if not raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise IdentityError("avatar image must be a PNG file")
-        eff_source = (
-            self._normalize_avatar_source(avatar_source)
-            if avatar_source is not None
-            else ("generated" if self._png_has_recipe_chunk(raw_png) else "uploaded")
-        )
+        from harness_agent.identity import look
+
+        worn = look.worn_with(raw_png)
+        eff_source = self._normalize_avatar_source(avatar_source) if avatar_source is not None else "generated" if worn else "uploaded"
+        if worn and eff_source != "uploaded":
+            self.begin_with(worn=worn)
         target = self.directory / "avatar.png"
         atomic_write(target, raw_png)
         self._first_avatar_source(avatar_source=eff_source)
@@ -721,6 +685,7 @@ class Identity:
 
     def clear_avatar(self) -> None:
         (self.directory / "avatar.png").unlink(missing_ok=True)
+        self.begin_with(worn=None)
         fallback_source = "preset" if self.config.get("avatar_preset") else "generated"
         self._first_avatar_source(avatar_source=fallback_source)
 
@@ -1052,7 +1017,8 @@ class Identity:
         from harness.sdk import providers
 
         row = {"id": self.id, "name": self.name, "folder": str(self.directory),
-               **({"moved": True} if (self.directory / RETIRED).exists() else {})}
+               **({"moved": True} if (self.directory / RETIRED).exists() else {}),
+               **({"paused": True} if (read(self.directory / "life-state.json", None) or {}).get("paused") else {})}
         try:
             row["model"] = self.model_entry() or ""
             row["effort"] = self.model_effort() or ""
@@ -1147,10 +1113,12 @@ def _as_copied(one: dict) -> tuple[dict, bytes | None]:
     return {"name": one["name"]} | sizes_for_bytes(row), picture
 
 
-def create(name, *, display=None, root=None, settings=None, text=None, avatar_preset=None, avatar_bytes=None, avatar_source=None, work_directory=None) -> Identity:
-    """A new identity `name`, with a display name, settings of its own and an avatar if they are given. Its world begins with the `text` as the
-    first record in the memory of the Agent, which wears what the picture was drawn with. The world is at `work_directory`, a path, if that is given, and stays there."""
+def create(name, *, display=None, root=None, settings=None, text=None, avatar_preset=None, avatar_bytes=None, avatar_source=None, worn=None, work_directory=None, limit=None) -> Identity:
+    """A new identity `name`, with a display name, settings of its own, an avatar and a 24 hour `limit` of its model if they are given; or none, if one of these cannot be. Its world begins with the
+    `text` as the first record in the memory of the Agent, which wears what is `worn`, else what comes with the picture. The world is at `work_directory`, a path, if that is given, and stays there."""
     from harness.sdk import check_setting, settings_schema
+    from harness_agent.identity import look
+    from harness_agent.world.model import open_model
     from harness_agent.identity.presets import normalize_avatar_preset
 
     identifier(name)
@@ -1189,13 +1157,18 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
     new = [] if chosen is None else [one for one in (chosen, *chosen.parents) if not one.exists()]
     try:
         identity = Identity(name, root=root, work_directory=chosen)
-        identity.begin_with(text)
+        if text and str(text).strip():
+            identity.begin_with(text=str(text).replace("\r\n", "\n").strip())
         if norm_avatar is not None:
             identity.set_avatar_preset(norm_avatar, avatar_source=avatar_source if avatar_bytes is None else None)
         if avatar_bytes is not None:
             identity.save_avatar_png(bytes(avatar_bytes), avatar_source=avatar_source)
         elif avatar_source is not None:
             identity._first_avatar_source(avatar_source)
+        if worn:
+            identity.begin_with(worn=look.named(worn))
+        if limit is not None:
+            open_model(identity, clock=time.time).change(limit=limit)
         if display:
             identity.rename(display)
         for section_name, key, checked_value in checked_settings:

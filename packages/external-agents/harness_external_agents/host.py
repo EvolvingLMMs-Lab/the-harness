@@ -8,12 +8,7 @@ from pathlib import Path
 from harness.sdk import home, user_env
 
 from .acp import AcpSession, Peer
-from .acp_runtime import apply_claude_model_env
-from .codex_config import (
-    apply_codex_binary_path,
-    apply_codex_instructions_budget,
-    codex_binary_fingerprint,
-)
+from .adapters import adapter_of
 from . import registry
 from .project import Project
 from .terminal import TerminalSession
@@ -99,6 +94,12 @@ def environment(settings, *, noninteractive: bool = True):
     return {**base, **fixed}
 
 
+def launch(name, settings, model=None):
+    """The command and the environment with which the ACP agent `name` is started, whatever it is started for."""
+    argv = command(settings)
+    return argv, adapter_of(name).environment(argv, environment(settings), model)
+
+
 def _cli_settings(identifier: str) -> dict | None:
     """Settings for a built-in AgentCli that speaks ACP natively (e.g. `agy acp`)."""
     from harness.sdk import providers
@@ -168,7 +169,7 @@ def adapter_fingerprint(name: str) -> tuple:
     """Cheap O(1) fingerprint of an ACP adapter's installed manifest and active CLI binary.
 
     Used by `onboarding.offered()` to detect adapter upgrades or newer local CLIs (such as
-    updating global `codex`) and recycle warm probe sessions without restarting the app.
+    updating one that is installed for the user) and recycle warm probe sessions without restarting the app.
     """
     short = str(name).removeprefix("acp:")
     installed_path = registry.root() / "installed" / f"{short}.json"
@@ -188,7 +189,7 @@ def adapter_fingerprint(name: str) -> tuple:
         inst_mtime,
         settings.get("version"),
         tuple(str(part) for part in argv),
-        codex_binary_fingerprint(name, argv, reg_env),
+        adapter_of(name).fingerprint(argv, reg_env),
     )
 
 
@@ -273,11 +274,8 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
         raise ValueError("use an ACP adapter to recover a native session")
     if terminal and (model or effort):
         raise ValueError("choose the model or effort in the terminal agent itself")
-    argv, env = command(settings), environment(settings, noninteractive=not terminal)
-    if not terminal:
-        argv, env = apply_codex_instructions_budget(name, argv, env)
-        env = apply_codex_binary_path(name, argv, env)
-        env = apply_claude_model_env(name, env, model)
+    argv, env = ((command(settings), environment(settings, noninteractive=False)) if terminal else
+                 adapter_of(name).with_instructions(*launch(name, settings, model)))
     project = Project(cwd, isolation, directory.name)
     session = (TerminalSession(directory, name, project.cwd, argv, env) if terminal else
                AcpSession(directory, name, project.cwd, argv, model, effort, env, restore=restore))
@@ -300,15 +298,14 @@ def complete_with_tool(chat, tools, **given) -> str:
     ({name: function}) besides those of the agent. See conversation.complete_acp_with_tool, which takes the rest."""
     from .conversation import complete_acp_with_tool
 
-    def launch():
+    def start():
         settings = _acp_settings(chat.agent)
         if not isinstance(settings, dict):
             raise ValueError(f"connect {chat.agent!r} first (the-harness agents add {str(chat.agent).removeprefix('acp:')}) "
                              f"or configure it in {config_path()}")
-        argv = command(settings)
-        return argv, apply_codex_binary_path(chat.agent, argv, environment(settings)), settings.get("auth_method")
+        return *launch(chat.agent, settings, chat.model), settings.get("auth_method")
 
-    return complete_acp_with_tool(chat, tools, launch, **given)
+    return complete_acp_with_tool(chat, tools, start, **given)
 
 
 def agent_ready(name, log=None):
@@ -354,8 +351,7 @@ def agent_sign_in(name, method=None, timeout=900.0):
         raise ValueError(f"{name} is not connected here (the-harness agents add)")
     # (the agent may still hold its folder for a moment after it is closed: Windows refuses to remove it then)
     with tempfile.TemporaryDirectory(prefix="harness-acp-sign-in-", ignore_cleanup_errors=True) as folder:
-        launch_argv = command(settings)
-        launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
+        launch_argv, launch_env = launch(name, settings)
         peer = Peer(launch_argv, folder, lambda message: None, lambda problem: None, launch_env)
         peer.start()
         try:
@@ -409,8 +405,7 @@ def discover_sessions(name, folder, cursor=None):
     cwd = Path(folder).expanduser().resolve(strict=True)
     if not cwd.is_dir():
         raise ValueError("select a project directory")
-    launch_argv = command(settings)
-    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
+    launch_argv, launch_env = launch(name, settings)
     peer = Peer(launch_argv, cwd, lambda message: None, lambda problem: None, launch_env)
     peer.start()
     try:
