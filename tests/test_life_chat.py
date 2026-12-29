@@ -13,12 +13,14 @@ import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 from said import words
 from test_life_exchange import ExchangeCase, on_host  # first: it finds the packages
 from test_life_world import until
 from test_world_objects import nothing_there_at_first
 
+from harness.host.client import RemoteError
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.app import exchanged
@@ -64,6 +66,26 @@ class Platform:
 
     def close(self):
         pass
+
+
+class Routes:
+    """The session host's /api/agent routes, by the handlers of the agent package (JSON both ways, as over HTTP)."""
+
+    def __init__(self, server):
+        self.server = server
+
+    def _answer(self, path, body):
+        found = host.api.get(path.rsplit("/", 1)[1])
+        if found is None:
+            raise RemoteError("no such route")
+        return json.loads(json.dumps(found(self.server, body)))
+
+    def get(self, path):
+        parts = urlsplit(path)
+        return self._answer(parts.path, parse_qs(parts.query))
+
+    def post(self, path, body, timeout=None):
+        return self._answer(path, json.loads(json.dumps(body)))
 
 
 class TalkCase(ExchangeCase):

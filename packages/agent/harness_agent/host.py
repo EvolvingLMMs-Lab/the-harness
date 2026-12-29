@@ -1254,20 +1254,50 @@ def _read_there(server, body, path: str, program: str, **asked) -> tuple[str, ob
     return found.identity.id, read
 
 
+TREE = "/Agent/behavior_tree"
+
+
 def behavior_tree(server, body):
     """GET {identity}: {identity, nodes, rewrites}: the nodes of the behavior tree in the order they are walked, the root first. A node is {node: its path, kind:
     "leaf" | "Selector" | "Sequence" | "Parallel", condition: [{item, direction, threshold}], and action or children: names}. The thresholds are as
     they are now. `item` is "cause" for whatever came, or {what, object | in}, or {what, any: [{what, object | in}]}; the threshold for the clock is {at, given}, else
-    it is a number. A node that was rewritten has as `rewritten` the number of the last record there was then. `rewrites` is how often the tree was rewritten."""
-    from harness_agent.agent.behavior_tree import REWRITES
-    from harness_agent.agent.nodes import REWRITTEN
+    it is a number. A node that was rewritten has as `rewritten` the number of the last record there was then. `rewrites` is how often the tree was rewritten.
+    A node also has `learned`, whether the tree did not begin with it as it is, `triggers`, how often it was triggered, and `running` if what its last trigger led to goes on."""
+    from harness_agent.agent.behavior_tree import FIRST_NODES, REWRITES
+    from harness_agent.agent.nodes import REWRITTEN, TRIGGER
 
-    identity, nodes = _read_there(server, body, "/Agent/behavior_tree", "read")
-    there = _life(server, body)._content_there
+    identity, nodes = _read_there(server, body, TREE, "read")
+    found = _life(server, body)
+    there = found._content_there
+    latest = found.world_gives("/Agent/memory", "find", kind="trigger", limit=20) or {"records": []}
+    running = {one["node"] for one in latest["records"] if one.get("result") is None}
     for node in nodes:
         if rewritten := (there(node["node"]) or {}).get(REWRITTEN):
             node[REWRITTEN] = rewritten["records"]
-    return {"identity": identity, "nodes": nodes, "rewrites": (there("/Agent/behavior_tree") or {}).get(REWRITES, 0)}
+        node["learned"] = bool(rewritten) or node["node"].removeprefix(TREE) not in FIRST_NODES
+        node["triggers"] = found.times_executed(node["node"], TRIGGER)
+        if node["node"] in running:
+            node["running"] = True
+    return {"identity": identity, "nodes": nodes, "rewrites": (there(TREE) or {}).get(REWRITES, 0)}
+
+
+def behavior_tree_changes(server, body):
+    """GET {identity, before?, limit?}: {identity, changes, before}: how the behavior tree changed, the latest first: {number, time, program: "plant" | "grow" | "add" | "change" |
+    "remove", nodes: the paths of those it is about, given: the arguments}. Of a long argument only the beginning is there.
+    `before` is what to give for those that follow, None if there are none."""
+    try:
+        before, limit = (int(value) if (value := _one(body.get(name))) not in (None, "") else None for name in ("before", "limit"))
+    except ValueError:
+        raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
+    from harness_agent.agent.behavior_tree import FIRST_NODES
+
+    found = _life(server, body)
+    changes, before = found.tree_changes(TREE, before, min(max(limit or 30, 1), 100))
+    for one in changes:
+        if one["program"] == "plant":
+            _, now = _read_there(server, body, TREE, "read")
+            one["nodes"] = [node["node"] for node in now if node["node"].removeprefix(TREE) in FIRST_NODES]
+    return {"identity": found.identity.id, "changes": changes, "before": before}
 
 
 def blackboard(server, body):
@@ -1651,7 +1681,7 @@ def artifact_preview(server, body):
 api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications": notifications, "settings": settings, "life": life, "chats": chats, "chat": chat,
        "stream": stream, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
-       "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
+       "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "behavior_tree_changes": behavior_tree_changes, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
        "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,
        "presets": presets, "avatar": avatar, "usage": usage, "recover": recover}
 

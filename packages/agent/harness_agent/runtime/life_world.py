@@ -30,6 +30,8 @@ import time
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, closing
+from heapq import merge
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +52,7 @@ from harness_agent.runtime.life_calendar import PERSON
 from harness_agent.runtime.world_ask import AtOnce, ask_of
 from harness_agent.runtime.world_exchange import others_here
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_model, open_world
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Execution, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_model, open_world
 from harness_agent.world.backends import READ_AS_TEXT
 from harness_agent.world.programs import outgoing_text, outgoing_value, shortened, sizes_for_bytes
 
@@ -59,6 +61,8 @@ ASIDE = "to-bring.json"  # in the storage of the world: the name of that of the 
 RETRY = 60.0  # seconds until the clock is looked at again after that failed
 LOOK_FOR_MODEL = 5.0  # seconds from one look to the next whether there is a model, while the world is stopped for want of one
 CLOSING = 10.0  # seconds that closing and pausing wait for the wakes that were stopped
+PLANT = "plant"
+CHANGES_TREE = (PLANT, "grow", "add", "change", "remove")  # the programs of the behavior tree by which it gets other nodes
 LISTED = 50  # objects at once, if the asker does not say
 LISTED_AT_MOST = 200
 SHOWN_FILE = 1_000_000  # bytes; of a larger file only the size is shown
@@ -108,6 +112,13 @@ def _shown(value: Any) -> Any:
     if isinstance(value, dict):
         return {name: _shown(item) for name, item in value.items()}
     return value
+
+
+def _changed_nodes(one: Execution, tree: str) -> list[str]:
+    """The paths of the nodes that an execution of a program of the behavior tree at a path was about."""
+    about = [one.arguments.get("node")] if one.program in ("change", "remove") else []
+    made = one.result if isinstance(one.result, list) else [one.result]
+    return [path for path in dict.fromkeys([*about, *made]) if isinstance(path, str) and path.startswith(tree)]
 
 
 class _LifeWorldMixin:
@@ -594,6 +605,24 @@ class _LifeWorldMixin:
         """What a program that only reads gives, for a frontend. Nothing is executed for the world (`World.given_by`). None if no world is open."""
         with self._world_lock:
             return None if self.world is None else self.world.given_by(path, program, arguments)
+
+    def times_executed(self, path: str, program: str) -> int:
+        """How often a program of an object was executed, for a frontend."""
+        with self._world_lock:
+            return 0 if self.world is None else self.world.times_executed(self.world.resolve(path), program)
+
+    def tree_changes(self, path: str, before: int | None, limit: int) -> tuple[list[dict[str, Any]], int | None]:
+        """The last executions that changed the behavior tree at a path, for a frontend, the latest first, and the number to look on from, None if there are no more.
+        It often looks for what could grow and nothing does; that is none."""
+        with self._world_lock:
+            if (world := self.world) is None:
+                return [], None
+            tree = world.resolve(path)
+            found = merge(*(world.executions(before=before, object=tree, program=program, latest_first=True, failed=False) for program in CHANGES_TREE),
+                          key=lambda one: one.number, reverse=True)
+            changes = list(islice(({"number": one.number, "time": one.time, "program": one.program, "nodes": nodes, "given": one.arguments}
+                                   for one in found if (nodes := _changed_nodes(one, path)) or one.program == PLANT), limit + 1))
+        return changes[:limit], changes[limit - 1]["number"] if len(changes) > limit else None
 
     def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
         """An object as it is, for a frontend; the top level has neither programs nor content. `parameters` is what
