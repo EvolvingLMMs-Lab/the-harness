@@ -804,6 +804,7 @@ class _RemoteProc:
             self.done.set()
 
     def result(self):
+        ready = self.done.is_set()  # before the rest: it may end meanwhile, and what is ready has its last status
         size = self.output.stat().st_size if self.output.exists() else 0
         return {
             "process_id": self.id, "scope": self.scope,
@@ -812,7 +813,7 @@ class _RemoteProc:
             "cwd": self.cwd, "command": self.command, "timeout": self.timeout,
             "seconds": round((self.ended or time.monotonic()) - self.started, 3),
             "output": _window(self.output, max(0, size - 6000), 6000),
-            "ready": self.done.is_set(),
+            "ready": ready,
             "cleanup": {"scope": "process_group", "error": self.cleanup_error},
         }
 

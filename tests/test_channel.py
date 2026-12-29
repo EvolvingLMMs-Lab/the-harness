@@ -199,7 +199,7 @@ class MacSigningTests(unittest.TestCase):
     def _macho64(self, filetype: int) -> bytes:
         return b"\xcf\xfa\xed\xfe" + struct.pack("<III", 0x0100000C, 0, filetype) + b"\x00" * 16
 
-    def test_macho_kind_classifies_executables_libraries_universal_and_ignores_symlinks_and_class_files(self):
+    def test_macho_kind_classifies_executables_libraries_universal_and_ignores_class_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             exe = root / "python3.12"
@@ -217,8 +217,6 @@ class MacSigningTests(unittest.TestCase):
             java.write_bytes(b"\xca\xfe\xba\xbe" + struct.pack(">HH", 0, 65) + b"\x00" * 24)
             text = root / "script.py"
             text.write_text("#!/usr/bin/env python3\nprint('hi')\n", encoding="utf-8")
-            link = root / "python3"
-            link.symlink_to(exe.name)
 
             self.assertEqual(self.build.macho_kind(exe), "executable")
             self.assertEqual(self.build.macho_kind(lib), "library")
@@ -226,6 +224,17 @@ class MacSigningTests(unittest.TestCase):
             self.assertEqual(self.build.macho_kind(fat), "executable")
             self.assertIsNone(self.build.macho_kind(java))
             self.assertIsNone(self.build.macho_kind(text))
+
+    def test_macho_kind_ignores_symlinks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / "python3.12"
+            exe.write_bytes(self._macho64(2))
+            link = Path(folder) / "python3"
+            try:
+                link.symlink_to(exe.name)
+            except OSError:
+                self.skipTest("this user may not create symlinks")
+            self.assertEqual(self.build.macho_kind(exe), "executable")
             self.assertIsNone(self.build.macho_kind(link))
 
     def test_sign_mac_runtime_skips_when_unsigned_and_signs_libraries_before_entitled_executables(self):

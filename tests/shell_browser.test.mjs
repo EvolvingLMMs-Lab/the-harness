@@ -1,9 +1,8 @@
-// HARNESS_TEST_CHROME=/path/to/chrome node --test tests/shell_browser.test.mjs
 // What the parts of the shell have in common: one Escape closes one layer, the keyboard goes back to where the layer was opened, and a row of a list
 // has one menu, under the right button, the menu key and the keys that its items name.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inChromium, skip } from './chromium_page.mjs'
+import { inChromium, skip } from './chromium.mjs'
 import { wholeApp } from './whole_app_page.mjs'
 
 const shell = (steps) => wholeApp(`

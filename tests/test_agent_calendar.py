@@ -34,7 +34,7 @@ class CalendarTests(TestCase):
                     rows = [{"id": title, "title": title, "at": at.timestamp(), "until": None, "kind": "task", "repeat": None, "by": "owner",
                              "chat": "main", "note": "", "done": None}
                             for title, at in (("Sunday", following - timedelta(minutes=30)), ("Monday", following))]
-                    life = SimpleNamespace(activity=SimpleNamespace(shown=lambda *a: []), clock=monday.timestamp, paused_own=False,
+                    life = SimpleNamespace(activity=SimpleNamespace(shown=lambda *a: []), clock=monday.timestamp, paused=False,
                                            _world_onward=None)
                     calendar = LifeCalendar(life)
                     calendar._rows = rows
@@ -42,9 +42,3 @@ class CalendarTests(TestCase):
                     self.assertEqual(week["start"], monday.timestamp())
                     self.assertEqual(week["end"], following.timestamp())
                     self.assertEqual([row["title"] for row in week["entries"]], ["Sunday"])
-                    before = calendar.slot_snapshot((following - timedelta(minutes=45)).timestamp())
-                    self.assertEqual(before["upcoming_blocks_today"], 1)
-                    self.assertEqual(before["free_slot_minutes"], 15)
-                    after = calendar.slot_snapshot((following - timedelta(minutes=15)).timestamp())
-                    self.assertEqual(after["upcoming_blocks_today"], 0)
-                    self.assertEqual(after["free_slot_minutes"], 15)

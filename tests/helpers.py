@@ -28,3 +28,16 @@ def in_language(language: str, say, *given, **named):
     """What `say` gives while this process speaks `language`."""
     with speaking(language):
         return say(*given, **named)
+
+
+class SystemNamed:
+    """`os` as a system called `name` has it, to stand in one module's place for `os`:
+    `mock.patch.object(module, "os", SystemNamed("nt"))`. The real `os.name` stays as it is,
+    since pathlib makes its paths by it and cannot make those of another system.
+    `other`: what else is different there, such as `path=ntpath`."""
+
+    def __init__(self, name, **other):
+        self.__dict__.update(other, name=name)
+
+    def __getattr__(self, name):
+        return getattr(os, name)

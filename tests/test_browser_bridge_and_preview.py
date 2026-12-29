@@ -70,7 +70,7 @@ class _FakeBrowserEnv:
 
 
 class TestMultimodalMcpBridge(unittest.TestCase):
-    def test_stdio_bridge_passes_image_and_text_content_and_strips_trace_blob(self):
+    def test_stdio_bridge_passes_what_the_client_takes_describes_the_rest_and_strips_trace_blob(self):
         trace_outputs = []
 
         def look():
@@ -110,13 +110,15 @@ class TestMultimodalMcpBridge(unittest.TestCase):
                 self.assertEqual(len(lines), 2)
                 call_res = lines[1]["result"]
                 self.assertFalse(call_res["isError"])
-                self.assertEqual(len(call_res["content"]), 2)
+                self.assertEqual(len(call_res["content"]), 3)
                 self.assertEqual(call_res["content"][0]["type"], "text")
                 self.assertEqual(call_res["content"][1], {
                     "type": "image",
                     "data": _TINY_PNG_B64,
                     "mimeType": "image/png",
                 })
+                # A picture of a type that is not handed on is there as a text that says so.
+                self.assertEqual(call_res["content"][2], {"type": "text", "text": "[content that is not handed on: image/svg+xml, image]"})
                 # Trace callback must not receive raw base64 _mcp_content.
                 self.assertEqual(len(trace_outputs), 1)
                 self.assertNotIn("_mcp_content", trace_outputs[0][2])

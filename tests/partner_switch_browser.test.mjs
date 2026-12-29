@@ -1,7 +1,6 @@
-// HARNESS_TEST_CHROME=/path/to/chrome node --test tests/partner_switch_browser.test.mjs
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inChromium, skip } from './chromium_page.mjs'
+import { inChromium, skip } from './chromium.mjs'
 import { wholeApp } from './whole_app_page.mjs'
 
 test('a list of the partners that was asked for before another one was chosen leaves the chosen one open', { skip }, async () => {
