@@ -37,6 +37,15 @@ class AttachmentFileTests(unittest.TestCase):
                 self.assertEqual(self.served(row), b"Test")
                 self.assertEqual(self.chats.read(row["id"]), b"Test")
 
+    def test_one_whose_file_is_gone_is_not_there(self):
+        row = self.chats.attach("gone.txt", b"local file", "text/plain")
+        self.assertEqual(self.chats.attachments([row["id"]]), [row])
+        (self.directory / "sessions" / MAIN / "files" / row["file"]).unlink()
+        with self.assertRaises(Problem) as refused:
+            self.chats.attachments([row["id"]])
+        self.assertEqual((refused.exception.code, refused.exception.fix), ("no_attachment", "attach the file again"))
+        self.assertIn("gone.txt", str(refused.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

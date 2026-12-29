@@ -112,4 +112,6 @@ class Chats:
         rows = {row["id"]: row for row in read(self._files(MAIN) / "index.json", [])}
         if missing := [id for id in ids if id not in rows]:
             raise Problem(f"no attachment {missing[0]} in this chat", "attach the file again", code="no_attachment")
+        if gone := [rows[id] for id in ids if not (self._files(MAIN) / str(rows[id].get("file") or "")).is_file()]:
+            raise Problem(f"the attachment {gone[0]['name']} is no longer there", "attach the file again", code="no_attachment")
         return [rows[id] for id in ids]
