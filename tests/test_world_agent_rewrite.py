@@ -20,8 +20,8 @@ from harness_agent.world import Failed, WorldError
 from harness_agent.world.signals import LEAST_RECEIVED, MOST
 from test_world_agent_growth import LAST, NOTHING, TerminalCase
 from test_world_agent_signals import CHATTING, PROBING, TEXT, TREE, WORKING, SignalCase, TextTests
-from test_world_agent_tick import CAUSED, FIRST, happens, judged, leaf, of_most
-from test_world_agent_wake import call, calls_in, cause_in
+from test_world_agent_tick import ADA, CAUSED, FIRST, happens, judged, leaf, of_most
+from test_world_agent_wake import BOB, call, calls_in, cause_in
 from test_world_objects import execute
 
 MEMORY = "/Agent/memory"
@@ -513,23 +513,88 @@ class ShareTests(SignalCase):
 
 
 class PermissionTests(RewriteCase):
-    def test_who_may_rewrite_the_tree(self):
-        node = self.add(leaf("ok", 1, happens("a")))
-        asked = change(node, action=NOTHING)
-        by_the_probe = lambda path, program, arguments: execute(self.w, self.w.resolve(PROBING), "ask", {"path": path, "program": program, "with": arguments})
+    CALLS = {"programs": {"go": "def run(me, arguments):\n    return me.call(arguments['path'], arguments['program'], arguments['arguments'])"}}
+
+    def by_the_probe(self, asked):
+        """Another object calls."""
+        return execute(self.w, self.w.resolve(PROBING), "ask", {"path": asked["path"], "program": asked["program"], "with": asked["arguments"]})
+
+    def new(self, name):
+        """One that the Agent creates now."""
+        self.do("/Agent", "create", name=name, content=self.CALLS)
+        self.settled()
+
+    def goes(self, name, asked):
+        return execute(self.w, self.w.resolve(f"/{name}"), "go", asked)
+
+    def not_let(self, does, *given):
+        self.settled()
         before = self.tree()
         with self.assertRaisesRegex(WorldError, "does not let"):
-            by_the_probe(**asked)
+            does(*given)
         self.assertEqual(self.tree(), before)
-        self.asks(call(TREE, "permit", object=PROBING, allowed=True))
-        by_the_probe(**asked)
+
+    def test_who_may_rewrite_the_tree(self):
+        node = self.add(leaf("ok", 1, happens("a")))
+        self.by_the_probe(change(node, action=NOTHING))
         self.assertEqual(self.content(node)["action"], NOTHING)
-        for path, program in ((TREE, "grow"), (TREE, "permit"), (node, "change"), (node, "remove"), (node, "trigger")):
-            with self.assertRaisesRegex(WorldError, "does not let"):
-                by_the_probe(path, program, {})
-        self.do(TREE, "permit", object=PROBING, allowed=False)
-        with self.assertRaisesRegex(WorldError, "does not let"):
-            by_the_probe(**asked)
+        added = self.by_the_probe(add(leaf("ok", 2, happens("b"))))
+        self.assertIn(added, [one["node"] for one in self.tree()])
+        self.by_the_probe(remove(added))
+        self.assertNotIn(added, [one["node"] for one in self.tree()])
+        self.new("early")
+        self.goes("early", change(node, condition=happens("c")))
+        for path, program in ((TREE, "grow"), (TREE, "plant"), (TREE, "permit"), (TREE, "read"), (node, "change"), (node, "insert"), (node, "remove"), (node, "trigger")):
+            with self.subTest(path=path, program=program):
+                self.not_let(self.by_the_probe, call(path, program))
+
+    def test_the_node_that_handles_the_rest_is_not_removed_by_another_either(self):
+        before = self.tree()
+        with self.assertRaisesRegex(WorldError, "there would be no node that handles what no other does"):
+            self.by_the_probe(remove(LAST))
+        self.assertEqual(self.tree(), before)
+
+    def test_the_agent_says_which_objects_may(self):
+        node = self.add(leaf("ok", 1, happens("a")))
+        self.new("early")
+        self.goes("early", change(node, action=NOTHING))
+        self.asks(call(TREE, "permit", permissions=dict.fromkeys(("add", "change", "remove"), {"*": False})))
+        self.new("late")  # it was not there when that was said
+        for asked in (change(node, condition=happens("b")), add(leaf("ok", 2, happens("b"))), remove(node)):
+            with self.subTest(asked["program"]):
+                self.not_let(self.by_the_probe, asked)
+                self.not_let(self.goes, "early", asked)
+                self.not_let(self.goes, "late", asked)
+        self.asks(change(node, condition=happens("b")))  # itself it always may
+        self.asks(call(TREE, "permit", permissions={"change": {PROBING: True}}))
+        self.by_the_probe(change(node, condition=happens("c")))
+        self.not_let(self.by_the_probe, remove(node))
+        self.asks(call(TREE, "permit", permissions={"change": {PROBING: False, "*": True}}))
+        self.not_let(self.by_the_probe, change(node, condition=happens("d")))
+        self.goes("early", change(node, condition=happens("d")))
+
+    def test_the_agent_says_for_which_participants(self):
+        node = self.add(leaf("ok", 1, happens("a")))
+        for_one = lambda asked, who: asked | {"arguments": asked["arguments"] | {"participant": who}}
+        self.asks(call(TREE, "permit", participants={"change": {"test:bob": False}}))
+        self.by_the_probe(for_one(change(node, action=NOTHING), ADA))
+        self.assertEqual(self.content(node)["action"], NOTHING)
+        self.not_let(self.by_the_probe, for_one(change(node, condition=happens("b")), BOB))
+        self.by_the_probe(for_one(remove(self.by_the_probe(for_one(add(leaf("ok", 2, happens("b"))), BOB))), BOB))  # these are other programs
+        self.asks(call(TREE, "permit", participants={"change": {"*": False, "test:bob": True}}))
+        self.by_the_probe(for_one(change(node, condition=happens("b")), BOB))
+        self.not_let(self.by_the_probe, for_one(change(node, condition=happens("c")), ADA))
+        with self.assertRaisesRegex(WorldError, "no participant"):
+            self.by_the_probe(for_one(change(node, condition=happens("c")), "test:ada"))
+
+    def test_what_cannot_be_said(self):
+        for wrong in ({}, {"permissions": {"read": {"*": True}}}, {"permissions": {"permit": {"*": True}}}, {"permissions": {"add": {"/Agent": False}}}, {"permissions": {"add": {"/nobody": True}}},
+                      {"permissions": {"add": {"*": 1}}}, {"participants": {"read": {"*": False}}}, {"object": PROBING, "allowed": True}):
+            with self.subTest(wrong):
+                before = self.content(TREE)
+                with self.assertRaises(WorldError):
+                    self.do(TREE, "permit", **wrong)
+                self.assertEqual(self.content(TREE), before)
 
     def test_the_model_does_not_change_a_node_but_by_the_tree(self):
         node = self.add(leaf("ok", 1, happens("a")))
@@ -631,6 +696,41 @@ class OnceTests(TextTests):
 for _name in [name for name in dir(TextTests) if name.startswith("test_")]:
     setattr(OnceTests, _name, None)
 del TextTests
+
+
+class WhoMayFromBeforeTests(RewriteCase):
+    def test_every_object_may_in_a_world_from_before_but_whom_the_agent_does_not_let(self):
+        self.from_before(12)
+
+    def test_from_before_the_last_node_was_as_it_is_too(self):
+        self.from_before(11)
+        last = self.content(LAST)
+        self.assertTrue(last[nodes.HANDLES_REST])
+        self.assertTrue(nodes.holds_for_the_least(last["condition"]))
+
+    def from_before(self, version):
+        """A world as this version had it, in which the Agent said it of one object after another."""
+        node = self.add(leaf("ok", 1, happens("a")))
+        agent, probe, app = (self.w.resolve(path).id for path in ("/Agent", PROBING, "/App"))
+        with self.w._changing():
+            own, only_it = self.content(TREE), {"*": False, agent: True}
+            self.w._change(self.w.resolve(TREE), own | {"permissions": own["permissions"] | {"add": only_it, "change": only_it | {probe: False}, "remove": only_it | {app: True}}})
+            if version < 12:
+                last = {name: value for name, value in self.content(LAST).items() if name != nodes.HANDLES_REST}
+                self.w._change(self.w.resolve(LAST), last | {"condition": [last["condition"][0] | {"threshold": 5.0}]})
+            self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: version})
+        self.open()
+        self.answers()
+        self.w.begin()
+        self.assertEqual({name: who for name, who in self.content(TREE)["permissions"].items() if name in ("add", "change", "remove")}, {
+            "add": {"*": True, agent: True}, "change": {"*": True, agent: True, probe: False}, "remove": {"*": True, agent: True, app: True}})
+        ask = lambda asked: execute(self.w, self.w.resolve(PROBING), "ask", {"path": asked["path"], "program": asked["program"], "with": asked["arguments"]})
+        with self.assertRaisesRegex(WorldError, "does not let"):
+            ask(change(node, action=NOTHING))
+        ask(remove(node))
+        self.do(TREE, "permit", permissions={"add": {"*": False}})
+        self.open()  # that is not one from before any more
+        self.assertEqual(self.content(TREE)["permissions"]["add"], {"*": False, agent: True})
 
 
 if __name__ == "__main__":

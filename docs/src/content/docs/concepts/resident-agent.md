@@ -65,7 +65,8 @@ The tree changes by itself. A threshold is easier to pass after each trigger, an
 harder as time goes by without one. The last node, which wakes the model for what no other node handles, never gets so hard that
 something new does not reach it. After a wake a node can grow for the situation there was, so that the
 next time the same thing happens it is handled without being asked anew. The model can also add, change and remove
-nodes, and so can a program that a node calls. The app and the terminal show the tree as it is.
+nodes, and so can a program that a node calls. Objects in its world and participants can, too, unless the agent does
+not let them: it says so for one, or for all others at once, by the program `permit` of the tree. The app and the terminal show the tree as it is.
 
 ## Memory
 

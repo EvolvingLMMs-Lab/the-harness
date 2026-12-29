@@ -16,7 +16,10 @@ And `ACCESSORIES`, of any participant: something is given to the Agent, and what
 `{"take_off": [name, ...], "give": [{"name", "content"}, ...], "wear": [{"name", "content"}, ...]}`. For each that is to `give` or to `wear` the App creates an object at the top level (`given`). To have one
 taken off or worn it calls the programs of the Agent, in this order, so that one can be worn in place of another of that name, and says for whom. Whether that is done is for the Agent to say: if it does
 not let it, what was given is there all the same, and what is told says so, `refused`. One that the Agent has taken off itself meanwhile is not taken off again, and one whose name it has given to
-something else gets a number."""
+something else gets a number.
+
+And `BEHAVIOR_TREE`, of any participant: the behavior tree of the Agent is rewritten (`harness_agent.agent.behavior_tree`). The content is `{"program": "add", "change" or "remove", "arguments": {...}}`, what
+that program takes, with the paths from the top level on. The App calls it and says for whom. Whether that is done is for the tree to say: what it refuses does not enter, and why is the reason of that."""
 
 from __future__ import annotations
 
@@ -38,6 +41,7 @@ REMOVE = "remove"
 ADOPTED = "adopted"
 SAME = "same"
 ACCESSORIES = "accessories"
+BEHAVIOR_TREE = "behavior_tree"
 OPEN = (INSTALL, DISCONNECT, REMOVE)
 SHOWCASE = "showcase"
 INSTALLS = "installs"  # the program of the showcase that says what a work installs
@@ -82,6 +86,8 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return {"kind": kind, "object": path if kind != REMOVE else None} | ({"name": path.rpartition("/")[2]} if kind == REMOVE else {})
     if kind == ACCESSORIES:
         return _worn(me, given, by)
+    if kind == BEHAVIOR_TREE:
+        return _rewritten(me, given, by)
     if by is not None:
         raise ValueError(f"no participant brings about what is {kind!r}")
     if kind == ADOPTED:
@@ -124,6 +130,18 @@ def _worn(me: Any, given: dict[str, Any], by: Any) -> dict[str, Any] | None:
     told = {what: found for what, found in told.items() if found}
     new = [*told.get("given", []), *told.get("worn", [])]
     return {"kind": ACCESSORIES, "object": new[0] if len(new) == 1 else None} | told if told else None
+
+
+def _rewritten(me: Any, given: dict[str, Any], by: Any) -> dict[str, Any]:
+    """Have the behavior tree of the Agent rewritten. Gives the `program` and the path of the `node` that was added, changed or removed."""
+    only_these(given, "program", "arguments")
+    program, arguments = given.get("program"), given.get("arguments")
+    if not isinstance(arguments, dict) or "participant" in arguments:
+        raise ValueError("the arguments are named fields, and for whom it is done is not among them")
+    node = me.given_path(arguments["node"]) if isinstance(arguments.get("node"), str) else None  # one that is removed has no path after that
+    added = me.call(f"{AGENT}/{BEHAVIOR_TREE}", program, arguments | ({} if by is None else {"participant": by}), given_from=me.given_from())
+    node = node or added
+    return {"kind": BEHAVIOR_TREE, "object": me.path(node), "program": program, "node": node}
 
 
 # Installing.
@@ -305,4 +323,4 @@ def natives() -> dict[str, Native]:
             f"{APP}.{REMOVE}": _remove, f"{APP}.{PERMIT}": permitting(Permissions(OPEN)), f"{APP}.{REQUEST}": requesting_any(_check, _asker), f"{APP}.{CONSENT}": answer}
 
 
-__all__ = ["ACCESSORIES", "ADOPTED", "APP", "CONNECTED", "INSTALL", "OPEN", "REMOVE", "SAME", "content", "natives"]
+__all__ = ["ACCESSORIES", "ADOPTED", "APP", "BEHAVIOR_TREE", "CONNECTED", "INSTALL", "OPEN", "REMOVE", "SAME", "content", "natives"]

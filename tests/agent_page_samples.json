@@ -383,7 +383,12 @@
      "triggers": 5
     }
    ],
-   "rewrites": 3
+   "rewrites": 3,
+   "allowed": [
+    "add",
+    "change",
+    "remove"
+   ]
   },
   "blackboard": {
    "items": [
@@ -1999,7 +2004,12 @@
      "triggers": 2
     }
    ],
-   "rewrites": 0
+   "rewrites": 0,
+   "allowed": [
+    "add",
+    "change",
+    "remove"
+   ]
   }
  },
  "together": {
@@ -2300,7 +2310,12 @@
      "triggers": 4
     }
    ],
-   "rewrites": 0
+   "rewrites": 0,
+   "allowed": [
+    "add",
+    "change",
+    "remove"
+   ]
   },
   "blackboard": {
    "items": [
@@ -3322,7 +3337,12 @@
      "triggers": 3
     }
    ],
-   "rewrites": 0
+   "rewrites": 0,
+   "allowed": [
+    "add",
+    "change",
+    "remove"
+   ]
   },
   "blackboard": {
    "items": [

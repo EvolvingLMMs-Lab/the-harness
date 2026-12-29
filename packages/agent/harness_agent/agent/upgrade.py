@@ -26,11 +26,13 @@ from harness_agent.app.given import unused
 from harness_agent.app.installing import APP
 from harness_agent.app.upgrade import as_now
 from harness_agent.world import CLOCK_EVENT, NoSuchObject, Upgrading, World, WorldObject
+from harness_agent.world.backends import ANY
 
 # What the contents alone do not say, by the first version that is as it is now.
 OWN_DOINGS = 2  # the tree began with the node for what a wake in progress brought about
 LOOK = 4  # the Agent has what it looks like as objects; one of the version before had its accessories so
 WITHOUT_END = 10  # what grew has a judgment of the clock only where nothing else keeps it apart
+BY_ALL = 13  # every object may rewrite the tree at first, and the Agent can say what holds for all of whom it says nothing
 
 
 def upgrade(world: World, *, consenting: list[dict[str, str]], is_here: Callable[[dict[str, Any] | None], bool], given: Callable[[], dict[str, Any]],
@@ -139,7 +141,10 @@ class _Agent:
         self._ends, self._grew = brought < WITHOUT_END, growth.all_that_grew(self._world, tree)
         self._programs = nodes.programs(tree.id, agent)
         own = self._world.content(tree)
-        now = as_now(own, behavior_tree.content(agent), behavior_tree.BY_PERMISSION if initial.PERMIT in own["programs"] else ())
+        fresh = behavior_tree.content(agent)
+        now = as_now(own, fresh, behavior_tree.BY_PERMISSION if initial.PERMIT in own["programs"] else ())
+        if brought < BY_ALL:  # what it said of one stays
+            now["permissions"] |= {name: now["permissions"][name] | {ANY: fresh["permissions"][name][ANY]} for name in behavior_tree.BY_PERMISSION}
         self._state.change(tree, self._within(tree, now, self._world.path(tree), None))
         if brought < OWN_DOINGS:
             selector = self._world.resolve(read_tree(self._world, tree).selector.path)

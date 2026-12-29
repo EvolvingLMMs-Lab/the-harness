@@ -3,7 +3,7 @@ and all come and go in the same way; an Agent can have none or many. That an Age
 
 They come and go by two programs of the Agent, `WEAR` and `TAKE_OFF`, which it calls itself. What a participant gives it comes as an external event for the App, `ACCESSORIES`
 (`harness_agent.app.installing`): the App creates an object for that, and if the participant puts it on the Agent, the App calls them. Whether it may is for the Agent to say, by its program `permit`: its
-permissions say which objects may call a program of it, and `PARTICIPANTS` in its content for which participants these two do something. Whoever calls them for a participant says for which.
+permissions say which objects may call a program of it, and its `participants` for which participants these two do something (`permission`). Whoever calls them for a participant says for which.
 
 What is worn is not gone when it is taken off: it is at the top level then, and can be worn again (`harness_agent.app.given`). While it is worn only the Agent may have it removed or passed on.
 
@@ -24,15 +24,14 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from harness_agent.agent import behavior_tree, blackboard, memory
+from harness_agent.agent.permission import for_whom
 from harness_agent.app import given
 from harness_agent.app.component import given_object, only, takes
-from harness_agent.app.exchange import is_participant, participant_name
 from harness_agent.world.backends import default_permissions
 
 WEAR = "wear"
 TAKE_OFF = "take_off"
 PROGRAMS = (WEAR, TAKE_OFF)
-PARTICIPANTS = "participants"  # `{program: {name of a participant, or "*" for all others: true or false}}`; one of whom it says nothing is let
 OWN_PARTS = (behavior_tree.NAME, blackboard.NAME, memory.NAME)  # without one of these it is no Agent
 
 # As the page where a participant chooses them has them (`partner_face.js`), which a test compares.
@@ -126,20 +125,7 @@ def _whole(me: Any, path: str) -> Any:
     return me.call(path, given.WHOLE if given.WHOLE in me.programs(path) else given.READ)
 
 
-def _let(me: Any, program: str, arguments: Mapping[str, Any]) -> None:
-    """Refuse what is asked for a participant whom the Agent does not let."""
-    if (by := arguments.get("participant")) is None:
-        return
-    if not is_participant(by):
-        raise ValueError(f"{by!r} is no participant")
-    who = me.content().get(PARTICIPANTS, {}).get(program, {})
-    if who.get(name := participant_name(by), who.get("*", True)) is not True:
-        raise ValueError(f"{me.path()!r} does not let {name} have it do {program!r}")
-
-
-_FOR = "of a call that is made for a participant: who that is"
-
-
+@for_whom(WEAR)
 @takes({"name": "what it is called from now on"},
        {"object": "the path of an object that is to be worn, in place of `content`: what its program `whole` gives, or `read` if it has no such program, becomes what you wear, and it is removed "
                   "by its program `remove`",
@@ -147,15 +133,13 @@ _FOR = "of a call that is made for a participant: who that is"
                    + "; ".join(f"`{field}`, one of {', '.join(f'{value} ({title})' for value, title in values.items())}" for field, values in DRAWN.items())
                    + '. `colors` gives it other colors, `{part: "#rrggbb"}`: the part of a `decor` is that same name, and those of the others are '
                    + "; ".join(f"of `{field}` {', '.join(_PARTS[field])}" for field in DRAWN if field in _PARTS)
-                   + ". `bangs` goes with `hair` and has the same values. If several have the same field, all but `decor` is drawn from the last",
-        "participant": _FOR})
+                   + ". `bangs` goes with `hair` and has the same values. If several have the same field, all but `decor` is drawn from the last"})
 def _wear(me: Any, arguments: dict[str, Any]) -> str:
     """Wear something: hair, clothes, a face, eyes, an accessory or whatever else. Gives its path."""
     if unknown := set(arguments) - set(_wear.parameters):
         raise ValueError(f"nothing is worn with {', '.join(sorted(unknown))}")
     if ("object" in arguments) == ("content" in arguments):
         raise ValueError("what is worn is given as `content` or as `object`")
-    _let(me, WEAR, arguments)
     path = given_object(me, arguments["object"]) if "object" in arguments else None
     content = arguments["content"] if path is None else _whole(me, path)
     if not isinstance(content, dict):
@@ -168,15 +152,15 @@ def _wear(me: Any, arguments: dict[str, Any]) -> str:
     return f"{me.path()}/{arguments['name']}"
 
 
-@takes({"name": "of what you wear: that of an object that you contain"}, {"participant": _FOR})
+@for_whom(TAKE_OFF)
+@takes({"name": "of what you wear: that of an object that you contain"})
 def _take_off(me: Any, arguments: dict[str, Any]) -> str | None:
     """Take something off that you wear. It is at the top level then. Gives its path."""
-    if set(arguments) - {"participant"} != {"name"}:
+    if set(arguments) != {"name"}:
         raise ValueError("what is worn is taken off by its name")
     name = arguments["name"]
     if name in OWN_PARTS:
         raise ValueError(f"{name!r} is a part of you, and not worn")
-    _let(me, TAKE_OFF, arguments)
     if name not in me.components():
         raise ValueError(f"nothing that is called {name!r} is worn")
     path = f"{me.path()}/{name}"
