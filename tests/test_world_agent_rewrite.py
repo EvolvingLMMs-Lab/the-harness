@@ -284,6 +284,51 @@ class EvidenceTests(RewriteCase):
         self.do(TREE, "change", node=FIRST, children=[{"node": path} for path in (node, other, LAST)])
         self.assertEqual((self.children(), self.content(node)), ([node, other, LAST], before))
 
+    def test_only_its_place_changes(self):
+        """Whoever moves a node names no other but the one it comes before, so that one they do not know of stays."""
+        first, second = self.add(nothing(happens("a"))), self.add(nothing(happens("a")))
+        self.happened("a")
+        self.assertEqual([one["node"] for one in self.happen("a").result["triggered"]], [first])
+        self.settled()
+        unseen = self.add(nothing(happens("b")))
+        there, rewrites = {path: self.content(path) for path in (first, second, unseen, LAST)}, self.content(TREE)["rewrites"]
+        for node, before, order in ((second, first, [second, first, unseen, LAST]), (second, LAST, [first, unseen, second, LAST]), (unseen, first, [unseen, first, second, LAST]),
+                                    (first, second, [unseen, first, second, LAST])):  # it is there already
+            with self.subTest(node=node, before=before):
+                self.assertEqual(self.do(TREE, "change", node=node, before=before), [])
+                self.assertEqual(self.children(), order)
+        self.assertEqual(({path: self.content(path) for path in there}, self.content(TREE)["rewrites"]), (there, rewrites + 4))
+        self.do(TREE, "change", node=second, before=first)
+        self.assertEqual([one["node"] for one in self.happen("a").result["triggered"]], [second])
+
+    def test_a_node_gets_another_place_in_any_that_contains_nodes(self):
+        for kind in ("Selector", "Sequence", "Parallel"):
+            with self.subTest(kind):
+                outer = self.add({"kind": kind, "children": [nothing(happens(name)) for name in "abc"]})
+                one, two, three = self.parts(outer)
+                self.do(TREE, "change", node=one, before=None)
+                self.assertEqual(self.parts(outer), [two, three, one])
+                self.do(TREE, "change", node=three, before=two)
+                self.assertEqual(self.parts(outer), [three, two, one])
+
+    def test_a_node_changes_and_gets_another_place_in_one_call(self):
+        first, second = self.add(nothing(happens("a"))), self.add(nothing(happens("b")))
+        self.do(TREE, "change", node=second, action=ACT | {"kind": "call"}, before=first)
+        self.assertEqual((self.children(), self.action(second), self.named(second)), ([second, first, LAST], "call", self.named(second)))
+        self.refused(change(second, action=NOTHING, before=LAST + "9"), "beside")
+        self.do(TREE, "change", node=first, kind="Selector", children=[{"node": first}, nothing(happens("c"))], before=second)
+        self.assertEqual((self.children(), len(self.parts(first))), ([first, second, LAST], 2))
+
+    def test_where_a_node_cannot_be(self):
+        outer = self.add({"kind": "Selector", "children": [nothing(happens("a")), nothing(happens("b"))]})
+        node, [inner, other] = self.add(nothing(happens("c"))), self.parts(outer)
+        for asked, why in ((change(node, before=inner), "beside"), (change(inner, before=node), "beside"), (change(node, before=node), "beside"), (change(node, before=FIRST), "beside"),
+                           (change(node, before=f"{FIRST}/99"), "beside"), (change(FIRST, before=node), "beside"), (change(FIRST, before=None), "beside"),
+                           (change(outer, children=[{"node": inner}, {"node": other}, {"node": node}], before=node), "beside"),  # it is in it now
+                           (change(node, before=None), "no node that handles what no other does"), (change(LAST, before=node), "no node that handles what no other does")):
+            with self.subTest(str(asked)):
+                self.refused(asked, why)
+
     def test_the_same_grows_again_when_it_was_removed(self):
         self.assertEqual(self.happened("a"), [LAST])
         grown = self.grew()
