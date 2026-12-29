@@ -97,7 +97,7 @@ def browser_area(value) -> str:
     """browser_area as written: four whole numbers x,y,width,height, the size above 0."""
     text = str(value if value is not None else "").replace(" ", "")
     parts = text.split(",")
-    if len(parts) != 4 or not all(part.lstrip("-").isdigit() for part in parts) or int(parts[2]) <= 0 \
+    if len(parts) != 4 or not all(re.fullmatch(r"-?[0-9]+", part) for part in parts) or int(parts[2]) <= 0 \
             or int(parts[3]) <= 0:
         raise ValueError(f"{value!r} is not x,y,width,height (e.g. 0,0,1920,1080)")
     return text

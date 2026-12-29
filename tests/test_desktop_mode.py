@@ -98,6 +98,14 @@ class DesktopModeTests(unittest.TestCase):
         elements(role="edit")
         self.assertEqual(calls[-1], {"episode_id": "e", "window": None, "role": "edit", "text": None, "limit": 200})
 
+    def test_a_browser_area_that_is_accepted_is_one_the_layout_reads(self):
+        from harness_computer.workspaces import area_of, browser_area
+        for text in ("0,0,1920,1080", "-1920, -5, 1280, 720"):
+            self.assertEqual(len(area_of(browser_area(text))), 4)
+        for text in ("0,--5,1280,720", "0,-,1280,720", "0,0,1280", "0,0,0,720", "0,0,\u00b2,720", "0,0,+5,7", ""):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                browser_area(text)
+
     def test_managed_desktop_has_no_background_operations(self):
         from harness_computer.dispatch import DESKTOP, BROWSER
         self.assertFalse({'windows', 'use_window', 'elements', 'act'} & set(DESKTOP))
