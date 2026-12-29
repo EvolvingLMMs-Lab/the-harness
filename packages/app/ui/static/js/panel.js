@@ -733,7 +733,7 @@ export async function render(app, { force = false } = {}) {
         syncNativeBrowser(app)
         panel.hidden = true
         panel.classList.remove('open')
-        if (head) head.innerHTML = ''
+        if (head) head._html = head.innerHTML = ''
         if (pane) { pane.innerHTML = ''; pane.dataset.view = '' }
         if (ovFloat) {
             if (isWideViewport() && overviewCardVisible) {
@@ -794,9 +794,11 @@ export async function render(app, { force = false } = {}) {
         { act: 'panel-expand', cls: sidePanelExpanded ? 'on' : '' })
     const closeBtn = ic('overview', tt('收起右侧面板', 'Hide side panel'), { act: 'tools-close', cls: 'on', keys: keysOf('tools') })
 
+    // drawn again only when it is another, as the keyboard may be in it
+    const drawHead = (html) => head._html !== html && ((head._html = head.innerHTML = html), true)
     if (head) {
         if (!chatTabs.items.length) {
-            head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
+            drawHead(`<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`)
         } else {
             const tabItems = chatTabs.items.map((tb) => {
                 const isOn = !!(active && active.id === tb.id)
@@ -821,11 +823,11 @@ export async function render(app, { force = false } = {}) {
                     + `<button type="button" class="pg-tab-x" data-act="tab-close" data-tab-id="${esc(tb.id)}" aria-label="${esc(tt('关闭标签页', 'Close tab'))}">${icon('close', 11)}</button>`
                     + `</div>`
             }).join('')
-            head.innerHTML = `<button type="button" class="pg-tab-home${!active ? ' on' : ''}" data-act="overview-back" data-tip="${esc(tt('概览', 'Overview'))}" aria-label="${esc(tt('概览', 'Overview'))}">${icon('home', 14)}</button>`
+            const drawn = drawHead(`<button type="button" class="pg-tab-home${!active ? ' on' : ''}" data-act="overview-back" data-tip="${esc(tt('概览', 'Overview'))}" aria-label="${esc(tt('概览', 'Overview'))}">${icon('home', 14)}</button>`
                 + `<div class="pg-tabs" role="tablist">${tabItems}</div>`
                 + `<button type="button" class="pg-tab-add" data-act="tab-new" data-tip="${esc(tt('新建标签页', 'New tab'))}" aria-label="${esc(tt('新建标签页', 'New tab'))}">${icon('plus', 13)}</button>`
-                + `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
-            const strip = head.querySelector('.pg-tabs')
+                + `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`)
+            const strip = drawn && head.querySelector('.pg-tabs')
             if (strip) {
                 strip.addEventListener('wheel', (e) => {
                     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {

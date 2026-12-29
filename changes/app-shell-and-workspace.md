@@ -1,5 +1,5 @@
 ---
-harness: minor
+core: minor
 agent: minor
 app: minor
 ---

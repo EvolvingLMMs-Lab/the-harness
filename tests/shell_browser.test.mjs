@@ -22,6 +22,7 @@ test('one Escape closes one layer, and the keyboard is back where the layer was 
             await settle()
             check(shown(layer), layer + ' is open')
             check(layer !== '.pg-panel' || at() === 'tools-close', 'the keyboard is in the panel: ' + at())
+            if (layer === '.pg-panel') { happened(); await settle(600); check(at() === 'tools-close', 'and stays there: ' + at()) }
             $(button).click()
             await settle()
             check(!shown(layer) && document.activeElement === $(button), layer + ' is closed: ' + at())
