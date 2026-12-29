@@ -30,7 +30,7 @@ import json
 import math
 import threading
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from pathlib import Path
@@ -56,6 +56,11 @@ CACHE_SHARES = (1.25, 0.10)       # of the input price: writing the cache, readi
 DAY = 86400.0
 MOST = 999
 
+# Of a usage: how many tokens went in, all of them, of these how many were read from the cache of the provider and written to it, and how many came out.
+TOKENS = ("input_tokens", "cached_tokens", "cache_write_tokens", "output_tokens")
+# How many tokens the context of the model had at last, and how many it can have.
+CONTEXT = ("context_tokens", "context_window")
+
 
 class Remaining(NamedTuple):
     """What is left of the quota now. 0 `left` and "nothing can execute" are the same."""
@@ -67,13 +72,14 @@ class Remaining(NamedTuple):
 
 class ModelExecution:
     """One execution that `Model.begin` let begin. `stopped` is why it has to end, "" as long as it may go on:
-    "quota", "paused" or "stopped"."""
+    "quota", "paused" or "stopped". `usage` is all that was reported of it up to now."""
 
-    __slots__ = ("chat", "started", "held", "used", "on_stop", "stopped", "finished")
+    __slots__ = ("chat", "started", "held", "used", "usage", "on_stop", "stopped", "finished")
 
     def __init__(self, chat: Any, started: float, held: float, on_stop: Callable[[], Any] | None) -> None:
         self.chat, self.started, self.held, self.on_stop = chat, started, held, on_stop
         self.used, self.stopped, self.finished = 0.0, "", False
+        self.usage: dict[str, Any] = {}
 
 
 class _Shared:
@@ -129,7 +135,7 @@ class Model:
         """Take what an execution has used up to now, and answer whether it may go on. `usage` has what is known of
         `cost_usd` (what it cost, or would at list prices), `input_tokens` (all of them) with `cached_tokens` and
         `cache_write_tokens` among them, `output_tokens` and `seconds`; the whole execution's each time, not what is
-        new. `finished` settles it, however it ended: when to ask again after a failure is for whoever asks."""
+        new. It also has the `context_tokens` that the model had before it at last, and its `context_window`. `finished` settles it, however it ended: when to ask again after a failure is for whoever asks."""
         return self._take(execution, usage, finished)
 
     def remaining(self) -> Remaining:
@@ -228,7 +234,7 @@ class Model:
             except BaseException as error:
                 self._take(execution, _of_failure(error), True)
                 raise
-            self._take(execution, usage_of(body), True)
+            self._take(execution, _of_request(chat, usage_of(body)), True)
             return body
 
         if takes("request"):
@@ -247,7 +253,7 @@ class Model:
             usage = dict(getattr(reply, "usage", None) or {})
             if getattr(reply, "seconds", None):
                 usage.setdefault("seconds", reply.seconds)
-            self._take(execution, usage, True)
+            self._take(execution, _of_request(chat, usage), True)
         return reply
 
     # How it is computed.
@@ -257,6 +263,7 @@ class Model:
             if execution.finished:
                 return False
             usage = dict(usage or {})
+            execution.usage = execution.usage | usage
             seconds = float(usage.get("seconds") or max(0.0, now - execution.started))
             used = _worth(execution.chat, usage)
             if used is None:
@@ -380,6 +387,27 @@ def _worth(chat: Any, usage: Mapping[str, Any]) -> float | None:
         prices = LOCAL_PRICES if spending.local(getattr(chat, "base_url", None) or getattr(chat, "url", None)) \
             else UNKNOWN_PRICES
     return sum(tokens * price for tokens, price in zip((new, written, read, output), prices)) / 1e6
+
+
+def _of_request(chat: Any, usage: Mapping[str, Any]) -> dict[str, Any]:
+    """The usage of one request that was answered. What went in and came out is all that the model had before it."""
+    known = {"context_tokens": sum(int(usage.get(name) or 0) for name in ("input_tokens", "output_tokens")), "context_window": getattr(chat, "context_window", None)}
+    return dict(usage) | {name: usage.get(name) or value for name, value in known.items() if usage.get(name) or value}
+
+
+def tokens_of(usages: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """What several executions used together, in the order they were: of `TOKENS` the sums, and of `CONTEXT` what the last one had that says it, with `context_share`, which part of
+    the window that is. What nobody said is not there, and a usage in which all tokens are 0 says none."""
+    found: dict[str, Any] = {}
+    context: dict[str, Any] = {}
+    for usage in usages:
+        if any(usage.get(name) for name in TOKENS):
+            found |= {name: found.get(name, 0) + int(usage[name]) for name in TOKENS if usage.get(name) is not None}
+        if usage.get("context_tokens"):
+            context = {name: int(usage[name]) for name in CONTEXT if usage.get(name)}
+    if "context_window" in context:
+        context["context_share"] = round(context["context_tokens"] / context["context_window"], 4)
+    return found | context
 
 
 def _of_failure(error: BaseException) -> dict[str, Any]:
