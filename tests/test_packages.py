@@ -614,6 +614,16 @@ class CommandTests(Temporary):
         code, out, _ = self.run_cli("list", "--project", "kit")
         self.assertIn("installed: 0.1.0 (project)", out)
 
+    def test_list_says_when_no_installed_package_matches(self):
+        code, out, _ = self.run_cli("list")
+        self.assertIn("packages: none installed", out)
+        self.publish("kit")
+        self.assertEqual(self.run_cli("install", "kit")[0], 0)
+        code, out, err = self.run_cli("list", "no-such-package")
+        self.assertEqual((code, out.strip(), err), (0, "no installed package matches 'no-such-package'", ""))
+        code, out, _ = self.run_cli("list", "no-such-package", "--json")
+        self.assertEqual((code, json.loads(out)), (0, []))
+
     def test_packages_that_hold_each_other_back_are_replaced_together(self):
         """What the desktop shell does after an update: the installed browser asks for the older
         computer and the new browser for the newer, so neither can be replaced before the other."""

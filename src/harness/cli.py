@@ -591,10 +591,10 @@ def _list(args):
         return 0
     if args.json:
         output(rows)
-    elif rows or not args.available:
+    elif rows or not args.query:
         _print_packages(rows, "available" if args.available else "installed")
     else:
-        print(f"no package matches {args.query!r}")
+        print(f"no {'' if args.available else 'installed '}package matches {args.query!r}")
     return 0 if args.available or not any("problem" in row for row in rows) else 1
 
 
