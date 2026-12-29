@@ -234,6 +234,14 @@ def _secrets(record: dict, name: str, env, headers, credentials) -> None:
         credentials.keep(_secret_name(name, field), value)
 
 
+def _words(args) -> list:
+    """A command's arguments, one word each: a text is not taken letter by letter."""
+    if not isinstance(args, (list, tuple)):
+        raise Problem("a command's arguments are a list, one word each", "give them as [\"--root\", \"/data\"]",
+                      code="mcp_target")
+    return [str(arg) for arg in args]
+
+
 def _target(record: dict, command, args, url) -> None:
     """Point `record` at `command` (and `args`) on this computer or at the address `url`."""
     if command and url:
@@ -248,7 +256,7 @@ def _target(record: dict, command, args, url) -> None:
         record.update(transport="http", url=str(url))
     elif command:
         record.pop("url", None)
-        record.update(transport="stdio", command=str(command), args=[str(arg) for arg in args or ()])
+        record.update(transport="stdio", command=str(command), args=_words(args or ()))
 
 
 def _wants_sign_in(url) -> bool:
@@ -339,7 +347,7 @@ def mcp_update(name: str, *, title=None, command=None, args=None, url=None, env=
     if command or url:
         _target(record, command, args, url)
     elif args is not None and record.get("transport") == "stdio":
-        record["args"] = [str(arg) for arg in args]
+        record["args"] = _words(args)
     _secrets(record, name, env, headers, credentials)
     if not record.get("provider") and (record.get("url") != reached["url"] or record.get("transport") != "http"):
         from ..services import mcp_oauth

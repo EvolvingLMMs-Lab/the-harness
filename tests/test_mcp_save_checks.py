@@ -63,3 +63,13 @@ class SaveCheckTests(TestCase):
         connectors.mcp_add("cases", command="files-server", env={"QA": "red"})
         self.refused("mcp_value", connectors.mcp_update, "cases", env={"QA": None, "qa": "blue"})
         self.assertEqual(connectors.mcp_servers()[0]["env"], ["QA"])
+
+    def test_arguments_given_as_one_text_are_not_saved_letter_by_letter(self):
+        problem = self.refused("mcp_target", connectors.mcp_add, "badargs", command="/usr/bin/true", args="--verbose")
+        self.assertIn("list", problem.reason)
+        self.assertEqual(connectors.mcp_servers(), [])
+        connectors.mcp_add("files", command="files-server", args=["--root", "/data"])
+        self.refused("mcp_target", connectors.mcp_update, "files", args="--verbose")
+        self.refused("mcp_target", connectors.mcp_update, "files", command="other", args="--verbose")
+        row = connectors.mcp_update("files", args=("--root", "/srv"))
+        self.assertEqual((row["command"], row["args"]), ("files-server", ["--root", "/srv"]))
