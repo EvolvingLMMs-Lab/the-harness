@@ -236,6 +236,9 @@ class SettingTests(Base):
         found = self.host.get("/api/agent/settings?identity=default&key=agent.wakes_at_once")
         self.assertEqual((found["own"], found["values"]["agent.wakes_at_once"]), ({"agent.wakes_at_once": 12}, 12))
         self.assertEqual(life.identity.own(), {"agent.wakes_at_once": 12})
+        # Nor does a GET that gives a value write it.
+        found = self.host.get("/api/agent/settings?identity=default&key=agent.wakes_at_once&value=2")
+        self.assertEqual((found["own"], life.identity.own()), ({"agent.wakes_at_once": 12}, {"agent.wakes_at_once": 12}))
         # null is still how it gets the global value again.
         self.assertEqual(self.post(key="agent.wakes_at_once", value=None)["own"], {})
 

@@ -49,7 +49,9 @@ class FakeHost:
     def get(self, path):
         handler, parts = self._route(path)
         self.calls.append(("GET", parts.path, parts.query))
-        return json.loads(json.dumps(handler(self.server, parse_qs(parts.query))))
+        from harness.host.http import Query
+
+        return json.loads(json.dumps(handler(self.server, Query(parse_qs(parts.query)))))
 
     def post(self, path, body, timeout=None):
         handler, parts = self._route(path)

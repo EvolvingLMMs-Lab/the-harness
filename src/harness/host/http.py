@@ -130,6 +130,13 @@ def pages() -> dict:
     return found
 
 
+class Query(dict):
+    """What a package's route is given for a GET: its query. `read_only` tells it from a POST's
+    body, so that a route reads for a GET whatever the query holds."""
+
+    read_only = True
+
+
 def package_api(path: str):
     """The handler a package's host module gives for /api/<package>/<name> (or any declared
     `api_aliases` prefix such as /api/ghost/* -> agent), or None."""
@@ -510,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                     extra["_raw_id"] = url.path[len("/api/app/attachments/"):]
                 if handler is None:
                     return self._error(HTTPStatus.NOT_FOUND, "no such route")
-                data = {**{key: values[0] for key, values in query.items() if key != "token"}, **extra}
+                data = Query({**{key: values[0] for key, values in query.items() if key != "token"}, **extra})
                 return self._answer(handler(self.server, data))
             return route(query)
         except (Problem, ValueError, KeyError) as error:

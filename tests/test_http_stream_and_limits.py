@@ -65,6 +65,25 @@ class HttpStreamAndAliasLimitsTests(unittest.TestCase):
             self.assertEqual(handler._limit("/api/ghost/take"), 64 * 1024 * 1024)
             self.assertEqual(handler._limit("/api/ghost/unknown"), 1024 * 1024)
 
+    def test_a_package_route_tells_a_get_from_a_post(self):
+        seen = []
+        pkg = types.SimpleNamespace(name="mine")
+        mod = types.SimpleNamespace(api={"echo": lambda server, data: seen.append((dict(data), getattr(data, "read_only", False))) or {}})
+        with tempfile.TemporaryDirectory() as tmp, patch("harness.extensions.hosts", return_value=[(pkg, mod)]):
+            server = host_http.Server(("127.0.0.1", 0), Path(tmp), token="test-secret")
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                host, port = server.server_address[:2]
+                key = {"X-Session-API-Key": "test-secret", "Content-Type": "application/json"}
+                urlopen(Request(f"http://{host}:{port}/api/mine/echo?value=2", headers=key), timeout=4.0).read()
+                urlopen(Request(f"http://{host}:{port}/api/mine/echo", b'{"value": 2}', headers=key), timeout=4.0).read()
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2.0)
+        self.assertEqual(seen, [({"value": "2"}, True), ({"value": 2}, False)])
+
 
 if __name__ == "__main__":
     unittest.main()

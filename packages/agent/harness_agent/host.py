@@ -873,8 +873,8 @@ def settings(server, body):
     from harness.sdk import describe_setting, settings_schema
 
     identity = _identity(body, allow_retired=True)
-    # Only a request that gives a value writes: a GET that names a setting (?key=) reads.
-    if _one(body.get("key")) and "value" in body:
+    # Only a POST that gives a value writes: a GET reads, whatever its query holds (?key=, ?value=).
+    if _one(body.get("key")) and "value" in body and not getattr(body, "read_only", False):
         found = _life(server, body)
         identity = found.identity
         section, key = setting_name(body)

@@ -126,7 +126,7 @@ address (`?token=...`), which the server keeps in a cookie for the page's reques
 The same module may give the page an API of its own, at `/api/<package>/<name>`:
 
 ```python
-def inbox(server, data):          # data: a GET's query, a POST's JSON body
+def inbox(server, data):          # data: a GET's query (data.read_only), a POST's JSON body
     return {"topics": []}         # answered as JSON
 
 api = {"inbox": inbox}            # GET or POST /api/mine/inbox

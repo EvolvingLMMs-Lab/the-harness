@@ -115,7 +115,7 @@ workspaces = ["mine"]
 同一个模块还可以给页面提供自己的 API，挂在 `/api/<包名>/<名字>`：
 
 ```python
-def inbox(server, data):          # data: a GET's query, a POST's JSON body
+def inbox(server, data):          # data: a GET's query (data.read_only), a POST's JSON body
     return {"topics": []}         # answered as JSON
 
 api = {"inbox": inbox}            # GET or POST /api/mine/inbox
