@@ -856,7 +856,9 @@ def _mcp(words) -> int:
         return 0
     if args.action == "import":
         text = sys.stdin.read() if args.file == "-" else Path(args.file).expanduser().read_text(encoding="utf-8")
-        added, skipped = [], []
+        from .problems import Problem
+
+        added, skipped, refused = [], [], []
         for server in connectors.mcp_from_json(text):
             if server["exists"]:
                 skipped.append(f"{server['name']}: there is one called that already")
@@ -864,15 +866,20 @@ def _mcp(words) -> int:
                 skipped.append(f"{server['name']}: {', '.join(server['needs'])} "
                                f"{'needs' if len(server['needs']) == 1 else 'need'} a value (the-harness mcp add)")
             else:
-                added.append(connectors.mcp_add(server["name"], title=server["title"], command=server.get("command"),
-                                                args=server.get("args") or (), url=server.get("url"),
-                                                env=server.get("env"), headers=server.get("headers"))["name"])
+                try:
+                    added.append(connectors.mcp_add(server["name"], title=server["title"], command=server.get("command"),
+                                                    args=server.get("args") or (), url=server.get("url"),
+                                                    env=server.get("env"), headers=server.get("headers"))["name"])
+                except Problem as problem:   # the others are added, and said to be
+                    refused.append(f"{server['name']}: {problem}")
         if added:
             print(f"Added {len(added)} MCP server{'' if len(added) == 1 else 's'}: {', '.join(added)}")
             print("  the-harness mcp test NAME connects to one and lists its tools")
         for reason in skipped:
             print(f"Skipped {reason}", file=sys.stderr)
-        return 0 if added or not skipped else 1
+        for reason in refused:
+            print(f"Not added {reason}", file=sys.stderr)
+        return 1 if refused else 0 if added or not skipped else 1
     if args.action == "edit":
         row = next((row for row in connectors.mcp_servers() if row["name"] == args.name), None)
         if row is None:
