@@ -4,7 +4,7 @@
     harness "first message"          the chat, started with that message
     harness -p "question"            answer and exit; what is piped in goes with the question
                                      (--output-format text | json | stream-json)
-    harness -c | -r [CHAT]           go on with the last conversation, or open one by id or title
+    harness -c | -r [CHAT]           open the main conversation, or one by its id or title
     harness setup | model            the first run again; the model only
     harness status                   version, model, identity, session host, what is connected
     harness doctor                   what is missing here, each with its fix
@@ -313,15 +313,15 @@ def _continued(args):
     return host, conversation, max((int(record.get("seq", -1)) for record in records), default=-1)
 
 
-def _check_continuation_options(args):
-    """A continuation uses its saved settings; reject new-task options before any host call."""
+def _check_continuation_options(args, identity: bool = False):
+    """What goes on uses the settings it has; reject the options of a new session before any host call. `identity`: it is a conversation with an identity."""
     if not (getattr(args, "continue_last", False) or getattr(args, "session", None)):
         return
     selection = any(getattr(args, key, None) is not None for key in ("model", "effort", "workspace", "vm_image", "library"))
     if selection or _coding(args) or _run_options(args) or getattr(args, "learn_while_working", False):
-        raise UsageError("continuation keeps the saved model, workspace and run settings; "
-                         "omit --model/--effort and other new-conversation options with --continue/--resume/--session. "
-                         "In an open terminal, /effort LEVEL changes that conversation; /model selects only new ones")
+        raise UsageError("what goes on keeps its model, workspace and settings: leave out --model, --effort and the other options of a new session; "
+                         + ("in the chat, /model and /effort change those of the identity" if identity else
+                            "in its chat, /effort LEVEL changes its effort, and the-harness run \"TASK\" --model MODEL begins one with another model"))
 
 
 def version_line() -> str:
@@ -1528,10 +1528,10 @@ def _default(args):
     from . import tui
 
     resuming = bool(getattr(args, "continue_last", False)) or getattr(args, "session", None) is not None
+    as_identity = _as_identity(args)
     if resuming:
         # The chat goes on as it is: its model is changed in it (/model), not on the way in.
-        _check_continuation_options(args)
-    as_identity = _as_identity(args)
+        _check_continuation_options(args, as_identity)
     continued = None
     if resuming and not as_identity:
         # Without an agent identity: a session of the session host, in its own id.
@@ -2007,7 +2007,7 @@ def help_text() -> str:
              "       the-harness COMMAND ...          the-harness COMMAND --help says more (alias: harness)",
              "",
              "  -p, --print                 print the answer and exit (--output-format text | json | stream-json)",
-             "  -c, --continue              go on with the last conversation",
+             "  -c, --continue              open the main conversation",
              "  -r, --resume [CHAT]         open a conversation (its id or title); alone: choose one",
              "      --model MODEL           the model for this chat (an entry of the model list)",
              "      --identity ID           the agent identity (default: the current one)",
@@ -2170,6 +2170,11 @@ def _answer_as_identity(args, text: str) -> int:
     from .host import Host
     from .problems import Problem
 
+    if getattr(args, "model", None) or getattr(args, "effort", None):
+        raise UsageError("-p is answered by the identity with its own model: the-harness run \"QUESTION\" -p --model MODEL --effort LEVEL "
+                         "answers once with another, and /model in the chat changes the identity's")
+    if args.session is not None:
+        raise UsageError("-p is a message in the main conversation: the-harness agent say \"TEXT\" --chat CHAT is one in another (the-harness sessions lists them)")
     host = Host.connect(log=_note)
     rows = host.get("/api/agent/identities")
     if not rows:
@@ -2178,8 +2183,6 @@ def _answer_as_identity(args, text: str) -> int:
         or (rows[0]["id"] if len(rows) == 1 else None)
     if wanted is None:
         raise UsageError("several agent identities and none chosen: the-harness -p --identity ID, or the-harness agent use ID")
-    if args.session is not None or getattr(args, "model", None):
-        raise UsageError("-p is a message in the conversation with the identity, which has its own model: leave out -r and --model")
     answer, problem = None, None
     try:
         given = host.post("/api/agent/dialogue", {"identity": wanted, "text": text, "timeout": ANSWER_SECONDS}, ANSWER_SECONDS + 30)

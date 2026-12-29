@@ -26,7 +26,6 @@ from ..paths import data
 from ..problems import Problem
 from .. import agent_text, requests, spending, workspaces
 from harness.runtime.learning.active import progress_line
-from ..terminal import all_commands
 from ..words import word as called
 from . import agent as life
 from . import calendar, connectors, keymap as keymaps, settings as tui_settings, terminal_setup, usage, views, world
@@ -57,8 +56,7 @@ class Commands:
             return wrap(f"{usage:<24}{about}", room, subsequent_indent=" " * 24)
 
         listed = []
-        for name, found in sorted((name, found) for name, found in all_commands().items() if not found.hidden
-                                  and self.available(name) is None):
+        for name, found in sorted(self.offered().items()):
             other = f" (also {', '.join('/' + alias for alias in found.aliases)})" if found.aliases else ""
             listed += entry(f"/{name} {found.words}".strip(), found.note + other)
         tabs = [("general", [*wrap(ABOUT, room), "", "Shortcuts", *keys_, "", f"For more help: {DOCS}"]),
@@ -717,8 +715,8 @@ class Commands:
         """/branch: a branch from one of the messages, the last first. It begins with what is said in it next; a message of the person is in the input
         again, to be changed."""
         conversation = self.conversation
-        if not isinstance(conversation, life.AgentChat):
-            self.note("/branch is for the conversation with an identity", "red")
+        if conversation is None:
+            self.note("The conversation is not open yet", "red")
             return
         if conversation.read_only:
             self.note("This conversation is read only: /sessions opens the main one", "yellow")
@@ -748,6 +746,26 @@ class Commands:
                 self.note(life.file_badges(files))
 
         self.app.create_background_task(self._guarded(begin))
+
+    def do_rename(self, words):
+        """/rename [name]: the branch that is open gets this name; without one it is typed, and an empty one is its first message again."""
+        conversation = self.conversation
+        why = "The conversation is not open yet" if conversation is None else \
+            "The branch begins with what is said in it next: it can be renamed then" if conversation.chat.startswith(life.BRANCH) else \
+            "Only a branch can be renamed: this is the window of a workspace" if conversation.about else \
+            "Only a branch can be renamed: an identity has one main conversation" if conversation.chat == life.MAIN else \
+            "Only a branch can be renamed: this conversation is on a platform" if not conversation.is_branch else None
+        if why is not None:
+            self.note(why, "yellow")
+            return
+
+        async def rename():
+            title = words.strip() or await self._view(views.ask("Rename", conversation.title))
+            if title is None or title == conversation.title:
+                return
+            self.note(f"Renamed: {await self._request(conversation.rename, title)}")
+
+        self.app.create_background_task(self._guarded(rename))
 
     def do_resume(self, words):
         """/resume [conversation] (/continue): go on with an earlier conversation: the one whose

@@ -18,7 +18,8 @@ class Command(NamedTuple):
     for `takes` (a terminal gives the words after it to the first); `words`, `note`: its help;
     `aliases`: other words for it. One without a method is the terminal chat's own
     (tui/commands.py do_<name>). A `hidden` one is a word of the-harness run rpc only: the chat
-    neither lists it nor takes it (an alias of the same name wins there)."""
+    neither lists it nor takes it (an alias of the same name wins there). `identity`: the
+    (words, note) of one that is another thing in a conversation with an identity."""
 
     method: str = ""
     fixed: dict = {}
@@ -27,6 +28,7 @@ class Command(NamedTuple):
     note: str = ""
     aliases: tuple = ()
     hidden: bool = False
+    identity: tuple = ()
 
 
 # The commands, the same in the terminal chat (/stop, ...) and the-harness run rpc
@@ -37,7 +39,8 @@ COMMANDS = {
     "resume": Command(words="[conversation]", aliases=("continue",),
                       note="Go on with an earlier conversation: the one named, or pick one"),
     "sessions": Command(note="The sessions that run, or an identity's conversations: switch to one"),
-    "branch": Command(note="Branch from the last message of the conversation with an identity"),
+    "branch": Command(note="Begin another conversation from one of the messages of this one"),
+    "rename": Command(words="[name]", note="Name the branch that is open"),
     "model": Command(words="[model]", aliases=("models",),
                      note="Switch the model: the one named, or pick one (the picker also edits the list)"),
     "effort": Command(words="[level]", note="Set the reasoning effort of the model"),
@@ -78,7 +81,7 @@ COMMANDS = {
                        note="Commons rooms: list, read, send, react, create"),
     "showcase": Command(words="[list | view <id> | comment <id> <text> | remove <id>]", note="Showcase works"),
     "tasks": Command(words="[list | create <text> | claim <id>]", note="Tasks of this identity"),
-    "requests": Command(aliases=("consent",), note="Commands that wait for consent, and where they are allowed"),
+    "requests": Command(aliases=("consent",), note="What waits for consent, and where commands are allowed"),
     "workspaces": Command(words="[open <name> | connect <folder | host:folder> | disconnect <name> | main]", aliases=("workspace",),
                           note="Workspaces of this identity"),
     "feeds": Command(words="[list | add <url> | poll | remove <id>]", note="Feed subscriptions"),
@@ -105,9 +108,10 @@ COMMANDS = {
     "import": Command(words="<provider> <file>", note="Open a native session transcript of another agent read-only"),
     # remember: for physical input, once (or step: the default, not written), app, session or always.
     "approve": Command("confirm", {"accept": True}, ("remember", "reason", "request_id"), f"[{' | '.join(KEPT[1:])}]",
-                       "Allow what waits; for physical input, keep it for the app, the session or always"),
+                       "Allow what waits; for physical input, keep it for the app, the session or always",
+                       identity=("[always]", "Allow what waits: this once, or always")),
     "deny": Command("confirm", {"accept": False}, ("reason", "request_id"), "[why]", "Refuse what waits, saying why",
-                    aliases=("reject",)),
+                    aliases=("reject",), identity=("", "Refuse what waits")),
     "end": Command("close", note="End the conversation; the evaluator scores an episode"),
     "exit": Command(aliases=("quit", "detach"), note="Leave the chat; what runs goes on in the background"),
     # Words of the-harness run rpc that the chat says otherwise (/stop; a message goes on after a stop).

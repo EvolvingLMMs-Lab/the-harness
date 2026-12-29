@@ -35,7 +35,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from ..core.http import Preempted, RequestCancellation, open_url, read_sse
-from .. import requests, workspaces
+from .. import requests, spending, workspaces
 from ..agent_text import content_of, life_text
 from ..problems import Problem
 from ..words import word
@@ -451,6 +451,13 @@ class AgentChat:
         self.nudge()
         return bool(answer.get("stopped"))
 
+    def rename(self, title: str) -> str:
+        """Give a branch this title, "" for its first message again; the title that it has then."""
+        listed = self.client.post("chats", {"action": "rename", "chat": self.chat, "title": title})["chats"]
+        self.title = next((row["title"] for row in listed if row["chat"] == self.chat), title)
+        self.nudge()
+        return self.title
+
     def set_model(self, model=_UNSET, *, reasoning_effort=_UNSET, effort=_UNSET, model_options=_UNSET):
         """The entry of the model list the identity uses from now on, its effort and its options."""
         next_model = self.model if model is _UNSET else (model or None)
@@ -519,10 +526,12 @@ def state_text(life_status) -> str:
     return life_text(found.get("state"), found.get("problem"))
 
 
-def spend(life) -> str:
+def spend(life) -> list[str]:
+    """What the identity spent today, and what it may spend if there is a limit; nothing where no dollars are counted."""
     if not life or life.get("budget_available") is False or life.get("spent_today") is None:
-        return ""
-    return f"${float(life['spent_today']):.2f} today"
+        return []
+    quota = life.get("quota") or {}
+    return [f"${float(life['spent_today']):.2f} today", *([" ".join(spending.quota_rows(quota)[0])] if quota.get("limit") is not None else [])]
 
 
 def lines(record, language: str = "en") -> list:

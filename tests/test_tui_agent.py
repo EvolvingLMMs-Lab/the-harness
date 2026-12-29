@@ -188,6 +188,40 @@ class MainConversationTests(TalkCase):
         run()
         self.assertEqual((tasks, found.notes[-1]), ([], "This conversation is read only: /sessions opens the main one"))
 
+    def test_the_command_rename(self):
+        self.ask("say", content=[{"type": "text", "text": "one"}])
+        found, tasks = bare_chat(host=Routes(self.server), identity={"id": "ada", "name": "ada"}), []
+        found.app.create_background_task, found._view = tasks.append, lambda view: view
+
+        def rename(words=""):
+            found.notes.clear()
+            found.do_rename(words)
+            while tasks:
+                asyncio.run(tasks.pop())
+            return found.notes
+
+        def opened(chat):
+            found.conversation = life_view.AgentChat(found.host, found.identity, chat)
+            next(found.conversation.records(threading.Event()), None)  # what the host says of it is read
+
+        opened("main")
+        self.assertEqual(rename("other"), ["Only a branch can be renamed: an identity has one main conversation"])
+        found.conversation.about = "/App/terminal/papers"
+        self.assertEqual(rename("other"), ["Only a branch can be renamed: this is the window of a workspace"])
+        found.conversation = life_view.AgentChat(found.host, found.identity, life_view.BRANCH + self.ask("chat")["records"][0]["id"])
+        self.assertEqual(rename("other"), ["The branch begins with what is said in it next: it can be renamed then"])
+        found.conversation.send("instead")
+        opened(found.conversation.chat)
+        self.assertEqual((rename("Plan B"), found.conversation.title), (["Renamed: Plan B"], "Plan B"))
+        self.assertIn("Plan B", [row["title"] for row in self.ask("chats")["chats"]])
+
+        async def typed(title, default):
+            self.assertEqual((title, default), ("Rename", "Plan B"))
+            return ""
+
+        with mock.patch.object(views, "ask", typed):
+            self.assertEqual(rename(), ["Renamed: instead"])  # its first message again
+
     def test_why_its_model_does_not_execute_is_in_the_status_line(self):
         conversation, _ = self.follow()
         self.ada.problem = {"error": "no connection", "state": "failed"}

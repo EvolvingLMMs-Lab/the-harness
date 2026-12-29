@@ -297,7 +297,8 @@ class GenericUiPluginHooksTest(unittest.TestCase):
 
         ext_host.STARTED.clear()
         ext_host.INVOKED.clear()
-        fake_chat = type("FakeChat", (), {"tag": "real-tty", "notes": [], "note": lambda self, msg, *_: self.notes.append(msg)})()
+        fake_chat = type("FakeChat", (), {"tag": "real-tty", "notes": [], "offered": lambda self: terminal.all_commands(),
+                                          "note": lambda self, msg, *_: self.notes.append(msg)})()
         extensions.tui_start(fake_chat)
         self.assertEqual(ext_host.STARTED, ["real-tty"])
 

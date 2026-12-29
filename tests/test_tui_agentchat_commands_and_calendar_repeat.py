@@ -1,7 +1,8 @@
-"""Which commands the terminal chat has, and the /calendar repeat contract."""
+"""Which commands and keys the terminal chat has, that /help, the ? panel and the documentation say the same, and the /calendar repeat contract."""
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -16,14 +17,32 @@ for _p in (str(_ROOT / "tests"), str(_ROOT / "src"), str(_ROOT / "packages" / "a
 from harness.tui import agent as tui_agent
 from harness.tui import calendar as tui_calendar
 from harness.terminal import ALIASES, COMMANDS
-from harness.tui.chat import OWN, SESSION, Chat
-from harness.tui.keymap import ACTIONS
+from harness.tui.chat import IDENTITY, OWN, SESSION, Chat, Completions
+from harness.tui.keymap import ACTIONS, DEFAULTS, Keymap, defaults
 from harness_agent.app.calendar import REPEATS
+
+
+DOCS = [(_ROOT / "docs/src/content/docs" / part / "use/terminal.md").read_text(encoding="utf-8") for part in ("", "zh-cn")]
+
+
+def tables(text: str, heading: str) -> list[list[list[str]]]:
+    """The tables under a heading of a page, each its rows, each the cells of it."""
+    part = re.split(r"^## ", text.split(f"\n## {heading}\n", 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
+    return [[[cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]] for line in block.splitlines()[2:]] for block in re.findall(r"(?:^\|.*\n)+", part, re.MULTILINE)]
+
+
+def opened(identity: bool) -> Chat:
+    """A chat with the conversation of an identity open, or a session."""
+    chat = Chat.__new__(Chat)
+    chat._eval, chat.skills, chat.keymap = True, (), Keymap(defaults())
+    chat.identity = {"id": "default", "name": "Ghost"} if identity else None
+    chat.conversation = tui_agent.AgentChat(SimpleNamespace(), chat.identity) if identity else SimpleNamespace()
+    return chat
 
 
 class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
     def test_what_an_identity_no_longer_has_has_no_command_and_no_key(self):
-        gone = {"rename", "project", "where", "context", "compact", "artifacts", "artifact", "rewind", "undo", "rules", "access",
+        gone = {"project", "where", "context", "compact", "artifacts", "artifact", "rewind", "undo", "rules", "access",
                 "customizations", "queue", "q", "bg", "background", "fork", "optimize", "personality"}
         self.assertEqual(gone & (set(COMMANDS) | set(ALIASES)), set())
         self.assertNotIn("chat:sendNow", ACTIONS)
@@ -33,14 +52,55 @@ class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
         self.assertEqual([name for name in own if not hasattr(Chat, f"do_{name}")], [])
 
     def test_the_commands_of_a_session_are_not_those_of_an_identitys_conversation(self):
-        chat = Chat.__new__(Chat)
-        chat.conversation, chat.identity = tui_agent.AgentChat(SimpleNamespace(), {"id": "default"}), {"id": "default", "name": "Ghost"}
-        self.assertTrue(set(SESSION) | set(OWN) <= set(COMMANDS))
+        chat = opened(True)
+        self.assertTrue({*SESSION, *OWN, *IDENTITY} <= set(COMMANDS))
         self.assertEqual([name for name in (*SESSION, *OWN) if chat.available(name) is None], [])
-        self.assertEqual([chat.available(name) for name in ("tree", "memory", "stop", "sessions", "calendar", "model")], [None] * 6)
-        chat.conversation, chat.identity = SimpleNamespace(), None
+        self.assertEqual([chat.available(name) for name in ("tree", "memory", "stop", "sessions", "calendar", "model", "approve", "deny", *IDENTITY)], [None] * 10)
+        chat = opened(False)
         self.assertEqual([name for name in (*SESSION, *OWN) if chat.available(name) is not None], [])
-        self.assertIsNotNone(chat.available("tree"))
+        self.assertEqual([name for name in ("tree", *IDENTITY) if chat.available(name) is None], [])
+
+    def test_a_command_that_an_identitys_conversation_has_not_is_answered_with_what_there_is(self):
+        chat, notes = opened(True), []
+        chat.note = lambda text, *_: notes.append(text)
+        for name in ("clear", "new", "reset"):
+            self.assertTrue(chat.run_command(name))
+        self.assertEqual(notes, ["An identity has one main conversation: /branch begins another from one of its messages, /workspaces opens a workspace"] * 3)
+        for name in (*SESSION, *OWN):
+            chat.run_command(name)
+        self.assertFalse([note for note in notes if "not for this conversation" in note])
+
+    def test_a_command_is_listed_with_what_it_takes_where_it_is(self):
+        def listed(chat, name):
+            return next((words, note) for known, words, note in Completions(chat).commands(name) if known == name)
+
+        self.assertEqual([listed(opened(True), name) for name in ("approve", "deny")], [("[always]", "Allow what waits: this once, or always"), ("", "Refuse what waits")])
+        self.assertEqual([listed(opened(False), name)[0] for name in ("approve", "deny")], ["[app | session | always]", "[why]"])
+        self.assertEqual([Completions(opened(identity)).words("approve") for identity in (True, False)], [["always"], ["app", "session", "always"]])
+
+    def test_the_documentation_lists_the_commands_there_are(self):
+        words = {}
+        for identity in (True, False):
+            offered = opened(identity).offered()
+            words[identity] = {*offered, *(alias for found in offered.values() for alias in found.aliases)}
+        for text, heading in zip(DOCS, ("Commands", "命令")):
+            here, session = ([set(re.findall(r"`/([\w-]+)", row[0])) for row in rows] for rows in tables(text, heading))
+            self.assertEqual(set().union(*here), words[True])
+            self.assertEqual(set().union(*session) - {"approve", "deny", "reject"}, words[False] - words[True])
+
+    def test_the_documentation_and_the_panel_have_the_keys_there_are(self):
+        spelled = {"meta": "Alt", "up": "Up", "down": "Down", "escape": "Esc"}
+        for text, heading in zip(DOCS, ("Keyboard shortcuts", "快捷键")):
+            keys = " ".join(row[0] for row in tables(text, heading)[0]).replace("上", "Up").replace("下", "Down")
+            for chord in (chord for context in ("Global", "Chat", "Autocomplete") for chord in DEFAULTS[context] if chord != "ctrl+shift+-"):  # Ctrl+_ as some terminals send it
+                said = " ".join("+".join(spelled.get(part, part.capitalize()) for part in stroke.split("+")) for stroke in chord.split())
+                self.assertIn(said, keys)
+        for identity in (True, False):
+            chat = opened(identity)
+            panel = "\n".join(line for column in chat.shortcuts() for line in column)
+            missing = [action for action, (context, _) in ACTIONS.items() if context in ("Global", "Chat") and action != "chat:newline"
+                       and (key := chat.keymap.key(action)) and not re.search(rf"(?:^|\s){re.escape(key)} ", panel, re.MULTILINE)]
+            self.assertEqual(missing, ["app:toggleTimeline"] if identity else [])
 
     def test_tui_calendar_repeats_match_backend_and_clear_sends_none(self):
         # Every TUI repeat option coerced via (opt or None) must be accepted by the calendar.

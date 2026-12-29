@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -88,6 +89,19 @@ class WordsTests(Base):
             status, _, err = run("-p")
             self.assertEqual(status, 2)
             self.assertIn("needs a question", err)
+            asked.clear()
+        with mock.patch("harness.extensions.first", return_value=object()), mock.patch("harness.packages.activate"), \
+                mock.patch("harness.host.Host.connect", side_effect=AssertionError("it is said before anything is started")):
+            for words, instead in ((("-p", "why?", "--model", "fast"), "the-harness run \"QUESTION\" -p --model MODEL"),
+                                   (("-p", "why?", "--effort", "low"), "/model in the chat"),
+                                   (("-p", "why?", "-r", "trip notes"), "the-harness agent say \"TEXT\" --chat CHAT")):
+                status, _, err = run(*words)
+                self.assertEqual(status, 2)
+                self.assertIn(instead, json.loads(err)["error"])
+            for identity, instead in ((True, "in the chat, /model and /effort change those of the identity"), (False, 'the-harness run "TASK" --model MODEL')):
+                for given in ({"model": "fast"}, {"effort": "low"}):
+                    with self.assertRaisesRegex(cli.UsageError, re.escape(instead)):
+                        cli._check_continuation_options(SimpleNamespace(continue_last=True, **given), identity)
         status, _, err = run("--output-format", "json", "hello")
         self.assertEqual(status, 2)
         self.assertIn("--output-format goes with -p", err)

@@ -44,7 +44,7 @@ class Host:
 
     def __init__(self):
         self.records, self.waiting, self.live, self.busy = [], [], None, False
-        self.calls, self.state, self.works = [], "running", []
+        self.calls, self.state, self.works, self.quota, self.titles = [], "running", [], None, {}
 
     def record(self, event, **data):
         self.records.append({"seq": len(self.records) + 1, "event": event, "time": time.time(), **data})
@@ -65,7 +65,7 @@ class Host:
         name, query = parts.path.rsplit("/", 1)[1], {key: value[0] for key, value in parse_qs(parts.query).items()}
         self.calls.append(("GET", name, query))
         if name == "life":
-            return {"busy": ["main"] if self.busy else [], "state": self.state, "problem": None, "spent_today": 0.12}
+            return {"busy": ["main"] if self.busy else [], "state": self.state, "problem": None, "spent_today": 0.12, "quota": self.quota}
         if name == "chats":
             return {"chats": [{"chat": "main", "title": "Main conversation", "updated": 1.0}]}
         if name == "chat":
@@ -254,10 +254,9 @@ class InputTests(Driven):
         self.assertEqual(chat.buffer.text, "")
         panel = self.text(chat._keys())
         for expected in ("! for shell mode", "/ for commands", "@ for file paths", "ctrl+o to see the transcript", "ctrl+_ to undo",
-                         "alt+p to switch model", "ctrl+s to stash prompt", "ctrl+g to edit in $EDITOR",
+                         "alt+p to switch model", "shift+tab to cycle approval level", "ctrl+s to stash prompt", "ctrl+g to edit in $EDITOR",
                          "/keybindings to customize"):
             self.assertIn(expected, panel)
-        self.assertNotIn("shift+tab", panel)               # an identity's conversation has no approval level
         await self.press(ESC)
         await self.until(lambda: not chat.help)
         self.assertFalse(chat.help)
@@ -422,9 +421,13 @@ class WorkingTests(Driven):
         await self.until(lambda: chat.conversation.life)
         chat.model = "provider/some-model-name-v4"
         self.assertEqual(self.text(chat._status()).strip(),
-                         "default · $0.12 today · provider/some-model-name-v4")   # in 80 columns
+                         "default · provider/some-model-name-v4 · $0.12 today")   # in 80 columns
         chat.app.output.get_size = lambda: SimpleNamespace(rows=40, columns=64)   # narrower: the model by its short name
-        self.assertEqual(self.text(chat._status()).strip(), "default · $0.12 today · some-model-name-v4")
+        self.assertEqual(self.text(chat._status()).strip(), "default · some-model-name-v4 · $0.12 today")
+        host.quota = {"limit": 5.0, "left": 97, "next": None}
+        chat.app.output.get_size = lambda: SimpleNamespace(rows=40, columns=110)
+        await self.until(lambda: chat.conversation.life.get("quota"))
+        self.assertEqual(self.text(chat._status()).strip(), "default · provider/some-model-name-v4 · $0.12 today · 24-hour limit $5")
 
     async def test_a_conversation_on_a_platform_is_read_only(self):
         host = Host()
