@@ -60,11 +60,12 @@ class LifeConnected:
 
     def names(self) -> list[str]:
         """The names of the connections."""
-        with self._life._world_lock:
-            return [] if self._life.world is None else list(self._app().get("connections", []))
+        with self._life.seeing_world() as world:
+            return [] if world is None else list(self._app().get("connections", []))
 
     def _app(self) -> dict[str, Any]:
-        return self._life.world.content(self._life.world.resolve(f"/{APP}"))
+        world = self._life.world_seen
+        return world.content(world.resolve(f"/{APP}"))
 
     def content(self, name: str) -> dict[str, Any] | None:
         return self._life._content_there(f"/{APP}/{name}")
@@ -117,7 +118,7 @@ class LifeConnected:
 
     def conversations(self, name: str) -> Iterator[tuple[str, dict[str, Any]]]:
         """The things of a connection in which something is said, with their contents."""
-        world, ahead = self._life.world, [f"/{APP}/{name}"]
+        world, ahead = self._life.world_seen, [f"/{APP}/{name}"]
         while ahead:
             path = ahead.pop(0)
             for step, held in world.components(world.resolve(path)):

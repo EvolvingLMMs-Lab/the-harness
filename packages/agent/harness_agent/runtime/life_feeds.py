@@ -50,7 +50,6 @@ class LifeFeeds:
     def __init__(self, life: Life, fetcher: Callable[[str], tuple[bytes, str]] | None = None) -> None:
         self._life = life
         self._fetcher = fetcher or feeds.FeedWatch._default_fetch
-        self._rows: list[dict[str, Any]] | None = None  # as they were read last, until something is done in the world
         self._file: Path | None = None
         self._lock = threading.RLock()  # for what follows; nothing is done in the world while it is held
         self._looks: dict[str, dict[str, Any]] = {}  # by the path of a subscription: when it was looked at, and how often it is
@@ -61,24 +60,16 @@ class LifeFeeds:
         """A world was opened, in this folder. Its paths are those that `_looks` names."""
         with self._lock:
             self._file = folder / "subscriptions-looked-at.json"
-            self._looks, self._rows = read(self._file, {}, recover=True), None
-
-    def world_changed(self) -> None:
-        self._rows = None
+            self._looks = read(self._file, {}, recover=True)
 
     # Reading. Nothing is executed for it.
 
     def rows(self) -> list[dict[str, Any]]:
         """All subscriptions, in the order they were created, each with its `items`, the latest first; none if no world is open."""
-        rows = self._rows
-        if rows is None:
-            with self._life._world_lock:
-                world = self._life.world
-                if world is None:
-                    return []
-                paths = [f"{BROWSER}/{subscription_name(url)}" for url in world.content(world.resolve(BROWSER))["subscriptions"]]
-                rows = self._rows = [self._row(path, world.content(world.resolve(path))) for path in paths]
-        return rows
+        with self._life.seeing_world() as world:
+            return [] if world is None else world.read_once("subscriptions", lambda: [
+                self._row(path, world.content(world.resolve(path)))
+                for path in (f"{BROWSER}/{subscription_name(url)}" for url in world.content(world.resolve(BROWSER))["subscriptions"])])
 
     def _row(self, path: str, own: dict[str, Any]) -> dict[str, Any]:
         gone, creator = own.get("gone", 0), own.get("creator", AGENT_ITSELF)

@@ -185,8 +185,8 @@ class InstallingTests(ConnectingCase):
         self.is_now(S, "disconnected")
         self.assertTrue(until(lambda: "here" not in self.ada.places))
         self.assertFalse(self.opened[0].online)
-        [row] = [row for row in places.load(self.ada.identity) if row["id"] == "here"]
-        self.assertEqual((row.get("secrets"), row["disconnected"]), (None, True))
+        rows = lambda: [(row.get("secrets"), row.get("disconnected")) for row in places.load(self.ada.identity) if row["id"] == "here"]
+        self.assertTrue(until(lambda: rows() == [(None, True)]), rows())  # its account is taken away after it was closed
         self.ada.connected.kinds["here"] = self.ada.connected.kinds.get("here") or __import__("harness_agent.places.channels", fromlist=["x"]).declared("here")
         self.hears("after it", "m2")  # what is on its way still
         self.settled(self.ada)
