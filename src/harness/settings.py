@@ -709,7 +709,11 @@ def _reasoning_effort(value):
 
 
 def _capabilities(value):
-    """Switches by name. Names of earlier versions, which nothing asks for any more, are kept as they are."""
+    """Switches by name. Names of earlier versions, which nothing asks for any more, are kept as they are.
+    A switch typed as text (name=false on the command line) is the word true or false."""
+    words = {"true": True, "false": False}
+    if isinstance(value, dict):
+        value = {name: words.get(one.strip().lower(), one) if isinstance(one, str) else one for name, one in value.items()}
     if not isinstance(value, dict) or not all(isinstance(one, bool) for one in value.values()):
         raise ValueError("a map of names to true or false, such as web_search = false")
     return {"web_search": True, "browser": True} | value

@@ -217,6 +217,21 @@ class ConfigTest(unittest.TestCase):
             for name in ("ghost.wakes_at_once", "agent.wakes_at_once"):
                 self.assertEqual(self.config("get", name, "--identity", "work")[1], "12\n")
 
+    def test_a_switch_of_a_map_is_set_as_the_refusal_writes_it(self):
+        from harness.problems import Problem
+
+        # name=false is what the refusal of anything else shows; JSON says the same.
+        for typed in ("web_search=false", "web_search = false", "web_search=False", '{"web_search": false}'):
+            self.config("unset", "access.capabilities")
+            status, text = self.config("set", "access.capabilities", typed)
+            self.assertEqual((status, text), (0, 'access.capabilities = {"web_search": false, "browser": true}\n'), typed)
+        self.assertIn('"browser": true', self.config("set", "access.capabilities", "web_search=true,browser=TRUE")[1])
+        for typed in ("web_search=maybe", "web_search=0", '{"web_search": "maybe"}', '{"web_search": 1}'):
+            with self.assertRaises(Problem) as refused:
+                self.config("set", "access.capabilities", typed)
+            self.assertEqual(refused.exception.code, "setting_value", typed)
+            self.assertIn("true or false", str(refused.exception))
+
     def test_an_identity_value_equal_to_the_one_it_would_have_is_not_marked_changed(self):
         import json
 
