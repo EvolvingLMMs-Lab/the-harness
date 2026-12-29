@@ -543,7 +543,7 @@ class OutsideThingsTests(WorldCase):
         self.assertEqual(operations, {"adjacent_objects", "begin", "beside_file", "begun", "changes", "close", "components", "container", "content", "drawn",
                                       "distance", "earliest_awaited_time", "event_occurred", "executions", "given_by",
                                       "initial_state", "keep_strengths", "linked", "links", "location", "path", "programs", "read_once", "reading", "received", "resolve", "signals", "strength",
-                                      "time", "unfinished"})
+                                      "time", "times_executed", "unfinished"})
         outside = self.work()
         world = self.world()
         with world.initial_state() as state:

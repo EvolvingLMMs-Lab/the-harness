@@ -246,8 +246,50 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
         with self.assertRaises(Problem) as ctx:
             agent_host.commons(server, {"action": "bogus_action"})
         hint = str(ctx.exception.fix)
-        for name in ("rename_room", "delete_room", "delete_message"):
+        for name in ("rename_room", "delete_room", "delete_message", "opened"):
             self.assertIn(name, hint)
+
+    def test_05_what_is_new_in_a_room_is_the_same_wherever_the_person_looks(self):
+        def said(text, sender="ada"):
+            return space.post_message("ops", text, sender_id=sender, sender_name=sender.title(), from_owner=sender == "owner")["seq"]
+
+        def new(of):
+            row = next(row for row in agent_host.commons(_StubServer(of), {})["rooms"] if row["id"] == "ops")
+            return row["read_seq"], row["unread"], row["mentioned"]
+
+        space = CommonsSpace(self.root / "commons")
+        space.create_room("ops", "Ops", creator_id="owner", actor_id="owner", members=["ada"])
+        self.assertEqual(new(space), (0, 0, False))
+        said("one"), said("@owner two"), said("three")
+        # Nobody has opened it anywhere: all of it is new, and that somebody is mentioned.
+        self.assertEqual(new(space), (0, 3, True))
+        agent_host.commons(_StubServer(space), {"action": "opened", "room": "ops", "through": 2})
+        self.assertEqual(new(space), (2, 1, False))
+        self.assertEqual(new(CommonsSpace(self.root / "commons")), (2, 1, False))  # another frontend, or the host after it started again
+        agent_host.commons(_StubServer(space), {"action": "opened", "room": "ops", "through": 1})
+        self.assertEqual(new(space), (2, 1, False))  # what was read stays read
+        for called in ("主人", "all", "所有人", "小王"):
+            with self.subTest(called), mock.patch("harness_agent.identity.presets.read_owner_profile", return_value={"owner_name": "小王"}):
+                said(f"@{called} hi")
+                self.assertTrue(new(space)[2])
+                agent_host.commons(_StubServer(space), {"action": "opened", "room": "ops"})
+                self.assertEqual(new(space)[1:], (0, False))
+        # Whoever says something was there.
+        said("four")
+        mine = said("mine", "owner")
+        said("@bo five")
+        self.assertEqual(new(space), (mine, 1, False))
+        self.assertEqual({key for row in space.list_rooms(actor_id="ada") for key in row} & {"read_seq", "unread", "mentioned", "read"}, set())  # it is the person's
+        with self.assertRaises(Problem):
+            agent_host.commons(_StubServer(space), {"action": "opened", "room": "none"})
+
+    def test_06_a_reply_quotes_a_passage_or_the_beginning(self):
+        space = CommonsSpace(self.root / "commons")
+        first = space.post_message("lounge", "the door is open. " * 10, sender_id="ada", sender_name="Ada")
+        for quote, excerpt in (("door  is", "door is"), (None, first["text"][:119].rstrip() + "…")):
+            with self.subTest(quote):
+                sent = agent_host.commons(_StubServer(space), {"action": "send", "text": "yes", "reply_to": first["id"], "quote": quote})
+                self.assertEqual(sent["message"]["reply_preview"], {"id": first["id"], "sender": "ada", "name": "Ada", "excerpt": excerpt})
 
 if __name__ == "__main__":
     unittest.main()

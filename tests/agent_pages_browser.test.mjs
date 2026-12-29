@@ -15,7 +15,8 @@ const fixture = `<!doctype html><html lang="zh"><meta charset="utf-8">
 <div class="app"><main id="page"></main></div>
 <output id="result" hidden>RUNNING</output>
 <script type="module">
-import { mountMemory, mountTree } from '/js/agent_pages.js'
+import { mountMemory } from '/js/agent_pages.js'
+import { mountTree } from '/js/tree_page.js'
 import { setLanguage } from '/js/i18n.js'
 const page = document.querySelector('#page'), $ = (selector) => page.querySelector(selector)
 const check = (condition, message) => { if (!condition) throw new Error(message) }
@@ -27,7 +28,7 @@ const shown = async (selector) => {
     check($(selector), 'nothing is shown at ' + selector + ': ' + page.textContent.slice(0, 200))
 }
 const fits = (what) => {
-    const body = $('.ag-body')
+    const body = $('.ag-body:not([hidden])')
     check(body.scrollWidth <= body.clientWidth, what + ': wider than its page by ' + (body.scrollWidth - body.clientWidth))
     check(getComputedStyle(body).color !== getComputedStyle(document.body).backgroundColor, what + ': the text has the color of the page')
 }
@@ -40,20 +41,32 @@ try {
             setLanguage(language)
             backgrounds.add(theme + getComputedStyle(document.body).backgroundColor)
             const what = theme + ', ' + language
-            const pages = mountTree(app, page, 'tree')
-            await shown('.ag-root')
-            check(page.querySelectorAll('.ag-node, details[data-node]').length === answers['/api/agent/behavior_tree'].nodes.length, what + ': every node of the tree once')
+            const nodes = answers['/api/agent/behavior_tree'].nodes.length
+            const pages = mountTree(app, page, 'canvas')
+            await shown('.st-svg')
+            $('[data-bt-focus="all"]').click()
+            if ($('[data-bt-fold-all]').textContent === (language === 'zh' ? '展开' : 'Expand')) $('[data-bt-fold-all]').click()
+            check(page.querySelectorAll('[data-bt-node]').length === nodes, what + ': every node of the tree is drawn once')
             check(page.textContent.includes(language === 'zh' ? '唤醒模型' : 'Wake the model'), what + ': what a leaf does is in the language')
             check(!page.textContent.includes(language === 'zh' ? 'Wake the model' : '唤醒模型'), what + ': and in no other')
-            fits(what + ', the tree')
-            const branch = $('details[data-node]'), leaf = branch.querySelector('.ag-node')
-            branch.querySelector('summary').click()
-            check(!leaf.checkVisibility(), what + ': a node that is closed hides what it contains')
+            const stage = $('.bt-stage').getBoundingClientRect()
+            $('[data-bt-fit]').click()
+            await new Promise((resolve) => setTimeout(resolve, 400)) // the camera moves there
+            for (const node of page.querySelectorAll('[data-bt-node]')) {
+                const at = node.getBoundingClientRect()
+                check(at.left >= stage.left - 1 && at.right <= stage.right + 1 && at.top >= stage.top - 1 && at.bottom <= stage.bottom + 1, what + ': a node is outside of the stage when all of it is to be seen: ' + node.dataset.btNode)
+            }
+            pages.show('list')
+            await shown('.bt-row')
+            const root = $('[data-bt-open]')
+            check(page.querySelectorAll('.bt-row').length === nodes, what + ': every node is in the list')
+            root.click()
+            check(page.querySelectorAll('.bt-row').length === 1, what + ': a node that is closed hides what it contains')
             await pages.refresh()
-            check(!$('details[data-node]').open, what + ': and stays closed when the page is read again')
-            $('[data-view="blackboard"]').click()
-            await shown('.ag-board')
-            check(page.querySelectorAll('.ag-board tbody tr').length === answers['/api/agent/blackboard'].items.length, what + ': every item of the blackboard')
+            check(page.querySelectorAll('.bt-row').length === 1, what + ': and stays closed when the page is read again')
+            $('[data-bt-view="blackboard"]').click()
+            await shown('.bt-board tbody tr')
+            check(page.querySelectorAll('.bt-board tbody tr').length === answers['/api/agent/blackboard'].items.length, what + ': every item of the blackboard')
             fits(what + ', the blackboard')
             mountMemory(app, page)
             await shown('.ag-records')
@@ -68,6 +81,6 @@ try {
 </script>`
 
 test('the tree, the blackboard and the memory show all they are given in both themes and languages', { skip }, async () => {
-    const shots = Object.fromEntries(['light', 'dark'].flatMap((theme) => ['tree', 'blackboard', 'memory'].map((page) => [`agent-${page}-${theme}`, `theme=${theme}&page=${page}`])))
-    assert.equal(await inChromium(fixture, { budget: 10_000, size: '760,820', shots }), 'PASS')
+    const shots = Object.fromEntries(['light', 'dark'].flatMap((theme) => ['canvas', 'blackboard', 'memory'].map((page) => [`agent-${page}-${theme}`, `theme=${theme}&page=${page}`])))
+    assert.equal(await inChromium(fixture, { budget: 10_000, size: '1000,820', shots }), 'PASS')
 })

@@ -51,6 +51,8 @@ test('editable context menu follows T3 Code / OpenCode Cut-Copy-Paste-SelectAll 
         editable: { readOnly: false, disabled: false, hasSelection: false, valueLength: 0 },
     })
     assert.deepEqual(ids(empty), ['edit-cut', 'edit-copy', 'edit-paste', '-', 'edit-select-all'])
+    const area = buildContextMenuSpec({ editable: { readOnly: false, disabled: false, hasSelection: false, valueLength: 0, multiline: true } })
+    assert.deepEqual(ids(area), ['edit-cut', 'edit-copy', 'edit-paste', 'edit-paste-plain', '-', 'edit-select-all'])
     assert.equal(byId(empty, 'edit-cut').disabled, true)
     assert.equal(byId(empty, 'edit-copy').disabled, true)
     assert.equal(byId(empty, 'edit-paste').disabled, false)
@@ -117,6 +119,10 @@ test('links, images, selection, code blocks, and messages compose without duplic
         image: { src: '/api/app/attachment?id=1', hasLightbox: false, inLightbox: true, downloadName: 'shot.png' },
     })
     assert.deepEqual(ids(lbImg), ['copy-image', 'download-image'])
+
+    // The file of a message; only one that is on this computer has a place in the file manager.
+    assert.deepEqual(ids(buildContextMenuSpec({ file: { kept: true } })), ['preview-file', 'save-file', 'reveal-file'])
+    assert.deepEqual(ids(buildContextMenuSpec({ file: { kept: false } })), ['preview-file', 'save-file'])
 })
 
 test('file tree, inline files, file viewer, SSH, and diff cards expose the appropriate local actions', () => {

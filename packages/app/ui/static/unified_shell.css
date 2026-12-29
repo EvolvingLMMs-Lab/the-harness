@@ -1,6 +1,8 @@
 :root {
     --rail-w: 60px;
 }
+/* The names of the pages are longer words in every other language. */
+:root:not(:lang(zh)) { --rail-w: 76px; }
 
 @media (max-width: 1020px) {
     :root {
@@ -126,7 +128,7 @@
     transition: background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
 }
 .rail-btn.rail-page-btn {
-    width: 48px;
+    width: calc(var(--rail-w) - 12px);
     height: 46px;
     gap: 3px;
     padding: 4px 0;

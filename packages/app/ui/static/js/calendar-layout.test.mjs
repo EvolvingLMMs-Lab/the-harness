@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { laneCapacity, layoutTimed } from './calendar-layout.js'
+import { laneCapacity, layoutTimed, sideBySide } from './calendar-layout.js'
 
 const item = (id, top, bottom, priority = 2, dot = false, category = 'own') => ({ entry: { id }, top, bottom, priority, dot, category })
 const layout = (items, capacity = 2) => layoutTimed(items, capacity, 44, 1056)
@@ -146,4 +146,22 @@ test('counts cross-category overlap when deciding to fold mixed owner, own, and 
     assert.equal(grouped.length, 2)
     assert.deepEqual(grouped.find((g) => g.category === 'own').group.map((e) => e.id), ['own-1', 'own-2'])
     assert.deepEqual(grouped.find((g) => g.category === 'learn').group.map((e) => e.id), ['learn-1', 'learn-2'])
+})
+
+test('in a narrow column no more stand side by side than their titles have room for, and the others are one block that names them', () => {
+    const owner = (id, top, bottom) => item(id, top, bottom, 1, false, 'owner')
+    const afternoon = [owner('weekly', 616, 658), owner('issue', 616, 636), owner('mail', 638, 658), owner('review', 627, 669)]
+    const at = (width, items = afternoon) => layoutTimed(items, laneCapacity(width, 'week'), 44, 1056, sideBySide(width))
+    assert.equal(at(152).length, 4)
+    for (const width of [50, 87, 130, 152]) {
+        const placed = at(width)
+        assert.deepEqual(placed.flatMap((x) => x.group || [x.entry]).map((x) => x.id).sort(), ['issue', 'mail', 'review', 'weekly'])
+        for (const block of placed) assert.ok(block.widthPct * width / 100 >= 42 || block.of === 1, `${width}: ${block.widthPct}`)
+    }
+    assert.deepEqual(groups(at(50)).map((ids) => ids.sort()), [['issue', 'mail', 'review', 'weekly']])
+    // one of the owner and one of its own are one block of neither
+    const [both] = at(50, [owner('call', 100, 140), item('notes', 110, 130)])
+    assert.equal(both.category, 'mixed')
+    // what does not go on at the same time stays apart, however narrow the column
+    assert.deepEqual(groups(at(50, [owner('a', 100, 120), owner('b', 120, 140)])), [])
 })

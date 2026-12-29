@@ -50,8 +50,8 @@ try {
     const block = await waitFor('.pc-group')
     check($$('.pc-group').length === 1, 'one block for the burst')
     check(block.getBoundingClientRect().height >= 24, 'block has a usable click target')
-    check($('[data-id="log-alone"]'), 'unrelated reminder remains visible')
-    const liveEl = $('[data-id="live-run1"]')
+    check($('[data-key*="log-alone"]'), 'unrelated reminder remains visible')
+    const liveEl = $('[data-key*="live-run1"]')
     check(liveEl && liveEl.classList.contains('live') && liveEl.querySelector('.oc.pending'), 'live running turn renders with live state and pending indicator')
     check(liveEl.textContent.includes('now'), 'live running turn shows open-ended now span')
     liveEl.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, bubbles: true }))
@@ -122,37 +122,44 @@ try {
     setLanguage('en')
     const identities = [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }, { id: 'c', name: 'Retired', moved: true }]
     const app = { view: 'calendar', identity: identities[0], identities }
-    const reads = [], writes = []
+    const reads = [], writes = [], changed = {}
     const start = new Date().setHours(10, 0, 0, 0) / 1000
+    // Calendar ids and chat ids are only unique within one identity.
+    const listed = (id) => [{
+        id: 'c1', title: changed[id] || 'Review', kind: 'task', planned: true, by: 'owner', chat: 'main',
+        start, end: start + 1800, first: start, note: 'notes for ' + id,
+    }]
     let delayBeta = false, releaseBeta, failBeta = false
     window.fetch = async (url, init = {}) => {
         const u = new URL(url, location.href)
-        if (init.method === 'POST') writes.push(u.pathname)
+        if (init.method === 'POST') {
+            const said = JSON.parse(init.body)
+            writes.push(said)
+            if (said.action === 'update') changed[said.identity] = said.title ?? changed[said.identity]
+            return Response.json({ entries: listed(said.identity), result: { id: said.id || 'c2' } })
+        }
         if (u.pathname !== '/api/agent/calendar') return Response.json({})
         const id = u.searchParams.get('identity')
         reads.push(id)
         if (id === 'b' && failBeta) return Response.json({ error: 'offline' }, { status: 500 })
         if (id === 'b' && delayBeta) await new Promise((resolve) => { releaseBeta = resolve })
-        // Calendar ids and chat ids are only unique within one identity.
-        return Response.json({ paused_own: false, entries: [{
-            id: 'c1', title: 'Review', kind: 'task', planned: true, by: 'owner', chat: 'main',
-            start, end: start + 1800, note: 'notes for ' + id,
-        }] })
+        return Response.json({ paused_own: false, entries: listed(id) })
     }
     calendar.actions(app, { blocked: () => false })
     wireActions(document.body)
     await calendar.open(app)
     check($('.pc-agent-slot button') && reads.join() === 'a', 'start on the active identity only')
     await schedules()
-    check($('[data-sched-edit]') && $('[data-sched-del]'), 'default calendar is editable')
+    check($('[data-sched="edit"]') && $('[data-sched="delete"]'), 'default calendar is editable')
     await select('All')
     const titles = () => $$('.sched-main b').map((b) => b.textContent)
     check(titles().length === 2 && ['Alpha', 'Beta'].every((s) => titles().some((t) => t.includes(s))), 'two labeled schedules survive matching ids and times')
     check(!reads.includes('c'), 'retired calendars are never read')
-    check(!$('[data-sched-edit], [data-sched-del]'), 'no schedule writes in aggregate view')
-    check(!$$('.pc-create, .pc-budget').some((el) => el.getClientRects().length), 'no active identity controls in aggregate view')
-    press('c')
-    check(!$('.pg-layer.open'), 'keyboard cannot open the create form')
+    check($$('[data-sched="edit"]').length === 2 && $$('[data-sched="delete"]').length === 2, 'the entries of all of them can be changed')
+    check($('.pc-create').getClientRects().length, 'Create stays')
+    $('.pc-create').click()
+    check($('.dlg [data-partner]')?.textContent.includes('Alpha'), 'a new entry is for the partner in use unless another is chosen')
+    $('.dlg [data-no]').click()
     const find = $('.pc-find')
     find.value = 'Review'
     find.dispatchEvent(new Event('input', { bubbles: true }))
@@ -165,40 +172,91 @@ try {
 } catch (err) { $('#result').textContent = 'FAIL: ' + err.message }
 </script>`
 
-// Serves `page` with the app's styles and modules and returns what it wrote into #result.
 test('calendar burst opens a navigable list and searchable details in Chromium', { skip }, async () => {
     assert.equal(await inChromium(fixture), 'PASS')
 })
 
-test('calendar filters overlapping schedules by identity without switching or writing', { skip }, async () => {
+test('calendar filters overlapping schedules by identity without switching, and changes an entry where it is', { skip }, async () => {
     const page = identitiesFixture(`
         hits.find((hit) => hit.textContent.includes('Beta')).click()
         await settle()
         check($('.pc-pop.card')?.textContent.includes('notes for b'), 'open the matching identity despite identical id and start')
-        check(!$('.pc-pop [data-chat], .pc-pop [data-edit], .pc-pop [data-delete]'), 'foreign details offer no edit, delete or active chat link')
-        press('Delete')
-        press('e')
-        check(!$('.pg-layer.open') && writes.length === 0, 'keyboard cannot change a foreign entry')
+        check(['chat', 'edit', 'delete'].every((what) => $('.pc-pop [data-' + what + ']')), 'the entry of another partner can be edited, deleted and opened')
+        $('.pc-pop [data-edit]').click()
+        $('.dlg [data-t]').value = 'Reviewed'
+        $('.dlg [data-default]').click()
+        await settle()
+        check(writes.length === 1 && writes[0].identity === 'b' && writes[0].id === 'c1' && writes[0].title === 'Reviewed' && !('at' in writes[0]), 'the change goes to the calendar the entry is in, and says only what changed')
+        writes.length = 0
         await schedules()
+        check(titles().sort().join() === 'Review · Alpha,Reviewed · Beta', 'only the entry of that partner changed')
         await select('Beta')
-        check(titles().length === 1 && titles()[0].includes('Beta') && !$('[data-sched-edit], [data-sched-del]'), 'filter to another calendar without enabling edits')
+        check(titles().join() === 'Reviewed' && $('[data-sched="edit"]') && $('[data-sched="delete"]'), 'the calendar of another partner can be changed')
+        check($('.pc-create').getClientRects().length, 'Create stays for another partner')
         delayBeta = true
-        const stale = calendar.refresh()
+        const stale = calendar.load()
         await settle()
         await select('Alpha')
         releaseBeta()
         await stale
         await settle()
-        check(titles().length === 1 && $('[data-sched-edit]') && $('[data-sched-del]'), 'active calendar is editable again')
+        check(titles().join() === 'Review', 'the calendar of the partner in use again')
         check($('.sched-row').textContent.includes('notes for a'), 'a late response cannot overwrite the active entry')
     `)
     assert.equal(await inChromium(page), 'PASS')
 })
 
+// An entry of every day since ten days ago, half an hour long: each of its times is that one entry.
+const repeatedFixture = `<!doctype html><html lang="en"><meta charset="utf-8">
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/unified_shell.css">
+<div class="app" data-view="calendar" data-unified-page="calendar"><div class="pc"></div><div class="pg-layer"></div></div>
+<output id="result">RUNNING</output>
+<script type="module">
+import * as calendar from '/js/calendar.js'
+import { setLanguage } from '/js/i18n.js'
+import { wireActions } from '/js/ui.js'
+const $ = (s) => document.querySelector(s)
+const $$ = (s) => [...document.querySelectorAll(s)]
+const check = (condition, message) => { if (!condition) throw new Error(message) }
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
+try {
+    setLanguage('en')
+    const identity = { id: 'a', name: 'Alpha' }, writes = []
+    const at = (days) => { const d = new Date(); d.setDate(d.getDate() + days); return d.setHours(7, 0, 0, 0) / 1000 }
+    const first = at(-10)
+    const entries = [1, 2, 3].map((days) => ({ id: 'c1', title: 'Run', kind: 'task', repeat: 'daily', planned: true, by: 'owner', chat: 'main', note: '', has_end: true, first, start: at(days), end: at(days) + 1800 }))
+    window.fetch = async (url, init = {}) => {
+        if (init.method === 'POST') { writes.push(JSON.parse(init.body)); return Response.json({ entries, result: { id: 'c1', repeat: 'daily' } }) }
+        return Response.json(new URL(url, location.href).pathname === '/api/agent/calendar' ? { entries } : {})
+    }
+    const app = { view: 'calendar', identity, identities: [identity] }
+    calendar.actions(app, { blocked: () => false })
+    wireActions(document.body)
+    await calendar.open(app)
+    await calendar.locate({ ...entries[1], identity: 'a' })
+    $('.pc-pop [data-edit]').click()
+    const end = $('.dlg [data-e]')
+    end.value = end.value.replace('07:30', '08:00')
+    $('.dlg [data-default]').click()
+    await settle()
+    // the host counts how long it is from the entry's own time, unless it is given another one
+    const { until, at: moved } = writes[0]
+    check(until - (moved ?? first) === 3600, 'a later one made an hour long gives an entry that lasts, in hours: ' + (until - (moved ?? first)) / 3600)
+    $('.pc-ev').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))
+    check($$('.menu button').map((b) => b.textContent.trim()).join() === 'Open,Edit,Delete', 'its menu')
+    $('#result').textContent = 'PASS'
+} catch (err) { $('#result').textContent = 'FAIL: ' + err.message }
+</script>`
+
+test('changing the end of an entry that repeats changes how long each of its times is', { skip }, async () => {
+    assert.equal(await inChromium(repeatedFixture), 'PASS')
+})
+
 test('all-identities search follows membership changes without a new query', { skip }, async () => {
     const page = identitiesFixture(`
         app.identities = [identities[0], { ...identities[1], moved: true }, { id: 'c', name: 'Gamma' }]
-        await calendar.refresh()
+        await calendar.load()
         await settle()
         const names = $$('.pc-found .hit').map(hit => hit.textContent)
         check(names.length === 2 && names.some(t => t.includes('Alpha')) && names.some(t => t.includes('Gamma'))
@@ -210,7 +268,7 @@ test('all-identities search follows membership changes without a new query', { s
 test('retry recovers a failed calendar refresh while searching all identities', { skip }, async () => {
     const page = identitiesFixture(`
         failBeta = true
-        await calendar.refresh()
+        await calendar.load()
         const retry = $('.st-problem [data-act="cal-refresh"]')
         check(retry, 'failed calendar refresh offers a retry')
         failBeta = false

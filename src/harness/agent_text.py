@@ -27,7 +27,10 @@ def last(path) -> str:
 def what_text(what) -> str:
     """What an item is of: a signal, an event, or a quantity of the world."""
     name = str(what or "")
-    return f"{word('tree', 'external event')} {name[len(EXTERNAL):]}" if name.startswith(EXTERNAL) else word("item", name)
+    if not name.startswith(EXTERNAL):
+        return word("item", name)
+    event = name[len(EXTERNAL):]
+    return word("event", event) if event in WORDS["event"] else f"{word('tree', 'external event')} {event}"
 
 
 def _hours(hours: float) -> str:

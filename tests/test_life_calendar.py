@@ -60,12 +60,14 @@ class RouteTests(ExchangeCase):
                           "repeat": None, "by": "owner", "chat": MAIN, "done": None})
         self.assertLessEqual({"start", "end", "entries", "paused", "result"}, set(answer))
         self.assertEqual(self.shown(answer, path), [{
-            "id": path, "title": "call Lin", "start": start, "end": start + 1800, "has_end": True, "repeat": None, "note": "about the talk",
+            "id": path, "title": "call Lin", "start": start, "end": start + 1800, "first": start, "has_end": True, "repeat": None, "note": "about the talk",
             "kind": "reminder", "by": "owner", "who": "owner", "chat": MAIN, "planned": True, "missed": False, "outcome": None}])
 
         answer = self.ask(action="update", id=path, title="call Lin and Bo", repeat="daily", until=None, **stretch)
         self.assertEqual((answer["result"]["title"], answer["result"]["note"], answer["result"]["until"]), ("call Lin and Bo", "about the talk", None))
-        self.assertGreater(len(self.shown(answer, path)), 1)
+        shown = self.shown(answer, path)
+        self.assertGreater(len(shown), 1)
+        self.assertEqual({row["first"] for row in shown}, {start})  # each of its times tells the entry's own time, which is what a change is of
         entry = self.content(self.ada, path)
         self.assertEqual((entry["text"], entry["repeat"], entry["time"], "lasts" in entry), ("call Lin and Bo\nabout the talk", "daily", start, False))
         moved = self.ask(action="move", id="1", at=iso(start + 3600), until=iso(start + 7200))["result"]  # the last step of the path will do

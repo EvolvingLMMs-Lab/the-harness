@@ -361,7 +361,7 @@ export function resolveSenderIdentity(app, senderId, senderName) {
 }
 
 const MENTION_TRIGGER_RE = /(?:^|[\s(\[「（，、。！？:：])@([A-Za-z0-9_\-\u4e00-\u9fff]*)$/
-const MENTION_INLINE_RE = /(^|[\s(\[「（，、。！？:：>])(@[A-Za-z0-9_\-\u4e00-\u9fff]{1,48})/g
+const MENTION_CHARS = 'A-Za-z0-9_\\-\\u4e00-\\u9fff'
 
 export function matchMentionTrigger(value, cursor) {
     const text = String(value || '')
@@ -416,12 +416,15 @@ export function mentionCandidates(app, data, query = '') {
     return out
 }
 
-export function highlightMentionsHtml(html) {
+// `names`: those of people there, which can have spaces.
+export function highlightMentionsHtml(html, names = []) {
+    const known = names.map((name) => esc(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length)
+    const mention = new RegExp(`(^|[\\s(\\[「（，、。！？:：>])(@(?:${[...known.map((name) => `${name}(?![${MENTION_CHARS}])`), `[${MENTION_CHARS}]{1,48}`].join('|')}))`, 'g')
     // Highlight @mentions in rendered markdown text nodes only (never inside HTML tags or <code>/<pre>).
     const parts = String(html || '').split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/gi)
     return parts.map((chunk, idx) => {
         if (idx % 2 === 1) return chunk
-        return chunk.replace(MENTION_INLINE_RE, '$1<span class="cm-mention">$2</span>')
+        return chunk.replace(mention, '$1<span class="cm-mention">$2</span>')
     }).join('')
 }
 
