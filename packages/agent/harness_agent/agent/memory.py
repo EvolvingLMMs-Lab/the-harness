@@ -131,7 +131,7 @@ def _write_line(me: Any, own: dict[str, Any], number: int, about: Any) -> None:
 
 
 @for_whom(CHANGE)
-@takes({"record": "the path of a record that has a text", "text": "what it says from now on"})
+@takes({"record": ("the path of a record that has a text", A_PATH), "text": ("what it says from now on", A_TEXT)})
 def _change(me: Any, arguments: dict[str, Any]) -> None:
     """Have a record say something else. When it was recorded, and what it is about, stay."""
     if set(arguments) != {"record", "text"}:
@@ -140,7 +140,7 @@ def _change(me: Any, arguments: dict[str, Any]) -> None:
 
 
 @for_whom(REMOVE)
-@takes({"record": "the path of the record"})
+@takes({"record": ("the path of the record", A_PATH)})
 def _remove(me: Any, arguments: dict[str, Any]) -> None:
     """Remove a record, of whichever kind. One of a trigger is there until its result is known."""
     if set(arguments) != {"record"}:
