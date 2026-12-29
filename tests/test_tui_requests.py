@@ -287,7 +287,7 @@ class RequestTests(ChatCase):
             for command in ("/approve", "/deny"):
                 self.chat.submit(command)
                 asyncio.run(tasks.pop())
-        rows = [f"Work directory $ echo {number}" for number in (1, 2, 3)]
+        rows = [f"Own folder $ echo {number}" for number in (1, 2, 3)]
         self.assertEqual(lists, [("Allow once", rows), ("Refuse", [rows[0], rows[2]])])
         self.assertEqual(self.decided(), [(T, "allow once", {"request": 2}), (T, "refuse", {"request": 3})])
 
@@ -300,7 +300,7 @@ class RequestTests(ChatCase):
         self.chat._cycle_level()
         self.assertEqual((self.options(), self.chat.ask["why"], self.decided()), (["Always allow", "Back"], requests.cost(HERE, True), []))
         self.pick("Always allow")
-        self.assertEqual((mode(), self.decided()), ("  ⏵⏵ Run commands: Always allow (shift+tab to cycle)", [(T, "allow", {"program": "execute"})]))
+        self.assertEqual((mode(), self.decided()), ("  ⏵⏵ Run commands: Don't ask (shift+tab to cycle)", [(T, "allow", {"program": "execute"})]))
         self.chat._cycle_level()  # that it asks again holds at once
         self.assertEqual((mode(), self.decided()[-1], self.chat.ask),
                          ("  ⏵⏵ Run commands: Ask first (shift+tab to cycle)", (T, "withdraw", {"program": "execute"}), None))
