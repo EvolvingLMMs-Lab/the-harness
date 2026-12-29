@@ -84,7 +84,11 @@ class McpSession:
         tools, cursor = [], None
         while True:
             result = self.request("tools/list", {"cursor": cursor} if cursor else {})
-            tools += list(result.get("tools", []))
+            listed = result.get("tools", []) if isinstance(result, dict) else None
+            if not isinstance(listed, list) or any(not isinstance(tool, dict) or not isinstance(tool.get("name"), str)
+                                                   for tool in listed):
+                raise McpError("tools/list answered with what is not a list of tools")
+            tools += listed
             cursor = result.get("nextCursor")
             if not cursor:
                 return tools
