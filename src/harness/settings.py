@@ -60,7 +60,7 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
         "thinking": ("collapsed", "choice", ("collapsed", "expanded", "hidden"),
                      "how model thinking is shown in chats: collapsed (single-line header, click or Ctrl+O to inspect), "
                      "expanded (streamed while thinking), or hidden", "now"),
-        "open_browser": (True, "bool", None, "open the page in the browser when the app starts", "app_start"),
+        "open_browser": (True, "bool", None, "kept for older configurations; it does nothing", "app_start"),
         "notifications": (True, "bool", None, "a notification when the agent asks or finishes, while the page "
                                               "is in the background", "now"),
     },
@@ -217,16 +217,16 @@ _WORDS = {
     "general.language": (_t("Language", "语言"), "界面的语言（system：跟随浏览器）。",
                          _labels(("system", "Same as the system", "跟随系统"), ("zh", "中文", "中文"),
                                  ("en", "English", "English"), ("ja", "日本語", "日本語"))),
-    "general.theme": (_t("Appearance", "外观"), "界面的主题（system：跟随电脑）。",
+    "general.theme": (_t("Theme", "主题"), "界面的主题（system：跟随电脑）。",
                       _labels(("system", "Same as the system", "跟随系统"), ("light", "Light", "浅色"), ("dark", "Dark", "深色"))),
     "general.thinking": (_t("Thinking display", "思考过程"), "对话中思考过程的显示方式：默认折叠（单行状态，点击或 Ctrl+O 查看）、展开（思考时实时展开）或隐藏。",
                          _labels(("collapsed", "Collapsed", "默认折叠"), ("expanded", "Expanded", "展开"),
                                  ("hidden", "Hidden", "隐藏"))),
-    "general.open_browser": (_t("Open the page at start", "启动时打开页面"), "app 启动时在浏览器里打开页面。", None),
+    "general.open_browser": (_t("Open the page at start (no longer used)", "启动时打开页面（已不使用）"), "为旧配置保留，没有作用。", None),
     "general.notifications": (_t("System notifications", "系统通知"),
                               "只在要你决定或知道的事上发系统通知：等你批准、额度用完、失败或结果不确定、渠道登录过期。", None),
-    "terminal.editor_mode": (_t("Editor mode", "编辑模式"), "终端聊天的输入框怎么编辑：普通（readline 的按键），或 vim（它的模式、移动和操作）。",
-                             _labels(("normal", "Normal", "普通"), ("vim", "Vim", "Vim"))),
+    "terminal.editor_mode": (_t("Keys of the input", "输入框的按键"), "终端聊天的输入框怎么编辑：默认（readline 的按键），或 vim（它的模式、移动和操作）。",
+                             _labels(("normal", "Default", "默认"), ("vim", "Vim", "Vim"))),
     "model.reasoning_effort": (_t("Reasoning effort", "思考强度"), "模型每次回答前想得多深：越深越慢、越贵。档位是模型自己有的那几档，"
                                "模型没有的档位按它自己的默认算（default：模型自己的默认）。",
                                _labels(("default", "The model's default", "模型默认"), ("none", "None", "不思考"),
@@ -268,7 +268,7 @@ _WORDS = {
     "approvals.rules": (_t("Rules for single steps", "单种步骤的规则"),
                         "给一种步骤单独定的档位（command、network、write，加上匹配的程序、主机或文件夹），优先于上面的默认。", None),
     "approvals.timeout_minutes": (_t("Approval timeout (no longer used)", "审批超时（已不使用）"), "为旧配置保留，没有作用。", None),
-    "instructions.load": (_t("Instruction files scope", "指令文件加载范围"), "新对话开始时读的指令文件：all（你的和项目的）、user（只读你的）、off（都不读）。",
+    "instructions.load": (_t("Instruction files that command-line tasks read", "命令行任务读哪些指令文件"), "新对话开始时读的指令文件：all（你的和项目的）、user（只读你的）、off（都不读）。",
                           _labels(("all", "Yours and the project's", "你的和项目的"), ("user", "Yours only", "只读你的"), ("off", "None", "都不读"))),
     "instructions.files": (_t("Instruction file names", "指令文件名"), "每个目录里按顺序尝试的文件名，用第一个有内容的。", None,
                            _t("Comma-separated names", "按优先级排列，用逗号分隔")),
@@ -284,21 +284,21 @@ _WORDS = {
                            _t("No limit", "不限")),
     "limits.agent_depth": (_t("Depth of subtasks", "子任务的层数"), "子任务可以往下分几层：0 不开，1 只有对话能分，2 分出来的也能再分。", None,
                            _t("None", "不开")),
-    "learning.mode": (_t("Learning", "学习"), "怎么学：on（马上生效，可以撤销）、review_first（先等你看过）、frozen（只用不学）、off（不学也不加载学到的）。",
-                      _labels(("on", "On: takes effect at once", "打开：学了就生效"), ("review_first", "Review first", "先审再用"),
-                              ("frozen", "Use, do not learn", "只用不学"), ("off", "Off", "关掉"),
-                              ("replay_always", "On, rechecking at every start (advanced)", "打开，并且每次开始都重查（高级）"))),
+    "learning.mode": (_t("Learn from tasks", "从任务中学习"), "怎么学：on（马上生效，可以撤销）、review_first（先等你看过）、frozen（只用不学）、off（不学也不加载学到的）。",
+                      _labels(("on", "Use what is learned at once", "学了就用"), ("review_first", "Use it after you have looked", "你看过再用"),
+                              ("frozen", "Use what was learned, learn nothing new", "只用学过的，不学新的"), ("off", "Off", "关"),
+                              ("replay_always", "Use at once, check again at every start", "学了就用，每次开始时重新检查"))),
     "learning.active_minutes": (_t("Minutes of a learning session", "一次练习的分钟数"), "“学这个环境”的对话占用多少分钟。", None),
-    "learning.admission": (_t("Self-authored skill admission", "自生成技能准入策略"),
+    "learning.admission": (_t("Skills it wrote itself that may be used", "它自己写的技能，哪些可以用"),
                            "fixture：只有这台电脑提供的夹具验证过才准入；own_test：在非物理的环境里，自测通过就先准入；off：不准入也不加载。",
-                           _labels(("off", "Nothing is admitted", "都不准入"), ("fixture", "Verified by a fixture here", "由这里的夹具验证"),
-                                   ("own_test", "By its own test where nothing is physical", "非物理环境里自测通过"))),
-    "packages.auto_install": (_t("Missing package handling", "缺少扩展包时的处理方式"),
+                           _labels(("off", "None", "都不用"), ("fixture", "Those verified on this computer", "在这台电脑上验证过的"),
+                                   ("own_test", "Those that passed their own test, where nothing physical moves", "通过自己测试的（不动实物时）"))),
+    "packages.auto_install": (_t("When a module is missing", "缺少模块时"),
                               "official：自动装 registry 里提供它的包；ask：先问你；off：停下并说该装哪个。",
-                              _labels(("official", "Install the official package", "装官方的包"), ("ask", "Ask first", "先问我"),
-                                      ("off", "Stop and say which", "停下并说该装哪个"))),
-    "packages.registry": (_t("Package registry", "扩展包来源"), "扩展包从哪里来：一个 https 地址或一个文件夹（空：官方 registry）。", None),
-    "data.keep_days": (_t("Days conversations are kept", "对话保留天数"), "比这更早的对话在 app 启动时删除（0：一直保留）。", None,
+                              _labels(("official", "Install it", "自动安装"), ("ask", "Ask first", "先问我"),
+                                      ("off", "Stop and say which", "停下并说明缺哪个"))),
+    "packages.registry": (_t("Module registry", "模块来源"), "模块从哪里来：一个 https 地址或一个文件夹（空：官方 registry）。", None),
+    "data.keep_days": (_t("Days that command-line tasks are kept", "命令行任务的记录保留天数"), "比这更早的对话在 app 启动时删除（0：一直保留）。", None,
                        _t("Always kept", "一直保留")),
     "access.capabilities": (_t("Web access", "联网"), "这个伙伴能否联网搜索（web_search）和打开网页（browser）。",
                             _labels(("web_search", "Web search", "联网搜索"), ("browser", "Open web pages", "打开网页"))),
@@ -306,10 +306,10 @@ _WORDS = {
 
 
 # Core settings that only one frontend shows.
-_SECTION_TITLES = {"learning": {"en": "Tasks", "zh": "任务"}}
+_SECTION_TITLES = {"learning": {"en": "Command-line Tasks", "zh": "命令行任务"}}
 _SURFACES = {"general.thinking": ("tui",)}
 # Core settings that are read and kept but no longer do anything.
-_NOT_SHOWN = ("model.think_while_acting", "model.think_interval", "approvals.timeout_minutes")
+_NOT_SHOWN = ("general.open_browser", "model.think_while_acting", "model.think_interval", "approvals.timeout_minutes")
 # Core settings few people need: a frontend may fold them away.
 _ADVANCED = ("model.max_output_tokens", "model.checker", "model.vision", "model.stream", "instructions.files",
              "instructions.root_markers", "instructions.max_bytes", "instructions.exclude", "packages.registry",

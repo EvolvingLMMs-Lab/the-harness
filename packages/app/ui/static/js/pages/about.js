@@ -9,7 +9,13 @@ import * as update from '../update.js'
 
 export const identity = false
 
-const wrong = (command) => (command.path ? tt('终端里的命令是另一份安装', 'The terminal runs another install') : tt('终端里找不到 the-harness', 'the-harness is not in PATH'))
+// What is wrong with the command of a terminal, and what to do about it.
+export function wrong({ path, own }) {
+    const folder = own ? own.replace(/[\\/][^\\/]*$/, '') : ''
+    if (!folder) return tt('这份安装没有自己的终端命令，用 python -m harness 运行', 'This install has no command of its own: run python -m harness')
+    return path ? tt(`终端里的命令是另一份安装。卸载那一份，或者把 ${folder} 放到 PATH 最前面，再开一个终端`, `The terminal runs another install. Uninstall that one, or put ${folder} first in PATH, then open a new terminal`)
+        : tt(`终端里找不到 the-harness。把 ${folder} 加到 PATH，再开一个终端`, `the-harness is not in PATH. Add ${folder} to it, then open a new terminal`)
+}
 
 let looks = 0
 
@@ -22,7 +28,7 @@ export async function draw(ctx) {
     const terminal = command === undefined ? ''
         : command === null ? (looks < 4 ? fact(tt('终端命令', 'Terminal CLI'), tt('检测中…', 'Checking…')) : '')
             : fact(tt('终端命令', 'Terminal CLI'), command.path ? `${command.path}${command.version ? ` · ${command.version}` : ''}` : tt('未找到', 'Not found'), copy(command.path))
-            + (command.mine === false || !command.path ? `<div class="warnline" role="alert"${command.fix ? ` data-tip="${esc(command.fix)}"` : ''}>${esc(wrong(command))}</div>` : '')
+            + (command.mine === false || !command.path ? `<div class="warnline" role="alert">${esc(wrong(command))}</div>` : '')
     const starBtn = isStarred()
         ? `<a class="lb" href="${esc(GITHUB_REPO_URL)}" target="_blank" rel="noopener" data-external="1">${icon('check', 14)}<span>${tt('已点 Star', 'Starred')}</span></a>`
         : `<button type="button" class="lb" data-github-star data-tip="${esc(starDoes())}">${icon('star', 14)}<span>${tt('点 Star', 'Star')}</span></button>`

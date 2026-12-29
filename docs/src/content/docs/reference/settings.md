@@ -61,7 +61,7 @@ The packages you installed and the projects you trusted are kept under `[package
 | `model`, `approvals`, `limits`, `personal`, `search`, and `computer` keys that shape a conversation (`mode`, `monitor`, `max_side`, `step_limit`, the browser and virtual machine keys) | when the next conversation starts; a conversation that runs keeps the values it started with |
 | `computer.workspaces`, `computer.chromes`, `computer.displays`, `workspace.workers` | at once: the pool of workspaces follows them |
 | `physical`, `privacy` | at once: the workers read them each time they change |
-| `general` | on the app's page at once; `open_browser` the next time the app starts |
+| `general` | on the app's page at once |
 | `data.keep_days` | the next time the app starts |
 | `app.update` | at once |
 
@@ -74,7 +74,7 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 |---|---|---|
 | `general.language` | `system`, `zh`, `en`, or a shipped community language such as `ja` (default `system`) | the language of the app's page; `system` follows the browser, and a community language reads `packages/app/ui/static/locales/<code>.json`, falling back to English for strings it lacks. A code typed into `config.toml` or set with `harness config set` works too |
 | `general.theme` | `system`, `light`, `dark` (default `system`) | light or dark page; `system` follows the computer |
-| `general.open_browser` | `true`, `false` (default `true`) | open the app's page in the browser when the app starts |
+| `general.open_browser` | `true`, `false` | Retained for older configurations. |
 | `general.notifications` | `true`, `false` (default `true`) | a notification when the agent asks something or finishes, while the page is in the background |
 | `general.thinking` | `collapsed`, `expanded`, `hidden` (default `collapsed`) | how the model's thinking shows in a chat: folded into one line (click it or press Ctrl+O to read it), open while it streams, or not at all |
 

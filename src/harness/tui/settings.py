@@ -51,7 +51,7 @@ LEGACY_PAGE_ALIASES = {
     "channels & sources": "channels",
 }
 # Browser-only chrome settings irrelevant to the terminal.
-LEFT_OUT = ("general.theme", "general.open_browser")
+LEFT_OUT = ("general.theme",)
 
 
 def lang_of(values: dict | None = None) -> str:

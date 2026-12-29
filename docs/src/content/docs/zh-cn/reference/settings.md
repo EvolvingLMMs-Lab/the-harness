@@ -55,7 +55,7 @@ app = "code"
 | `model`、`approvals`、`limits`、`personal`、`search`，以及决定一次对话的 `computer` 键（`mode`、`monitor`、`max_side`、`step_limit`、浏览器和虚拟机相关的键） | 下一次对话开始时；正在运行的对话保持它开始时的值 |
 | `computer.workspaces`、`computer.chromes`、`computer.displays`、`workspace.workers` | 立即：工作区池随之调整 |
 | `physical`、`privacy` | 立即：每次修改后 worker 都会重新读取 |
-| `general` | 在 app 的页面上立即生效；`open_browser` 在下次 app 启动时生效 |
+| `general` | 在 app 的页面上立即生效 |
 | `data.keep_days` | 下次 app 启动时 |
 | `app.update` | 立即 |
 
@@ -67,7 +67,7 @@ app = "code"
 |---|---|---|
 | `general.language` | `system`、`zh`、`en`，或 `ja` 这样已随包提供的社区语言（默认 `system`） | app 页面的语言；`system` 跟随浏览器，社区语言读取 `packages/app/ui/static/locales/<代码>.json`，缺的词回落到英文。写进 `config.toml` 或用 `harness config set` 设的其他语言代码同样有效 |
 | `general.theme` | `system`、`light`、`dark`（默认 `system`） | 浅色或深色页面；`system` 跟随电脑 |
-| `general.open_browser` | `true`、`false`（默认 `true`） | app 启动时在浏览器中打开 app 的页面 |
+| `general.open_browser` | `true`、`false` | 兼容旧配置。 |
 | `general.notifications` | `true`、`false`（默认 `true`） | 页面在后台时，agent 提问或完成后发出通知 |
 | `general.thinking` | `collapsed`、`expanded`、`hidden`（默认 `collapsed`） | 对话中模型的思考过程怎么显示：折叠成一行（点击或按 Ctrl+O 查看）、思考时实时展开，或不显示 |
 

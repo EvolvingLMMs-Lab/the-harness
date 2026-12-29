@@ -267,6 +267,6 @@ class SettingTests(Base):
         # earlier version kept. Tuning few people need is marked, not hidden.
         hidden = sorted(f"{section}.{key}" for section, keys in described.items() for key, found in keys.items()
                         if not found["shown"])
-        self.assertEqual(hidden, ["model.think_interval", "model.think_while_acting"])
+        self.assertEqual(hidden, ["approvals.timeout_minutes", "general.open_browser", "model.think_interval", "model.think_while_acting"])
         self.assertTrue(described["computer"]["vm_accel"]["advanced"])
         self.assertFalse(described["computer"]["mode"]["advanced"])

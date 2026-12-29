@@ -51,3 +51,14 @@ test('what the host refuses is told in the language of the page, with no English
         answer(400, { error: 'It is off', error_zh: '它没有开', fix: 'Turn it on', fix_zh: '打开它' })
         const both = await post('/api/app/settings', {}); assert.deepEqual([both.error, both.fix], ['它没有开', '打开它']) } finally { setLanguage('en') }
 })
+
+test('a terminal that runs another install, or none, is said with what to do', async () => {
+    const { wrong } = await import('./pages/about.js')
+    setLanguage('en')
+    assert.equal(wrong({ path: 'C:\\old\\the-harness.exe', own: 'C:\\new\\bin\\the-harness.exe' }), 'The terminal runs another install. Uninstall that one, or put C:\\new\\bin first in PATH, then open a new terminal')
+    assert.equal(wrong({ path: null, own: '/opt/new/the-harness' }), 'the-harness is not in PATH. Add /opt/new to it, then open a new terminal')
+    assert.match(wrong({ path: null, own: null }), /python -m harness/)
+    setLanguage('zh')
+    assert.match(wrong({ path: '/a/the-harness', own: '/b/the-harness' }), /卸载那一份，或者把 \/b 放到 PATH 最前面/)
+    setLanguage('system')
+})

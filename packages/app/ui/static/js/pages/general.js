@@ -14,6 +14,5 @@ export async function draw(ctx) {
         + `<div class="lg">${tt('通知与启动', 'Notifications & Startup')}</div>`
         + ctx.setting('general.notifications')
         + ctx.setting('agent.autostart')
-        + ctx.setting('general.open_browser')
         + ctx.group(tt('终端对话', 'Terminal chat'), ['terminal.editor_mode'])
 }
