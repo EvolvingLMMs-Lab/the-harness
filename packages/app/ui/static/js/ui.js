@@ -14,7 +14,7 @@
 //   choices    radios(): a group of radio buttons under the arrows
 //   feedback   toast() (with one action, as in "Saved" and Undo) and said() for a failure's reason and fix, flash() beside a control
 //              that was just saved, copy().
-import { esc, language, tt } from './i18n.js'
+import { esc, language, sectionName, tt } from './i18n.js'
 import { icon } from './icons.js'
 import { combo, label as keyLabel } from './keys.js'
 
@@ -943,6 +943,8 @@ export function row({ title, sub = '', marks = '', actions = '', cls = '', attrs
 }
 export const mark = (text, kind = 'none') => `<span class="ev ev-${kind}">${esc(text)}</span>`
 // a small button of a row; `more`: further data- attributes
+// The heading of what another page has too: it leads there.
+export const pageHead = (page) => `<div class="lg"><button type="button" data-act="settings-jump" data-arg="${esc(page)}">${esc(sectionName(page))}${icon('right', 12)}</button></div>`
 export function act(label, action, arg = '', { danger = false, glyph = '', more = '' } = {}) {
     return `<button type="button" class="lb${danger ? ' danger' : ''}" data-act="${esc(action)}" data-arg="${esc(arg)}"${more ? ' ' + more : ''}>${glyph ? icon(glyph, 14) : ''}${esc(label)}</button>`
 }

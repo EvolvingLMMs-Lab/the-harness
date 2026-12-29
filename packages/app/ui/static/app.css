@@ -725,6 +725,8 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .pg-settings p { margin: 6px 0 4px; font-size: var(--fs-13); color: var(--ar-dim); max-width: 72ch; }
 .pg-settings p code, .pg-settings .ld code, .dlg code { font: 400 var(--fs-12) var(--ar-mono); color: var(--ar-muted); overflow-wrap: anywhere; }
 .pg-settings .lg { display: flex; align-items: center; gap: 8px; font: 500 var(--fs-11) var(--ar-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ar-dim); margin: 22px 0 2px; }
+.pg-settings .lg button { display: flex; align-items: center; gap: 4px; min-height: 24px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: var(--ar-muted); }
+.pg-settings .lg button:hover { color: var(--ar-fg); }
 .tag { margin-left: 8px; padding: 0 5px; border: 1px solid var(--line-card); font: 400 var(--fs-11) var(--ar-mono); letter-spacing: 0; text-transform: none; color: var(--ar-dim); white-space: nowrap; }
 /* the settings of a page few people need, closed until asked for */
 .adv { margin-top: 22px; border-top: 1px solid var(--line-soft); }

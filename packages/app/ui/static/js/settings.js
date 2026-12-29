@@ -3,7 +3,7 @@
 //   - Top search bar filters all shown settings live and renders interactive rows inline.
 import { esc, tt, language, sectionName, GLOBAL_SECTIONS } from './i18n.js'
 import { get as fetchJson, post, failed } from './api.js'
-import { $, $$, on, act, row, loading, problem, dialogOpen, menuOpen, empty, confirm, opening, closed } from './ui.js'
+import { $, $$, on, act, row, loading, problem, dialogOpen, menuOpen, empty, confirm, opening, closed, pageHead } from './ui.js'
 import { openShortcuts } from './palette.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
@@ -197,7 +197,7 @@ function renderSearchPane(c, query) {
     }
     let body = places.map(([title, , action, arg]) => row({ title: esc(title), actions: act(tt('打开', 'Open'), action, arg) })).join('')
     for (const [pageId, items] of groups) {
-        body += `<div class="lg"><span>${esc(sectionName(pageId))}</span><button type="button" class="lb" data-act="settings-jump" data-arg="${esc(pageId)}">${tt('打开页面', 'Open page')}</button></div>`
+        body += pageHead(pageId)
         body += items.map((h) => c.setting(h.name, { inline: true })).join('')
     }
     return head + body

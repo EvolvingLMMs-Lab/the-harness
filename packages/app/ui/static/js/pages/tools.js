@@ -3,7 +3,7 @@
 // kept in consent.js, which the button under the composer reads too.
 import { esc, tt, word } from '../i18n.js'
 import { agent, failed } from '../api.js'
-import { $, on, row, mark, act, empty, menu, problem } from '../ui.js'
+import { $, on, row, mark, act, empty, menu, pageHead, problem } from '../ui.js'
 import { icon } from '../icons.js'
 import { choiceLabel } from '../names.js'
 import { stateOf, whereOf } from '../workspaces.js'
@@ -36,7 +36,7 @@ const workspacesHtml = (id) => rows.map((w) => row({
     actions: rulePick(id, w.workspace) + (w.state === 'disconnected' ? act(tt('连接', 'Connect'), 'workspaces-connect', w.workspace) : act(tt('断开', 'Disconnect'), 'workspaces-disconnect', w.workspace)),
 })).join('') || empty(tt('空', 'Empty'))
 
-const head = (title, page) => `<div class="lg"><span>${title}</span>${page ? `<button type="button" class="lb" data-act="settings-jump" data-arg="${page}">${tt('打开页面', 'Open page')}</button>` : ''}</div>`
+const head = (title) => `<div class="lg"><span>${title}</span></div>`
 
 export async function draw(ctx) {
     c = ctx
@@ -50,9 +50,9 @@ export async function draw(ctx) {
         + head(tt('工作区', 'Workspaces'))
         + `<div data-tools-workspaces>${got ? workspacesHtml(ctx.id) : problem(failed.get('/api/agent/workspaces'), { title: tt('读不到工作区', 'Failed to load the workspaces'), retry: 'settings' })}</div>`
         + (retired ? '' : `<div class="btns"><button type="button" class="b" data-act="workspaces-folder">${tt('打开文件夹…', 'Open folder…')}</button><button type="button" class="b" data-act="workspaces-ssh">${tt('连接 SSH…', 'Connect SSH…')}</button></div>`)
-        + head(tt('MCP 服务', 'MCP servers'), 'mcp')
+        + pageHead('mcp')
         + (ch ? (accountRows(ctx, ch, { ...more, mcp: true }) || empty(tt('空', 'Empty'))) + (retired ? '' : mcpButton()) : accountsProblem())
-        + head(tt('渠道', 'Channels'), 'channels')
+        + pageHead('channels')
         + (ch ? accountRows(ctx, ch, { ...more, mcp: false, plain: true }) || empty(tt('空', 'Empty')) : accountsProblem())
 }
 
