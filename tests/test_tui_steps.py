@@ -91,6 +91,16 @@ class StepsTests(unittest.TestCase):
         steps.read({"chat": "main"})
         self.assertEqual((host.asked[-1].get("record"), steps.next()), ("5", []))
 
+    def test_a_work_that_is_over_without_a_step_is_followed_by_others(self):
+        for state, end in (("stopped", "  ⎿  Stopped"), ("failed", "  ⎿  Failed")):
+            with self.subTest(state=state):
+                host, steps = self.reader(work([], state))
+                steps.read({"chat": "main"})
+                self.assertEqual(printed(steps.next()), [end])
+                host.works = [{**work([run(0, "make")], "done"), "work": 5}]
+                steps.read({"chat": "main"})
+                self.assertEqual((host.asked[-1].get("record"), printed(steps.next())), ("5", ["● Run make", "  ⎿  Exit 0"]))
+
     def test_of_what_was_before_the_last_steps_are_given(self):
         _, steps = self.reader(work([run(at, f"c{at}") for at in range(250)], "failed", reason="no connection"))
         steps.read({"chat": "main"})
