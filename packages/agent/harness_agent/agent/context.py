@@ -47,6 +47,7 @@ from harness_agent.agent.callers import only_in
 from harness_agent.agent.nodes import PARALLEL, TICK, WAKE, only_writes, there_or_gone, way_to_the_rest
 from harness_agent.app import attachments
 from harness_agent.app.component import mine, takes
+from harness_agent.world.parameters import ANY_TEXT, A_PATH, A_TEXT, YES_OR_NO, or_null
 
 CONTEXTS = "contexts"
 EXECUTED = "executed"
@@ -240,7 +241,7 @@ def _write_text(me: Any, kind: str | None, text: str) -> str:
     return page.written()
 
 
-@takes({"text": "what to write to the context of the wake that follows in the same action"})
+@takes({"text": ("what to write to the context of the wake that follows in the same action", ANY_TEXT)})
 def _write(me: Any, arguments: dict[str, Any]) -> str:
     text = arguments.get("text")
     if set(arguments) != {"text"} or not isinstance(text, str):
@@ -264,7 +265,7 @@ def _called(me: Any) -> list[str]:
     return list(dict.fromkeys(account["name"] for account in (me.reads(CHAT, "accounts") or {}).values()))
 
 
-@takes({"record": "the path of a record of the memory"})
+@takes({"record": ("the path of a record of the memory", A_PATH)})
 def _write_record(me: Any, arguments: dict[str, Any]) -> str:
     """Write what a record has: of one that the model created its text, of one of a trigger all that `memory` finds of it. If there is none at this path,
     or it is written already, nothing is, and the wake follows all the same."""
@@ -280,7 +281,7 @@ def _write_record(me: Any, arguments: dict[str, Any]) -> str:
     return page.written()
 
 
-@takes(optional={"came": "false to leave out what the tick is about, and what contains that"})
+@takes(optional={"came": ("false to leave out what the tick is about, and what contains that", YES_OR_NO)})
 def _write_programs(me: Any, arguments: dict[str, Any]) -> str:
     """Write which programs objects have, as `adjacent_objects` gives them, but by the paths of the objects.
 
@@ -392,7 +393,7 @@ def _about_this(me: Any) -> dict[str, Any]:
         {"cause": list(dict.fromkeys(causes))} if causes else {})
 
 
-@takes(optional={"objects": "a list of paths: only the records about these objects", "participant": "only the records about this participant; with `objects`, about either"})
+@takes(optional={"objects": ("a list of paths: only the records about these objects", memory.OBJECTS), "participant": ("only the records about this participant; with `objects`, about either", memory.PARTICIPANTS)})
 def _write_records(me: Any, arguments: dict[str, Any]) -> str:
     """Write records of the memory, the latest first, each once, how many there are in all, and what gives the others. Those of triggers are only those
     in which something was done (`acted` of the memory). A node that is given `objects` or a `participant` has the last ones about these written. Else they
@@ -475,8 +476,9 @@ def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
     return page.written()
 
 
-@takes({"what": "what came, as in a condition"}, {"object": "the path of the object it is about", "id": "the id of that object", "in": "the path of what contains the object it is about",
-                                                  "no_object": "true for only what is about no object"})
+@takes({"what": ("what came, as in a condition", A_TEXT)}, {
+    "object": ("the path of the object it is about", or_null(A_PATH)), "id": ("the id of that object", or_null(A_TEXT)), "in": ("the path of what contains the object it is about", or_null(A_PATH)),
+    "no_object": ("true for only what is about no object", or_null(YES_OR_NO))})
 def _write_came(me: Any, arguments: dict[str, Any]) -> str:
     """Write what is of one thing that came, or of each that is named so: the programs of the object it is about and of all that contains it, what the one that contains it
     gives, and what caused the tick."""

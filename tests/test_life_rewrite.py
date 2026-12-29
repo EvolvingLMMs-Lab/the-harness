@@ -83,6 +83,8 @@ class PersonTests(RewriteCase):
         before = self.content(self.ada, TREE), {path: one["action"] if "action" in one else one["children"] for path, one in self.nodes().items()}
         for why, asked in (("there would be no node that handles what no other does", lambda: self.asked("remove", node=LAST)),
                            ("contains no such node", lambda: self.asked("change", node=f"{SELECTOR}/99", action={"kind": "nothing"})),
+                           ("`lasts` is a number or null, above 0, not \"an hour\"", lambda: self.asked("change", node=node, action={
+                               "kind": "call", "path": "/App/calendar", "program": "create", "arguments": {"text": "tea", "time": 2_000_000_000, "lasts": "an hour"}})),
                            ("has to begin with '/'", lambda: self.asked("remove", node=node.lstrip("/"))),
                            ("does not let", lambda: self.asked("permit", permissions={"add": {"*": True}})),
                            ("does not let", lambda: self.asked("grow", nodes=[])),

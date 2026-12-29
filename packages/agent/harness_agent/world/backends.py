@@ -31,6 +31,7 @@ from typing import Any, NamedTuple, Protocol
 from harness_agent.memory.state import STORAGE, is_storage
 from harness_agent.world import blocks, layout
 from harness_agent.world.kept import KeptFields, Step, joined, steps
+from harness_agent.world.parameters import A_PATH, A_TEXT, ANY_TEXT, SOME_FIELDS, SOME_BYTES, YES_OR_NO, named, takes
 
 _LOG = logging.getLogger(__name__)
 NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
@@ -76,33 +77,6 @@ Native = Callable[[Any, dict[str, Any]], Any]
 
 READ_AS_TEXT = "read_as_text"  # the name of the program `read_as_text` of every object whose content is a file
 CHANGE_PERMISSIONS = "change_permissions"  # the name of the program `_change_permissions` of every file and directory
-
-
-# What a program takes: for each of its arguments by name, `{"required": true or false, "about": text}`. A native program
-# has it in its attribute `parameters`, which `takes` sets; for one that is source it is in the content of the object, next to
-# the program. It is for whoever wants to call the program: nothing checks a call against it, and a program can be without.
-
-
-def takes(required: Mapping[str, str] | None = None, optional: Mapping[str, str] | None = None) -> Callable[[Native], Native]:
-    """Say of a native program which arguments it takes, each by its name with a word on what it is."""
-    def say(program: Native) -> Native:
-        program.parameters = {name: {"required": needed, "about": about}
-                              for given, needed in ((required, True), (optional, False)) for name, about in (given or {}).items()}
-        return program
-
-    return say
-
-
-def said_to_take(said: Any) -> dict[str, dict[str, Any]] | None:
-    """What is said that a program takes, as a copy; None if nothing is, or nothing that can be read."""
-    if not isinstance(said, dict):
-        return None
-    found = {}
-    for name, one in said.items():
-        if not isinstance(one, dict) or not isinstance(one.get("required"), bool) or not isinstance(one.get("about"), str):
-            return None
-        found[name] = {"required": one["required"], "about": one["about"]}
-    return found
 
 
 # The permissions of an object say who may call its programs: `{program: {id of an object: true or false}}`. `ANY` in place of a program
@@ -1034,7 +1008,7 @@ def _born_on_linux(file: str) -> float | None:
     return seconds + nanoseconds / 1e9
 
 
-@takes(optional={"text": "true to get text, which fails if the file is not UTF-8; without it, bytes"})
+@takes(optional={"text": ("true to get text, which fails if the file is not UTF-8; without it, bytes", YES_OR_NO)})
 def _read_file(me: Any, arguments: dict[str, Any]) -> bytes | str:
     as_text = arguments.get("text", False)
     if not isinstance(as_text, bool):
@@ -1050,8 +1024,8 @@ def _read_file(me: Any, arguments: dict[str, Any]) -> bytes | str:
         raise ValueError(f"the file is not text in UTF-8, from byte {err.start} on; it can be read as bytes, without `text`") from None
 
 
-@takes(optional={"text": "what the file is to hold, as text, which is written in UTF-8; this or `data`",
-                 "data": "what the file is to hold, as bytes; this or `text`"})
+@takes(optional={"text": ("what the file is to hold, as text, which is written in UTF-8; this or `data`", ANY_TEXT),
+                 "data": ("what the file is to hold, as bytes; this or `text`", SOME_BYTES)})
 def _write_file(me: Any, arguments: dict[str, Any]) -> None:
     given = _file_content(arguments)
     if not given:
@@ -1059,14 +1033,14 @@ def _write_file(me: Any, arguments: dict[str, Any]) -> None:
     me.change(me.content() | given)
 
 
-@takes({"name": "the name of the new file or directory"},
-       {"text": "what the new file is to hold, as text, which is written in UTF-8",
-        "data": "the same as bytes",
-        "object": "the path of an object: the new file is to hold what the program `read` of that gives, such as an attachment of a message. Without `text`, `data` "
-                  "or `object` it is a directory",
-        "content": "the other fields of its content by their names, such as `permissions`, `programs` or `link`; without `permissions` every object may call every program "
-                   "of it, and without `programs` it has those of every file or directory. Only the object that calls this may call `change_permissions` of it, "
-                   "unless `permissions` names that program"})
+@takes({"name": ("the name of the new file or directory", A_TEXT)},
+       {"text": ("what the new file is to hold, as text, which is written in UTF-8", ANY_TEXT),
+        "data": ("the same as bytes", SOME_BYTES),
+        "object": ("the path of an object: the new file is to hold what the program `read` of that gives, such as an attachment of a message. Without `text`, `data` "
+                   "or `object` it is a directory", A_PATH),
+        "content": ("the other fields of its content by their names, such as `permissions`, `programs` or `link`; without `permissions` every object may call every program "
+                    "of it, and without `programs` it has those of every file or directory. Only the object that calls this may call `change_permissions` of it, "
+                    "unless `permissions` names that program", SOME_FIELDS)})
 def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
     if unknown := arguments.keys() - _create_in_directory.parameters.keys():
         raise ValueError(f"a new file or directory is given no {', '.join(sorted(unknown))}")
@@ -1116,7 +1090,7 @@ def _remove_file(me: Any, _arguments: dict[str, Any]) -> None:
     me.remove()
 
 
-@takes(optional={"name": "what to remove in the directory; without it, the directory itself"})
+@takes(optional={"name": ("what to remove in the directory; without it, the directory itself", A_TEXT)})
 def _remove_directory(me: Any, arguments: dict[str, Any]) -> None:
     if "name" in arguments:
         me.remove(arguments["name"])
@@ -1124,8 +1098,8 @@ def _remove_directory(me: Any, arguments: dict[str, Any]) -> None:
         me.remove()
 
 
-@takes({"permissions": 'what is to be different: `{program: {id of an object, "." for this object itself, or "*" for all others: true or false}}`, with "*" in place of a '
-                       "program for all that are not named. What is not given here stays as it is"})
+@takes({"permissions": ('what is to be different: `{program: {id of an object, "." for this object itself, or "*" for all others: true or false}}`, with "*" in place of a '
+                       "program for all that are not named. What is not given here stays as it is", named(named(YES_OR_NO)))})
 def _change_permissions(me: Any, arguments: dict[str, Any]) -> None:
     """Change who may call the programs of this object. Nothing else of it changes."""
     if unknown := arguments.keys() - _change_permissions.parameters.keys():

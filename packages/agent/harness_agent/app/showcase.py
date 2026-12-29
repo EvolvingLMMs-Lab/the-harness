@@ -33,6 +33,7 @@ from harness_agent.world import blocks
 from harness_agent.app.component import ANYONE, NOBODY, Component, given_object, having, mine, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 from harness_agent.world.backends import READ_AS_TEXT
+from harness_agent.world.parameters import ANY_TEXT, A_PATH, A_TEXT, SOME_FIELDS, SOME_BYTES, WHOLE, either, list_of, or_null, up_to
 
 NAME = "showcase"
 WORK = "work"
@@ -66,9 +67,9 @@ READ = 20  # works or comments at once, if the reader does not say
 READ_AT_MOST = 100
 
 # What the programs take that several have.
-ONE_WORK = {"work": "the path of a work"}
-LAST = {"before": "only those with a lower number than this",
-        "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
+ONE_WORK = {"work": ("the path of a work", A_PATH)}
+LAST = {"before": ("only those with a lower number than this", or_null(WHOLE)),
+        "limit": (f"how many at most, up to {READ_AT_MOST}; {READ} if not given", up_to(READ_AT_MOST))}
 
 
 def _showcase(app: str) -> dict[str, Any]:
@@ -100,10 +101,10 @@ def _comment(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
 
 
 @takes(optional={
-        "title": "text; needed, except with nothing but `work`", "kind": "text, such as markdown, html, image or text; needed like the title",
-        "body": "text or bytes; this or `object`", "object": "the path of the object that is the work; this or `body`",
-        "summary": "text", "name": "the name of the file it would be, such as rain.md", "tags": "a list of texts",
-        "work": "the path of a work of yours, which this one takes the place of; with nothing else, that work is published as it is"})
+        "title": ("text; needed, except with nothing but `work`", A_TEXT), "kind": ("text, such as markdown, html, image or text; needed like the title", A_TEXT),
+        "body": ("text or bytes; this or `object`", either(ANY_TEXT, SOME_BYTES)), "object": ("the path of the object that is the work; this or `body`", A_PATH),
+        "summary": ("text", A_TEXT), "name": ("the name of the file it would be, such as rain.md", A_TEXT), "tags": ("a list of texts", list_of(A_TEXT)),
+        "work": ("the path of a work of yours, which this one takes the place of; with nothing else, that work is published as it is", A_PATH)})
 def _publish(me: Any, arguments: dict[str, Any]) -> str:
     """Publish a work: `title`, `kind`, and its `body` or an `object`, the path of it; also `summary`, `name` and
     `tags`. With `work`, the path of one of the caller, it takes the place of that; with nothing else, that work is published as it is, such
@@ -134,7 +135,7 @@ def _publish_as(me: Any, content: dict[str, Any], who: dict[str, str], state: st
     return mine(me, name)
 
 
-@takes(ONE_WORK | {"text": "text"})
+@takes(ONE_WORK | {"text": ("text", A_TEXT)})
 def _comment_on(me: Any, arguments: dict[str, Any]) -> str:
     """Comment on a `work`, given by its path: `text`. Gives the path of the comment."""
     _check(arguments, ("work", "text"))
@@ -142,7 +143,7 @@ def _comment_on(me: Any, arguments: dict[str, Any]) -> str:
                    {"text": _text(arguments, "text"), "commenter": {"object": me.caller()["path"]}})
 
 
-@takes({"work": "the path of a work you published"})
+@takes({"work": ("the path of a work you published", A_PATH)})
 def _remove(me: Any, arguments: dict[str, Any]) -> None:
     """Remove a `work` the caller published, given by its path. It is there until it is gone everywhere."""
     _check(arguments, ("work",))
@@ -151,7 +152,7 @@ def _remove(me: Any, arguments: dict[str, Any]) -> None:
     me.send(exchanged(NAME, REMOVE, object=mine(me, name)))
 
 
-@takes(optional={"work": "the path of a work, to read all of it with its last comments; without it the last works"} | LAST)
+@takes(optional={"work": ("the path of a work, to read all of it with its last comments; without it the last works", A_PATH)} | LAST)
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The last works, the earliest of them first, as `works`: at most `limit`, and only those with a lower number than
     `before`. They are without what they consist of. With a `work`, given by its path, all of that work, and in the same
@@ -377,7 +378,7 @@ def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"work": work, "comments": comments, "before": before}
 
 
-@takes(optional={"settings": "named fields, of the `settings` that it installs with"})
+@takes(optional={"settings": ("named fields, of the `settings` that it installs with", SOME_FIELDS)})
 def _request_install(me: Any, arguments: dict[str, Any]) -> int:
     """Ask for it to be installed. Gives the number of the request, which the App has; a participant answers it, and gives what it `needs`."""
     _check(arguments, ("settings",))

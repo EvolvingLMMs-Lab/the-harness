@@ -77,9 +77,10 @@ from typing import Any
 from harness_agent.world import signals, upgrade
 from harness_agent.world.arrivals import Arrival, Changes, Creation, arrivals, written
 from harness_agent.world.backends import (NO_OBJECT, NO_PROGRAM, NOT_GIVEN, Backend, Failed, Held, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
-                                          WorldError, WorldStore, is_text, said_to_take)
+                                          WorldError, WorldStore, is_text)
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time, next_time
+from harness_agent.world.parameters import said_to_take
 from harness_agent.world.kept import KeptFields, steps
 from harness_agent.world.model import Model
 from harness_agent.world.programs import (KEPT_BYTES, KEPT_FILES, PARAMETERS, Changed, Execution, ExecutionTree, FileChange, Own, Stopped, UnfinishedExecution, copied,
@@ -1415,7 +1416,7 @@ class World:
 
     def programs(self, obj: WorldObject, *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
         """The names of the programs of an object, and nothing else of its content. With `parameters`, for each name what
-        the program takes: `{"required": bool, "about": text}` by the name of the argument, or None if nothing says it."""
+        the program takes (`harness_agent.world.parameters`), or None if nothing says it."""
         found = {name: program for name, program in self._stretches(obj).items() if not _why_not_a_program(program)}
         if not parameters:
             return list(found)

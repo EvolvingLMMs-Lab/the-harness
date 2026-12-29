@@ -54,6 +54,7 @@ from harness_agent.app.component import ANYONE, Component, having, mine, native,
 from harness_agent.app.consent import (AGENT, ASK, ASK_NO_MORE, PERMIT, answer, ask_no_more, asking, by_a_wake, closed, consented, counts, for_the_agent,
                                        permitting, requested, requesting)
 from harness_agent.app.exchange import exchanged, participant_name
+from harness_agent.world.parameters import ANY_TEXT, A_TEXT, SOME_SECONDS, WHOLE, list_of, or_null, up_to
 
 NAME = "terminal"
 PATH = f"/App/{NAME}"
@@ -128,7 +129,7 @@ def workspace(fields: dict[str, Any], terminal: str, agent: str, consenting: lis
 # Programs that the Terminal and a workspace have.
 
 
-@takes({"command": "text"}, {"seconds": f"how long it may take, up to {SECONDS_AT_MOST}; {SECONDS} if not given"})
+@takes({"command": ("text", A_TEXT | {"maxLength": COMMAND})}, {"seconds": (f"how long it may take, up to {SECONDS_AT_MOST}; {SECONDS} if not given", SOME_SECONDS | {"maximum": SECONDS_AT_MOST})})
 def _execute(me: Any, arguments: dict[str, Any]) -> int:
     """Execute a `command`, for at most so many `seconds`. Gives its number, by which `read` tells what became of it."""
     command, seconds = _asked(arguments)
@@ -149,8 +150,8 @@ def _written(me: Any, own: dict[str, Any], command: dict[str, Any]) -> int:
     return number
 
 
-@takes({"command": "what a model did by a tool of its own. A wake itself calls this, and its model cannot", "kind": "of tool", "paths": "a list of those it was about",
-        "output": "what that gave, as text"}, {"exit_code": "with which a command ended, if that is known"})
+@takes({"command": ("what a model did by a tool of its own. A wake itself calls this, and its model cannot", ANY_TEXT), "kind": ("of tool", ANY_TEXT), "paths": ("a list of those it was about", list_of(ANY_TEXT)),
+        "output": ("what that gave, as text", ANY_TEXT)}, {"exit_code": ("with which a command ended, if that is known", or_null(WHOLE))})
 def _note(me: Any, arguments: dict[str, Any]) -> int:
     """The program `NOTE`: the `command`, or what the agent calls what it did, with the `kind`, the `paths`, the `output` and the `exit_code`."""
     by_a_wake(me)
@@ -184,10 +185,10 @@ _request = requesting("execute", _execute, _asked, where_of)
 _ask = asking(where_of)
 
 COMMANDS = {
-    "number": "of one command, to read all of it with its output; without it the last commands are listed",
-    "before": "of the list: only commands with a lower number than this",
-    "limit": f"of the list: how many at most, up to {KEPT_COMMANDS}; {READ} if not given",
-    "request": "the number of a request, to read what became of it"}
+    "number": ("of one command, to read all of it with its output; without it the last commands are listed", WHOLE),
+    "before": ("of the list: only commands with a lower number than this", or_null(WHOLE)),
+    "limit": (f"of the list: how many at most, up to {KEPT_COMMANDS}; {READ} if not given", up_to(KEPT_COMMANDS)),
+    "request": ("the number of a request, to read what became of it", WHOLE)}
 
 
 def _commands(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:

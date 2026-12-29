@@ -24,6 +24,7 @@ from typing import Any
 from harness_agent.app.component import ANYONE, NOBODY, Component, having, mine, native, only, takes
 from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
 from harness_agent.world.events import CLOCK_EVENT, check_time
+from harness_agent.world.parameters import A_NUMBER, A_PATH, A_TEXT, A_TIME, SOME_SECONDS, list_of, one_of, or_null, up_to
 
 NAME = "calendar"
 CREATE = "create"
@@ -45,11 +46,12 @@ READ_AT_MOST = 100
 KIND_AT_MOST = 40  # characters
 
 # What the programs take that several have.
-ENTRY = {"entry": "the path of an entry"}
-TEXT = {"text": "text"}
-TIME = {"time": "seconds since the epoch, or a local time such as 2026-12-25T09:00"}
-MORE = {"repeat": '"daily", "weekly" or null', "lasts": "how many seconds, or null",
-        "kind": 'a word, such as "task" or "reminder", or null'}
+ENTRY = {"entry": ("the path of an entry", A_PATH)}
+_A_TIME = A_TIME | {"type": ["number", "string"]}
+TEXT = {"text": ("text", A_TEXT)}
+TIME = {"time": ("seconds since the epoch, or a local time such as 2026-12-25T09:00", _A_TIME)}
+MORE = {"repeat": ('"daily", "weekly" or null', one_of(*REPEATS, None)), "lasts": ("how many seconds, or null", or_null(SOME_SECONDS)),
+        "kind": ('a word, such as "task" or "reminder", or null', or_null(A_TEXT | {"maxLength": KIND_AT_MOST}))}
 ALWAYS = ("text", "time", "repeat")  # the fields that an entry has whether or not they were given
 
 
@@ -150,10 +152,10 @@ def _remove(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 @takes(optional={
-    "from": "only at this time or later",
-    "until": "only before this time",
-    "after": "what the result before this one gave as `after`",
-    "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"})
+    "from": ("only at this time or later", or_null(_A_TIME)),
+    "until": ("only before this time", or_null(_A_TIME)),
+    "after": ("what the result before this one gave as `after`", or_null(list_of(A_NUMBER))),
+    "limit": (f"how many at most, up to {READ_AT_MOST}; {READ} if not given", up_to(READ_AT_MOST))})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The entries with a time in a range, the earliest first: not before `from`, and before `until`; at most `limit`,
     and only those that follow `after`. Each is there once, with its path as `entry` and its first time in the range as

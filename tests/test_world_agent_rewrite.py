@@ -16,6 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.agent import Reply, growth, initial, nodes, situation, thresholds
 from harness_agent.agent.thresholds import NOT_ABOVE, NOT_BELOW
+from harness_agent.app.calendar import CALENDAR
 from harness_agent.world import Failed, WorldError
 from harness_agent.world.signals import LEAST_RECEIVED, MOST
 from test_world_agent_growth import LAST, NOTHING, TerminalCase
@@ -230,6 +231,59 @@ class ChangeTests(RewriteCase):
         self.assertEqual((self.parts(other), self.threshold(moved), self.content(moved)["action"]), ([second, moved, first], threshold, NOTHING))
         self.assertNotIn(node, self.children())
         self.assertEqual(self.arrives(60), (moved, False))
+
+
+class ArgumentTests(RewriteCase):
+    """The arguments of a call are looked at when the node is given, by what the program says that it takes, and not only when the call is made."""
+
+    COMPONENTS = (*RewriteCase.COMPONENTS, CALENDAR)
+
+    def lamp(self, **content):
+        self.do("/Agent", "create", name="lamp", content={"programs": {"turn": "def run(me, arguments):\n    return arguments"}} | content)
+        self.settled()  # also what the Agent does for its signal
+
+    def call(self, path, program, **arguments):
+        return {"kind": "call", "path": path, "program": program, "arguments": arguments}
+
+    def test_it_is_said_which_one_is_wrong(self):
+        there = self.add(leaf("ok", 1, happens("a")))
+        entry, in_order = {"text": "tea", "time": 2_000_000_000}, lambda *calls: self.call("/Agent", "call_in_order", calls=list(calls))
+        wrong = self.call("/App/calendar", "create", **entry, repeat="monthly")
+        for action, why in ((self.call("/App/calendar", "create", **entry, lasts="an hour"), "the call of /App/calendar: 'create' does not take this: `lasts` is a number or null, above 0, not \"an hour\""),
+                            (wrong, "`repeat` is one of daily, weekly, null, not \"monthly\""), (self.call("/App/calendar", "create", text="tea"), "'create' needs time"),
+                            (self.call("/App/calendar", "create", **entry, where="here"), "'create' takes text, time, repeat, lasts, kind, not where"),
+                            (self.call("/App/chat", "send", participant="ada", content="hi"), "`participant` is named fields, not \"ada\""),
+                            (self.call("/Agent/memory", "create", text=""), "`text` is empty"), ({"kind": "wake", "before": [self.call("/Agent", "write_facts") | {}, wrong]}, "a call has the fields"),
+                            ({"kind": "wake", "before": [{name: value for name, value in wrong.items() if name != "kind"}]}, "`repeat` is one of"),
+                            (in_order(), "`calls` is empty"), (in_order({"path": "/Agent"}), r"`calls\[0\]` needs program"),
+                            (in_order({name: value for name, value in wrong.items() if name != "kind"}), "`repeat` is one of")):
+            with self.subTest(why):
+                self.refused(add(leaf("ok", 1, happens("b")) | {"action": action}), why)
+                self.refused(change(there, action=action), why)
+                self.refused(add({"kind": "Sequence", "condition": [], "children": [leaf("ok", 1, happens("b")) | {"action": action}]}), why)
+
+    def test_what_is_not_known_is_not_refused(self):
+        """The object is not there yet, the program says nothing of what it takes, or the path goes from where the Agent is then."""
+        self.lamp()
+        for action in (self.call("/later", "create", text=3), self.call("/lamp", "turn", on="perhaps"), self.call("App/calendar", "create", text=3), self.call("/App/calendar", "later", text=3)):
+            with self.subTest(action["path"]):
+                node = self.add(leaf("ok", 1, happens("b")) | {"action": action})
+                self.assertEqual(self.content(node)["action"], action)
+
+    def test_an_object_says_it_of_its_own_program(self):
+        self.lamp(parameters={"turn": {"on": {"required": True, "about": "whether", "schema": {"type": "boolean"}}}})
+        self.refused(add(leaf("ok", 1, happens("b")) | {"action": self.call("/lamp", "turn", on="perhaps")}), "`on` is true or false, not \"perhaps\"")
+        self.add(leaf("ok", 1, happens("b")) | {"action": self.call("/lamp", "turn", on=True)})
+
+    def test_what_a_node_does_already_is_not_looked_at_again(self):
+        """The program takes something else since. The rest of the node can be changed all the same."""
+        self.lamp()
+        node = self.add(leaf("ok", 1, happens("b")) | {"action": self.call("/lamp", "turn", on="perhaps")})
+        with self.w._changing():
+            lamp = self.w.resolve("/lamp")
+            self.w._change(lamp, self.w.content(lamp) | {"parameters": {"turn": {"on": {"required": True, "about": "whether", "schema": {"type": "boolean"}}}}})
+        self.do(TREE, "change", node=node, condition=happens("a"))
+        self.assertEqual(self.content(node)["condition"][0]["item"]["what"], "external event probe/a")
 
 
 class EvidenceTests(RewriteCase):

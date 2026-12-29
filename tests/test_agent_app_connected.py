@@ -18,7 +18,7 @@ from harness_agent.world import EXTERNAL_EVENT, NoSuchObject, Refused, WorldErro
 from said import said, words
 from test_world_objects import everything, execute
 
-TEXT = {"text": {"required": True, "about": "text"}}
+TEXT = {"text": {"required": True, "about": "text", "schema": {"type": "string"}}}
 DECLARATION = {
     "things": {"house": {"in": None}, "hall": {"in": "house"}, "chat": {"in": None}, "page": {"in": "house"}},
     "programs": {
@@ -380,7 +380,7 @@ class DoingTests(ConnectedCase):
                 self.refused(exchanged("there", DONE, object=path, content={"number": 1, "result": 2}))
                 self.fails("/Agent", program, path, **given | {"more": 1})
         self.fails("/Agent", "rename", IN_HALL, saying="needs text")
-        self.assertEqual(self.w.programs(self.w.resolve(IN_HALL), parameters=True)["rename"], {"text": {"required": True, "about": "text"}})
+        self.assertEqual(self.w.programs(self.w.resolve(IN_HALL), parameters=True)["rename"], TEXT)
 
     def test_reading_asks_nothing_outside(self):
         for path in (S, f"{S}/house:h1", IN_HALL, f"{IN_HALL}/1"):

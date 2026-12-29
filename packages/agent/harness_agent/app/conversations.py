@@ -31,6 +31,7 @@ from harness_agent.app import attachments, exchange
 from harness_agent.app.component import mine, takes
 from harness_agent.app.attachments import ABOUT
 from harness_agent.app.exchange import created_for, participant_name, remembering
+from harness_agent.world.parameters import A_TIME, SOME_FIELDS, WHOLE, or_null, up_to
 
 MESSAGE = "message"
 CHANGED = "changed"
@@ -51,13 +52,14 @@ READ = 50  # messages at once, if the reader does not say
 READ_AT_MOST = 100
 
 # What the programs take that several have.
-CONTENT = {"content": 'a text; or a list of content blocks as in the Agent Client Protocol, such as {"type": "text", "text": text}, and for a file, a picture or whatever '
+A_CONTENT = {"type": ["string", "array", "object"], "items": SOME_FIELDS, "minLength": 1}  # a content, which mostly is a text
+CONTENT = {"content": ('a text; or a list of content blocks as in the Agent Client Protocol, such as {"type": "text", "text": text}, and for a file, a picture or whatever '
                       'else an object of the world gives by its program `read` {"type": "resource_link", "uri": path of that object, "name": text}, which is '
                       'sent as it is then, with "./" before a path that does not begin with "/" if there is a ":" in its first name; or named fields with these as "blocks" or with "text", and "about": path if the message belongs to an object, such as a workspace of the Terminal: it then contains '
-                      'a link to that object. The path is not sent'}
-MESSAGES = {"since": "only what came after this time, in seconds since the epoch",
-            "before": "only messages that precede the one with this number",
-            "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
+                      'a link to that object. The path is not sent', A_CONTENT)}
+MESSAGES = {"since": ("only what came after this time, in seconds since the epoch", or_null(A_TIME)),
+            "before": ("only messages that precede the one with this number", or_null(WHOLE)),
+            "limit": (f"how many at most, up to {READ_AT_MOST}; {READ} if not given", up_to(READ_AT_MOST))}
 
 # Gives the content of a message of an object, `made(me, fields, given)`.
 Made = Callable[[Any, dict[str, Any], list[dict[str, Any]]], dict[str, Any]]

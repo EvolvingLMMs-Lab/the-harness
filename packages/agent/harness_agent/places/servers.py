@@ -12,13 +12,14 @@ from harness.sdk import McpError, McpSessionGone, Problem, connectors
 
 from harness_agent.places.channels import taken
 from harness_agent.places.places import RETRY_MAX, RETRY_SECONDS, Place
+from harness_agent.world.parameters import ANY_TEXT, A_TEXT, named
 
 TOOL = "tool."
 OWN = {  # what a server can do besides its tools, by the capability it says it has: the verb, the method, what it takes
     "resources": {"server.resources": ("resources/list", "The resources that the server has.", {}),
-                  "server.resource": ("resources/read", "Get one of them.", {"uri": {"required": True, "about": "text: the uri of the resource"}})},
+                  "server.resource": ("resources/read", "Get one of them.", {"uri": {"required": True, "about": "text: the uri of the resource", "schema": A_TEXT | {"format": "uri"}}})},
     "prompts": {"server.prompts": ("prompts/list", "The prompts that the server has.", {}),
-                "server.prompt": ("prompts/get", "Get one of them.", {"name": {"required": True, "about": "text"}, "arguments": {"required": False, "about": "named texts"}})}}
+                "server.prompt": ("prompts/get", "Get one of them.", {"name": {"required": True, "about": "text", "schema": A_TEXT}, "arguments": {"required": False, "about": "named texts", "schema": named(ANY_TEXT)}})}}
 
 
 class ServerPlace(Place):

@@ -27,6 +27,8 @@ import json
 import re
 from typing import Any
 
+from harness_agent.world.parameters import A_TEXT, fields_of
+
 SENT = "sent"
 NOT_SENT = "not sent"
 
@@ -62,6 +64,9 @@ def created_for(content: dict[str, Any], key: str | None) -> str | None:
 def remembering(content: dict[str, Any], key: str | None, name: str) -> dict[str, Any]:
     """The content of an object that creates something with this name for an event."""
     return content if key is None else content | {"events": [*content.get("events", ()), [key, name]][-EVENTS_KEPT:]}
+
+
+A_PARTICIPANT = fields_of(platform=A_TEXT, account=A_TEXT) | {"format": "participant"}  # how a program says that it takes one (`harness_agent.world.parameters`)
 
 
 def is_participant(value: Any) -> bool:

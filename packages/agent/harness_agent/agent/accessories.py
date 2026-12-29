@@ -28,6 +28,7 @@ from harness_agent.agent.permission import for_whom
 from harness_agent.app import given
 from harness_agent.app.component import given_object, only, takes
 from harness_agent.world.backends import default_permissions
+from harness_agent.world.parameters import A_PATH, A_TEXT, SOME_FIELDS
 
 WEAR = "wear"
 TAKE_OFF = "take_off"
@@ -126,14 +127,14 @@ def _whole(me: Any, path: str) -> Any:
 
 
 @for_whom(WEAR)
-@takes({"name": "what it is called from now on"},
-       {"object": "the path of an object that is to be worn, in place of `content`: what its program `whole` gives, or `read` if it has no such program, becomes what you wear, and it is removed "
-                  "by its program `remove`",
-        "content": "named fields, what it is to hold. It is in the picture of you if one of these is among them: "
+@takes({"name": ("what it is called from now on", A_TEXT)},
+       {"object": ("the path of an object that is to be worn, in place of `content`: what its program `whole` gives, or `read` if it has no such program, becomes what you wear, and it is removed "
+                  "by its program `remove`", A_PATH),
+        "content": ("named fields, what it is to hold. It is in the picture of you if one of these is among them: "
                    + "; ".join(f"`{field}`, one of {', '.join(f'{value} ({title})' for value, title in values.items())}" for field, values in DRAWN.items())
                    + '. `colors` gives it other colors, `{part: "#rrggbb"}`: the part of a `decor` is that same name, and those of the others are '
                    + "; ".join(f"of `{field}` {', '.join(_PARTS[field])}" for field in DRAWN if field in _PARTS)
-                   + ". `bangs` goes with `hair` and has the same values. If several have the same field, all but `decor` is drawn from the last"})
+                   + ". `bangs` goes with `hair` and has the same values. If several have the same field, all but `decor` is drawn from the last", SOME_FIELDS)})
 def _wear(me: Any, arguments: dict[str, Any]) -> str:
     """Wear something: hair, clothes, a face, eyes, an accessory or whatever else. Gives its path."""
     if unknown := set(arguments) - set(_wear.parameters):
@@ -153,7 +154,7 @@ def _wear(me: Any, arguments: dict[str, Any]) -> str:
 
 
 @for_whom(TAKE_OFF)
-@takes({"name": "of what you wear: that of an object that you contain"})
+@takes({"name": ("of what you wear: that of an object that you contain", A_TEXT)})
 def _take_off(me: Any, arguments: dict[str, Any]) -> str | None:
     """Take something off that you wear. It is at the top level then. Gives its path."""
     if set(arguments) != {"name"}:

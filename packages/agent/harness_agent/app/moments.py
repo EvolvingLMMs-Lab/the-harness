@@ -27,9 +27,10 @@ from typing import Any
 
 from harness_agent.world import blocks
 from harness_agent.app import attachments
-from harness_agent.app.conversations import READ, READ_AT_MOST, RECEIVED, SENDING, settle
+from harness_agent.app.conversations import A_CONTENT, READ, READ_AT_MOST, RECEIVED, SENDING, settle
 from harness_agent.app.component import ANYONE, Component, given_name, having, mine, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
+from harness_agent.world.parameters import A_PATH, A_TEXT, A_TIME, or_null, up_to
 
 NAME = "moments"
 POST = "post"
@@ -37,15 +38,15 @@ COMMENT = "comment"
 LIKE = "like"  # also the name of the like that is sent out from here, which a post has once
 
 # What the programs take that several have.
-ONE_POST = {"post": "the name or the path of a post"}
+ONE_POST = {"post": ("the name or the path of a post", A_PATH)}
 # What the platform of moments takes (`harness_agent.runtime.world_moments`). That is less than a message can have.
-OF_A_POST = {"content": 'a text; or a list of content blocks as in the Agent Client Protocol: {"type": "text", "text": text}, and for a picture that an object of the world '
+OF_A_POST = {"content": ('a text; or a list of content blocks as in the Agent Client Protocol: {"type": "text", "text": text}, and for a picture that an object of the world '
                         'gives by its program `read` {"type": "resource_link", "uri": path of that object, "name": text}, which is sent as it is then, or for a link that '
-                        'with the address as "uri"; or named fields with these as "blocks" or with "text". A post has no other files and no other fields'}
-OF_A_COMMENT = {"content": 'a text; or {"text": text}. A comment has nothing else'}
-BACK = {"since": "only what came after this time, in seconds since the epoch",
-        "before": "what the result before this one gave as `before`",
-        "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
+                        'with the address as "uri"; or named fields with these as "blocks" or with "text". A post has no other files and no other fields', A_CONTENT)}
+OF_A_COMMENT = {"content": ('a text; or {"text": text}. A comment has nothing else', A_TEXT | {"type": ["string", "object"]})}
+BACK = {"since": ("only what came after this time, in seconds since the epoch", or_null(A_TIME)),
+        "before": ("what the result before this one gave as `before`", or_null(A_TEXT)),
+        "limit": (f"how many at most, up to {READ_AT_MOST}; {READ} if not given", up_to(READ_AT_MOST))}
 
 
 def post_name(platform: str, id: str) -> str:
@@ -99,7 +100,7 @@ def _like(me: Any, arguments: dict[str, Any]) -> str:
     return me.call(_post_at(me, given_name(me, arguments["post"]), arguments["post"]), "like", {"participant": {"object": me.caller()["path"]}})
 
 
-@takes(optional={"post": "the name or the path of a post, to read it with its comments and likes; without it the last posts"} | BACK)
+@takes(optional={"post": ("the name or the path of a post, to read it with its comments and likes; without it the last posts", A_PATH)} | BACK)
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Read posts, or with a `post`, given by its name or path, that post and its `comments` and `likes`. Which of them,
     and `before` in the result, is as for `_read_back`; comments and likes are counted together."""

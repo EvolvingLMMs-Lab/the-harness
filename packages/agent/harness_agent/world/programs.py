@@ -23,8 +23,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from harness_agent.world.backends import ANY, ITSELF, NO_PROGRAM, NOT_GIVEN, RAISED, Failed, Held, NoSuchObject, NoSuchProgram, Refused, WorldError, takes
-from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
+from harness_agent.world.backends import ANY, ITSELF, NO_PROGRAM, NOT_GIVEN, RAISED, Failed, Held, NoSuchObject, NoSuchProgram, Refused, WorldError
+from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Startup, waiting_for
+from harness_agent.world.parameters import A_NUMBER, A_PATH, A_TEXT, A_TIME, ANY_TEXT, COUNTED, SOME_SECONDS, WHOLE, YES_OR_NO, one_of, takes
 from harness_agent.world.sandbox import SandboxAbort, load_source
 
 if TYPE_CHECKING:
@@ -495,6 +496,16 @@ def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
     return asked
 
 
+_WAITED_FOR = (  # what `Own.wait` takes, and what it can take
+    {"event": ('"external event", "clock event" or "signal"', one_of(EXTERNAL_EVENT, CLOCK_EVENT, SIGNAL)), "program": ("the name of the program of this object to execute", A_TEXT)},
+    {"time": ("of a clock event, and required for it: seconds since the epoch", A_TIME),
+     "object": ("of a signal: the path of the only object whose signal is waited for; without it, any", A_PATH),
+     "strength": ("of a signal: the least that it has to be received with", A_NUMBER),
+     "without": ("of a signal: the path of an object; its signal and those of all it contains are not waited for", A_PATH),
+     "together": ("true to have the program executed once for all that one change of the world has occur", YES_OR_NO),
+     "every": ("of a clock event: the seconds from that time to the next one that is waited for, and so on; without it, there is no next one. An execution for it that changes nothing is not recorded", SOME_SECONDS)})
+
+
 class Own:
     """What a program is given as `me`: the object it belongs to, and calls to other objects.
 
@@ -643,13 +654,7 @@ class Own:
         return self._tree.read(self._execution, path, lambda: self._at(path), program, {} if arguments is None else arguments, self._origin_of(NOT_GIVEN))
 
     @_operation
-    @takes({"event": '"external event", "clock event" or "signal"', "program": "the name of the program of this object to execute"},
-           {"time": "of a clock event, and required for it: seconds since the epoch",
-            "object": "of a signal: the path of the only object whose signal is waited for; without it, any",
-            "strength": "of a signal: the least that it has to be received with",
-            "without": "of a signal: the path of an object; its signal and those of all it contains are not waited for",
-            "together": "true to have the program executed once for all that one change of the world has occur",
-            "every": "of a clock event: the seconds from that time to the next one that is waited for, and so on; without it, there is no next one. An execution for it that changes nothing is not recorded"})
+    @takes(*_WAITED_FOR)
     def wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
              without: Any = None, together: bool = False, every: float | None = None) -> None:
         """From now on this object waits for an event, an "external event", a "clock event" or a "signal", and
@@ -670,8 +675,7 @@ class Own:
             self._did("changed", self._execution.object, self._execution.path)
 
     @_operation
-    @takes({"event": "as for `wait`", "program": "as for `wait`"},
-           {name: "as for `wait`" for name in ("time", "object", "strength", "without", "together", "every")})
+    @takes(*({name: ("as for `wait`", schema) for name, (_, schema) in given.items()} for given in _WAITED_FOR))
     def cancel_wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
                     without: Any = None, together: bool = False, every: float | None = None) -> None:
         """This object no longer waits for what it asked for with the same words."""
@@ -695,20 +699,20 @@ class Own:
         return None if object is None else self._at(object).id
 
     @_operation
-    @takes(optional={"path": "of the object; without it, this one"})
+    @takes(optional={"path": ("of the object; without it, this one", A_PATH)})
     def strength(self, path: str = NOT_GIVEN) -> float:
         """The strength of the signal of the object at a path, or of this one. The world determined it when the object was created."""
         return self._world.strength(self._at(path))
 
     @_operation
-    @takes({"path": "of the object"}, {"location": "the path of where; without it, the current location of this object"})
+    @takes({"path": ("of the object", A_PATH)}, {"location": ("the path of where; without it, the current location of this object", A_PATH)})
     def received(self, path: str, location: str | None = None) -> float:
         """The strength that the signal of the object at a path is received with at a location; 0 if it is not received."""
         return self._world.received(self._at(path), self._location(location))
 
     @_operation
-    @takes(optional={"location": "the path of where; without it, the current location of this object",
-                     "limit": "how many at most; never more than 256", "offset": "how many of the strongest are left out"})
+    @takes(optional={"location": ("the path of where; without it, the current location of this object", A_PATH),
+                     "limit": ("how many at most; never more than 256", WHOLE), "offset": ("how many of the strongest are left out", COUNTED)})
     def signals(self, location: str | None = None, limit: int = SIGNALS, offset: int = 0) -> list[dict[str, Any]]:
         """The signals that are received at a location, the strongest first, each as `{"object": {"id": id, "path": path},
         "strength": what it is received with}`. For those that follow, ask again with an offset."""
@@ -755,7 +759,7 @@ class Own:
         return self._world.time()
 
     @_operation
-    @takes({"name": "any text"})
+    @takes({"name": ("any text", ANY_TEXT)})
     def drawn(self, name: str) -> float:
         """The number that the seed of the world gives for a name, at least 0 and below 1: for the same name the same again."""
         return self._world.drawn(name)
@@ -832,8 +836,8 @@ class Own:
 
     @_operation
     def programs(self, path: str = NOT_GIVEN, *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
-        """The names of the programs of the object at a path, or of this one. With `parameters`, for each name what the program takes,
-        `{"required": bool, "about": text}` by the name of the argument, or None if nothing says it."""
+        """The names of the programs of the object at a path, or of this one. With `parameters`, for each name what the program takes
+        (`harness_agent.world.parameters`), or None if nothing says it."""
         return self._world.programs(self._at(path), parameters=parameters)
 
 

@@ -44,7 +44,8 @@ from harness_agent.app.admission import PEOPLE
 from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
 from harness_agent.app.conversations import (ABOUT, CHANGED, CONTENT, EDITED, KEPT, MESSAGE, MESSAGES, REACTION, READ, READABLE, RECEIVED, SENDING, WITHDRAWN,  # noqa: F401
                                              change_message, contained, number_at, place_of)
-from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name
+from harness_agent.app.exchange import A_PARTICIPANT, NOT_SENT, SENT, created_for, event_key, exchanged, participant_name
+from harness_agent.world.parameters import A_PATH, or_null
 
 NAME = "chat"
 NAMED = "named"
@@ -53,9 +54,9 @@ NOW_IN = "now_in"  # the name of the link to where a conversation goes on
 BRANCHED_FROM = "branched_from"  # the name of the link to the message that a conversation branches from
 _INSIDE = "inside"  # the program of the chat that is for what it contains
 
-PARTICIPANT = {"participant": '{"platform": text, "account": text}'}
-SENT_TO = {"participant": PARTICIPANT["participant"] + "; it is sent in the conversation with that one which is no branch, if there is no `object`"}
-OBJECT = {"object": "the path of a conversation with that one, to send in this, or of a message in one: this begins a branch from there"}
+PARTICIPANT = {"participant": ('{"platform": text, "account": text}', A_PARTICIPANT)}
+SENT_TO = {"participant": (PARTICIPANT["participant"][0] + "; it is sent in the conversation with that one which is no branch, if there is no `object`", A_PARTICIPANT)}
+OBJECT = {"object": ("the path of a conversation with that one, to send in this, or of a message in one: this begins a branch from there", or_null(A_PATH))}
 
 
 def _chat(app: str) -> dict[str, Any]:
@@ -130,7 +131,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"messages": [], "before": None} if me.path(mine(me, name)) is None else me.call(mine(me, name), "read", asked)
 
 
-@takes({"participant": "only the objects that this one contains call this"})
+@takes({"participant": ("only the objects that this one contains call this", A_PARTICIPANT)})
 def _inside(me: Any, arguments: dict[str, Any]) -> None:
     """What a conversation needs of the chat before something is sent in it."""
     if not me.caller()["path"].startswith(f"{me.path()}/"):
@@ -289,7 +290,7 @@ def _keep(me: Any, arguments: dict[str, Any]) -> list[str]:
     return conversations.keep(me, _message, arguments["messages"])
 
 
-@takes(optional=MESSAGES | {"before": MESSAGES["before"] + "; or that `read` gave as `before`"})
+@takes(optional=MESSAGES | {"before": (MESSAGES["before"][0] + "; or that `read` gave as `before`", {"type": ["integer", "string", "null"]})})
 def _read_conversation(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return conversations.read_messages(me, arguments) if "branched" not in me.content() else _read_branch(me, arguments)
 

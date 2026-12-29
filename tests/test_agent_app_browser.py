@@ -338,7 +338,7 @@ class PermissionTests(BrowserCase):
         found = {name for node in ast.walk(tree) for name in (
             [alias.name for alias in node.names] if isinstance(node, ast.Import) else
             [node.module] if isinstance(node, ast.ImportFrom) else [])}
-        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.exchange"})
+        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.exchange", "harness_agent.world.parameters"})
         self.assertEqual({function for name, function in BROWSER.natives.items() if getattr(function, "__module__", "") != module.__name__}, set())
         self.assertFalse(hasattr(module, "natives_with"))
 
