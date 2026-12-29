@@ -148,7 +148,7 @@ class LifeChat:
         """What a person knows the objects at some paths by, for the frontends; of one that says nothing of itself, or is not there, there is nothing. `text`: the first
         line of what it says, or its name; `by`: the participant who made it; `path`: which object says that, itself or the one it is in; `time`, if it has one;
         `chat` and `seq`: the message that it is, or is in, if the frontends list that conversation; `file`: true for one that is attached. Executes nothing."""
-        with self._reading():
+        with self._life.seeing_world():
             listed, found = set(self._all().values()), {}
             for path in dict.fromkeys(paths):
                 if one := self._told(path, listed):

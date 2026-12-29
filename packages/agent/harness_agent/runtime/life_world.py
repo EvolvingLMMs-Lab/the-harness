@@ -627,11 +627,11 @@ class _LifeWorldMixin:
 
     def memory_made_in(self, path: str) -> str | None:
         """The path of the record of the trigger that led to a record of the memory which the model made, for a frontend. None if it was not made in a wake, or is gone."""
-        with self._world_lock:
+        with self.seeing_world() as world:
             record = self._content_there(path)
             if record is None or "text" not in record:
                 return None
-            world, memory = self.world, self.world.resolve(path.rpartition("/")[0])
+            memory = world.resolve(path.rpartition("/")[0])
             began = record["time"] - TO_CREATE  # the execution that creates a record begins before it
             made = next((one for one in world.executions(object=memory, program="create", since=began, limit=100) if one.result == path), None)
             if made is None or getattr(made.cause, "program", None) != WAKE:
@@ -650,14 +650,14 @@ class _LifeWorldMixin:
 
     def times_executed(self, path: str, program: str) -> int:
         """How often a program of an object was executed, for a frontend."""
-        with self._world_lock:
-            return 0 if self.world is None else self.world.times_executed(self.world.resolve(path), program)
+        with self.seeing_world() as world:
+            return 0 if world is None else world.times_executed(world.resolve(path), program)
 
     def tree_changes(self, path: str, before: int | None, limit: int) -> tuple[list[dict[str, Any]], int | None]:
         """The last executions that changed the behavior tree at a path, for a frontend, the latest first, and the number to look on from, None if there are no more.
         It often looks for what could grow and nothing does; that is none."""
-        with self._world_lock:
-            if (world := self.world) is None:
+        with self.seeing_world() as world:
+            if world is None:
                 return [], None
             tree = world.resolve(path)
             found = merge(*(world.executions(before=before, object=tree, program=program, latest_first=True, failed=False) for program in CHANGES_TREE),
