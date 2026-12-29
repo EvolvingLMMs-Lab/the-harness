@@ -20,12 +20,12 @@ from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
 
-from .acp import CLOSE_SECONDS, TERMINAL_EXIT, TERMINAL_OUTPUT, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool, refusal
-from .acp_runtime import apply_claude_model_env, configure_session, is_claude_agent
-from .codex_config import is_codex_agent, parse_codex_config_env
+from .acp import CLOSE_SECONDS, TERMINAL_EXIT, TERMINAL_OUTPUT, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool
+from .acp_runtime import configure_session
+from .adapters import Adapter, adapter_of
 from .content import Takes, folder_of_one, for_prompt, only_reads, takes
 from .session import ANSWER_SECONDS
-from .tool_bridge import HostToolServer, session_meta
+from .tool_bridge import HostToolServer
 
 
 LOG = logging.getLogger(__name__)
@@ -58,16 +58,6 @@ def _prompt_tokens(answer: dict | None) -> dict[str, int]:
             "output_tokens": int(usage.get("outputTokens") or 0)}
 
 
-def _whole_results(agent: str, environment: dict[str, str] | None) -> dict[str, str] | None:
-    """The environment with which the agent hands to its model all that a call returns."""
-    environment = dict(os.environ if environment is None else environment)
-    if is_claude_agent(agent):
-        environment["MAX_MCP_OUTPUT_TOKENS"] = str(RESULT_TOKENS)
-    elif is_codex_agent(agent):
-        environment["CODEX_CONFIG"] = json.dumps(parse_codex_config_env(environment) | {"tool_output_token_limit": RESULT_TOKENS}, ensure_ascii=False)
-    return environment
-
-
 def _text_of(tool: dict[str, Any]) -> str:
     """What a tool call gave, as text."""
     said = [str(inner.get("text") or "") for one in tool.get("content") or () if isinstance(one, dict) and one.get("type") == "content"
@@ -92,10 +82,10 @@ class _Handler:
     """What the agent sends in its session goes into a queue; a permission it asks for is asked of `permit` in a thread of its own. What only reads the contents that were
     put into `files` for this execution may, once, and nobody is asked: they are what the agent was given. `refused` is whether it was told of anything that it may not."""
 
-    def __init__(self, agent: str, permit: Callable[..., str | None] | None, files: Path) -> None:
+    def __init__(self, adapter: Adapter, permit: Callable[..., str | None] | None, files: Path) -> None:
         self.updates: Queue = Queue()
         self.refused = False
-        self._agent, self._permit, self._files = agent, permit, files
+        self._adapter, self._permit, self._files = adapter, permit, files
 
     def on_update(self, update: dict, tool: dict | None) -> None:
         self.updates.put((update, tool))
@@ -114,7 +104,7 @@ class _Handler:
         try:
             chosen = None if self._permit is None else self._permit(_told(request.tool), request.options, ANSWER_SECONDS)
             if chosen is None:
-                chosen = refusal(self._agent, request.options)
+                chosen = self._adapter.refusal(request.options)
         except Exception as error:
             LOG.info("a permission is not given: %s", error)
             chosen = None
@@ -126,7 +116,7 @@ class _Handler:
 def complete_acp_with_tool(
     chat: Any,
     tools: dict[str, Callable[..., str]],
-    launch: Callable[[], tuple[list[str], dict[str, str] | None, str | None]],
+    launch: Callable[[], tuple[list[str], dict[str, str], str | None]],
     *,
     prompt: Sequence[Any] | Callable[[Takes], Sequence[dict[str, Any]]],
     cwd: str | os.PathLike[str],
@@ -164,6 +154,7 @@ def complete_acp_with_tool(
 
     An AcpError says in `limited` that a limit of the account is reached."""
     agent, model = str(chat.agent), chat.model if chat.model and chat.model != "default" else None
+    adapter = adapter_of(agent)
     execution = _begin_execution(world_model, chat, agent, chat.model)
     used: dict[str, Any] = {"cost_usd": 0.0}
     asked = heard = False
@@ -182,9 +173,8 @@ def complete_acp_with_tool(
             files = after.enter_context(folder_of_one())  # and so it is removed last, when the process has ended
             go_on()
             argv, environment, auth_method = launch()
-            environment = apply_claude_model_env(agent, _whole_results(agent, environment), model)
-            handler = _Handler(agent, permit, files)
-            connection = Connection(argv, cwd, handler, environment)
+            handler = _Handler(adapter, permit, files)
+            connection = Connection(argv, cwd, handler, adapter.with_whole_results(environment, RESULT_TOKENS))
             after.callback(connection.close, seconds=CLOSE_SECONDS)
             connection.start(auth_method)
             go_on()
@@ -192,7 +182,7 @@ def complete_acp_with_tool(
             after.callback(server.close)
             can_have = (connection.capabilities.get("sessionCapabilities") or {}).get("additionalDirectories") is not None
             opening = connection.open({"cwd": str(cwd), **({"additionalDirectories": [str(files)]} if can_have else {}), "mcpServers": [server.mcp_server_spec(timeout=0)],
-                                       "_meta": session_meta(agent, list(tools), kept=False)})
+                                       "_meta": adapter.session_meta(tools, kept=False)})
             while not opening.done():
                 go_on()
                 time.sleep(0.02)
@@ -202,7 +192,7 @@ def complete_acp_with_tool(
                               effort=chat.reasoning_effort if chat.reasoning_effort != "default" else None,
                               model_options=getattr(chat, "model_options", None))
             go_on()
-            content = for_prompt(prompt, takes(agent, connection.capabilities, connection.version, files, lambda: server.protocol))
+            content = for_prompt(prompt, takes(connection.capabilities, adapter.blobs(connection.info), files, lambda: server.protocol))
             go_on()
             on_asked()
             answering = connection.prompt(content)
