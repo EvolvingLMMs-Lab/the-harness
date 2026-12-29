@@ -9,8 +9,7 @@ import * as update from '../update.js'
 
 export const identity = false
 
-// The host says how to put it right in English; a Chinese page says what is wrong.
-const wrong = (command) => tt(command.path ? '终端里的命令是另一份安装。' : '终端里找不到 the-harness。', String(command.fix || '').trim() || (command.path ? 'The terminal runs another install.' : 'the-harness was not found in PATH.'))
+const wrong = (command) => (command.path ? tt('终端里的命令是另一份安装', 'The terminal runs another install') : tt('终端里找不到 the-harness', 'the-harness is not in PATH'))
 
 let looks = 0
 
@@ -26,7 +25,7 @@ export async function draw(ctx) {
     const terminal = command === undefined ? ''
         : command === null ? (looks < 4 ? fact(tt('终端命令', 'Terminal CLI'), tt('检测中…', 'Checking…')) : '')
             : fact(tt('终端命令', 'Terminal CLI'), command.path ? `${command.path}${command.version ? ` · ${command.version}` : ''}` : tt('未找到', 'Not found'), copy(command.path))
-            + (command.mine === false || !command.path ? `<div class="warnline" role="alert">${esc(wrong(command))}</div>` : '')
+            + (command.mine === false || !command.path ? `<div class="warnline" role="alert"${command.fix ? ` data-tip="${esc(command.fix)}"` : ''}>${esc(wrong(command))}</div>` : '')
     const starBtn = star.starred
         ? `<a class="lb" href="${esc(GITHUB_REPO_URL)}" target="_blank" rel="noopener" data-external="1">${icon('check', 14)}<span>${esc(tt('已 Star', 'Starred'))}</span></a>`
         : `<button type="button" class="lb" data-github-star>${icon('star', 14)}<span>${esc(tt('点个 Star', 'Star on GitHub'))}</span></button>`

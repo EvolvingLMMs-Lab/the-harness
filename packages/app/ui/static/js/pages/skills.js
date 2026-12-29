@@ -56,7 +56,7 @@ export function wire(ctx, pane) {
     if (!wb) return
     const list = wb.querySelector('[data-sk-list]'), detail = wb.querySelector('[data-sk-detail]'), field = wb.querySelector('[data-sk-q]')
     const drawList = () => { list.innerHTML = skillListHtml(skills, { q: query, selected }) }
-    // The summary is what the file itself says at its top, which stands below.
+    // The summary is what its file says at its top: it is shown where there is no file to show.
     const drawDetail = async () => {
         const s = skills.find((one) => one.name === selected)
         if (!s) { detail.innerHTML = empty(tt('空', 'Empty')); return }
@@ -68,7 +68,8 @@ export function wire(ctx, pane) {
         const got = await get('/api/app/skill', { name: s.name, scope: 'global' })
         if (selected !== s.name || !detail.isConnected) return
         if (!got) { detail.innerHTML = head + problem(failed.get('/api/app/skill'), { title: tt('读不到这个技能', 'Failed to load this skill'), retry: 'skill-open' }); return }
-        detail.innerHTML = head + (got.files || []).filter((f) => f.name === 'SKILL.md' || (f.name.endsWith('.py') && !f.name.startsWith('test')))
+        const files = got.files || []
+        detail.innerHTML = head + (files.length || !s.summary ? '' : `<p class="cu-sub">${esc(s.summary)}</p>`) + files.filter((f) => f.name === 'SKILL.md' || (f.name.endsWith('.py') && !f.name.startsWith('test')))
             .map((f) => `<div class="vt">${esc(f.name)}</div><pre class="cu-code"><code class="hljs">${highlight(f.text, f.name.endsWith('.py') ? 'python' : 'markdown')}</code></pre>`).join('')
     }
     field.oninput = () => { query = field.value; drawList() }

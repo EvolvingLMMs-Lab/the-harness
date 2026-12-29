@@ -61,6 +61,7 @@ button[aria-busy="true"]::after { content: ''; position: absolute; right: 3px; t
 .st-problem .why { color: var(--ar-fg); }
 .st-problem .fix { color: var(--ar-muted); }
 .st-problem small { font: 400 var(--fs-11) var(--ar-mono); overflow-wrap: anywhere; }
+.st-problem details { max-width: 100%; } .st-problem summary { cursor: pointer; } .st-problem details > * + * { display: block; margin-top: 6px; }
 .st-acts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 8px; }
 .b { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--line-card); font: 500 var(--fs-13) var(--ar-body); color: var(--ar-fg); background: var(--ar-surface); }
 .b:hover { border-color: var(--ar-accent); }
@@ -651,7 +652,7 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .pg-settings nav button.on { color: var(--ar-fg); background: var(--ar-raise); font-weight: 500; }
 .pg-settings .pane { flex: 1; min-width: 0; min-height: 0; padding: 0 36px 40px; overflow-y: auto; overflow-x: hidden; }
 .pg-settings .pane > * { max-width: 980px; }
-.pg-settings .pane.is-split { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.pg-settings .pane.is-split { display: flex; flex-direction: column; padding: 0; overflow: hidden; container-type: inline-size; }
 .pg-settings .pane.is-split > .lt { flex: none; margin: 0; }
 .pg-settings .pane.is-split > .st-policy-strip { flex: none; padding: 8px 24px 10px; max-width: none; border-bottom: 1px solid var(--line-soft); background: color-mix(in srgb, var(--ar-surface) 55%, var(--ar-bg)); }
 .pg-settings .pane.is-split > .st-policy-strip:not(:has(:not([data-adv-slot]))) { display: none; }
@@ -659,6 +660,13 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .pg-settings .pane.is-split > .st-policy-strip details.adv { max-width: 980px; margin-top: 4px; }
 .pg-settings .pane.is-split > .st-split-body { flex: 1; min-height: 0; max-width: none; overflow: hidden; }
 .pg-settings .pane.is-split > .st-load, .pg-settings .pane.is-split > .st-problem { padding: 24px; }
+/* no room for both: the list stands over what is selected in it, and the two scroll as one */
+@container (max-width: 620px) {
+	.pg-settings .pane.is-split > .st-split-body { flex-direction: column; overflow-y: auto; }
+	.pg-settings .pane.is-split > .st-split-body > .cu-left { flex: none; width: 100%; max-height: 40%; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+	.pg-settings .pane.is-split > .st-split-body > .sash { display: none; }
+	.pg-settings .pane.is-split > .st-split-body > :not(.cu-left, .sash) { flex: 1 0 auto; min-height: 260px; overflow: visible; }
+}
 
 /* Bidirectional per-bot access dropdown pill (MCP & Skills) */
 .pg-settings .pane > .lt {
@@ -875,7 +883,8 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .meter { height: 10px; margin: 8px 0 4px; background: var(--ar-raise); } .meter i { display: block; height: 100%; max-width: 100%; background: var(--ar-accent); }
 /* a setting: what it is, and its control */
 .sr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 220px); gap: 6px 16px; align-items: center; padding: 9px 8px; border-bottom: 1px solid var(--ar-raise); }
-.sr.long { grid-template-columns: minmax(0, 1fr); } .sr.long .ctl { justify-self: stretch; }
+.sr:has(> .ctl > .tog) { grid-template-columns: minmax(0, 1fr) auto; }
+.sr.long { grid-template-columns: minmax(0, 1fr); } .sr.long .ctl { justify-self: stretch; justify-content: flex-start; }
 .sr b { display: block; font-weight: 500; font-size: var(--fs-14); }
 .sr small { display: block; font-size: var(--fs-12); color: var(--ar-dim); overflow-wrap: anywhere; }
 .sr small .ev { margin-left: 6px; }
@@ -1824,8 +1833,6 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 	.pg-settings .pane.is-split { padding: 0; }
 	.pg-settings .pane.is-split > .lt { margin: 0; }
 	.pg-settings .pane.is-split > .st-policy-strip { padding: 6px 14px 8px; }
-	.pg-settings .pane.is-split > .st-split-body { flex-direction: column; overflow-y: auto; }
-	.pg-settings .pane.is-split > .st-split-body > .cu-left { width: 100%; max-height: 42vh; border-right: 0; border-bottom: 1px solid var(--line-soft); }
 	.li .la { margin-left: 0; }
 	.dlg .note.fh, .dlg .presets { margin-left: 0; }
 	.dlg label:not(.check) { flex-wrap: wrap; gap: 4px 12px; } .dlg label:not(.check) .field { flex-basis: 100%; }

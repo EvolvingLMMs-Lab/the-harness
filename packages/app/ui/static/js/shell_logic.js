@@ -1,4 +1,4 @@
-import { tt } from './i18n.js'
+import { GLOBAL_SECTIONS, sectionName, tt } from './i18n.js'
 
 // These positions also drive the shortcut registry and the rail.
 export const SHELL_PAGES = [
@@ -18,8 +18,11 @@ export const CUSTOMIZE_TABS = [
 ]
 const PARTNER_PAGES = CUSTOMIZE_TABS.filter(t => t && !t[2]).map(t => t[0])
 export const isPartnerPage = id => PARTNER_PAGES.includes(id)
-// Where a page is: with those of a partner, or with those of this computer.
-export const placeName = id => isPartnerPage(id) ? tt('自定义', 'Customize') : tt('设置', 'Settings')
+// Every page that a search can open, under where it is: with those of a partner, or with those of this computer.
+export const pages = () => [
+    ...CUSTOMIZE_TABS.filter(Boolean).map(([id, icon, zh, en]) => ({ id, icon, partner: true, title: `${tt('自定义', 'Customize')} › ${zh ? tt(zh, en) : sectionName(id)}`, also: `customize ${id} ${zh || ''} ${en || ''}` })),
+    ...GLOBAL_SECTIONS.map(([id, zh, en]) => ({ id, icon: 'settings', partner: false, title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, also: `settings ${zh} ${en}` })),
+]
 
 // Special scopes have no identity id. Even a partner named "all" remains addressable.
 export function pickerRows(identities, calendar, labels) {

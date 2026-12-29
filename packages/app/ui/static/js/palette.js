@@ -6,7 +6,7 @@ import { esc, tt, sectionName, GLOBAL_SECTIONS } from './i18n.js'
 import { $, $$, el, dialog, closeDialog } from './ui.js'
 import { icon } from './icons.js'
 import { SHORTCUTS, GROUPS, label, nameOf, mac } from './keys.js'
-import { CUSTOMIZE_TABS } from './shell_logic.js'
+import { pages } from './shell_logic.js'
 
 // Rows drawn at once; typing narrows a longer list.
 const ROWS = 60
@@ -120,11 +120,9 @@ export function openShortcuts() {
 
 // The pages, each under where it is: the calendar, those of the partner, those of this computer.
 export function buildViewCommands({ go, openCalendar, openCustomizations, openSettings, settingsKeys = '' }) {
-    const partner = (title, also, icon, run) => ({ title: `${tt('自定义', 'Customize')} › ${title}`, group: go, icon, also, run })
-    return [
-        { title: tt('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() },
-        ...CUSTOMIZE_TABS.filter(Boolean).map(([id, glyph, zh, en]) => partner(zh ? tt(zh, en) : sectionName(id), `customize ${id} ${zh || ''} ${en || ''}`, glyph, () => openCustomizations(id))),
-        partner(tt('黑板', 'Blackboard'), 'blackboard 黑板', 'branch', () => openCustomizations('tree', { view: 'blackboard' })),
-        ...GLOBAL_SECTIONS.map(([id, zh, en], n) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', also: `settings ${zh} ${en}`, ...(n ? {} : { keys: settingsKeys }), run: () => openSettings(id) })),
-    ]
+    const found = pages().map(({ id, icon, partner, title, also }) => ({ title, group: go, icon, also, run: () => (partner ? openCustomizations(id) : openSettings(id)) }))
+    found.find((one) => one.icon === 'settings').keys = settingsKeys
+    found.splice(1 + found.findIndex((one) => one.also.startsWith('customize tree')), 0,
+        { title: `${tt('自定义', 'Customize')} › ${tt('黑板', 'Blackboard')}`, group: go, icon: 'branch', also: 'blackboard 黑板', run: () => openCustomizations('tree', { view: 'blackboard' }) })
+    return [{ title: tt('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() }, ...found]
 }

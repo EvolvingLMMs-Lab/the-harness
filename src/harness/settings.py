@@ -112,7 +112,7 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
                    "does not ask; never still refuses", "now"),
         "rules": ([], "rules", (0, 10000),
                   "a level for one environment kind; it wins over "
-                  "environments.attach", "now", {"kind": "text"}, {"level": "never", "kind": "KIND"}),
+                  "environments.attach", "now", {"kind": "text"}, {"level": "never", "kind": "browser"}),
     },
     "approvals": {
         "mode": ("auto", "choice", ("plan", "ask", "auto", "full"),

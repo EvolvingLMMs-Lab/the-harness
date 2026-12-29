@@ -1,7 +1,7 @@
 // Settings shell (SSOT aligned with src/harness/settings.py CATALOG_PAGES):
 //   - Two places for a page: the Settings overlay (this computer) and the Customize stage (a partner).
 //   - Top search bar filters all shown settings live and renders interactive rows inline.
-import { esc, tt, language, sectionName, SECTIONS, GLOBAL_SECTIONS } from './i18n.js'
+import { esc, tt, language, sectionName, GLOBAL_SECTIONS } from './i18n.js'
 import { get as fetchJson, post, failed } from './api.js'
 import { $, $$, on, act, row, loading, problem, dialogOpen, menuOpen, empty, confirm } from './ui.js'
 import { openShortcuts } from './palette.js'
@@ -12,7 +12,7 @@ import { rulesDialog } from './rules.js'
 import { prefs } from './prefs.js'
 import { closeModelConfigPopover, modelConfigPopoverOpen } from './models.js'
 import { resolveSection, isIdentityPage, searchSettings } from './settings_logic.js'
-import { isPartnerPage, placeName } from './shell_logic.js'
+import { isPartnerPage, pages } from './shell_logic.js'
 import * as plugins from './plugins.js'
 import * as general from './pages/general.js'
 import * as model from './pages/model.js'
@@ -185,7 +185,7 @@ export function renderNav(app, id) {
 
 function renderSearchPane(c, query) {
     const hits = searchSettings(core.schema, query, language()), typed = query.toLowerCase()
-    const places = [...SECTIONS.map(([id, zh, en]) => [`${placeName(id)} › ${sectionName(id)}`, `${zh} ${en}`, 'settings-jump', id]),
+    const places = [...pages().map(({ id, title, also }) => [title, `${title} ${also}`, 'settings-jump', id]),
         [tt('快捷键', 'Keyboard shortcuts'), '快捷键 Keyboard shortcuts', 'settings-shortcuts', '']].filter(([, words]) => words.toLowerCase().includes(typed))
     const n = hits.length + places.length
     const head = `<div class="lt"><h2>${tt('搜索结果', 'Search results')}</h2><span class="fv">${tt(`${n} 项`, `${n} match${n === 1 ? '' : 'es'}`)}</span></div>`
@@ -404,7 +404,8 @@ export function actions(app) {
     })
     on('settings-jump', (n) => {
         navSearch = ''
-        return open(app, n.dataset.arg || 'general')
+        const id = n.dataset.arg || 'general'
+        return PAGES[id] ? open(app, id) : app.openCustomizations(id)
     })
     on('settings-shortcuts', openShortcuts)
     on('settings-close', () => closeSettings(app))
