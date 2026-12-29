@@ -873,7 +873,8 @@ def settings(server, body):
     from harness.sdk import describe_setting, settings_schema
 
     identity = _identity(body, allow_retired=True)
-    if _one(body.get("key")):
+    # Only a request that gives a value writes: a GET that names a setting (?key=) reads.
+    if _one(body.get("key")) and "value" in body:
         found = _life(server, body)
         identity = found.identity
         section, key = setting_name(body)

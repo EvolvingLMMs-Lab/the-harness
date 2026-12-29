@@ -229,6 +229,16 @@ class SettingTests(Base):
                 self.post(**body)
             self.assertEqual(refused.exception.code, code, body)
 
+    def test_reading_one_setting_by_its_name_leaves_the_identitys_own_value(self):
+        life = self.life()
+        self.post(key="agent.wakes_at_once", value=12)
+        # A GET that names a setting has no value to give: it reads, as the one without the name does.
+        found = self.host.get("/api/agent/settings?identity=default&key=agent.wakes_at_once")
+        self.assertEqual((found["own"], found["values"]["agent.wakes_at_once"]), ({"agent.wakes_at_once": 12}, 12))
+        self.assertEqual(life.identity.own(), {"agent.wakes_at_once": 12})
+        # null is still how it gets the global value again.
+        self.assertEqual(self.post(key="agent.wakes_at_once", value=None)["own"], {})
+
     def test_every_setting_is_described_for_a_person_in_two_languages(self):
         self.life()
         schema = self.host.get("/api/agent/settings?identity=default")["schema"]
