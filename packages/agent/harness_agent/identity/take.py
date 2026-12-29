@@ -58,7 +58,7 @@ import tempfile
 import time
 
 from harness.sdk import Problem
-from harness.sdk import atomic_write, data
+from harness.sdk import atomic_write, data, file_lock
 from harness_agent.identity import cards, look
 from harness_agent.memory import earlier_world, state
 from harness_agent.memory.state import Identity, IdentityError, read, save
@@ -547,37 +547,44 @@ def restore(path, passphrase, *, replace=False, root=None, notify_host: bool = T
         about = json.loads((temporary / "backup.json").read_text(encoding="utf-8"))
         name = state.identifier(about["identity"])
         destination = agents / name
-        if destination.exists():
-            if not (replace or (destination / state.RETIRED).exists()):
-                raise IdentityError(f"identity {name} is here already: give --replace to restore over it (the one here "
-                                    "is kept aside)")
-            if notify_host and (host := _holding_host(destination, name, root)) is not None:
-                return host.post("/api/agent/take", {"action": "restore", "path": str(Path(path).resolve()),
-                                                     "passphrase": passphrase, "replace": True}, timeout=600.0)
-            os.replace(destination, agents / f".{name}.before-restore-{int(time.time())}")
         agents.mkdir(parents=True, exist_ok=True)
-        chosen = _place_again(temporary / "identity" / "identity.json", name, root)
-        if chosen is not None:
-            _put_world(temporary / "identity" / "world", chosen)
-        shutil.copytree(temporary / "identity", destination)
-        for leftover in (state.RETIRED, "life.json"):
-            (destination / leftover).unlink(missing_ok=True)
-        if (temporary / "key.json").is_file():
-            (agents / ".keys").mkdir(parents=True, exist_ok=True)
-            save(agents / ".keys" / f"{name}.json", json.loads((temporary / "key.json").read_text(encoding="utf-8")))
-        keys = []
-        if (temporary / "model-keys.json").is_file():
-            from harness.sdk import Credentials
+        # One restore at a time puts a folder there, in every process: a second one waits, and sets aside what the first put whole.
+        with file_lock(agents / ".restore.lock"):
+            host = None
+            if destination.exists():
+                if not (replace or (destination / state.RETIRED).exists()):
+                    raise IdentityError(f"identity {name} is here already: give --replace to restore over it (the one here "
+                                        "is kept aside)")
+                if notify_host:
+                    host = _holding_host(destination, name, root)
+                if host is None:
+                    os.replace(destination, agents / f".{name}.before-restore-{int(time.time())}")
+            if host is None:
+                chosen = _place_again(temporary / "identity" / "identity.json", name, root)
+                if chosen is not None:
+                    _put_world(temporary / "identity" / "world", chosen)
+                shutil.copytree(temporary / "identity", destination)
+                for leftover in (state.RETIRED, "life.json"):
+                    (destination / leftover).unlink(missing_ok=True)
+                if (temporary / "key.json").is_file():
+                    (agents / ".keys").mkdir(parents=True, exist_ok=True)
+                    save(agents / ".keys" / f"{name}.json", json.loads((temporary / "key.json").read_text(encoding="utf-8")))
+                keys = []
+                if (temporary / "model-keys.json").is_file():
+                    from harness.sdk import Credentials
 
-            credentials = Credentials(data())
-            have = credentials._kept()
-            for key, value in json.loads((temporary / "model-keys.json").read_text(encoding="utf-8")).items():
-                if not have.get(key):
-                    credentials.keep(key, value)
-                    keys.append(key)
-    identity = Identity(name, root=root, create=False)
-    return {"identity": identity.id, "name": identity.name, "fingerprint": identity.fingerprint,
-            "channels": _channels(identity.directory), "model_keys": keys}
+                    credentials = Credentials(data())
+                    have = credentials._kept()
+                    for key, value in json.loads((temporary / "model-keys.json").read_text(encoding="utf-8")).items():
+                        if not have.get(key):
+                            credentials.keep(key, value)
+                            keys.append(key)
+                identity = Identity(name, root=root, create=False)
+                return {"identity": identity.id, "name": identity.name, "fingerprint": identity.fingerprint,
+                        "channels": _channels(identity.directory), "model_keys": keys}
+        # Asked after the lock is given back: the host takes it for the restore it does.
+        return host.post("/api/agent/take", {"action": "restore", "path": str(Path(path).resolve()),
+                                             "passphrase": passphrase, "replace": True}, timeout=600.0)
 
 
 def _holding_host(destination: Path, name: str, root):

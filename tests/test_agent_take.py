@@ -265,6 +265,59 @@ class Take(TestCase):
         self.assertEqual((restored["identity"], restored["name"]), ("yu", "小鱼"))
         self.assertEqual(len(list((self.here / "agents").glob(".yu.before-restore-*"))), 1)
 
+    def test_two_restores_at_once_run_one_after_the_other_and_leave_every_folder_whole(self):
+        """The second of two restores over one identity waits for the first: it never sets aside a folder that is half there."""
+        import shutil
+        import threading
+        import time
+        from harness_agent.identity import take
+        from harness_agent.memory import state
+        from harness_agent.memory.state import Identity
+
+        identity, _ = self.identity()
+        for number in range(20):
+            (identity.world_directory / f"note-{number}.txt").write_text("kept", encoding="utf-8")
+        file = self.root / "yu.harness-backup"
+        take.backup(identity, file, "correct horse")
+        identity.rename("Changed since")
+        state._release_all()
+        state._LIVES.clear()
+        copy, calls = shutil.copytree, []
+
+        def slowly(source, target, *more, **options):  # the folder is there before what it holds, as it is while a large one is copied
+            if more or Path(target) != state.agents_root() / "yu":  # a folder in it, which copytree copies by itself
+                return copy(source, target, *more, **options)
+            calls.append(target)
+            Path(target).mkdir()
+            if len(calls) == 1:
+                time.sleep(1.2)  # into the next second, which names the folder set aside
+            return copy(source, target, dirs_exist_ok=True, **options)
+
+        results = []
+
+        def restore():
+            try:
+                results.append(take.restore(file, "correct horse", replace=True)["name"])
+            except Exception as error:
+                results.append(error)
+
+        with mock.patch.object(take.shutil, "copytree", slowly):
+            first, second = threading.Thread(target=restore), threading.Thread(target=restore)
+            first.start()
+            time.sleep(0.3)
+            second.start()
+            first.join(30)
+            second.join(30)
+        self.assertEqual(results, ["小鱼", "小鱼"])
+        agents = self.here / "agents"
+        aside = sorted(agents.glob(".yu.before-restore-*"))
+        self.assertEqual(len(aside), 2)
+        for folder in (agents / "yu", *aside):
+            self.assertTrue((folder / "identity.json").is_file() and (folder / "IDENTITY.md").is_file(), folder)
+            self.assertEqual(len(list((folder / "world").glob("note-*.txt"))), 20, folder)
+        self.assertEqual(sorted(state.display_name(folder) for folder in aside), ["Changed since", "小鱼"])
+        self.assertEqual(Identity("yu", create=False).name, "小鱼")
+
     def test_retired_identity_says_it_moved(self):
         from harness_agent.identity import take
         from harness_agent.memory import state
