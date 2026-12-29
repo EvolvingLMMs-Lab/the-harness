@@ -242,7 +242,8 @@ class CompositionTests(AgentCase):
     def test_the_fields_of_a_node(self):
         self.assertEqual(set(self.content(FIRST)), {"kind", "condition", "children", "computed_until", "programs", "permissions"})
         leaf = self.content(FIRST + "/1")
-        self.assertEqual(set(leaf), {"kind", "condition", "action", "computed_until", "programs", "permissions"})
+        self.assertEqual(set(leaf), {"kind", "condition", "action", "handles_rest", "computed_until", "programs", "permissions"})
+        self.assertEqual(set(self.content(FIRST + "/2")), set(leaf) - {"handles_rest"})
         [judgment] = leaf["condition"]
         self.assertEqual((set(judgment), judgment["item"], judgment["direction"]), ({"item", "direction", "threshold"}, "cause", "not below"))
         self.assertEqual({name: sorted(self.content(path)["programs"]) for name, path in (("tree", "/Agent/behavior_tree"), ("node", FIRST), ("leaf", FIRST + "/1"))},

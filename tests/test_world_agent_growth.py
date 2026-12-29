@@ -59,6 +59,14 @@ class GrowthCase(AgentCase):
         self.addCleanup(lambda: self.assertEqual(self.not_handled, []))
         super().setUp()
 
+    def tearDown(self):
+        """Whatever was done to the tree, just the node that handles what no other does is written to be that."""
+        with self.w.reading():
+            tree = read_tree(self.w, self.w.resolve("/Agent/behavior_tree"))
+            self.assertEqual([node.path for node in tree.each() if self.content(node.path).get(nodes.HANDLES_REST)], [tree.last.path])
+            self.assertTrue(nodes.holds_for_the_least(tree.last.condition))
+        super().tearDown()
+
     def as_of_an_earlier_version(self):
         """The world has not been brought up to the present version."""
         with self.w._changing():
@@ -1347,8 +1355,9 @@ def _initial(what, direction, draw, number=None, seconds=None, *, paired=False, 
     return hardness if direction == "not below" else situation.greatest(what) - hardness
 
 
-def _step(threshold, what, direction, step):
-    return threshold + step * _hundredth(what) * _sign(direction)
+def _step(threshold, what, direction, step, for_the_least=False):
+    new = threshold + step * _hundredth(what) * _sign(direction)
+    return min(new, max(threshold, signals.LEAST_RECEIVED)) if for_the_least else new
 
 
 def _inherited(threshold, source, target, draw, values=()):
@@ -1361,8 +1370,8 @@ FIXED_STEPS = {
     "set_to": lambda what, direction, number, was=None: number,
     "holds": lambda threshold, what, direction, value: value >= threshold if direction == "not below" else value <= threshold,
     "triggered": lambda threshold, what, direction: _step(threshold, what, direction, -0.5),
-    "after_wake": lambda threshold, what, direction, due, was=None: _step(threshold, what, direction, -0.5 if due else 2.5),
-    "passed": lambda threshold, what, direction, seconds: _step(threshold, what, direction, seconds / 86400),
+    "after_wake": lambda threshold, what, direction, due, was=None, *, for_the_least=False: _step(threshold, what, direction, -0.5 if due else 2.5, for_the_least),
+    "passed": lambda threshold, what, direction, seconds, *, for_the_least=False: _step(threshold, what, direction, seconds / 86400, for_the_least),
     "inherited": _inherited,
 }
 
@@ -1381,9 +1390,9 @@ class OtherNumbers:
     def setUp(self):
         whole = thresholds.after_wake
 
-        def after_wake(threshold, what, direction, due, was=None):
+        def after_wake(threshold, what, direction, due, was=None, *, for_the_least=False):
             def moved(hardness):
-                return max(hardness, min(max(1.25 * hardness, hardness) + 0.015, thresholds.HARDEST))
+                return max(hardness, min(max(1.25 * hardness, hardness) + 0.015, thresholds._hard_end(for_the_least)))
 
             return whole(threshold, what, direction, True) if due else thresholds._moved(threshold, what, direction, moved)
 
