@@ -116,9 +116,17 @@ the-harness agent say "and then the photos" --no-wait    # sends it and returns
 the-harness agent say "What changed?" --workspace papers # about a workspace
 the-harness agent stop                                   # stops what it is doing for the conversation, as Esc does
 the-harness agent chats                                  # the main conversation, and those on connected platforms
+the-harness agent branch                                 # the messages, each with its number
+the-harness agent branch 12 "Try it another way"          # a branch from one of them, begun with this
+the-harness agent pause                                  # stops it; what is sent waits until it goes on
+the-harness agent resume
 the-harness agent tree                                   # its behavior tree
+the-harness agent blackboard                             # what its behavior tree judges by, as it is now
 the-harness agent memory -q ferry                        # the records of its memory that hold a word
+the-harness agent requests                               # what waits for your consent, and what is allowed
 ```
+
+You consent in the app or in the terminal chat; no command does.
 
 Its workspaces:
 
