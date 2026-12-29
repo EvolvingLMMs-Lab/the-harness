@@ -112,6 +112,19 @@ class Chats:
         rows = {row["id"]: row for row in read(self._files(MAIN) / "index.json", [])}
         if missing := [id for id in ids if id not in rows]:
             raise Problem(f"no attachment {missing[0]} in this chat", "attach the file again", code="no_attachment")
-        if gone := [rows[id] for id in ids if not (self._files(MAIN) / str(rows[id].get("file") or "")).is_file()]:
-            raise Problem(f"the attachment {gone[0]['name']} is no longer there", "attach the file again", code="no_attachment")
+        for id in ids:
+            size = _size(self._files(MAIN) / str(rows[id].get("file") or ""))
+            if size is None:
+                raise Problem(f"the attachment {rows[id]['name']} is no longer there", "attach the file again", code="no_attachment")
+            if rows[id].get("size") not in (None, size):  # cut short, or written over: not what was attached
+                raise Problem(f"the attachment {rows[id]['name']} is no longer the file that was attached", "attach the file again",
+                              code="no_attachment")
         return [rows[id] for id in ids]
+
+
+def _size(file: Path) -> int | None:
+    """The bytes of a file; None when it is not one."""
+    try:
+        return file.stat().st_size if file.is_file() else None
+    except OSError:
+        return None

@@ -46,6 +46,14 @@ class AttachmentFileTests(unittest.TestCase):
         self.assertEqual((refused.exception.code, refused.exception.fix), ("no_attachment", "attach the file again"))
         self.assertIn("gone.txt", str(refused.exception))
 
+    def test_one_whose_file_was_cut_short_is_not_sent(self):
+        row = self.chats.attach("notes.txt", b"abcdef", "text/plain")
+        (self.directory / "sessions" / MAIN / "files" / row["file"]).write_bytes(b"abc")
+        with self.assertRaises(Problem) as refused:
+            self.chats.attachments([row["id"]])
+        self.assertEqual((refused.exception.code, refused.exception.fix), ("no_attachment", "attach the file again"))
+        self.assertIn("notes.txt", str(refused.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
