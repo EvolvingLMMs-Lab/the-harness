@@ -18,10 +18,9 @@ points:
 from harness.host import Host
 
 host = Host.connect()                        # starts the session host when it does not run
-conversation = host.start(
-    experiment="computer",
-    workspace="browser",
-    instruction="Find the opening hours of the city library.",
+conversation = host.task(
+    "Find the opening hours of the city library.",
+    workspace="browser",                     # where it works, as --workspace of the-harness run
 )
 
 for record in conversation.records():        # the trace's records, as they are written
@@ -34,9 +33,13 @@ conversation.send_message("And on Sundays?")   # the same conversation goes on
 conversation.close()
 ```
 
-`host.start` takes `experiment`, `task`, `seed`,
-`model`, `workspace`, `instruction`, `confirmation` (ask before each program), `sets`
-(`--set` items) and `title`. It returns a conversation with:
+`host.task(text)` starts a conversation of the agent with that first message, as
+`the-harness run` does. It takes `workspace` (`none`, or a kind the installed packages
+give), `folder`, `confirmation` (ask before each program), `files`, `agent`,
+`model_entry` and `reasoning_effort`. `host.start` starts a conversation of an experiment
+instead and takes `experiment`, `task`, `seed`, `model`, `workspace` (one the experiment's
+bench runs in), `instruction`, `confirmation`, `sets` (`--set` items) and `title`. Both
+return a conversation with:
 
 | Method | |
 |---|---|

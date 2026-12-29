@@ -17,10 +17,9 @@ app 和 CLI 能做的一切都可以在 Python 中完成。有三个入口：
 from harness.host import Host
 
 host = Host.connect()                        # starts the session host when it does not run
-conversation = host.start(
-    experiment="computer",
-    workspace="browser",
-    instruction="Find the opening hours of the city library.",
+conversation = host.task(
+    "Find the opening hours of the city library.",
+    workspace="browser",                     # where it works, as --workspace of the-harness run
 )
 
 for record in conversation.records():        # the trace's records, as they are written
@@ -33,8 +32,8 @@ conversation.send_message("And on Sundays?")   # the same conversation goes on
 conversation.close()
 ```
 
-`host.start` 接受 `experiment`、`task`、`seed`、`model`、`workspace`、`instruction`、`confirmation`（每个程序运行前询问）、`sets`（`--set`
-项）和 `title`。它返回一个对话，具有：
+`host.task(text)` 以这条消息开始 agent 的一个对话，和 `the-harness run` 一样。它接受 `workspace`（`none`，或已安装的包提供的一种环境）、`folder`、`confirmation`（每个程序运行前询问）、`files`、`agent`、`model_entry` 和 `reasoning_effort`。`host.start` 开始的是一个实验的对话，接受 `experiment`、`task`、`seed`、`model`、`workspace`（这个实验的 bench 能用的那种）、`instruction`、`confirmation`、`sets`（`--set`
+项）和 `title`。两者都返回一个对话，具有：
 
 | 方法 | |
 |---|---|
