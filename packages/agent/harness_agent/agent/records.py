@@ -23,7 +23,7 @@ from harness_agent.agent import nodes, situation, thresholds
 from harness_agent.agent.memory import only_wrote
 from harness_agent.agent.tick import FAILURE
 from harness_agent.agent.wake import DONE, NOT_BEGUN
-from harness_agent.world import CLOCK_EVENT, World, WorldObject
+from harness_agent.world import World, WorldObject
 from harness_agent.world.programs import RECORDED_TEXT, begun_of
 
 # The calls by which objects changed, each with the path of the object, the program, and what stands for its arguments (`_said`), None if they are not known.
@@ -50,14 +50,8 @@ def did(result: dict[str, Any] | None) -> Did:
     no difference. Nothing else knows how it is compared."""
     if result is None:
         return Did()
-    calls = result["calls"]
-    if "changed_by" in result:
-        by, failed = result["changed_by"], result["failed"]
-    else:  # an earlier record, which has only what was called; that of a wake says at least when nothing changed
-        by = [] if result.get("due") is False else [call for call in calls if isinstance(call, dict) and "failed" not in call]
-        failed = sum(not isinstance(call, dict) or "failed" in call for call in calls)
-    ended, outcome = result.get("ended"), _with_arguments(by, calls)
-    in_vain = ended not in (None, NOT_BEGUN) and bool(ended != DONE or failed)
+    ended, outcome = result.get("ended"), _with_arguments(result["changed_by"], result["calls"])
+    in_vain = ended not in (None, NOT_BEGUN) and bool(ended != DONE or result["failed"])
     return Did(outcome if ended in (None, DONE) else None, in_vain, failed=result.get("returned") == FAILURE)
 
 
@@ -123,10 +117,9 @@ def deciding(by: dict[str, Did]) -> dict[str, Did]:
 
 @dataclass
 class Point:
-    """A situation, which is that of one tick, with the leaves that were triggered in it and what each did. Of one that was recorded by an earlier version only the
-    item came that was said to have caused the tick (`situation.read`)."""
+    """A situation, which is that of one tick, with the leaves that were triggered in it and what each did."""
 
-    items: tuple[tuple[str, str | None, float, str | None], ...]  # what, the path of the object, the value, and the id of the object if it is known
+    items: tuple[tuple[str, str | None, float, str | None], ...]  # what, the path of the object, the value, and the id of the object if it has one
     by: dict[str, Did] = field(default_factory=dict)
     tick: int = 0  # the number of its tick
 
@@ -178,8 +171,7 @@ class Records:
         point = self._points.get(found["tick"])
         if point is None:
             point = self._points[found["tick"]] = Point(tuple(
-                (sys.intern(one["what"]), one["object"] and sys.intern(one["object"]), one["value"], one.get("id")) for one in situation.read(found["situation"])["items"]
-                if one["what"] != CLOCK_EVENT), tick=found["tick"])  # that was an item in an earlier version, and no condition holds by it any more
+                (sys.intern(one["what"]), one["object"] and sys.intern(one["object"]), one["value"], one.get("id")) for one in found["situation"]["items"]), tick=found["tick"])
         if point.by:
             for rows, row in self._places(found["tick"], self._rows):
                 rows[point.outcome].remove(row)
@@ -258,8 +250,8 @@ def _names(item: Any) -> list[Name]:
         return [(nodes.CAUSE,)]
     if item.get("no_object"):
         return [(item["what"], "no_object")]
-    if item.get("id") is not None:  # of an earlier record the id is not known (`situation.found`)
-        return [(item["what"], "object", item["object"], id) for id in (item["id"], None)]
+    if item.get("id") is not None:
+        return [(item["what"], "object", item["object"], item["id"])]
     field = "in" if item.get("in") is not None else "object"
     return [(item["what"], field, item.get(field))]
 

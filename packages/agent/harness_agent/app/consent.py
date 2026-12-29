@@ -43,7 +43,7 @@ else a participant disallows there is refused. What was allowed before a partici
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from harness_agent.app.component import ANYONE, NOBODY, InitialAgent, mine, native, takes
@@ -59,11 +59,7 @@ ADMIT = "admit"
 ADMISSION = "admission"
 CONSENTS = (ALLOW, WITHDRAW, ALLOW_ONCE, REFUSE, CHOOSE, CONSENTING, ADMIT, ADMISSION)
 
-# No participant brings this about: an object of a world that began with an earlier version gets what one has now (`renewed`). The content is
-# `{"consenting": [participant, ...]}` with what the component needs besides. With `"told": true` it is told to the others.
-RENEWED = "renewed"
-
-# Nor this: an object of a new world gets what participants had decided on the one at the same path in an earlier world. The content has `CONSENTING`,
+# No participant brings this about: an object of a new world gets what participants had decided on the one at the same path in an earlier world. The content has `CONSENTING`,
 # as `programs` who may call each, "anyone", "agent" or "nobody", and of an object that takes requests these. It is told to nobody.
 DECIDED = "decided"
 
@@ -168,25 +164,6 @@ def receive_consent(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     if program is None or path is None or path != me.path() and not path.startswith(me.path() + "/"):
         raise ValueError(f"nothing of the kind {kind!r} happens to {value['object']!r} here")
     return me.call(path, program, {name: value[name] for name in ("kind", "participant", "content")}, given_from=me.given_from())
-
-
-def lacking(own: Mapping[str, Any], fresh: Mapping[str, Any]) -> list[str]:
-    """The programs that a fresh object has now and one of an earlier version does not."""
-    return [name for name in fresh["programs"] if name not in own["programs"]]
-
-
-def renew(me: Any, fresh: Mapping[str, Any], open: Iterable[str]) -> bool:
-    """An object of an earlier version gets what a `fresh` one has now: the programs it lacks, each with who may call it, the fields that go with
-    them, and the permissions of the `open` programs that nobody may call at first, if participants could not decide on them yet. All else of it
-    stays. False if it has that already."""
-    own = me.content()
-    if not (new := lacking(own, fresh)):
-        return False
-    changed = [*new, *(name for name in open if PERMIT in new and fresh["permissions"][name] != ANYONE)]
-    me.change({name: value for name, value in fresh.items() if name != "startup"} | own
-              | {"programs": own["programs"] | {name: fresh["programs"][name] for name in new},
-                 "permissions": own["permissions"] | {name: fresh["permissions"][name] for name in changed}})
-    return True
 
 
 # The programs.

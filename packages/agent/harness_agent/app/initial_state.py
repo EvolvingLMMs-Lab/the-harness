@@ -9,8 +9,8 @@ from typing import Any
 from harness_agent.app import admission, attachments, connected, installing
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT, new_conversation
-from harness_agent.app.component import Component, InitialAgent, mine
-from harness_agent.app.consent import CONSENTS, DECIDED, PERMIT, RENEWED, consented, for_the_agent, lacking, permitting, receive_consent, renew
+from harness_agent.app.component import Component, InitialAgent
+from harness_agent.app.consent import CONSENTS, DECIDED, PERMIT, consented, for_the_agent, permitting, receive_consent
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.app.group_chat import GROUP_CHAT
 from harness_agent.app.moments import MOMENTS
@@ -72,31 +72,21 @@ def _receiving(component: Component) -> Native:
     def receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         if value["kind"] in CONSENTS:
             return receive_consent(me, value)
-        if value["kind"] not in (RENEWED, DECIDED):
+        if value["kind"] != DECIDED:
             return own(me, value)
-        content = value["content"]
         if value["participant"] is not None:
             raise ValueError(f"no participant brings about what is {value['kind']!r}")
-        if value["kind"] == DECIDED:
-            return receive_consent(me, value)
-        if renew(me, _content(component, me.id(mine(me, "..")), content["consenting"], me.id(f"/{AGENT}")), component.open) and component.renewed is not None:
-            component.renewed(me, content)
-        return {"kind": RENEWED, "object": me.path()} if content.get("told") else None
+        return receive_consent(me, value)
 
     return receive
 
 
-def _content(component: Component, app: str, consenting: Iterable[dict[str, str]], agent: str | None = None) -> dict[str, Any]:
-    """`agent` is the id of the Agent, None as long as there is none."""
+def component_content(component: Component, app: str, consenting: Iterable[dict[str, str]], agent: str | None = None) -> dict[str, Any]:
+    """The initial content of a component of the App with the id `app`. `agent` is the id of the Agent, None as long as there is none."""
     content = component.content(app)
     if agent is not None:
         content |= {"permissions": content["permissions"] | dict.fromkeys(component.at_first, for_the_agent(app, agent))}
     return consented(content, component.name, app, consenting) if component.open else content
-
-
-def lacks(own: dict[str, Any], component: Component | None) -> bool:
-    """Whether a component of the App with this content, or the App itself, is of an earlier version and has not all programs yet."""
-    return bool(lacking(own, installing.content({}, []) if component is None else _content(component, "", [], None)))
 
 
 def create_initial_objects(world: World, components: Iterable[Component] = COMPONENTS,
@@ -116,7 +106,7 @@ def create_initial_objects(world: World, components: Iterable[Component] = COMPO
         app = state.create(None, APP, installing.content(receive, consenting))
         state.attach(app, STORAGE)
         state.external_events_enter_at(app)
-        contents = {component.name: _content(component, app.id, consenting) for component in components}
+        contents = {component.name: component_content(component, app.id, consenting) for component in components}
         if SHOWCASE.name in contents:
             contents[SHOWCASE.name] = offering(contents[SHOWCASE.name], list(offered))
         created = [(component, state.create(app, component.name, contents[component.name])) for component in components]
@@ -127,7 +117,7 @@ def create_initial_objects(world: World, components: Iterable[Component] = COMPO
         state.change(app, installing.content(receive, consenting, its.id))  # this names the Agent, which there is only now
         for component, obj in created:
             if component.at_first:  # and so do these
-                state.change(obj, _content(component, app.id, consenting, its.id))
+                state.change(obj, component_content(component, app.id, consenting, its.id))
 
 
 def create_conversations(world: World, participants: Iterable[dict[str, str]]) -> None:
