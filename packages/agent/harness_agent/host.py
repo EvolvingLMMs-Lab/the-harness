@@ -435,7 +435,8 @@ def chats(server, body):
             found.world_chat.show(str(_one(body.get("chat"))), hidden=body.get("hidden") is not False)
         else:
             raise Problem(f"no chat action {action!r}", "the action is model, rename or hide", code="no_action")
-    return {"identity": found.identity.id, "chats": found.world_chat.listing(_one(body.get("q")), _about(found, body))}
+    with found.seeing_world():
+        return {"identity": found.identity.id, "chats": found.world_chat.listing(_one(body.get("q")), _about(found, body))}
 
 
 def _about(found, body) -> str | None:
@@ -479,11 +480,12 @@ def chat(server, body):
         raise ValueError("limit must be non-negative")
     if limit == 0 or body.get("all") is True or _flag(body.get("all")):
         limit = None
-    about = _about(found, body)
-    page = found.world_chat.page(name, after=after, before=before, limit=limit, about=about)
-    return {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about), "records": _decorate_chat_records_shared_flag(page["records"]),
-            "has_more": page["has_more"], **{key: page[key] for key in ("oldest_seq", "newest_seq") if page[key] is not None},
-            **({"complete": True} if after <= 0 and before is None and not page["has_more"] else {}), **_going_on(found, name, about)}
+    with found.seeing_world():
+        about = _about(found, body)
+        page = found.world_chat.page(name, after=after, before=before, limit=limit, about=about)
+        return {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about), "records": _decorate_chat_records_shared_flag(page["records"]),
+                "has_more": page["has_more"], **{key: page[key] for key in ("oldest_seq", "newest_seq") if page[key] is not None},
+                **({"complete": True} if after <= 0 and before is None and not page["has_more"] else {}), **_going_on(found, name, about)}
 
 
 def stream(server, body):
@@ -517,13 +519,14 @@ def stream(server, body):
                         handler.wfile.flush()
                         continue
                 earliest = min([cursor, *(number - 1 for number in unsettled)])
-                page = found.world_chat.page(name, after=earliest, limit=500 if earliest <= 0 else None, about=about)
+                with found.seeing_world():
+                    page = found.world_chat.page(name, after=earliest, limit=500 if earliest <= 0 else None, about=about)
+                    now = {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about),
+                           **_going_on(found, name, about)}
                 records = [row for row in page["records"] if row["seq"] > cursor or unsettled.get(row["seq"], row["state"]) != row["state"]]
                 cursor = max(cursor, page["newest_seq"] or 0)
                 unsettled |= {row["seq"]: row["state"] for row in records}
                 unsettled = {number: known for number, known in unsettled.items() if known == "sending"}
-                now = {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about),
-                       **_going_on(found, name, about)}
                 if not records and now == sent:
                     continue
                 sent = now

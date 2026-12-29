@@ -278,7 +278,6 @@ class RouteTests(ExchangeCase):
         self.ask(action="subscribe", url=NEWS)
         self.settled(self.ada)
         still, last = self.disk(self.ada), self.ada._last_execution()
-        self.ada.feeds.world_changed()  # read anew
         shown = self.ask()
         self.assertEqual(([row["id"] for row in shown["feeds"]], [item["id"] for item in shown["items"]], shown["counts"]), ([PATH], ["a"], {PATH: 1}))
         self.assertEqual(shown["feeds"][0]["latest"]["title"], "Item a")

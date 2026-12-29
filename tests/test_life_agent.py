@@ -3,8 +3,10 @@ a node wakes it, and the frontends read the world. The model is a `StandIn`; the
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import sqlite3
 import threading
 import time
 import traceback
@@ -98,7 +100,9 @@ class AgentCase(TalkCase):
         return {str(file.relative_to(folder)): file.read_bytes() for file in folder.rglob("*") if file.is_file()}
 
     def file(self, life, name):
-        return hashlib.sha256((life.identity.world_storage / name).read_bytes()).hexdigest()
+        """All that a database has, wherever SQLite has it at the time: in the file or in its log."""
+        with contextlib.closing(sqlite3.connect((life.identity.world_storage / name).as_uri() + "?mode=ro", uri=True)) as db:
+            return hashlib.sha256("\n".join(db.iterdump()).encode()).hexdigest()
 
     def everything(self, life):
         return {name: self.file(life, name) for name in ("world.db", "app.db", "agent.db")}

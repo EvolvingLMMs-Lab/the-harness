@@ -265,6 +265,10 @@ class Backend(Protocol):
     def reading(self) -> AbstractContextManager[None]:
         """Every read inside sees one state of this storage, as far as only the world changes it."""
 
+    def reader(self) -> Backend:
+        """The same storage for one who only reads it and does not wait for a change that is under way: what the world does here is seen there once it is committed.
+        What is `shared` is as it is now. It is given its own `keep_in`."""
+
     def begin(self, folder: Path, number: int) -> None:
         """A change of the world begins, the `number`th. What it takes to undo it after a crash may be kept
         in `folder`. A number found there from before belongs to a change that was cut short: a lower one
@@ -303,8 +307,9 @@ class WorldStore:
     field `startup` names the program to execute when the world begins with the object; `waits` holds the events
     the object waits for (`events`).
 
-    A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
-    that is rolled back: hence a rollback journal, not a write-ahead log.
+    A change is one SQLite transaction. The file has a write-ahead log beside it while it is open: a `reader` has what was committed when it began to read,
+    whatever is being changed meanwhile, and neither waits for the other. A commit is on the disk when it returns, as the storages of a world are
+    committed one after another and each relies on the one before.
 
     Bytes in a content are written as `{PLACE: {"bytes": base64}}`.
 
@@ -329,13 +334,18 @@ class WorldStore:
     PLACE = "$apart"  # the field that is in place of a text, with its digest, or of bytes, with these as text
     FEW = 32  # the signals that are read at once
 
-    def __init__(self, file: Path | str) -> None:
-        self._lock = threading.RLock()
-        self._db = sqlite3.connect(str(file), timeout=10.0, check_same_thread=False, isolation_level=None)
+    def __init__(self, file: Path | str, *, only_reads: bool = False) -> None:
+        """With `only_reads` this is the `reader` of one that is open."""
+        self._file, self._lock = str(file), threading.RLock()
+        self._db = sqlite3.connect(self._file, timeout=10.0, check_same_thread=False, isolation_level=None)
         self._texts: dict[tuple[int, str], str] = {}  # those that are kept apart and were read or written since the file was opened
+        if only_reads:
+            self._db.execute("PRAGMA query_only=ON")
+            return
         try:
             self._db.execute("PRAGMA foreign_keys=ON")
-            self._db.execute("PRAGMA journal_mode=DELETE")
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 found = self._db.execute("PRAGMA user_version").fetchone()[0]
                 if found == 0:
@@ -549,6 +559,13 @@ class WorldStore:
                 yield
             finally:
                 self._db.execute("ROLLBACK")
+
+    def reader(self) -> WorldStore:
+        return WorldStore(self._file, only_reads=True)
+
+    def forget_texts(self) -> None:
+        """What was read is read again."""
+        self._texts.clear()
 
     def changes(self) -> int:
         """How many changes were committed."""
@@ -1615,6 +1632,9 @@ class WorkDirectory:
 
     def reading(self) -> AbstractContextManager[None]:
         return nullcontext()
+
+    def reader(self) -> WorkDirectory:
+        return type(self)(self._plain)
 
     def savepoint(self) -> int:
         return len(self._changing().notes())

@@ -64,15 +64,14 @@ class LifeShowcase:
 
     def _works(self) -> list[tuple[str, Any]]:
         """The works that somebody made here or shared. What can be installed is a work too, and the frontends have that where things are connected."""
-        world = self._life.world
-        if world is None:
-            return []
-        offers = set(world.content(world.resolve(SHOWCASE)).get("offers", {}).values())
-        return [(name, held) for name, held in world.components(world.resolve(SHOWCASE)) if name not in offers]
+        with self._life.seeing_world() as world:
+            if world is None:
+                return []
+            offers = set(world.content(world.resolve(SHOWCASE)).get("offers", {}).values())
+            return [(name, held) for name, held in world.components(world.resolve(SHOWCASE)) if name not in offers]
 
     def count(self) -> int:
-        with self._life._world_lock:
-            return len(self._works())
+        return len(self._works())
 
     def rows(self) -> list[dict[str, Any]]:
         """The last works, the latest of them first, without what they consist of."""

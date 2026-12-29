@@ -133,7 +133,8 @@ class LifeWorldCase(unittest.TestCase):
 
     def disk(self, life):
         folder = life.identity.world_storage
-        files = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in sorted(folder.rglob("*")) if file.is_file()}
+        files = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in sorted(folder.rglob("*"))
+                 if file.is_file() and not file.name.endswith("-shm")}  # where SQLite notes who reads
         self.assertLessEqual({"world.db", "app.db", "agent.db"}, set(files))
         return files
 

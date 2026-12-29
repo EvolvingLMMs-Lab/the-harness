@@ -47,7 +47,6 @@ class LifeTerminal:
     def __init__(self, life: Life) -> None:
         self._life, self._lock = life, threading.Lock()
         self._file: Path | None = None  # which places of `places.json` were connected in this world
-        self._rows: list[dict[str, Any]] | None = None
         self._looks: dict[str, threading.Thread] = {}  # by the path of a workspace
         self._held: dict[str, str | None] = {}  # the instructions that enter when the world goes on
         self._bringing: threading.Thread | None = None
@@ -55,11 +54,7 @@ class LifeTerminal:
     def open(self, folder: Path) -> None:
         """A world was opened, in this folder."""
         self._file = folder / "places-connected.json"
-        self._rows = None
         self._held.clear()
-
-    def world_changed(self) -> None:
-        self._rows = None
 
     def world_goes_on(self) -> None:
         self._held.clear()
@@ -70,15 +65,9 @@ class LifeTerminal:
     def rows(self) -> list[dict[str, Any]]:
         """All workspaces in the order they were created: what is known of each, with its path as `workspace`, how many commands are being
         executed, `running`, and the time of the last one, `last_command`. None if no world is open or nothing is connected."""
-        rows = self._rows
-        if rows is None:
-            with self._life._world_lock:
-                world = self._life.world
-                if world is None:
-                    return []
-                rows = self._rows = [self._row(f"{TERMINAL}/{name}", world.content(held))
-                                     for name, held in world.components(world.resolve(TERMINAL))]
-        return rows
+        with self._life.seeing_world() as world:
+            return [] if world is None else world.read_once("workspaces", lambda: [
+                self._row(f"{TERMINAL}/{name}", world.content(held)) for name, held in world.components(world.resolve(TERMINAL))])
 
     @staticmethod
     def _row(path: str, own: dict[str, Any]) -> dict[str, Any]:
@@ -104,14 +93,12 @@ class LifeTerminal:
         with life._world_lock:
             first = occurred.executions[0]
             value = next(life.world.executions(first - 1, before=first + 1)).arguments["value"]
-        self._rows = None
         return self.row(f"{TERMINAL}/{workspace_name(value['content']['place'])}")
 
     def disconnect(self, event: Callable[..., Occurred], workspace: Any) -> dict[str, Any] | None:
         path = self.row(workspace)["workspace"]
         if self._entered(event(DISCONNECT, object=path)) is None:
             return None
-        self._rows = None
         return self.row(path)
 
     @staticmethod

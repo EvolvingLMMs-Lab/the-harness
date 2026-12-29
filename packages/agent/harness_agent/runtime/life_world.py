@@ -16,6 +16,9 @@ too (`_go_on`).
 `_world_lock` is held for each event and while the world is opened, closed, or goes on. What takes long is done without it: what goes out of
 the world is done by threads of `world_outside`, and a wake has a thread of its own, which never takes this lock: an event that led to it
 can be waiting for it. It tells the loop that something was done by `_world_touched`.
+
+Who reads the world for a frontend does not take this lock either, as an event can take long: `seeing_world` gives the world as it was when the last change took
+effect. What reads there asks for the world by `world_seen`.
 """
 
 from __future__ import annotations
@@ -28,8 +31,8 @@ import sqlite3
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable
-from contextlib import ExitStack, closing
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from heapq import merge
 from itertools import islice
 from pathlib import Path
@@ -135,6 +138,7 @@ class _LifeWorldMixin:
     def _init_world(self) -> None:
         self.world: World | None = None  # only from `start` to `close`
         self._world_lock = threading.RLock()
+        self._seeing = threading.local()  # in `seeing_world`: the `world`, and what was `entering`
         self._world_storages: list[ObjectStore] = []
         self._world_workspace: Path | None = None  # the directory of the world, once it was opened
         self._executions: AgentExecutions | None = None
@@ -219,7 +223,6 @@ class _LifeWorldMixin:
         self.showcase.open(folder)
         self.world_tasks.open(folder)
         self.world_terminal.open(folder)
-        self.consent.world_changed()
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
@@ -246,9 +249,6 @@ class _LifeWorldMixin:
         world, storages = self.world, self._world_storages
         self.world, self._executions, self._world_outside, self._world_storages, self._world_due = None, None, None, [], None
         self.calendar.world_changed()
-        self.feeds.world_changed()
-        self.world_terminal.world_changed()
-        self.consent.world_changed()
         for storage in ([] if world is None else [world]) + storages:
             storage.close()
 
@@ -341,8 +341,6 @@ class _LifeWorldMixin:
             occurred = self._world_event(value)
             if one["answers"] is not None:
                 self._world_outside.answered(one["answers"], value, occurred.reason)
-            elif value["component"] == CHAT and value["kind"] == MESSAGE and value.get("id"):
-                self.world_chat.entered(value["id"], occurred)
             if not occurred.entered:
                 self.consent.did_not_enter(value, occurred.reason)
                 self._world_warning(f"what came while the world was stopped did not enter: {occurred.reason}")
@@ -488,8 +486,8 @@ class _LifeWorldMixin:
 
     def entering(self) -> list[dict[str, Any]]:
         """The external events that enter when the world goes on, in their order, each with the `time` it came."""
-        with self._world_lock:
-            return [{"value": outgoing_value(one["value"]), "time": one["time"]} for one in self._entering if one["answers"] is None]
+        entering = self._seeing.entering if hasattr(self._seeing, "world") else list(self._entering)
+        return [{"value": outgoing_value(one["value"]), "time": one["time"]} for one in entering if one["answers"] is None]
 
     def _world_item(self, occur: Callable[[], Occurred], answer: Callable[[Occurred], Any]) -> None:
         """An external event has come to the loop."""
@@ -502,9 +500,6 @@ class _LifeWorldMixin:
     def _world_changed(self) -> None:
         """Something was done in the world."""
         self.calendar.world_changed()
-        self.feeds.world_changed()
-        self.world_terminal.world_changed()
-        self.consent.world_changed()
         self._copy_accessories()
         try:
             self.world_tasks.world_changed()
@@ -593,23 +588,43 @@ class _LifeWorldMixin:
         self.inbox.put(("world_event", lambda: self._world_event(event, answers=number), answered))
 
     def _content_there(self, path: str) -> dict[str, Any] | None:
-        """The content of an object as it is now, for a thread that does what the world sent out; None if it is not there. It does not take
-        `_world_lock`: who closes the world holds that while it waits for these threads."""
-        world = self.world
-        try:
-            return None if world is None else world.content(world.resolve(path))
-        except WorldError:
-            return None
+        """The content of an object as `seeing_world` gives it, also for a thread that does what the world sent out; None if it is not there."""
+        with self.seeing_world() as world:
+            try:
+                return None if world is None else world.content(world.resolve(path))
+            except WorldError:
+                return None
 
     def _last_execution(self) -> int:
         return next((last.number for last in self.world.executions(limit=1, latest_first=True)), 0)
 
     # Showing it.
 
+    @contextmanager
+    def seeing_world(self) -> Iterator[World | None]:
+        """Read the world without waiting for what occurs in it: as it was when the last change took effect, all of it from one moment, and so is what is `entering`. One inside
+        another is of the same moment. None if no world is open. `_world_lock` is not to be taken in it: who closes the world holds that while it waits for whoever is in this."""
+        seeing = self._seeing
+        if hasattr(seeing, "world"):
+            yield seeing.world
+            return
+        seeing.entering, world = list(self._entering), self.world  # first: what entered meanwhile is in both, and what is in neither would be lost
+        with nullcontext() if world is None else world.committed() as seen:
+            seeing.world = seen
+            try:
+                yield seen
+            finally:
+                del seeing.world
+
+    @property
+    def world_seen(self) -> World | None:
+        """The world that this thread is reading by `seeing_world`; else the world as it is, for who holds `_world_lock`."""
+        return getattr(self._seeing, "world", self.world)
+
     def world_gives(self, path: str, program: str, **arguments: Any) -> Any:
         """What a program that only reads gives, for a frontend. Nothing is executed for the world (`World.given_by`). None if no world is open."""
-        with self._world_lock:
-            return None if self.world is None else self.world.given_by(path, program, arguments)
+        with self.seeing_world() as world:
+            return None if world is None else world.given_by(path, program, arguments)
 
     def memory_made_in(self, path: str) -> str | None:
         """The path of the record of the trigger that led to a record of the memory which the model made, for a frontend. None if it was not made in a wake, or is gone."""
@@ -655,8 +670,7 @@ class _LifeWorldMixin:
     def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
         """An object as it is, for a frontend; the top level has neither programs nor content. `parameters` is what
         the programs take, by name, of those that say it. None if no world is open. Executes nothing."""
-        with self._world_lock:
-            world = self.world
+        with self.seeing_world() as world:
             if world is None:
                 return None
             obj = world.resolve(path)

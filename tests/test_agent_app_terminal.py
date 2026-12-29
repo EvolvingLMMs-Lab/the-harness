@@ -166,14 +166,14 @@ class CommandTests(TerminalCase):
         self.begin()
         for db in (self.w._own._db, self.store._db):
             db.execute("PRAGMA synchronous=OFF")
-        file, sizes = self.base / "world" / "app.db", []
+        sizes = []
         with mock.patch("os.fsync"):
             self.ask("execute", command="never over")
             for number in range(2, 201):
                 self.ask("execute", command=f"echo {number}")
                 self.became(ENDED, number, exit_code=0, output=str(number % 10) * 2000)
                 if number % 50 == 0:
-                    sizes.append(file.stat().st_size)
+                    sizes.append(self.store._db.execute("PRAGMA page_count").fetchone())
         kept = [one["number"] for one in self.content(T)["commands"]]
         self.assertEqual(kept, [1, *range(202 - KEPT, 201)])  # what is not over is kept
         self.assertEqual(len(set(sizes[1:])), 1, sizes)

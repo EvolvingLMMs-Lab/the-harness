@@ -347,13 +347,14 @@ class Life(_LifeWorldMixin):
         except (OSError, ValueError):
             workspace = None
         commons = self.commons_space
-        return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused, "state": self.state(),
-                "problem": self.problem, "busy": self.busy, "stopping": [chat for chat in self.busy if self.world_chat.stopping(chat)],
-                "places": [place.describe() for place in self.places.values()], "workspace": workspace,
-                "entering": len(self.entering()), "budget_available": budget_ok,
-                "spent_today": self.identity.account().day()["cost_usd"] if budget_ok else None, "quota": self.world_model.change(),
-                "showcase_count": self.showcase.count(), "feeds_count": len(self.feeds.list()) + (len(commons.feeds.list()) if commons is not None else 0),
-                "commons_rooms": len(commons.list_rooms()) if commons is not None else 0}
+        with self.seeing_world():
+            return {"identity": self.identity.id, "name": self.identity.name, "alive": self.alive, "paused": self.paused, "state": self.state(),
+                    "problem": self.problem, "busy": (busy := self.busy), "stopping": [chat for chat in busy if self.world_chat.stopping(chat)],
+                    "places": [place.describe() for place in self.places.values()], "workspace": workspace,
+                    "entering": len(self.entering()), "budget_available": budget_ok,
+                    "spent_today": self.identity.account().day()["cost_usd"] if budget_ok else None, "quota": self.world_model.change(),
+                    "showcase_count": self.showcase.count(), "feeds_count": len(self.feeds.list()) + (len(commons.feeds.list()) if commons is not None else 0),
+                    "commons_rooms": len(commons.list_rooms()) if commons is not None else 0}
 
     # The places.
 

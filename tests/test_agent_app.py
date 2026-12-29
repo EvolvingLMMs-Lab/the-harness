@@ -92,8 +92,9 @@ class AppCase(WorldCase):
         self.assertEqual((record.path, " ".join(record.failure.split()), record.changed), ("/App", occurred.reason, []))
 
     def disk(self):
+        """Every byte of the world, but not where SQLite notes who reads."""
         return {str(file): hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else None
-                for file in sorted((self.base / "world").rglob("*"))}
+                for file in sorted((self.base / "world").rglob("*")) if not file.name.endswith("-shm")}
 
     def content(self, path):
         return self.w.content(self.w.resolve(path))
@@ -312,17 +313,14 @@ class StorageTests(AppCase):
         self.assertEqual(self.names("/App/board"), ["first", "n", "m"])
 
     def test_a_change_that_cannot_be_written_now_is_written_with_the_next(self):
-        self.store._db.execute("PRAGMA busy_timeout=20")
         reader = sqlite3.connect(self.base / "world" / "app.db", isolation_level=None)
         self.addCleanup(reader.close)
-        reader.execute("BEGIN")
-        reader.execute("SELECT * FROM objects").fetchone()
-        with self.assertLogs("harness_agent.app", "WARNING"):
-            self.external("board", "note", content={"name": "n", "text": "hi"})
-        self.assertEqual(self.names("/App/board"), ["first", "n"])
-        with self.assertRaisesRegex(WorldError, "cannot be changed now"):
-            execute(self.w, self.w.resolve("/App/board"), "tell")
-        reader.execute("COMMIT")
+        with mock.patch.object(ObjectStore, "_committed", side_effect=sqlite3.OperationalError("database or disk is full")):
+            with self.assertLogs("harness_agent.app", "WARNING"):
+                self.external("board", "note", content={"name": "n", "text": "hi"})
+            self.assertEqual(self.names("/App/board"), ["first", "n"])
+            with self.assertRaisesRegex(WorldError, "cannot be changed now"):
+                execute(self.w, self.w.resolve("/App/board"), "tell")
         self.external("board", "note", content={"name": "m", "text": "hi"})
         self.assertEqual(reader.execute("SELECT name FROM objects WHERE container > 0 ORDER BY id").fetchall(),
                          [("first",), ("n",), ("m",)])
