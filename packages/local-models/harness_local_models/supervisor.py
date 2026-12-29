@@ -172,14 +172,27 @@ def _terminate(pid: int, signals, grace: float) -> None:
 def up(deploy, names=None, *, log=print) -> list[dict]:
     """Start the resident services (all, or `names`) at once, then wait until each
     answers; start the broker when the deploy has on-demand services."""
-    names = list(names) if names else sorted(n for n, p in deploy.placements.items() if p.mode == "resident")
-    names = [name for name in names if deploy.placement(name).mode == "resident"]
+    if names:
+        # What someone named is answered for by name: a service that is off is an error,
+        # one the broker starts or someone else runs is left alone. None of them is left
+        # out of the rows (with no name left, they would be every other service's).
+        shown = list(names)
+        for name in shown:
+            mode = deploy.placement(name).mode
+            if mode == "off":
+                raise ValueError(f"{name} is off in deploy {deploy.name}: nothing to start "
+                                 f"(the-harness doctor {name} says what it needs)")
+            if mode != "resident":
+                log(f"{name}: {mode} in deploy {deploy.name}; not started by the-harness up")
+        names = [name for name in shown if deploy.placement(name).mode == "resident"]
+    else:
+        shown = names = sorted(n for n, p in deploy.placements.items() if p.mode == "resident")
     processes = {name: _spawn(deploy, name, log) for name in names}
     for name, process in processes.items():
         if process is not None:
             wait_ready(deploy, name, process)
     start_broker(deploy, log=log)
-    return status(deploy, names)
+    return status(deploy, shown)
 
 
 def start_broker(deploy, log=print):
