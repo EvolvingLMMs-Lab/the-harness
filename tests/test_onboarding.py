@@ -388,6 +388,41 @@ class TryAndKeepTests(Fresh):
         self.assertEqual((model_list.models(self.directory), model_list.select(self.directory)), ([], None))
         self.assertNotIn("provider", settings.read(self.directory).get("model") or {})
 
+    def test_a_reply_that_is_no_completion_is_not_said_to_be_the_network(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                raw = b'{"oops"'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        choice = {"provider": "custom", "model": "qa", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}
+        for stream in (True, False):
+            with self.assertRaises(Problem) as raised:
+                onboarding.tryout(self.directory, {**choice, "stream": stream})
+            self.assertEqual(raised.exception.code, "model_failed", stream)
+            self.assertNotIn("no connection", raised.exception.reason)
+            self.assertNotIn("network", raised.exception.fix)
+        # An address nothing answers at is still the network.
+        server.shutdown()
+        server.server_close()
+        with self.assertRaises(Problem) as raised:
+            onboarding.tryout(self.directory, {**choice, "stream": True})
+        self.assertEqual(raised.exception.code, "network")
+
 
 class PlanTests(unittest.TestCase):
     def test_a_call_under_the_users_plan_counts_as_a_call_not_as_dollars(self):

@@ -898,6 +898,10 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
         return Problem(f"{name} has no model called {entry['model']}", "pick a model from its list", code="no_model")
     if "http 429" in low:
         return Problem(f"{name} is limiting requests right now", "try again in a minute", code="rate_limited")
+    if "stream ended before" in low:
+        # It was reached and answered (HTTP 200); what it sent was no streamed completion.
+        return Problem(f"{name} did not answer: its reply ended before it was complete",
+                       "check the address and the model name, or turn streaming off for this model", code="model_failed")
     if "request failed" in low or "timed out" in low or "connection" in low or "getaddrinfo" in low:
         where = entry.get("base_url") or (providers.PROVIDERS[entry["provider"]].base_url
                                          if entry["provider"] in providers.PROVIDERS else "") or name
