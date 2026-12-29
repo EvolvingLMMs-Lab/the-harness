@@ -149,7 +149,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual([row["number"] for row in conversation._apply({}, [0]) if row["event"] == "request"], [8])
 
     def test_the_transcript_has_all_of_each_step(self):
-        steps = [read(0, output="one\ntwo", lines=2), run(1, "npm test", output="ok\n1 failed", state="failed", exit_code=1, reason="1 failed", seconds=2.5)]
+        steps = [read(3, state="failed", lines=None, reason="no object '/3.md'", why="no file"), read(0, output="one\ntwo", lines=2), run(1, "npm test", output="ok\n1 failed", state="failed", exit_code=1, reason="1 failed", seconds=2.5)]
         host = Host(work(steps), records=[{"seq": 1, "event": "user", "text": "go", "time": 99.0, "from_owner": True}])
         conversation = self.conversation(host)
         chat = bare_chat(conversation=conversation, lang="en", seen=[])
@@ -157,8 +157,9 @@ class ConversationTests(unittest.TestCase):
         chat._transcript_records = conversation.transcript_records()
         clock = time.strftime("%H:%M:%S", time.localtime(101.0))
         text = chat.transcript_text()
-        for line in ("● Read 0.md", "/0.md read", "one", f"{clock}  ● Run npm test", f"{T} execute", "command: npm test", "2.5s · opus-5", "⎿  Exit 1 · 1 failed", "ok"):
+        for line in ("● Read 0.md", "/0.md read", "one", f"{clock}  ● Run npm test", f"{T} execute", "command: npm test", "2.5s · opus-5", "⎿  Exit 1 · 1 failed", "ok", "⎿  File does not exist", "no object '/3.md'"):
             self.assertIn(line, text)
+        self.assertEqual(printed([row for row in chat._transcript_records if "steps" in row][:1]), ["● Read 3.md", "  ⎿  File does not exist"])  # on the screen it is said once, for a person
         conversation.steps.read(conversation.at)
         chat.seen += conversation.steps.next()
         host.works[0]["steps"].append(run(2, "npm run build", output="built"))

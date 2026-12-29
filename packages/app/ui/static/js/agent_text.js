@@ -1,8 +1,8 @@
 // The behavior tree, the blackboard and the records of an agent in words, as /api/agent/behavior_tree,
 // blackboard and memory give them. Nothing here computes a value: a number is only shortened.
 // The names are those of words.js; the terminal chat and the command line say the same (src/harness/agent_text.py), which tests/frontend_cases.json holds.
-import { when, word } from './i18n.js'
-import { OWN_TOOLS, PROGRAMS, WORDS } from './words.js'
+import { tt, when, word } from './i18n.js'
+import { KINDS, OWN_TOOLS, PROGRAMS, WORDS } from './words.js'
 
 const EXTERNAL = 'external event '
 const CLOCK = 'clock'
@@ -16,7 +16,9 @@ export function numberText(value) {
 // What an item is of: a signal, an event, or a quantity of the world.
 export function whatText(what) {
     const name = String(what || '')
-    return name.startsWith(EXTERNAL) ? `${word('tree', 'external event')} ${name.slice(EXTERNAL.length)}` : word('item', name)
+    if (!name.startsWith(EXTERNAL)) return word('item', name)
+    const event = name.slice(EXTERNAL.length)
+    return Object.hasOwn(WORDS.event, event) ? word('event', event) : `${word('tree', 'external event')} ${event}`
 }
 
 // Hours since midnight as a clock shows them.
@@ -30,14 +32,14 @@ export function valueText(what, value) {
     return what === CLOCK ? when(value) : what === TIME_OF_DAY ? hoursText(value) : numberText(value)
 }
 
-const aboutText = (item) => item.object || (item.in ? `${item.in.replace(/\/$/, '')}/*` : item.no_object ? word('tree', 'no object') : '')
+const placeText = (item) => item.object || (item.in ? `${item.in.replace(/\/$/, '')}/*` : item.no_object ? word('tree', 'no object') : '')
 
 // What a judgment is about: each kind of item with its objects, `<path>/*` for whatever that one contains.
 export function itemsText(item) {
     if (item === 'cause') return [{ name: word('tree', 'cause'), about: [] }]
     const kinds = new Map()
     for (const one of item.any || [item]) {
-        const name = whatText(one.what), about = aboutText(one)
+        const name = whatText(one.what), about = placeText(one)
         if (!kinds.has(name)) kinds.set(name, [])
         if (about) kinds.get(name).push(about)
     }
@@ -75,17 +77,64 @@ export function callText(call) {
 
 const plainText = (value) => (value == null ? '' : argumentText(value)).trim()
 
-// What a leaf does: {name, calls}. The calls of a wake are those before it.
-export function actionText(action) {
-    if (!action) return null
-    if (action.kind === 'wake') return { name: word('tree', 'wake'), calls: (action.before || []).map(callText) }
-    if (action.kind === 'call') return { name: word('tree', 'call'), calls: [callText(action)] }
-    return { name: word('tree', 'nothing'), calls: [] }
+const listed = (names) => [...new Set(names)].join(tt('、', ', '))
+
+// An object as a person calls it: what the Agent or the App contains by its name there, with what follows in the path.
+export function objectText(path) {
+    const steps = String(path || '').split('/').filter((step) => step && step !== '*')
+    if (steps.length > 1 && (steps[0] === 'App' || steps[0] === 'Agent')) steps.shift()
+    return [word('object', steps[0]), ...steps.slice(1)].join('/')
 }
 
-// The nodes as they are nested, from the list in walking order: the root, each with `name` and `nodes`.
+// What a value is, without the signs that it is written with.
+function plainValue(value, name = '') {
+    if (name === 'time' && typeof value === 'number') return when(value)
+    if (typeof value === 'string' && /^\/(App|Agent)\/\S+$/.test(value)) return objectText(value)
+    if (Array.isArray(value)) return value.map((one) => plainValue(one)).join(tt('；', '; '))
+    if (value?.account) return value.account // a participant
+    if (value && typeof value === 'object') return Object.entries(value).map(([key, one]) => `${word('given', key)} ${plainValue(one, key)}`).join(tt('，', ', '))
+    return numberText(value)
+}
+
+// What a program or a tool does, before what it is about or `alone`.
+const verbText = (verb, about) => word(!about && Object.hasOwn(WORDS.alone, verb) ? 'alone' : 'step', verb)
+
+// The calls of an action, each {name, path: of an object inside the one that the name says, else '', given: [{name, value}]}.
+export function callsText(action) {
+    const calls = action?.kind === 'wake' ? action.before || [] : action?.kind !== 'call' ? [] : action.program === 'call_in_order' ? action.arguments?.calls || [] : [action]
+    return calls.map(({ path, program, arguments: given }) => {
+        const component = componentOf(path), known = Object.hasOwn(PROGRAMS[component], program), named = known && !['file', 'connected'].includes(component)
+        const does = known ? verbText(PROGRAMS[component][program][1], !named) : program
+        return {
+            name: named || (component === 'agent' && !known) ? does : known ? `${does} ${objectText(path)}` : `${objectText(path)} ${does}`,
+            path: named && String(path).split('/').length > 3 ? path : '',
+            given: typeof given === 'string' ? [{ name: '', value: given }] : Object.entries(given || {}).map(([name, value]) => ({ name: word('given', name), value: plainValue(value, name) })),
+        }
+    })
+}
+
+// What a condition is about, in a few words: the hours, or else the objects or events of its first judgment. '' if it holds for whatever came.
+function aboutText(condition) {
+    const judgments = condition.filter(({ item }) => item !== 'cause'), [first] = judgments
+    if (!first) return ''
+    if (first.item.what === TIME_OF_DAY) {
+        const hour = (direction) => judgments.filter((one) => one.item.what === TIME_OF_DAY && one.direction === direction).map(thresholdText)[0] || ''
+        const from = hour('not below'), to = hour('not above')
+        return from && to ? `${from} – ${to}` : from ? tt(`${from} 起`, `From ${from}`) : tt(`${to} 前`, `Until ${to}`)
+    }
+    const things = (first.item.any || [first.item]).map(({ what, object, in: container }) => (what.startsWith(EXTERNAL) || !(object || container) ? whatText(what) : objectText(object || container)))
+    return listed(things)
+}
+
+// What a node is called where there is room for a few words: a call by what it does, any other by what it is for, or else by what it is.
+export function nodeName({ kind, condition = [], action }, depth = 1) {
+    if (!depth) return word('tree', 'root')
+    return (action?.kind === 'call' && listed(callsText(action).map(({ name }) => name))) || aboutText(condition) || word('tree', action ? action.kind : kind)
+}
+
+// The nodes as they are nested, from the list in walking order: the root, each with `nodes`.
 export function nested(nodes) {
-    const byPath = new Map((nodes || []).map((node) => [node.node, { ...node, name: String(node.node).split('/').pop(), nodes: [] }]))
+    const byPath = new Map((nodes || []).map((node) => [node.node, { ...node, nodes: [] }]))
     for (const node of byPath.values()) {
         node.nodes = (node.children || []).map((name) => byPath.get(`${node.node}/${name}`)).filter(Boolean)
     }
@@ -127,10 +176,10 @@ export function recordText(record) {
 
 // The records that are shown after the latest were read again: those that changed as they are now, and the new ones
 // before them. When none of the latest is shown yet there may be others between, so only the latest stay.
-export function withLatest(shown, latest) {
-    if (!shown.length || !latest.some((one) => shown.some((old) => old.record === one.record))) return { records: latest, joined: false }
-    const now = new Map(latest.map((one) => [one.record, one]))
-    return { records: [...latest, ...shown.filter((old) => !now.has(old.record))], joined: true }
+export function withLatest(shown, latest, key = 'record') {
+    if (!shown.length || !latest.some((one) => shown.some((old) => old[key] === one[key]))) return { records: latest, joined: false }
+    const now = new Set(latest.map((one) => one[key]))
+    return { records: [...latest, ...shown.filter((old) => !now.has(old[key]))], joined: true }
 }
 
 // Reads on until there is something, as a page can be empty although there is more.
@@ -193,6 +242,9 @@ function calledProgram(step, names) {
     return { kind, verb, object: kind === 'execute' && name ? oneLine(name) : names || (name != null ? saidOf(name) : place) }
 }
 
+// Why a step or a work failed: by the kind of failure where the world refused it, which says that in words for the model, and else as whoever failed said it.
+const whyText = ({ why, reason }) => (why ? word('result', why) : oneLine(reason))
+
 // One step in words: {kind, verb, object, outcome, failed}.
 export function stepText(step) {
     const files = step.files || [], names = files.map((one) => one.name).join(', ')
@@ -201,11 +253,11 @@ export function stepText(step) {
     const became = kind === 'edit' && verb === 'edit' && changes.length === 1 ? { created: 'create', removed: 'delete' }[changes[0]] : null
     const { state, exit_code: code, lines } = step, failed = state === 'failed', ended = code == null ? '' : word('command', 'ended', { code })
     const outcome = []
-    if (failed) outcome.push(ended, oneLine(step.reason) || (ended ? '' : word('command', 'failed')))
+    if (failed) outcome.push(ended, whyText(step) || (ended ? '' : word('command', 'failed')))
     else if (state === 'waiting') outcome.push(word('step', 'waiting'))
     else if (state === 'done') outcome.push(lines && ['read', 'search', 'execute', 'web'].includes(kind) ? word('step', lines === 1 ? 'line' : 'lines', { count: lines }) : ended)
     else if (state !== 'in progress') outcome.push(word('answered', state))
-    return { kind, verb: word('step', became || verb), object, outcome: outcome.filter(Boolean).join(' · '), failed }
+    return { kind, verb: verbText(became || verb, object), object, outcome: outcome.filter(Boolean).join(' · '), failed }
 }
 
 // The words that a step sent or wrote down. Not for a file: that is opened.
@@ -227,11 +279,11 @@ export function countsText(work) {
         counts[kind] = (counts[kind] || 0) + 1
     }
     if (work.not_recorded) counts['not recorded'] = work.not_recorded
-    return Object.keys(WORDS.steps).filter((kind) => counts[kind]).map((kind) => word('steps', kind, { count: counts[kind] })).join(' · ')
+    return KINDS.filter((kind) => counts[kind]).map((kind) => (Object.hasOwn(WORDS.steps, kind) ? word('steps', kind, { count: counts[kind] }) : `${word('object', kind)} ${counts[kind]}`)).join(' · ')
 }
 
 // A work in one line, {text, state, reason}: how long it took, how it ended if not as it should, and what it did.
 export function workText(work) {
     const took = work.ended == null ? '' : word('took', 'took', { time: tookText(work.ended - work.time) })
-    return { text: [took, countsText(work)].filter(Boolean).join(' · '), state: work.state === 'done' ? '' : word('result', work.state), reason: String(work.reason || '') }
+    return { text: [took, countsText(work)].filter(Boolean).join(' · '), state: work.state === 'done' ? '' : word('result', work.state), reason: whyText(work) }
 }

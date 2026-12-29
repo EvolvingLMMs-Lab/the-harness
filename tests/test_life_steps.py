@@ -9,10 +9,11 @@ import unittest
 from test_life_terminal import CHAT, TERMINAL, WorkspaceCase, python  # first: it finds the packages
 
 from harness.sdk import Problem
-from harness.words import OWN_TOOLS, PROGRAMS, WORDS
+from harness.words import KINDS, OWN_TOOLS, PROGRAMS, WORDS
 from harness_agent.agent import INITIAL_AGENT, Reply, context
 from harness_agent.app import natives
 from harness_agent.app.consent import WITHDRAW
+from harness_agent.app.terminal import NOTE
 from harness_agent.runtime.own_tools import OwnTools
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world.backends import WorkDirectory
@@ -87,7 +88,7 @@ class DoneTests(StepsCase):
         self.assertEqual((work["state"], [one["state"] for one in steps][:9]), ("done", ["done", "failed", "done", "done", "done", "done", "failed", "done", "done"]))
         read, none, written, created, top, fine, wrong, _, sent, *later = steps
         self.assertEqual((read["files"], read["lines"]), ([{"path": str(self.work / "notes.md"), "name": "notes.md"}], 3))
-        self.assertIn("none.md", none["reason"])
+        self.assertEqual((none["why"], none["reason"]), ("no file", "no object '/none.md': '/' contains no 'none.md'"))
         self.assertEqual([one["files"][0] | {"path": ""} for one in (written, created, top)],
                          [{"path": "", "name": "notes.md", "change": "changed"}, {"path": "", "name": "drafts/plan.md", "change": "created"}, {"path": "", "name": "top.md", "change": "created"}])
         self.assertEqual([(one["exit_code"] > 0, one["lines"]) for one in (fine, wrong)], [(False, 1), (True, 1)])
@@ -120,6 +121,25 @@ class DoneTests(StepsCase):
         self.say("hi")
         self.settled(self.ada)
         self.assertEqual([one["said"] for one in self.one()["steps"]], [f"/App/{PERSON}/2"])
+
+    def test_why_a_program_did_not_do_what_it_was_called_for(self):
+        """The world says it in words for the model. Those are kept, and the kind of the failure is given with them."""
+        (self.work / "notes.md").write_text("one", encoding="utf-8")
+        (self.work / "photo.bin").write_bytes(b"\xff\xfe\x00")
+        calls = {"no file": [asked("/none.md", "read"), asked("/notes.md/deeper", "read")],
+                 "no object": [asked("/App/nowhere", "read"), asked("/App/calendar", "remove", entry="77"), asked("/Agent/memory/9999", "read")],
+                 "no program": [asked("/notes.md", "fly"), asked("/App", "fly")],
+                 "arguments": [asked(TERMINAL, "execute"), asked("/notes.md", "write", text=5), asked("/App/calendar", "create", text="no time")],
+                 "not text": [asked("/photo.bin", "read", text=True)],
+                 "not allowed": [asked(TERMINAL, NOTE)],
+                 "taken": [asked("/Agent", "create", name="notes.md", content={"data": {"$bytes": "eA=="}})]}
+        self.does(*([one] for ones in calls.values() for one in ones), [sends("Done")])
+        self.say("go")
+        self.settled(self.ada)
+        steps = [one for one in self.one()["steps"] if "said" not in one]
+        self.assertEqual([(self.names(one), one["state"], one.get("why")) for one in steps], [(one["program"], "failed", why) for why, ones in calls.items() for one in ones],
+                         [one.get("reason") for one in steps])
+        self.assertTrue(all(one["reason"] == self.ask("steps", step=one["step"])["step"]["record"]["call"]["failed"] for one in steps))
 
     def test_it_failed(self):
         def answer(context, call, _stopped):
@@ -243,7 +263,7 @@ class WordsTests(unittest.TestCase):
         # The nodes write to a context, a tool of a model is written down, a conversation asks whom it is with, and somebody who waits is read as what contains that.
         self.assertEqual({one for one in missing if not one[1].startswith(("model_", "inside")) and one[0] != "admission" and not (one[0] == "agent" and one[1] in context.PROGRAMS)}, set())
         self.assertLessEqual({verb for programs in PROGRAMS.values() for _, verb, _ in programs.values()} | {verb for _, verb in OWN_TOOLS.values()}, set(WORDS["step"]))
-        self.assertLessEqual({kind for programs in PROGRAMS.values() for kind, _, _ in programs.values()} | {kind for kind, _ in OWN_TOOLS.values()}, set(WORDS["steps"]))
+        self.assertLessEqual({kind for programs in PROGRAMS.values() for kind, _, _ in programs.values()} | {kind for kind, _ in OWN_TOOLS.values()}, set(KINDS))
 
 
 class InProgressTests(StepsCase):

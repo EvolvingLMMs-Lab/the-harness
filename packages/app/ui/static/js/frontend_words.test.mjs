@@ -24,7 +24,7 @@ const APP = { identity: { id: 'ada', name: 'Ada' }, identities: [{ id: 'ada', na
 const typed = (value) => { const limit = quotaLimit(value); return limit === null ? 'none' : limit === undefined ? 'wrong' : limit }
 // How each kind of case is said here. The tone of a result is a colour, not a word.
 const SAID = {
-    judgment: text.judgmentText, value: text.valueText, action: text.actionText, call: text.callText, rewrites: text.rewritesText,
+    judgment: text.judgmentText, value: text.valueText, call: text.callText, rewrites: text.rewritesText,
     result: (given) => { const said = text.resultText(given); if (said) delete said.tone; return said },
     life: lifeState, channel: channelState, messages: messagesText, participant: (by) => participantLabel(APP, by),
     cost: consent.cost, always: consent.alwaysText, program: consent.programText, exact: consent.exact, where: consent.whereText,
@@ -32,6 +32,8 @@ const SAID = {
     workspace: workspaces.stateOf, command: workspaces.became, task: stateLabel,
     quota: quotaText, 'typed quota': typed, content: contentOf,
     step: text.stepText, 'step words': text.stepWords, work: text.workText, took: text.tookText,
+    // What a program does has one name, on the page of the behavior tree and among the steps.
+    does: (path, program) => { const { verb } = text.stepText({ path, program, arguments: {} }), [{ name }] = text.callsText({ kind: 'call', path, program }); assert.equal(name, verb); return name },
 }
 
 test('every kind of case is said here', () => assert.deepEqual(Object.keys(cases).sort(), Object.keys(SAID).sort()))

@@ -777,6 +777,11 @@ class WorldStore:
         with self._lock:
             return self._db.execute(f"{query} ORDER BY number {'DESC' if latest_first else 'ASC'} LIMIT ?", (*values, limit)).fetchall()
 
+    def executions_of(self, object: str, program: str) -> int:
+        """How many executions of a program of an object there were."""
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM executions WHERE object = ? AND program = ?", (json.dumps(object), json.dumps(program))).fetchone()[0]
+
     def last_execution(self) -> int:
         return self._row("SELECT COALESCE(MAX(number), 0) FROM executions")[0]
 

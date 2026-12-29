@@ -7,8 +7,8 @@ import { icon } from './icons.js'
 export const IN_PROGRESS = 'in progress'
 const SHOWN = 100 // steps of a work that are drawn at first, the last ones
 const FOLDED = 12 // lines of what a step gave that are seen at first
-const GLYPH = { read: 'file', search: 'search', edit: 'edit', execute: 'terminal', web: 'link', browser: 'browser', memory: 'context', message: 'chat', calendar: 'calendar', task: 'check',
-    moments: 'image', showcase: 'star', app: 'plugins', tree: 'branch', other: 'command' }
+const GLYPH = { read: 'file', search: 'search', edit: 'edit', execute: 'terminal', web: 'link', browser: 'browser', memory: 'context', chat: 'chat', calendar: 'calendar', tasks: 'check',
+    moments: 'image', showcase: 'star', app: 'plugins', behavior_tree: 'branch', other: 'command' }
 
 const isOver = (work) => work.state !== IN_PROGRESS
 const waits = (step) => step.state === IN_PROGRESS || step.state === 'waiting'
@@ -49,7 +49,7 @@ const spinning = '<span class="spin"></span>'
 function resultHtml(step, known, opened) {
     if (known.problem) return `<p class="c-failed">${esc(known.problem)}</p>`
     if (!known.record) return `<p>${spinning}</p>`
-    const { kind, failed } = stepText(step), files = step.files || []
+    const { kind, failed } = stepText(step), files = step.why === 'no file' ? [] : step.files || []
     const text = [stepWords(known), kind === 'edit' ? '' : known.output || ''].filter(Boolean).join('\n\n').replace(/\s+$/, '')
     const lines = text ? text.split('\n') : [], whole = opened[`whole ${step.step}`] || lines.length <= FOLDED
     const shown = whole ? lines : kind === 'execute' ? lines.slice(-FOLDED) : lines.slice(0, FOLDED) // what a command came to is at its end
@@ -57,7 +57,7 @@ function resultHtml(step, known, opened) {
     const about = [known.time ? when(known.time) : '', took, failed ? '' : code].filter(Boolean).join(' · ')
     return files.map((file) => `<button type="button" class="did-file" data-act="open-file" data-path="${esc(file.path)}" title="${esc(file.path)}">${icon('file', 13)}<span>${esc(file.name)}</span>`
         + `${file.change ? `<small>${esc(word('step', { created: 'create', changed: 'edit', removed: 'delete' }[file.change]))}</small>` : ''}</button>`).join('')
-        + (failed && known.reason && !text.includes(known.reason) ? `<p class="c-failed">${esc(known.reason)}</p>` : '')
+        + (failed && known.reason && !known.why && !text.includes(known.reason) ? `<p class="c-failed">${esc(known.reason)}</p>` : '')
         + (text ? `<pre tabindex="0">${esc(shown.join('\n'))}</pre>` : kind === 'execute' && !waits(known) ? `<p>${tt('无输出', 'No output')}</p>` : '')
         + (known.left_out ? `<p>${esc(word('step', 'left out', { count: known.left_out }))}</p>` : '')
         + `<div class="did-foot"><span>${esc(about)}</span>`
@@ -67,11 +67,11 @@ function resultHtml(step, known, opened) {
 
 function stepHtml(step, opened) {
     const { kind, verb, object, outcome, failed } = stepText(step), known = opened[`step ${step.step}`], id = esc(step.step)
-    const command = kind === 'execute' && known && (step.arguments?.command || step.input?.command)
+    const command = kind === 'execute' && known && (step.arguments?.command || step.input?.command), about = typeof command === 'string' ? command : object
     return `<div class="did${known ? ' open' : ''}${failed ? ' failed' : ''}" data-step="${id}">`
         + `<button type="button" data-act="step-toggle" data-arg="${id}" aria-expanded="${!!known}" title="${esc([verb, object].filter(Boolean).join(' '))}">`
         + `<span class="did-i">${step.state === IN_PROGRESS ? spinning : icon(failed ? 'alert' : GLYPH[kind], 13)}</span><span class="did-v">${esc(verb)}</span>`
-        + `<code>${esc(typeof command === 'string' ? command : object)}</code><span class="did-o">${esc(outcome)}</span>${step.state === IN_PROGRESS ? timer(step.time) : ''}</button>`
+        + `${about ? `<code>${esc(about)}</code>` : ''}<span class="did-o">${esc(outcome)}</span>${step.state === IN_PROGRESS ? timer(step.time) : ''}</button>`
         + `${known ? `<div class="did-more">${resultHtml(step, known, opened)}</div>` : ''}</div>`
 }
 

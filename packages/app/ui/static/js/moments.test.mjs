@@ -113,19 +113,12 @@ test('a conversation opens with the author of the post and about that post', asy
     for (const bad of [null, { ...p, author_id: 'owner' }, { ...p, author_id: '' }, { ...p, id: '' }]) assert.equal(directReceipt(bad), null)
 })
 
-test('per-post read receipts require visibility and match only the selected timeline', async () => {
-    const { visibleUnread } = await import('./moments_logic.js')
-    const posts = [row('b','1',3), row('a','2',2), row('b','3',1,false), row('b','4',0)]
-    const entries = posts.map(p => ({ target: { dataset:{ moment:p.id }, isConnected:true },
-        isIntersecting:true, intersectionRect:{ width:100, height:24 } }))
-    const seen = new Set(['4'])
-    assert.deepEqual(visibleUnread(entries, posts, 'b', seen), ['1'])
-    assert.deepEqual(visibleUnread(entries, posts, 'a', seen), ['2'])
-    assert.deepEqual(visibleUnread(entries, posts, null, seen), [])
-    entries[0].target.isConnected = false
-    entries[1].intersectionRect.height = 0
-    assert.deepEqual(visibleUnread(entries, posts, 'b', seen), [])
-    assert.deepEqual(visibleUnread(entries, posts, 'a', seen), [])
+test('to open the timeline of one author is to have seen all of it that is loaded, and nothing of another', async () => {
+    const { unreadOf } = await import('./moments_logic.js')
+    const posts = [row('b', '1', 3), row('a', '2', 2), row('b', '3', 1, false), row('b', '4', 0), row('owner', '5', 0)]
+    assert.deepEqual(unreadOf(posts, 'b'), ['1', '4'])
+    assert.deepEqual(unreadOf(posts, 'a'), ['2'])
+    assert.deepEqual(unreadOf(posts, 'owner'), [])
 })
 
 test('an unsuccessful application response cannot be projected as a timeline', () => {

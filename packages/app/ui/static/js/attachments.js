@@ -252,6 +252,7 @@ let lbRawMode = false
 let lbCurrentText = null
 let lbCurrentImageUrl = ''
 let lbZoom = 1
+let lbTurn = 0
 let lbPanX = 0
 let lbPanY = 0
 let lbDragging = false
@@ -278,15 +279,23 @@ function applyImageTransform() {
     const inBtn = dlg.querySelector('.lb-zoom-in')
     if (lbZoom <= 1) { lbPanX = 0; lbPanY = 0 }
     if (img) {
-        img.style.transform = lbZoom === 1 && lbPanX === 0 && lbPanY === 0
+        // On its side it is made to fit again.
+        const view = img.parentElement
+        const fit = lbTurn % 180 ? Math.min(1, view.clientWidth / img.offsetHeight, view.clientHeight / img.offsetWidth) || 1 : 1
+        img.style.transform = lbZoom === 1 && lbPanX === 0 && lbPanY === 0 && !lbTurn
             ? ''
-            : `translate(${lbPanX}px, ${lbPanY}px) scale(${lbZoom})`
+            : `translate(${lbPanX}px, ${lbPanY}px) scale(${lbZoom * fit}) rotate(${lbTurn}deg)`
         img.classList.toggle('is-zoomed', lbZoom > 1)
         img.classList.toggle('is-dragging', lbDragging)
     }
     if (pct) pct.textContent = `${Math.round(lbZoom * 100)}%`
     if (outBtn) outBtn.disabled = lbZoom <= LB_ZOOM_MIN
     if (inBtn) inBtn.disabled = lbZoom >= LB_ZOOM_MAX
+}
+
+function turnLightbox() {
+    lbTurn = (lbTurn + 90) % 360
+    applyImageTransform()
 }
 
 function setLightboxZoom(next) {
@@ -349,6 +358,7 @@ function ensureLightbox() {
                 <button type="button" class="lb-zbtn lb-zoom-out" aria-label="${esc(tt('缩小', 'Zoom out'))}">${icon('minus', 14)}</button>
                 <button type="button" class="lb-zbtn lb-zoom-pct" aria-label="${esc(tt('重置缩放', 'Reset zoom'))}">100%</button>
                 <button type="button" class="lb-zbtn lb-zoom-in" aria-label="${esc(tt('放大', 'Zoom in'))}">${icon('plus', 14)}</button>
+                <button type="button" class="lb-zbtn lb-turn" aria-label="${esc(tt('旋转', 'Rotate'))}">${icon('retry', 14)}</button>
             </div>
         </div>
     </div>`
@@ -366,6 +376,7 @@ function ensureLightbox() {
         if (e.target.closest('.lb-zoom-out')) { setLightboxZoom(lbZoom - LB_ZOOM_STEP); return }
         if (e.target.closest('.lb-zoom-in')) { setLightboxZoom(lbZoom + LB_ZOOM_STEP); return }
         if (e.target.closest('.lb-zoom-pct')) { resetLightboxZoom(); return }
+        if (e.target.closest('.lb-turn')) { turnLightbox(); return }
         if (e.target.closest('.lb-copy')) {
             if (lbCurrentImageUrl) copyImage(lbCurrentImageUrl)
             else if (lbCurrentText !== null) copy(lbCurrentText, tt('已复制文件内容', 'File content copied'))
@@ -500,11 +511,19 @@ function renderBinaryFallback(cur, dlUrl) {
         + `</div>`
 }
 
+// Which one of how many it is.
+function placeLightbox() {
+    const multi = lbItems.length > 1
+    dlg.querySelector('.lb-count').textContent = multi ? `${lbIndex + 1} / ${lbItems.length}` : ''
+    dlg.querySelector('.lb-nav.prev').hidden = dlg.querySelector('.lb-nav.next').hidden = !multi
+}
+
 async function paintLightbox() {
     if (!dlg || !lbItems.length) return
     const seq = ++lbRenderSeq
     lbCurrentText = null
     lbCurrentImageUrl = ''
+    lbTurn = 0
     resetLightboxZoom()
 
     dlg.setAttribute('aria-label', tt('附件预览', 'Attachment preview'))
@@ -532,10 +551,7 @@ async function paintLightbox() {
     dlg.querySelector('.lb-title').textContent = cur.name || ''
     const baseMeta = cardMetaLine(cur, 'ready')
     metaEl.textContent = baseMeta
-    const multi = lbItems.length > 1
-    dlg.querySelector('.lb-count').textContent = multi ? `${lbIndex + 1} / ${lbItems.length}` : ''
-    prevBtn.hidden = !multi
-    nextBtn.hidden = !multi
+    placeLightbox()
 
     if (dlUrl) {
         dlLink.hidden = false
@@ -654,9 +670,11 @@ function stepLightbox(delta) {
     paintLightbox()
 }
 
-export function openAttachmentPreview(items, index = 0) {
+// `turns`: a picture can be rotated here. The page of moments has a button of its own for that.
+export function openAttachmentPreview(items, index = 0, { turns = false } = {}) {
     if (!Array.isArray(items) || !items.length) return
     const dialogEl = ensureLightbox()
+    dialogEl.querySelector('.lb-turn').hidden = !turns
     revokeTempUrls()
     lbItems = items
     lbIndex = Math.max(0, Math.min(index, items.length - 1))
@@ -665,14 +683,20 @@ export function openAttachmentPreview(items, index = 0) {
     paintLightbox()
 }
 
-// Backward-compatible alias for existing image lightbox callers (e.g. contextmenu.js).
-export const openLightbox = openAttachmentPreview
+// More of them became known, such as the pictures of earlier messages: the one that is shown stays, and has its place among them.
+export function widenPreview(items) {
+    const at = dlg?.open ? items.findIndex((f) => f.url === lbItems[lbIndex].url) : -1
+    if (at < 0) return
+    lbItems = items
+    lbIndex = at
+    placeLightbox()
+}
 
 export function openLightboxFromButton(btn) {
     const group = btn && btn.closest('[data-lightbox-group]')
     if (!group) return
     try {
         const items = JSON.parse(group.dataset.lightboxGroup || '[]')
-        openAttachmentPreview(items, Number(btn.dataset.idx || 0))
+        openAttachmentPreview(items, Number(btn.dataset.idx || 0), { turns: true })
     } catch { /* ignore */ }
 }

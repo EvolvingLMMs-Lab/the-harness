@@ -6,9 +6,8 @@ import json
 import unittest
 from unittest import mock
 
-from test_life_chat import TalkCase  # first: it finds the packages
+from test_life_chat import Routes, TalkCase  # first: it finds the packages
 from test_life_world import until
-from test_tui_agent import Routes
 
 from harness import agent_text
 from harness.cli import GHOST_COMMANDS

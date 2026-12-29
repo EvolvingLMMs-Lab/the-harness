@@ -159,6 +159,20 @@ def _resolve_contained(files_dir: Path, filename: str) -> Path:
     return resolved
 
 
+def attachment_path(server, identity, attachment_id: str) -> Path:
+    """The file of an attachment. A `ValueError` if there is none."""
+    from . import host as app_host
+
+    folder = Path(app_host._identity_row(server, identity)["folder"])
+    try:
+        found = _locate_attachment(folder, None, attachment_id) if _valid_id(attachment_id) else None
+        if found is not None:
+            return _resolve_contained(found[0], str(found[1].get("file") or ""))
+    except (PermissionError, FileNotFoundError):
+        pass
+    raise ValueError(f"no attachment {attachment_id!r}")
+
+
 def serve_attachment(server, body):
     """GET /api/app/attachments/<id> or /api/app/attachments?id=<id>."""
     from . import host as app_host

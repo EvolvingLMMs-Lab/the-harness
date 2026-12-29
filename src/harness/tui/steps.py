@@ -155,7 +155,8 @@ def lines(record, language: str = "en") -> list:
 def details(record, language: str = "en") -> list:
     """(when it began, its first line, the lines under it) of each step, or of how a work ended."""
     if "steps" not in record:
-        return [(record["time"], line.strip().removeprefix("⎿  "), []) for line, _ in lines(record, language)]
+        said = [record["work"]["reason"]] if record.get("work", {}).get("why") else []
+        return [(record["time"], line.strip().removeprefix("⎿  "), said) for line, _ in lines(record, language)]
     return [(one.get("time") or record["time"], *_detail(one, record, language)) for one in record["steps"]]
 
 
@@ -170,6 +171,7 @@ def _detail(step, record, language) -> tuple:
     took = took_text(step["seconds"], language) if (step.get("seconds") or 0) >= 0.05 else ""
     rest += filter(None, [" · ".join(filter(None, (took, *record.get("models", ()))))])
     rest += [f"⎿  {said['outcome']}"] if said["outcome"] else []
+    rest += [f"   {line}" for line in str(step["reason"]).splitlines()] if step.get("why") else []
     output = "" if step_words(step) else str(step.get("output") or "")
     rest += [f"   {line}" for line in output.rstrip().splitlines()]
     if step.get("left_out"):

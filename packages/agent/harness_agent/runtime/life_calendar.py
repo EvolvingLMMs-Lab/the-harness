@@ -149,7 +149,7 @@ class LifeCalendar:
             for at in times:
                 missed = at <= row.get("missed", float("-inf"))
                 planned.append({name: row[name] for name in ("id", "title", "repeat", "note", "kind", "by", "chat")}
-                               | {"start": at, "end": at + lasts, "has_end": bool(row["until"]), "who": row["by"], "planned": True,
+                               | {"start": at, "end": at + lasts, "first": row["at"], "has_end": bool(row["until"]), "who": row["by"], "planned": True,
                                   "missed": missed, "outcome": "missed" if missed else "done" if row["done"] == at else None})
         entries = planned + self._life.activity.shown(start, end, now, holds)
         return {"start": start, "end": end, "entries": sorted(entries, key=lambda row: row["start"]),
