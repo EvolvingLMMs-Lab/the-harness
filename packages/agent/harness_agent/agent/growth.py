@@ -49,7 +49,6 @@ CHOICES, REPLACEABLE, all of them here:
   holds for no later situation (`_in_place_of_what_woke`);
 - that many nodes which are for one object each, as for the messages of one conversation, do not become one for all of these. The price is
   a wake and a node for each; the model can add such a node itself;
-- that in a world of an earlier version the nodes that grew and wake the model, or cover whatever is in an object, are taken out, and not replaced (`outgrown`);
 - what the outcome of a trigger is when two are compared, and that the arguments of a call belong to it (`records.did`);
 - which judgments are taken if as many others would do: those that the node has, then others of a value that it judges, then those that keep the two the farthest apart for the range they are in;
 - that the clock is used only if no number of other judgments does;
@@ -58,8 +57,7 @@ CHOICES, REPLACEABLE, all of them here:
 - that what somebody wrote into a condition is never taken out, only moved or added to;
 - that a leaf which wakes the model is not split by when the situations were, neither by the clock nor by the time of day: once nothing was to be done, that would end what somebody meant to be there. It gets harder to trigger by
   the wakes for which the model was not due;
-- that a node that was rewritten is known by the last record at that moment and what it covered then (`nodes.REWRITTEN`);
-- that what grew in a world of an earlier version and held only until some time after that holds without that end (`without_end`)."""
+- that a node that was rewritten is known by the last record at that moment and what it covered then (`nodes.REWRITTEN`)."""
 
 from __future__ import annotations
 
@@ -74,7 +72,7 @@ from harness_agent.agent import behavior_tree, nodes, situation, thresholds
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Point, Records, may_be, outcome_of
 from harness_agent.agent.tick import FAILURE, SUCCESS, Node, Reach, Tree, handler, reaches, walk
 from harness_agent.agent.wake import DONE, Wake
-from harness_agent.world import World
+from harness_agent.world import Call, Execution, World, WorldObject
 
 MOMENT = 0.001  # seconds that a wake lasts at least, if the clock does not show that it lasted
 BEYOND = 86400.0  # seconds from a time that a judgment of the clock has to hold for to where it ends, if no other time is recorded there
@@ -257,42 +255,23 @@ def _items(item: Any) -> list[dict[str, Any]]:
     return [] if item == nodes.CAUSE else item.get(nodes.ANY, [item])
 
 
-def outgrown(tree: Tree, made: set[str]) -> dict[str, list[str]]:
-    """What is to be taken out of nodes in a world of an earlier version, by the path of a node the names of those it contains no longer: all that grew, or is a part of what did (`made`), and wakes the model, or covers whatever
-    is in an object. No such node grows now. What somebody rewrote stays.
-
-    CHOICE, REPLACEABLE: that they are taken out. What they handled comes to the last node again."""
-    without: dict[str, list[str]] = {}
-
-    def goes(node: Node) -> bool:
-        if node.path in made and node.kind != nodes.SELECTOR:
-            inside = list(node.each())
-            return all(one.path in made and one.rewritten is None for one in inside) and (node.wakes or any(
-                item.get("in") is not None for one in inside for judgment in one.condition for item in _items(judgment["item"])))
-        gone = [child.path for child in node.children if goes(child)]
-        if node.path in made and gone and len(gone) == len(node.children):  # one that was split, of which nothing is left
-            return True
-        if gone:
-            without[node.path] = sorted(map(_name_of, gone))
-        return False
-
-    goes(tree.root)
-    return without
+def all_that_grew(world: World, tree: WorldObject) -> set[str]:
+    """The paths of all nodes that grew, with those in them, and of the parts that these were split into. `tree` is the behavior tree."""
+    inserted: dict[int, list[str]] = {}  # by the execution of `grow` that added them
+    for one in world.executions(program="insert"):
+        if isinstance(one.cause, Call):
+            inserted.setdefault(one.cause.number, []).append(f"{one.path}/{one.result}")
+    paths: set[str] = set()
+    for one in world.executions(object=tree, program="grow"):  # a part can be split again
+        if isinstance(one.cause, Call) and one.cause.program == nodes.CONCLUDE or one.arguments.get("under") in paths:
+            paths.update(inserted.get(one.number, ()))
+    return paths
 
 
-def about_none(condition: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """The condition of a node that grew in a world of an earlier version, with each item of what came that is given without an object as it is now: it grew from what is about none, and that was
-    written as if it was for whatever object. None if there is no such item."""
-    def now(item: Any) -> Any:
-        if item == nodes.CAUSE:
-            return item
-        if nodes.ANY in item:
-            return nodes.any_of(map(now, item[nodes.ANY]))
-        is_so = situation.arrives(item["what"]) and all(item.get(name) is None for name in ("object", "in", "no_object"))
-        return situation.itself(situation.item(item["what"], None)) if is_so else item
-
-    changed = [judgment | {"item": now(judgment["item"])} for judgment in condition]
-    return None if changed == condition else changed
+def inserted(world: World, path: str) -> Execution | None:
+    """The execution that added a node, by its path."""
+    container, _, name = path.rpartition("/")
+    return next((one for one in world.executions(object=world.resolve(container), program="insert", latest_first=True) if one.result == name), None)
 
 
 def _above(node: Node, reach: Reach) -> Reach:
@@ -510,21 +489,6 @@ def _is_old(rewritten: dict[str, Any] | None) -> Callable[[Point], bool]:
     return lambda point: point.last_record <= rewritten["records"] and covered.holds(point.situation())
 
 
-def without_end(world: World, tree: Tree, unit: Unit, records: Records, own: Outcome, grew: float) -> list[dict[str, Any]] | None:
-    """The condition of a leaf that grew in a world of an earlier version at a time, without the judgment that it holds only until some time after that, and determined anew. None if it has no such judgment. One that holds only for
-    the time of one wake was given a time before it grew."""
-    def ends_later(judgment: dict[str, Any]) -> bool:
-        return nodes.kind_of(judgment) == (situation.CLOCK, thresholds.NOT_ABOVE) and judgment["threshold"]["given"] > grew + MOMENT
-
-    if unit.node.rewritten is not None or not any(map(ends_later, unit.node.condition)):
-        return None
-    condition = [judgment for judgment in unit.node.condition if not ends_later(judgment)]
-    points, does = [point for point in records.naming(_what_came(condition)) if unit.above.holds(point.situation())], _Does.of(tree, unit.path, own, unit.path)
-    mine = [point.situation() for point in unit.having(condition).covered(records) if does.is_right(point)]
-    found = _Apart.of(points, does, condition, moved=lambda _side: True).condition(mine, _draws(world, f"{unit.path} without end")) if mine else None
-    return found or condition
-
-
 # The fewest judgments.
 
 
@@ -613,13 +577,7 @@ class _Apart:
 
     def _reached(self, side: Side) -> list[float | None]:
         """The value by which a judgment of this side holds for each of the others, None if there is none."""
-        name, direction = side
-        item = self._items[name]
-        if name in self._first or item.get("id") is None:
-            return [box.get(side) for box in self._boxes]
-        of_an_earlier = _item_name({"what": item["what"], "object": item["object"]}), direction  # its id is not known (`situation.found`)
-        found = ([box[one] for one in (side, of_an_earlier) if one in box] for box in self._boxes)
-        return [_hardest(direction)(values) if values else None for values in found]
+        return [box.get(side) for box in self._boxes]
 
     def _leaves_out(self, side: Side, holds: Callable[[float], bool]) -> int:
         """Which of the others a judgment leaves out, a bit for each."""

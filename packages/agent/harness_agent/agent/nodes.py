@@ -14,7 +14,7 @@ threshold}`: the item is on the blackboard, and its value is `NOT_BELOW` or `NOT
 one at the path contains. With the `id` of the object beside its path it is that one and no other that is at the path later (`situation.item`): so what grows names it. `{"what": what, "no_object": True}` is only
 what is about no object. `{"what": what, "any": [item, ...]}` is each of some items that are named so, and `what` says of what these are. `CAUSE` in
 place of all this is whatever came, each item of that (`situation.arrives`). In a tick for the clock nothing did. The judgment holds if it does for one of the items that it
-names. If none is on the blackboard, it does not hold, whatever the threshold. A condition of an earlier version can name the clock event, which is there no more.
+names. If none is on the blackboard, it does not hold, whatever the threshold.
 
 A condition without an item that came can hold in every tick, and what one change of the world brings can be for several (`executions`).
 

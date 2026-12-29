@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import platform
+import shutil
 import threading
 import unittest
 from unittest import mock
@@ -15,16 +16,14 @@ from test_life_chat import Routes, TalkCase, on_host  # first: it finds the pack
 from test_life_terminal import python, something
 from test_life_world import until
 
-from earlier_agent import before_consent
+from earlier_worlds import BEFORE_TICKS, FIRST, lay
 from harness.sdk import Problem
 from harness_agent import cli, frontends, host
 from harness_agent.agent import Reply
-from harness_agent.app import COMPONENTS, initial_state
-from harness_agent.agent import accessories
-from harness_agent.app.consent import (ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CHOOSE, CONSENT, CONSENTING, CONSENTS, PERMIT, REFUSE, RENEWED, WITHDRAW)
+from harness_agent.app import COMPONENTS
+from harness_agent.app.consent import (ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CHOOSE, CONSENTING, CONSENTS, PERMIT, REFUSE, WITHDRAW)
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
-from harness_agent.runtime.life_consent import LifeConsent
 from harness_agent.runtime.life_terminal import is_here
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.runtime.world_outside import Outside
@@ -463,10 +462,7 @@ class PutAsideTests(AskFirstCase):
             self.call(self.ada, T, "execute", command="echo hi")
 
     def test_after_a_world_from_before_they_decided_commands_are_executed(self):
-        with before_consent():
-            Identity("cy")
-            self.service.life("cy")
-            self.service.close_life("cy")
+        lay(Identity("cy"), BEFORE_TICKS)
         (Identity("cy").world_storage / "world.db").write_bytes(b"this is no database" * 100)
         self.told()
         life = self.service.life("cy")
@@ -524,115 +520,33 @@ class ModelTests(AskFirstCase):
 
 
 class EarlierWorldTests(ConsentCase):
-    """A world that began before participants decided who may call its programs."""
+    """A world that an earlier version stored (`test_life_upgrade`). What participants could not decide on there is as in a new one; what they could is as it was."""
 
-    def setUp(self):
-        with before_consent():
-            super().setUp()
-            self.folder = self.root / "papers"
-            self.folder.mkdir()
-            self.papers = self.ask("workspaces", action="connect", place={"folder": str(self.folder)})["workspace"]["workspace"]
-            self.assertNotIn(PERMIT, self.content(self.ada, T)["programs"])
-            self.assertNotIn("create", self.content(self.ada, "/Agent")["programs"])
-            for path in (T, self.papers):
-                self.assertEqual(self.call(self.ada, path, "execute", command="echo hi"), 1)
-                self.over(1, path)
-            self.say("hello")
-            self.settled(self.ada)
-            self.before, self.last = self.everything(), self.ada._last_execution()
-            self.service.close_life("ada")
-
-    def everything(self):
-        found, ahead = {}, ["/"]
-        with self.ada._world_lock:
-            world = self.ada.world
-            while ahead:
-                path = ahead.pop()
-                for name, obj in world.components(world.resolve(path)):
-                    ahead.append(f"{path.rstrip('/')}/{name}")
-                    found[ahead[-1]] = world.content(obj)
-        return found
-
-    def renewals(self):
-        return [one for one in self.records(self.ada, after=self.last) if one.path == "/App" and one.arguments.get("value", {}).get("kind") == RENEWED]
-
-    def test_it_gets_what_a_new_one_has_and_stays_as_it_is(self):
-        self.ada = self.service.life("ada")
-        self.settled(self.ada)
-        Identity("cy")
-        now, new = self.everything(), self.content(self.service.life("cy"), T)
-        records = list(self.records(self.ada, after=self.last))
-        self.assertEqual([one.arguments["value"]["component"] for one in self.renewals()],
-                         ["App", *(component.name for component in COMPONENTS if component.name != "terminal"), "terminal"])
-        self.assertEqual({one.cause.kind for one in self.renewals()}, {"external event"})
-        self.assertEqual([one.number for one in records if (one.path, one.program) == ("/Agent", "tick")][:1],  # after all of them
-                         [next(one.number for one in records if one.number > self.renewals()[-1].number and one.path == "/Agent")])
-        for name in ("programs", "permissions", CONSENTING, "requests", "last_request"):
-            self.assertEqual(now[T][name], new[name], name)
-        self.assertEqual((now[self.papers][CONSENTING], now[self.papers]["here"]), ([on_host(USER)], True))
-        for path, own in self.before.items():
-            if path.startswith("/App") and PERMIT in now[path].get("programs", {}):
-                kept = {name: value for name, value in own.items() if name not in ("programs", "permissions")}
-                self.assertEqual({name: now[path][name] for name in kept}, kept, path)
-                self.assertLessEqual(own["programs"].items(), now[path]["programs"].items())
-            elif path == "/Agent":
-                new_ones = ("create", *accessories.PROGRAMS, "permit")
-                self.assertEqual({name: value for name, value in now[path]["programs"].items() if name not in new_ones}, own["programs"])
-                self.assertEqual({name: value for name, value in now[path]["permissions"].items() if name not in new_ones}, own["permissions"])
-            elif path.startswith("/Agent/behavior_tree/"):  # but for the thresholds of what the tick triggered
-                self.assertEqual([now[path].get(name) for name in ("kind", "action", "programs")], [own.get(name) for name in ("kind", "action", "programs")])
-            elif path == "/Agent/memory":
-                self.assertEqual(now[path] | {"records": 0, "lines": ""}, own | {"records": 0, "lines": ""})
-                self.assertGreater(now[path]["records"], own["records"])  # what the tick recorded
-                self.assertTrue(now[path]["lines"].startswith(own["lines"]))
-            elif path not in ("/Agent/blackboard", "/Agent/behavior_tree"):
-                self.assertEqual(now[path], own, path)
-        for path in (T, self.papers):
-            for program, given in ((PERMIT, {"kind": ALLOW, "content": {"program": "execute"}}), (CONSENT, {"kind": ALLOW_ONCE, "content": {"request": 1}})):
-                with self.assertRaisesRegex(Refused, "does not let"):
-                    self.call(self.ada, path, program, participant=on_host(USER), **given)
-            self.assertEqual(self.call(self.ada, path, "execute", command="echo hi"), 2)  # as before
-            self.assertEqual((self.over(2, path)["output"], self.content(self.ada, path)["requests"]), ("hi\n", []))
-            self.assertTrue(self.decide(WITHDRAW, path, program="execute")["entered"])
-            with self.assertRaisesRegex(Refused, "does not let"):
-                self.call(self.ada, path, "execute", command="echo hi")
-            self.assertEqual(self.requested(path=path), 1)
-        self.assertEqual(self.call(self.ada, "/Agent", "create", name="tool", content={"programs": {"go": "def run(me, a): return 7"}}), "/tool")
-        self.assertEqual(self.call(self.ada, "/tool", "go"), 7)
-
-        self.settled(self.ada)
-        self.restarted()
-        self.settled(self.ada)
-        self.assertEqual(len(self.renewals()), len(COMPONENTS) + 1)  # once, and the App itself
-
-    def test_nothing_is_executed_between(self):
-        """A node has a command executed for the very event that changes the Terminal: the Agent does that when all has what it has now."""
-        condition = [{"item": {"what": f"external event terminal/{RENEWED}", "object": None}, "direction": "not below", "threshold": 0}]
-        action = {"kind": "call", "path": T, "program": "execute", "arguments": {"command": "echo hi"}}
-        with before_consent(), mock.patch.object(LifeConsent, "renew"):
-            self.ada = self.service.life("ada")
-            node = self.call(self.ada, "/Agent/behavior_tree", "add", kind="leaf", condition=condition, action=action, position=0)
-            self.service.close_life("ada")
-        self.ada = self.service.life("ada")
-        self.settled(self.ada)
-        [record] = [one for one in (self.content(self.ada, f"/Agent/memory/{name}") for name in self.names(self.ada, "/Agent/memory")) if one.get("node") == node]
-        self.assertEqual(record["result"]["returned"], "success")
-        self.over(2)
-        [executed] = [one for one in self.records(self.ada, after=self.last) if one.path == T and one.program == "execute"]
-        self.assertGreater(executed.number, self.renewals()[-1].number)
-
-    def test_the_world_does_not_go_on_without_it(self):
-        told = self.told()
-        folder = Identity("ada").world_storage
-        with mock.patch.object(initial_state, "renew", side_effect=ValueError("no")):
-            life = self.service.life("ada")
-            self.assertIsNone(life.world)
-        self.assertTrue(any("did not get what it has in this version" in text for text in told()))
-        self.assertEqual([one.name for one in folder.parent.iterdir() if one.is_dir()], [folder.name])  # it is not put aside
+    def of(self, version):
         self.service.close_life("ada")
+        shutil.rmtree(self.ada.identity.world_storage)
+        lay(Identity("ada"), version)
         self.ada = self.service.life("ada")
-        self.assertIsNotNone(self.ada.world)
-        self.assertIn(PERMIT, self.content(self.ada, T)["programs"])
+        self.settled(self.ada)
+
+    def test_from_before_they_decided(self):
+        self.of(BEFORE_TICKS)
+        self.assertEqual(self.call(self.ada, T, "execute", command="echo hi"), 1)
+        self.assertEqual((self.over()["output"], self.content(self.ada, T)["requests"]), ("hi\n", []))
+        self.assertTrue(self.decide(WITHDRAW, program="execute")["entered"])
+        with self.assertRaisesRegex(Refused, "does not let"):
+            self.call(self.ada, T, "execute", command="echo hi")
+        self.assertEqual(self.requested(), 1)
+
+    def test_where_the_agent_was_to_ask_first(self):
+        self.of(FIRST)
+        with self.assertRaisesRegex(Refused, "does not let"):
+            self.call(self.ada, T, "execute", command="echo hi")
+        self.assertEqual(self.requested(), 1)
+        self.assertTrue(self.decide(ALLOW_ONCE, request=1)["entered"])
+        self.assertEqual(self.over()["output"], "hi\n")
+        self.assertTrue(self.decide(ALLOW, program="execute")["entered"])
+        self.assertEqual(self.call(self.ada, T, "execute", command="echo hi"), 2)
 
 
 del TalkCase, ConsentCase, AskFirstCase
