@@ -19,7 +19,7 @@ const has = (p) => list.some((x) => x.provider === p)
 export async function draw(ctx) {
     c = ctx
     const [s, got, f] = await Promise.all([ctx.get('/api/app'), ctx.get('/api/app/models'), ctx.get('/api/app/found')])
-    if (!got) return problem(failed.get('/api/app/models'), { title: tt('无法加载模型列表', 'Failed to load models'), retry: 'settings' })
+    if (!got) return problem(failed.get('/api/app/models'), { title: tt('读不到模型', 'Failed to load models'), retry: 'settings' })
     status = s || {}; list = got.models || []; found = f || { agents: [], keys: [], local: [] }
     const llm = status.llm || {}
     const usable = list.filter((m) => m.enabled !== false)
@@ -36,11 +36,11 @@ export async function draw(ctx) {
         ? models.modelSummaryHtml(activeEntry, { effort: curEffort, modelOptions: curOpts })
         : esc(tt('选择模型…', 'Select model…'))
     const state = llm.ready === false ? mark(tt('不可用', 'unavailable'), 'prop') : llm.model ? mark(tt('可用', 'ready'), 'eff') : ''
-    const main = `<div class="lg">${tt('全局默认模型', 'Default model')}</div>`
+    const main = `<div class="lg">${tt('默认', 'Default')}</div>`
         + (usable.length ? `<div class="model-defaults" data-main>`
             + `<div class="sr" data-default-row><div><b id="mm-default">${tt('默认模型', 'Default model')} ${state}</b><small data-default-status></small></div><div class="ctl">${models.modelTriggerHtml({ html: activeHtml, attrs: `aria-labelledby="mm-default" data-default-model data-value="${esc(llm.id || '')}"` })}</div></div>`
             + `</div>`
-            : empty(tt('暂无可用模型', 'No models configured'), ''))
+            : empty(tt('空', 'Empty')))
         + ctx.setting('model.max_output_tokens') + ctx.setting('model.checker') + ctx.setting('model.vision') + ctx.setting('model.stream')
 
     const all = models.bySource(list, { defaultId: llm.id })
@@ -49,14 +49,14 @@ export async function draw(ctx) {
         return `<div class="lg">${esc(g.source)}${badge}</div>`
             + g.models.map((m) => row({
                 title: esc(models.modelLabel(m, { inGroup: true })),
-                sub: esc([m.model && m.model !== 'default' ? m.model : '', (m.efforts || []).length ? tt(`思考强度：${m.efforts.map(models.effortLabel).join('、')}`, `effort: ${m.efforts.map(models.effortLabel).join(', ')}`) : tt('思考强度不可调', 'no effort levels')].filter(Boolean).join(' · ')),
+                sub: esc([m.model && m.model !== 'default' ? m.model : '', (m.efforts || []).length ? tt(`思考强度：${m.efforts.map(models.effortLabel).join('、')}`, `effort: ${m.efforts.map(models.effortLabel).join(', ')}`) : ''].filter(Boolean).join(' · ')),
                 marks: (m.id === llm.id ? mark(tt('默认', 'default'), 'own') : '') + (m.enabled === false ? mark(tt('已停用', 'off'), 'off') : ''),
                 actions: (m.provider === 'custom' ? act(tt('思考强度', 'Efforts'), 'model-efforts', m.id) : '')
                     + act(m.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable'), 'model-enable', m.id, { more: `data-on="${m.enabled === false ? 1 : 0}"` })
                     + act(tt('移除', 'Remove'), 'model-remove', m.id, { danger: true }),
             })).join('')
             + `<div class="btns"><button type="button" class="b" data-act="model-more" data-arg="${esc(g.provider)}" data-source="${esc(g.label)}">${icon('plus', 14)}${esc(tt('浏览更多模型…', 'Browse more models…'))}</button></div>`
-    }).join('') || `<div class="lg">${tt('模型', 'Models')}</div>` + empty(tt('暂无已保存模型', 'No saved models'))
+    }).join('') || `<div class="lg">${tt('模型', 'Models')}</div>` + empty(tt('空', 'Empty'))
 
     const source = (title, sub, p, m, note) => row({ title: esc(title), sub: esc(sub), marks: note || '',
         actions: act(tt('添加…', 'Add…'), 'model-add', '', { more: `data-provider="${esc(p)}" data-model="${esc(m || '')}"` }) })
@@ -70,12 +70,12 @@ export async function draw(ctx) {
         return source(meta.vendor, k.kept ? '' : k.key_env, k.provider, k.model, mark('API Key', 'none'))
     })
     const local = (found.local || []).filter((l) => !has(l.provider)).map((l) => source(`Ollama · ${l.model}`, tt('本地', 'Local'), l.provider, l.model, ''))
-    const here = [...agents, ...keys, ...local].length ? `<div class="lg">${tt('可连接的提供方', 'Available providers')}</div>` + [...agents, ...keys, ...local].join('') : ''
+    const here = [...agents, ...keys, ...local].length ? `<div class="lg">${tt('可连接', 'Available')}</div>` + [...agents, ...keys, ...local].join('') : ''
     const absent = (found.agents || []).filter((a) => a.installed === false && !a.standalone).map((a) => {
         const meta = models.providerDisplay(a.provider, a.name)
         return row({ title: esc(meta.title), marks: agentMark(a), actions: '' })
     })
-    const others = `<div class="lg">${tt('更多提供方', 'More providers')}</div>` + absent.join('')
+    const others = `<div class="lg">${tt('更多', 'More')}</div>` + absent.join('')
         + `<div class="btns"><button type="button" class="b" data-act="model-add">${icon('plus', 14)}${tt('添加提供方…', 'Add provider…')}</button></div>`
     const acpSection = await drawAcpSection(ctx)
     return main + saved + here + others + acpSection

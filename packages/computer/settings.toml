@@ -20,7 +20,7 @@ kind = "int"
 bounds = [1, 16]
 about = "the monitor the agent starts on (1: the primary); it follows the active window to the others"
 title = { en = "Monitor it starts on", zh = "从哪块显示器开始" }
-about_zh = "agent 从哪块显示器开始（1：主显示器）；之后它跟着活动窗口到别的显示器。"
+about_zh = "伙伴从哪块显示器开始（1：主显示器）；之后它跟着活动窗口到别的显示器。"
 
 [computer.max_side]
 default = 1920
@@ -45,7 +45,7 @@ kind = "int"
 bounds = [0, 64]
 about = "workspaces (a background browser, the desktop) that may run at once (0: unlimited)"
 title = { en = "Workspaces at once", zh = "同时运行的工作区" }
-placeholder = { en = "0 means no limit", zh = "0 表示不限" }
+placeholder = { en = "No limit", zh = "不限" }
 about_zh = "同时运行的工作区上限（0 表示不限）。"
 applies = "now"
 
@@ -55,7 +55,7 @@ kind = "int"
 bounds = [0, 32]
 about = "headless Chromes the background browsers share (0: scale on demand)"
 title = { en = "Headless Chromes shared", zh = "共用的无头 Chrome 数" }
-placeholder = { en = "0 scales with demand", zh = "0 表示按需分配" }
+placeholder = { en = "As needed", zh = "按需" }
 about_zh = "后台浏览器共用的无头 Chrome 上限（0 表示按需扩展）。"
 advanced = true
 applies = "now"
@@ -65,6 +65,7 @@ default = "system"
 bounds = [0, 35]
 about = "the language a background browser asks websites for: a tag such as en-US (its pages' navigator.language, Accept-Language, dates and numbers), or system (the computer's)"
 title = { en = "Language the background browser asks for", zh = "后台浏览器请求的语言" }
+placeholder = { en = "en-US, or system", zh = "en-US，或 system" }
 about_zh = "后台浏览器向网站请求的语言：一个标签，比如 en-US（影响页面的 navigator.language、Accept-Language、日期和数字），或 system（跟随电脑）。"
 check = "harness_computer.workspaces:browser_locale"
 
@@ -74,7 +75,7 @@ kind = "choice"
 choices = ["off", "tiled", "cascade"]
 about = "background browsers headless (off), or as windows on a screen, one per conversation or agent, opening as each starts, to watch or record them: tiled in a grid (tiled), or overlapping in a cascade as a person leaves windows, each agent's pointer shown with its name (cascade)"
 title = { en = "Show background browsers", zh = "显示后台浏览器窗口" }
-about_zh = "后台浏览器是无头的（off），还是作为屏幕上的窗口，每个对话或 agent 一个，方便观看或录制：平铺成网格（tiled），或像人留下的窗口那样层叠，每个 agent 的指针带着它的名字（cascade）。"
+about_zh = "后台浏览器是无头的（off），还是作为屏幕上的窗口，每个对话或伙伴一个，方便观看或录制：平铺成网格（tiled），或像人留下的窗口那样层叠，每个伙伴的指针带着它的名字（cascade）。"
 labels = { off = { en = "Hidden (headless)", zh = "不显示（无头）" }, tiled = { en = "Windows in a grid", zh = "窗口平铺" }, cascade = { en = "Windows in a cascade", zh = "窗口层叠" } }
 
 [computer.browser_display]
@@ -182,7 +183,7 @@ kind = "choice"
 choices = ["never", "ask_each", "ask_once_app", "ask_once_session", "when_idle", "allow"]
 about = "when an agent may use the real mouse and keyboard, where no rule says otherwise: never, ask each step, ask once per app or per session, when the user is idle, allow"
 title = { en = "Using your real mouse and keyboard", zh = "使用你真实的鼠标键盘" }
-about_zh = "agent 什么时候可以用真实的鼠标键盘（没有规则另外规定时）。"
+about_zh = "伙伴什么时候可以用真实的鼠标键盘（没有规则另外规定时）。"
 labels = { never = { en = "Never", zh = "从不" }, ask_each = { en = "Ask at every step", zh = "每一步都问" }, ask_once_app = { en = "Ask once per app", zh = "每个应用问一次" }, ask_once_session = { en = "Ask once per conversation", zh = "每个对话问一次" }, when_idle = { en = "When you are away from the computer", zh = "你离开电脑时" }, allow = { en = "Allow", zh = "允许" } }
 
 [physical.rules]
@@ -191,7 +192,7 @@ kind = "rules"
 bounds = [0, 200]
 about = "levels for a session, an agent, an app, a window or a kind of action (pointer, drag, keyboard, clipboard, foreground); the most specific matching rule wins"
 title = { en = "Rules for single apps, windows and actions", zh = "单个应用、窗口和动作的规则" }
-about_zh = "给一个会话、一个 agent、一个应用、一个窗口或一种动作（指针、拖动、键盘、剪贴板、前台）单独定的档位；最具体的那条生效。"
+about_zh = "给一个会话、一个伙伴、一个应用、一个窗口或一种动作（指针、拖动、键盘、剪贴板、前台）单独定的档位；最具体的那条生效。"
 check = "harness_computer.physical:check_rules"
 fields = { app = "text", window = "text", action = ["pointer", "drag", "keyboard", "clipboard", "foreground"], agent = "id", session = "id" }
 example = { level = "never", app = "app" }
@@ -213,22 +214,22 @@ default = 3.0
 kind = "float"
 bounds = [0.5, 60.0]
 about = "an agent holding the input lock gives it to the next in line after this long"
-title = { en = "Seconds one agent may hold the input", zh = "一个 agent 最多占用输入几秒" }
-about_zh = "一个 agent 占着鼠标键盘超过这么久，就让给排在后面的。"
+title = { en = "Seconds one agent may hold the input", zh = "一个伙伴最多占用输入几秒" }
+about_zh = "一个伙伴占着鼠标键盘超过这么久，就让给排在后面的。"
 
 [physical.yield_on_user_input]
 default = true
 kind = "bool"
 about = "refuse an agent's step while the user uses the computer"
 title = { en = "Give way while you use the computer", zh = "你在用电脑时让开" }
-about_zh = "你正在用电脑时，拒绝 agent 的这一步。"
+about_zh = "你正在用电脑时，拒绝伙伴的这一步。"
 
 [physical.corner_stop]
 default = true
 kind = "bool"
 about = "the pointer in a corner of the screen stops the agent"
 title = { en = "A screen corner stops it", zh = "把指针移到屏幕角落就停" }
-about_zh = "把鼠标指针移到屏幕的一个角落，agent 就停下。"
+about_zh = "把鼠标指针移到屏幕的一个角落，伙伴就停下。"
 
 [privacy.level]
 default = "presence"
@@ -245,7 +246,7 @@ kind = "rules"
 bounds = [0, 200]
 about = "levels for a session, an agent, a workspace kind (desktop, apps, display), an app or a window; the most specific matching rule wins"
 title = { en = "Rules for single apps and windows", zh = "单个应用和窗口的规则" }
-about_zh = "给一个会话、一个 agent、一种工作区（desktop、apps、display）、一个应用或一个窗口单独定的档位；最具体的那条生效。"
+about_zh = "给一个会话、一个伙伴、一种工作区（desktop、apps、display）、一个应用或一个窗口单独定的档位；最具体的那条生效。"
 check = "harness_computer.privacy:check_rules"
 fields = { app = "text", window = "text", workspace = ["desktop", "apps", "display"], agent = "id", session = "id" }
 example = { level = "titles", app = "app" }

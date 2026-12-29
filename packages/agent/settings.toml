@@ -6,18 +6,18 @@ default = ""
 kind = "text"
 bounds = [0, 200]
 scope = "identity"
-about = "per identity: its model, an entry of the model list (its ID, or provider/model); empty: the default model. A chat may use another for itself"
+about = "per agent: its model, an entry of the model list (its ID, or provider/model); empty: the default model. A chat may use another for itself"
 title = { en = "Model", zh = "模型" }
-about_zh = "这个身份的模型：模型列表里的一项（它的 ID，或 提供商/模型）；空：用默认模型。单个对话可以临时换。"
+about_zh = "这个伙伴的模型：模型列表里的一项（它的 ID，或 提供商/模型）；空：用默认模型。单个对话可以临时换。"
 
 [agent.reasoning_effort]
 default = ""
 kind = "choice"
 choices = ["", "default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 scope = "identity"
-about = "per identity: default reasoning effort for this identity's model (empty: follow global default; default: the model's own default)"
+about = "per agent: default reasoning effort for this agent's model (empty: follow global default; default: the model's own default)"
 title = { en = "Reasoning effort", zh = "默认思考强度" }
-about_zh = "这个身份的默认思考强度（空：跟随全局默认；default：模型默认）。"
+about_zh = "这个伙伴的默认思考强度（空：跟随全局默认；default：模型默认）。"
 labels = { "" = { en = "Follow global default", zh = "跟随全局默认" }, default = { en = "The model's default", zh = "模型默认" }, none = { en = "None", zh = "不思考" }, minimal = { en = "Minimal", zh = "最少" }, low = { en = "Low", zh = "低" }, medium = { en = "Medium", zh = "中" }, high = { en = "High", zh = "高" }, xhigh = { en = "Extra high", zh = "很高" }, max = { en = "Max", zh = "最高" } }
 
 [agent.model_options]
@@ -25,9 +25,9 @@ default = {}
 kind = "map"
 bounds = [0, 32]
 scope = "identity"
-about = "per identity: default model options for this identity's model (e.g. context window, fast mode, thinking); unsupported options are ignored"
+about = "per agent: default model options for this agent's model (e.g. context window, fast mode, thinking); unsupported options are ignored"
 title = { en = "Model options", zh = "默认模型选项" }
-about_zh = "这个身份的默认模型选项（如上下文窗口、快速模式、深度思考）；当前模型不支持的选项会被自动忽略。"
+about_zh = "这个伙伴的默认模型选项（如上下文窗口、快速模式、深度思考）；当前模型不支持的选项会被自动忽略。"
 
 [agent.wakes_at_once]
 default = 4
@@ -35,9 +35,9 @@ kind = "int"
 bounds = [1, 32]
 scope = "identity"
 advanced = true
-about = "per identity: how many times its model executes at once when that is an external agent (Claude Code, Codex, ...), each a process of its own; the others wait for their turn"
-title = { en = "External agents at once", zh = "外部智能体同时运行" }
-about_zh = "这个身份的模型是外部智能体（Claude Code、Codex 等）时，同时运行几个，每个是一个进程；多出来的排队。"
+about = "per agent: how many times its model executes at once when that is an external agent (Claude Code, Codex, ...), each a process of its own; the others wait for their turn"
+title = { en = "External agents at once", zh = "外部 Agent 同时运行" }
+about_zh = "这个伙伴的模型是外部 Agent（Claude Code、Codex 等）时，同时运行几个，每个是一个进程；多出来的排队。"
 
 [agent.autostart]
 default = true
@@ -45,4 +45,4 @@ kind = "bool"
 system = "harness.host.login:autostart"
 about = "global: start the session host at login, so the identities carry on after a restart; the value is whether the login item exists (Windows: a scheduled task, macOS: a LaunchAgent, Linux: a systemd user service), read from the system, and changing it installs or removes the item (the-harness host install / uninstall)"
 title = { en = "Keep working after a restart", zh = "开机后继续工作" }
-about_zh = "登录时启动后台服务，身份在重启后接着生活；以系统里的登录项是否存在为准，改它就是装上或移除登录项。"
+about_zh = "登录时启动后台服务，伙伴在重启后接着生活；以系统里的登录项是否存在为准，改它就是装上或移除登录项。"

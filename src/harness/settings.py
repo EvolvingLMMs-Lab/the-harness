@@ -56,7 +56,7 @@ _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for s
     "general": {
         "language": ("system", "choice", ("system", "zh", "en", "ja"),
                      "the page's language (system: the browser's)", "now"),
-        "theme": ("system", "choice", ("system", "light", "dark"), "light or dark (system: the computer's)", "now"),
+        "theme": ("system", "choice", ("system", "light", "dark"), "the theme of the page: light or dark (system: the computer's)", "now"),
         "thinking": ("collapsed", "choice", ("collapsed", "expanded", "hidden"),
                      "how model thinking is shown in chats: collapsed (single-line header, click or Ctrl+O to inspect), "
                      "expanded (streamed while thinking), or hidden", "now"),
@@ -217,8 +217,8 @@ _WORDS = {
     "general.language": (_t("Language", "语言"), "界面的语言（system：跟随浏览器）。",
                          _labels(("system", "Same as the system", "跟随系统"), ("zh", "中文", "中文"),
                                  ("en", "English", "English"), ("ja", "日本語", "日本語"))),
-    "general.theme": (_t("Appearance", "外观"), "界面的亮暗（system：跟随电脑）。",
-                      _labels(("system", "Same as the system", "跟随系统"), ("light", "Light", "亮色"), ("dark", "Dark", "暗色"))),
+    "general.theme": (_t("Appearance", "外观"), "界面的主题（system：跟随电脑）。",
+                      _labels(("system", "Same as the system", "跟随系统"), ("light", "Light", "浅色"), ("dark", "Dark", "深色"))),
     "general.thinking": (_t("Thinking display", "思考过程"), "对话中思考过程的显示方式：默认折叠（单行状态，点击或 Ctrl+O 查看）、展开（思考时实时展开）或隐藏。",
                          _labels(("collapsed", "Collapsed", "默认折叠"), ("expanded", "Expanded", "展开"),
                                  ("hidden", "Hidden", "隐藏"))),
@@ -235,7 +235,7 @@ _WORDS = {
     "model.model_options": (_t("Model options", "模型选项"),
                             "全局默认模型的额外选项（如上下文窗口、快速模式、深度思考）；当前模型不支持的选项会被自动忽略。", None),
     "model.max_output_tokens": (_t("Tokens per reply", "每次回复的 token 上限"), "每次回复最多多少 token（0：用默认值）。", None,
-                                _t("0 uses the default", "0 表示使用默认值")),
+                                _t("Default", "默认")),
     "model.checker": (_t("Checking model", "校验模型"), "同一提供商里用来检查结果的模型（空：用主模型自己）。", None),
     "model.vision": (_t("Vision model", "视觉模型"), "主模型不能看图时，由同一提供商的这个模型描述画面（空：告诉主模型没有画面）。", None),
     "model.stream": (_t("Stream replies", "流式输出"), "通过 SSE 实时流式接收回复，防止模型长思考时连接静默超时（不支持 SSE 的接口可关闭）。", None),
@@ -245,7 +245,7 @@ _WORDS = {
     "model.think_interval": (_t("Think interval (no longer used)", "思考间隔（已不使用）"), "为旧配置保留，没有作用。", None),
     "session.environment": (_t("Default environment", "新对话默认环境"),
                             "新对话没有指定环境时：ask（每次都问，上次的选择高亮）、last（沿用上次的，不问），或一种环境（none，或已安装的扩展包提供的一种）。", None),
-    "session.agents": (_t("Sub-agents", "子 agent"), "新对话里的子 agent：off（不加载，对话里可以再打开）、on（一开始就加载）。",
+    "session.agents": (_t("Subtasks", "子任务"), "新对话里能不能分出子任务：off（不加载，对话里可以再打开）、on（一开始就加载）。",
                        _labels(("off", "Off until switched on", "默认关，需要时打开"), ("on", "On from the start", "一开始就打开"))),
     "search.provider": (_t("Web search", "联网搜索"),
                         "search() 的搜索引擎：auto（优先用已配的 TAVILY/BRAVE/EXA key，否则默认 Exa 免费端点）、exa、tavily、brave 或 off（关闭且不向模型暴露）。",
@@ -253,10 +253,10 @@ _WORDS = {
                                 ("tavily", "Tavily", "Tavily"), ("brave", "Brave", "Brave"),
                                 ("off", "Off", "关闭"))),
     "environments.attach": (_t("Attach additional environments", "允许接入其他环境"),
-                            "agent 可不可以把另一种环境接进当前对话（任务需要别的环境才有的东西时）。", _LEVELS),
+                            "伙伴可不可以把另一种环境接进当前对话（任务需要别的环境才有的东西时）。", _LEVELS),
     "environments.rules": (_t("Rules for single environments", "单个环境的规则"), "给某一种环境单独定的档位，优先于上面的默认。", None),
-    "approvals.mode": (_t("Execution mode", "默认权限模式"),
-                       "新对话的默认权限：plan（只读计划）、ask（操作前询问）、auto（自动执行工作区操作，高风险项询问）、full（完整权限，除硬安全底线外直接放行）。",
+    "approvals.mode": (_t("Approvals in new chats", "新对话的审批"),
+                       "新对话开始时怎么审批：plan（只读计划）、ask（操作前询问）、auto（自动执行工作区操作，高风险项询问）、full（完整权限，除硬安全底线外都不问）。",
                        _labels(("plan", "Plan", "计划"), ("ask", "Ask", "询问"),
                                ("auto", "Auto", "自动"), ("full", "Full Access", "完整权限"))),
     "approvals.ask": (_t("Actions requiring approval", "需要批准的操作"),
@@ -268,22 +268,23 @@ _WORDS = {
     "approvals.rules": (_t("Rules for single steps", "单种步骤的规则"),
                         "给一种步骤单独定的档位（command、network、write，加上匹配的程序、主机或文件夹），优先于上面的默认。", None),
     "approvals.timeout_minutes": (_t("Approval timeout (minutes)", "审批超时时间（分钟）"), "无人回答时自动取消的等待分钟数（0：一直等待）。", None,
-                                  _t("0 means no timeout", "0 表示一直等待")),
+                                  _t("No timeout", "一直等")),
     "instructions.load": (_t("Instruction files scope", "指令文件加载范围"), "新对话开始时读的指令文件：all（你的和项目的）、user（只读你的）、off（都不读）。",
                           _labels(("all", "Yours and the project's", "你的和项目的"), ("user", "Yours only", "只读你的"), ("off", "None", "都不读"))),
     "instructions.files": (_t("Instruction file names", "指令文件名"), "每个目录里按顺序尝试的文件名，用第一个有内容的。", None,
                            _t("Comma-separated names", "按优先级排列，用逗号分隔")),
     "instructions.root_markers": (_t("Project root markers", "项目根目录的标志"), "往上找到带这些名字之一的文件夹，就是项目的根（逗号分隔）。", None,
                                   _t("Comma-separated names", "用逗号分隔多个名称")),
-    "instructions.max_bytes": (_t("Bytes of instructions read", "读入指令的字节上限"), "对话开始时读入的指令上限（你的和项目的各算）；超过的截掉，并告诉模型怎么读其余的。", None),
+    "instructions.max_bytes": (_t("Bytes of instructions read", "读入指令的字节上限"), "对话开始时读入的指令上限（你的和项目的各算）；超过的截掉，并告诉模型怎么读其余的（0：不读）。", None,
+                               _t("Not read", "不读")),
     "instructions.exclude": (_t("Excluded instruction files", "排除的指令文件"), "永远不读的文件，写成路径模式（逗号分隔）。", None,
                              _t("Comma-separated patterns", "用逗号分隔多个路径模式")),
     "limits.max_steps": (_t("Max model calls per task", "单任务模型调用上限"), "0 表示不限。", None,
-                         _t("0 means no limit", "0 表示不限")),
+                         _t("No limit", "不限")),
     "limits.max_minutes": (_t("Max conversation minutes", "单对话时长上限（分钟）"), "0 表示不限。", None,
-                           _t("0 means no limit", "0 表示不限")),
-    "limits.agent_depth": (_t("Depth of sub-agents", "子 agent 的层数"), "agent 可以往下开几层子 agent：0 不开，1 只有对话的 agent 能开，2 它开的也能再开。", None,
-                           _t("0 disables sub-agents", "0 表示禁用子 agent")),
+                           _t("No limit", "不限")),
+    "limits.agent_depth": (_t("Depth of subtasks", "子任务的层数"), "子任务可以往下分几层：0 不开，1 只有对话能分，2 分出来的也能再分。", None,
+                           _t("None", "不开")),
     "learning.mode": (_t("Learning", "学习"), "怎么学：on（马上生效，可以撤销）、review_first（先等你看过）、frozen（只用不学）、off（不学也不加载学到的）。",
                       _labels(("on", "On: takes effect at once", "打开：学了就生效"), ("review_first", "Review first", "先审再用"),
                               ("frozen", "Use, do not learn", "只用不学"), ("off", "Off", "关掉"),
@@ -299,8 +300,8 @@ _WORDS = {
                                       ("off", "Stop and say which", "停下并说该装哪个"))),
     "packages.registry": (_t("Package registry", "扩展包来源"), "扩展包从哪里来：一个 https 地址或一个文件夹（空：官方 registry）。", None),
     "data.keep_days": (_t("Days conversations are kept", "对话保留天数"), "比这更早的对话在 app 启动时删除（0：一直保留）。", None,
-                       _t("0 means no expiry", "0 表示永久保留")),
-    "access.capabilities": (_t("Web access", "联网"), "这个身份的 agent 能否联网搜索（web_search）和打开网页（browser）。",
+                       _t("Always kept", "一直保留")),
+    "access.capabilities": (_t("Web access", "联网"), "这个伙伴能否联网搜索（web_search）和打开网页（browser）。",
                             _labels(("web_search", "Web search", "联网搜索"), ("browser", "Open web pages", "打开网页"))),
 }
 
@@ -574,31 +575,46 @@ def canonical_section(section: str) -> str:
     return SECTION_ALIASES.get(str(section or ""), str(section or ""))
 
 
+class Refused(ValueError):
+    """A value that a setting does not take, said for a person: str() in English, `zh` in Chinese."""
+
+    def __init__(self, en: str, zh: str):
+        super().__init__(en)
+        self.zh = zh
+
+
 def check(section: str, key: str, value):
-    """`value` for section.key as its kind takes it, or ValueError."""
+    """`value` for section.key as its kind takes it, or Refused, which names the setting by its title."""
     section = canonical_section(section)
     if section not in SCHEMA or key not in SCHEMA[section]:
         raise ValueError(f"no setting {section}.{key}")
-    kind, bounds = SCHEMA[section][key].kind, SCHEMA[section][key].bounds
+    spec = SCHEMA[section][key]
+    kind, bounds, title = spec.kind, spec.bounds, _titled(key, spec)
+
+    def refuse(en: str, zh: str) -> Refused:
+        return Refused(f"“{title['en']}” {en}", f"“{title['zh']}”{zh}")
+
     checker = SCHEMA.checker(section, key) or _CORE_CHECKS.get((section, key))
     if checker is not None and kind != "rules":
         try:
             return checker(value)
         except ValueError as error:
-            raise ValueError(f"{section}.{key}: {error}") from None
+            form = spec.placeholder or {}
+            raise refuse(f"cannot be this: {error}", "填得不对。" + (f"格式：{form['zh']}" if form.get("zh") else "")) from None
     if kind == "choice":
         if value not in bounds:
-            raise ValueError(f"{section}.{key} is one of {', '.join(bounds)}")
+            said = {language: [(spec.labels or {}).get(one, {}).get(language) or str(one) for one in bounds] for language in ("en", "zh")}
+            raise refuse(f"is one of: {', '.join(said['en'])}", f"只能是：{'、'.join(said['zh'])}")
         return value
     if kind == "bool":
         if not isinstance(value, bool):
-            raise ValueError(f"{section}.{key} is true or false")
+            raise refuse("is on or off", "只有开和关")
         return value
     if kind == "map":
         if value is None:
             return {}
         if not isinstance(value, dict):
-            raise ValueError(f"{section}.{key} is a key-value map")
+            raise refuse("is a list of names, each with its value", "要写成名字和值")
         max_entries = bounds[1] if bounds is not None else 32
         cleaned = {}
         for raw_k, raw_v in value.items():
@@ -609,40 +625,43 @@ def check(section: str, key: str, value):
             if v in ("", "default"):
                 continue
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", k):
-                raise ValueError(f"{section}.{key}: invalid key {raw_k!r}")
+                raise refuse(f"has no option called {k!r}", f"里没有 {k} 这一项")
             if len(v) > 128:
-                raise ValueError(f"{section}.{key}.{k} has at most 128 characters")
+                raise refuse(f"has too long a value for {k}: at most 128 characters", f"里 {k} 的值太长，最多 128 个字")
             cleaned[k] = v
         if len(cleaned) > max_entries:
-            raise ValueError(f"{section}.{key} has at most {max_entries} entries")
+            raise refuse(f"has at most {max_entries} entries", f"最多 {max_entries} 项")
         return cleaned
     if kind == "rules":
         if not isinstance(value, (list, tuple)):
-            raise ValueError(f"{section}.{key} is a list of rules")
+            raise refuse("is a list of rules", "要是一组规则")
         if len(value) > bounds[1]:
-            raise ValueError(f"{section}.{key} has at most {bounds[1]} rules")
+            raise refuse(f"has at most {bounds[1]} rules", f"最多 {bounds[1]} 条规则")
         if checker is None:
             raise ValueError(f"{section}.{key}: nothing checks its rules here")
         try:
             return checker(value)
         except ValueError as error:
-            raise ValueError(f"{section}.{key}: {error}") from None
+            raise refuse(f"has a rule that is not right: {error}", "里有一条规则没有填对") from None
     if kind in ("int", "float"):
-        if isinstance(value, bool):
-            raise ValueError(f"{section}.{key} is a number")
-        try:
-            number = int(value) if kind == "int" else float(value)
-        except (TypeError, ValueError):
-            raise ValueError(f"{section}.{key} is a number") from None
-        if kind == "int" and float(value) != number:
-            raise ValueError(f"{section}.{key} is a whole number")
         low, high = bounds
+        try:
+            number = None if isinstance(value, bool) else int(value) if kind == "int" else float(value)
+            if number is not None and kind == "int" and float(value) != number:
+                raise refuse("is a whole number", "要填整数")
+        except Refused:
+            raise
+        except (TypeError, ValueError, OverflowError):
+            number = None
+        if number is None:
+            raise refuse("is a number", "要填数字")
         if not low <= number <= high:
-            raise ValueError(f"{section}.{key} is between {low} and {high}")
+            low, high = (f"{one:g}" if kind == "float" else one for one in bounds)
+            raise refuse(f"is from {low} to {high}", f"要在 {low} 到 {high} 之间")
         return number
     text = str(value if value is not None else "").strip()
     if len(text) > bounds[1]:
-        raise ValueError(f"{section}.{key} has at most {bounds[1]} characters")
+        raise refuse(f"has at most {bounds[1]} characters", f"最多 {bounds[1]} 个字")
     return text
 
 
@@ -1002,13 +1021,21 @@ def _system(reference: str):
     return getattr(importlib.import_module(module), attribute)
 
 
+def _titled(key: str, spec: Setting) -> dict:
+    """What a setting is called, {en, zh}: its title, or its key made readable."""
+    words = key.replace("_", " ")
+    plain = words[:1].upper() + words[1:]
+    en = str((spec.title or {}).get("en") or plain)
+    return {"en": en, "zh": str((spec.title or {}).get("zh") or en)}
+
+
 def describe(section: str, key: str, spec: Setting) -> dict:
     """One setting as a frontend draws it: the Setting's own fields, and
 
         name         section.key, the name it has everywhere (config, the API, the command line)
         title        {en, zh}: what it is called
         hint         {en, zh}: short text below the title, or None
-        placeholder  {en, zh}: format or special values shown in an empty field, or None
+        placeholder  {en, zh}: format shown in an empty field, or of a number what 0 means, shown in place of 0; or None
         about        {en, zh}: full reference for search and documentation (`description` is the same)
         type         its kind: choice, bool, int, float, text or rules
         choices      for a choice, its values in order (as `bounds`); else None
@@ -1024,11 +1051,7 @@ def describe(section: str, key: str, spec: Setting) -> dict:
 
     A setting whose package gives no title is called by its key's words; a choice without a
     label, by its value."""
-    words = key.replace("_", " ")
-    plain = {"en": words[:1].upper() + words[1:], "zh": words[:1].upper() + words[1:]}
-    title = {**plain, **{lang: str(text) for lang, text in (spec.title or {}).items() if text}}
-    if "zh" not in (spec.title or {}):
-        title["zh"] = title["en"]
+    title = _titled(key, spec)
     choices = options = labels = None
     if spec.kind == "choice":
         given = spec.labels or {}
@@ -1056,7 +1079,7 @@ SURFACES = ("app", "tui")
 
 CATALOG_PAGES = (
     {"id": "general", "scope": "global", "title": {"en": "General", "zh": "通用"}, "aliases": ()},
-    {"id": "model", "scope": "global", "title": {"en": "Models & Agents", "zh": "模型与代理"}, "aliases": ("models", "models & providers")},
+    {"id": "model", "scope": "global", "title": {"en": "Models & External Agents", "zh": "模型与外部 Agent"}, "aliases": ("models", "models & providers")},
     {"id": "safety", "scope": "global", "title": {"en": "Safety & Defaults", "zh": "权限与安全"}, "aliases": ("permissions", "computer")},
     {"id": "rules", "scope": "global", "title": {"en": "Rules", "zh": "规则"}, "aliases": ("instructions",)},
     {"id": "skills", "scope": "global", "title": {"en": "Skills", "zh": "技能"}, "aliases": ()},
@@ -1065,6 +1088,7 @@ CATALOG_PAGES = (
     {"id": "about", "scope": "global", "title": {"en": "Data & About", "zh": "数据与关于"}, "aliases": ()},
     {"id": "profile", "scope": "identity", "title": {"en": "Profile", "zh": "概览"}, "aliases": ("personalization", "data")},
     {"id": "channels", "scope": "identity", "title": {"en": "Channels", "zh": "渠道"}, "aliases": ("channels & sources",)},
+    {"id": "tools", "scope": "identity", "title": {"en": "Tools & Permissions", "zh": "工具与权限"}, "aliases": ("access",)},
     {"id": "budget", "scope": "identity", "title": {"en": "Budget", "zh": "额度"}, "aliases": ()},
     {"id": "usage", "scope": "identity", "title": {"en": "Usage", "zh": "用量"}, "aliases": ()},
 )
@@ -1109,7 +1133,7 @@ _SECTION_PAGE = {
     "app": "about",
     "agent": "profile",
     "learning": "skills",
-    "access": "profile",
+    "access": "tools",
 }
 
 _KEY_PAGE = {

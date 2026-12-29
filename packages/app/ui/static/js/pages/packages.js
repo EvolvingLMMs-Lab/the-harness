@@ -16,7 +16,7 @@ let installed = new Set()
 export async function draw(ctx) {
     c = ctx
     const [st, host] = await Promise.all([ctx.get('/api/app/packages'), ctx.get('/api/host')])
-    if (!st) return problem(failed.get('/api/app/packages'), { title: tt('无法加载扩展包', 'Failed to load packages'), retry: 'settings' })
+    if (!st) return problem(failed.get('/api/app/packages'), { title: tt('读不到扩展包', 'Failed to load packages'), retry: 'settings' })
     const rows = st.packages || []
     installed = new Set(rows.map((p) => p.name))
     const left = Object.entries((host && host.problems) || {})
@@ -27,15 +27,15 @@ export async function draw(ctx) {
         + (rows.length ? rows.map((p) => {
             const shown = p.shown || {}
             return row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(shown.problem || p.summary || shown.summary || ''),
-                marks: (shown.problem ? mark(tt('有问题', 'problem'), 'failed') : '') + (p.link ? mark(tt('链接到文件夹', 'linked folder'), 'none') : '') + mark(p.enabled === false ? tt('关', 'off') : tt('开', 'on'), p.enabled === false ? 'off' : 'eff'),
-                actions: act(p.enabled === false ? tt('打开', 'Enable') : tt('关掉', 'Disable'), 'package-enable', p.name, { more: `data-on="${p.enabled === false ? 1 : 0}"` })
+                marks: (shown.problem ? mark(tt('有问题', 'problem'), 'failed') : '') + (p.link ? mark(tt('链接到文件夹', 'linked folder'), 'none') : '') + (p.enabled === false ? mark(tt('已停用', 'off'), 'off') : ''),
+                actions: act(p.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable'), 'package-enable', p.name, { more: `data-on="${p.enabled === false ? 1 : 0}"` })
                     + (p.link ? '' : act(tt('更新', 'Update'), 'package-update', p.name)) + act(tt('移除', 'Remove'), 'package-remove', p.name, { danger: true }) })
         }).join('') + (rows.some((p) => !p.link) ? `<div class="btns"><button type="button" class="b" data-act="package-update" data-arg="">${icon('retry', 14)}${tt('全部更新', 'Update all')}</button></div>` : '')
-            : empty(tt('暂无已安装扩展包', 'No packages installed'), ''))
+            : empty(tt('空', 'Empty')))
         + `<div class="lg">${tt('目录', 'Registry')}</div>`
-        + `<div class="finder"><input type="search" id="pkg-q" value="${esc(query)}" placeholder="${tt('按名字或用途找扩展包', 'Find a package by name or by what it is for')}" aria-label="${tt('找扩展包', 'Find packages')}"></div><div id="pkg-results" aria-live="polite">${loading(tt('正在加载目录…', 'Loading registry…'))}</div>`
-        + `<div class="lg">${tt('从自定义来源安装', 'Install from custom source')}</div><p>${tt('文件夹、压缩包的地址，或 git 仓库（github:OWNER/REPO）', 'A folder, the address of an archive, or a git repository (github:OWNER/REPO)')}</p>`
-        + `<div class="finder"><input type="text" id="pkg-source" spellcheck="false" placeholder="github:OWNER/REPO" aria-label="${tt('来源', 'Source')}"><button type="button" class="b" data-act="package-install-source">${tt('安装…', 'Install…')}</button></div><div id="pkg-status" role="status"></div>`
+        + `<div class="finder"><input type="search" id="pkg-q" value="${esc(query)}" placeholder="${tt('搜索', 'Search')}" aria-label="${tt('搜索扩展包', 'Search packages')}"></div><div id="pkg-results" aria-live="polite">${loading(tt('正在加载目录…', 'Loading registry…'))}</div>`
+        + `<div class="lg">${tt('从别处安装', 'Install from elsewhere')}</div>`
+        + `<div class="finder"><input type="text" id="pkg-source" spellcheck="false" placeholder="${tt('文件夹、压缩包地址或 github:OWNER/REPO', 'Folder, archive address or github:OWNER/REPO')}" aria-label="${tt('来源', 'Source')}"><button type="button" class="b" data-act="package-install-source">${tt('安装…', 'Install…')}</button></div><div id="pkg-status" role="status"></div>`
 }
 
 async function search() {
@@ -43,13 +43,13 @@ async function search() {
     const asked = query
     const got = await get('/api/app/packages/search', { q: query })
     if (asked !== query || !box.isConnected) return
-    if (!got) { box.innerHTML = problem(failed.get('/api/app/packages/search'), { title: tt('无法加载目录', 'Failed to load registry'), retry: 'package-search' }); return }
-    if (got.error) { box.innerHTML = problem({ error: got.error, fix: tt('检查网络，或者在上面的"目录地址"里换一个。', 'Check the network, or give another registry address above.') }, { title: tt('无法加载目录', 'Failed to load registry'), retry: 'package-search' }); return }
+    if (!got) { box.innerHTML = problem(failed.get('/api/app/packages/search'), { title: tt('读不到目录', 'Failed to load the registry'), retry: 'package-search' }); return }
+    if (got.error) { box.innerHTML = problem({ error: got.error, fix: tt('检查网络，或者换一个扩展包来源。', 'Check the network, or give another registry above.') }, { title: tt('读不到目录', 'Failed to load the registry'), retry: 'package-search' }); return }
     const rows = got.results || []
     box.innerHTML = rows.length ? rows.map((p) => row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(p.summary || ''),
         marks: installed.has(p.name) ? mark(tt('已安装', 'installed'), 'eff') : '',
         actions: installed.has(p.name) ? '' : act(tt('安装', 'Install'), 'package-install', p.name, { glyph: 'plus' }) })).join('')
-        : empty(query ? tt(`目录里没有匹配“${query}”的包`, `No package in the registry matches "${query}"`) : tt('目录是空的', 'The registry is empty'))
+        : empty(query ? tt('没有找到', 'Nothing found') : tt('空', 'Empty'))
 }
 
 export function wire(ctx, pane) {
@@ -68,7 +68,7 @@ async function install(source) {
     if (r.ok && r.data && r.data.needs_trust) {
         const found = r.data.found || []
         say('')
-        const go = await confirm({ title: tt('安装目录之外的包？', 'Install a package from outside the registry?'),
+        const go = await confirm({ title: tt('安装来自别处的扩展包？', 'Install a package from elsewhere?'),
             text: found.map((f) => ((f.shown || {}).lines || [`${f.name} ${f.version || ''}`]).join(' · ')).join('\n') + '\n\n' + tt('它带的代码没有人审过，装上后会在这台电脑上运行。', 'Nobody reviewed the code it brings, and once installed it runs on this computer.'),
             yes: tt('信任并安装', 'Trust and install'), danger: true })
         if (!go) return
@@ -102,7 +102,7 @@ export function actions() {
         return c.reload()
     })
     on('package-remove', async (n) => {
-        if (!(await confirm({ title: tt(`移除扩展包 ${n.dataset.arg}？`, `Remove the package ${n.dataset.arg}?`), text: tt('它提供的环境、技能或渠道不再可用；数据不动。', 'What it provides (environments, skills, channels) is no longer available; data is not touched.'), yes: tt('移除', 'Remove'), danger: true }))) return
+        if (!(await confirm({ title: tt(`移除扩展包 ${n.dataset.arg}？`, `Remove the package ${n.dataset.arg}?`), text: tt('它的工作区、技能和渠道将不能再用，数据保留。', 'Its workspaces, skills and channels will be unavailable. Data is kept.'), yes: tt('移除', 'Remove'), danger: true }))) return
         const r = await post('/api/app/packages/remove', { name: n.dataset.arg })
         if (!r.ok) return said(r)
         if (c && c.app && c.app.reloadSettings) await c.app.reloadSettings()

@@ -9,7 +9,7 @@ export async function draw(ctx) {
         + `<div class="lg">${tt('外观', 'Appearance')}</div>`
         + ctx.setting('general.language')
         + ctx.setting('general.theme')
-        + `<div class="lg">${tt('对话', 'Chat')}</div>`
+        + `<div class="lg">${tt('网络', 'Web')}</div>`
         + ctx.setting('search.provider')
         + `<div class="lg">${tt('通知与启动', 'Notifications & Startup')}</div>`
         + ctx.setting('general.notifications')
