@@ -94,6 +94,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     "calendar": {
         "created by you": ("由你创建", "Created by you"), "created by the agent": ("由助手创建", "Created by assistant"), "created by": ("由 {name} 创建", "Created by {name}"),
         "requested": ("受托执行", "Requested task"), "on its own": ("自主执行", "Autonomous run"),
+        "task": ("任务", "Task"), "reminder": ("提醒", "Reminder"), "goal": ("目标", "Goal"), "plan": ("打算", "Plan"),
     },
     "participant": {"you": ("你", "You"), "agent": ("助手", "Assistant"), "app": ("App", "App")},
     "quota": {

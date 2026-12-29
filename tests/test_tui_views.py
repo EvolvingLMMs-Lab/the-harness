@@ -81,7 +81,7 @@ class CalendarTests(unittest.TestCase):
         self.assertNotIn("battery low", text)
         self.assertRegex(text, r"11:00–12:00 +⏸ +autonomous paused +until 12:00")
         self.assertRegex(text, r"13:00–15:00 +☾ +asleep +until 15:00")
-        self.assertRegex(text, r"09:00–09:30 +· +weekly report +Created by you · goal · weekly")
+        self.assertRegex(text, r"09:00–09:30 +· +weekly report +Created by you · Goal · weekly")
         self.assertEqual(items[-1]["id"], "c1")
 
     def test_a_month_has_a_row_for_every_day(self):

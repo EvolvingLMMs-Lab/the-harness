@@ -760,6 +760,8 @@ def calendar(server, body):
         remove   {id}
         restore  {id}: create an entry anew with what was in one that was removed (no id: the last one removed)
 
+    An entry that repeats is there once for each of its times, and `first` is its own time: that is what `at` changes.
+
     An entry is an object of the agent's world, and its `id` the path of it; the last step of the path will do. What is
     asked for is done there as what the person at the frontend does (`exchange`)."""
     found = _life(server, body)
