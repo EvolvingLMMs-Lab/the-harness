@@ -24,6 +24,7 @@ what comes in them is told in lines starting with "—"."""
 import asyncio
 import difflib
 import io
+from itertools import zip_longest
 import locale
 import os
 from pathlib import Path
@@ -435,15 +436,13 @@ class Chat(Commands):
             return f"{key} to {words}" if key else None
 
         session = not self._identity_chat()
-        twice = lambda key: f", {key} twice to leave" if key else ""  # noqa: E731
-        interrupt, leave = self.keymap.key("app:interrupt"), self.keymap.key("app:exit")
         newline = [key for key in self.keymap.of("chat:newline")]
         reported = terminal_setup.shift_enter()
         if reported != "native":
             newline = [key for key in newline if key != "shift+enter"]
         first = [row("chat:submit", "send"), "! for shell mode", "!! to run without sending", "/ for commands", "@ for file paths",
-                 f"{complete} to complete" if (complete := self.keymap.key("autocomplete:accept")) else None, "\\⏎ for newline", row("chat:cancel", "stop"), "esc esc to clear input" if self.keymap.key("chat:cancel") == "esc" else None,
-                 f"{interrupt} to stop{twice(interrupt)}" if interrupt else None]
+                 row("autocomplete:accept", "complete"), "\\⏎ for newline", row("chat:cancel", "stop"),
+                 "esc esc to clear input" if self.keymap.key("chat:cancel") == "esc" else None, row("app:interrupt", "stop, twice to leave")]
         second = [row("chat:cycleMode", "cycle approval level"),
                   row("app:toggleTranscript", "see the transcript"),
                   row("app:toggleTimeline", "see the timeline") if session else None,
@@ -454,18 +453,22 @@ class Chat(Commands):
         third = [row("chat:undo", "undo"), "ctrl+z to suspend" if sys.platform != "win32" else None,
                  row("chat:imagePaste", "paste images"), row("chat:modelPicker", "switch model"),
                  row("chat:stash", "stash prompt"), row("chat:externalEditor", "edit in $EDITOR"),
-                 f"{leave} to delete{twice(leave)}" if leave else None, "readline keys to edit", "/keybindings to customize"]
+                 row("app:exit", "delete, twice to leave"), "readline keys to edit", "/keybindings to customize"]
         return [[text for text in column if text] for column in (first, second, third)]
 
-    def _keys(self):
+    def shortcut_rows(self, room: int) -> list:
+        """The rows of the keys, in fewer columns where three have no room."""
         columns = self.shortcuts()
-        widths = [max(len(text) for text in column) + 3 for column in columns]
-        out = []
-        for index in range(max(len(column) for column in columns)):
-            for column, width in zip(columns, widths):
-                out.append(("class:help", "  " + (column[index] if index < len(column) else "").ljust(width)))
-            out.append(("", "\n"))
-        return out[:-1]
+        every = [text for column in columns for text in column]
+        for count in range(len(columns), 0, -1):
+            widths = [max(map(len, column)) + 3 for column in columns]
+            if sum(widths) - 3 <= room or count == 1:
+                return ["".join(map(str.ljust, row, widths)).rstrip() for row in zip_longest(*columns, fillvalue="")]
+            size = -(-len(every) // (count - 1))
+            columns = [every[at:at + size] for at in range(0, len(every), size)]
+
+    def _keys(self):
+        return [("class:help", "\n".join(f"  {row}" for row in self.shortcut_rows(self._columns() - 3)))]
 
     @property
     def session(self):
@@ -688,6 +691,9 @@ class Chat(Commands):
         buffer = self.buffer
         state = buffer.complete_state
         slash = buffer.text.startswith("/") and " " not in buffer.text
+        typed = find(buffer.text[1:]) if slash else None
+        if typed is not None and self.available(typed[0]) is not None:
+            slash = False  # a command that this conversation has not is answered so: /mode is not taken for /model
         if state and state.completions and (state.current_completion or slash):
             # A completion picked (or the command the letters name): taken; Enter sends once nothing changes.
             picked = state.current_completion or state.completions[0]

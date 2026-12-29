@@ -527,11 +527,9 @@ def state_text(life_status) -> str:
 
 
 def spend(life) -> list[str]:
-    """What the identity spent today, and what it may spend if there is a limit; nothing where no dollars are counted."""
-    if not life or life.get("budget_available") is False or life.get("spent_today") is None:
-        return []
-    quota = life.get("quota") or {}
-    return [f"${float(life['spent_today']):.2f} today", *([" ".join(spending.quota_rows(quota)[0])] if quota.get("limit") is not None else [])]
+    """What the identity spent today, where dollars are counted, and what it may spend, if there is a limit."""
+    counted, quota = life.get("budget_available") is not False and life.get("spent_today") is not None, life.get("quota") or {}
+    return [*([f"${float(life['spent_today']):.2f} today"] if counted else []), *([" ".join(spending.quota_rows(quota)[0])] if quota.get("limit") is not None else [])]
 
 
 def lines(record, language: str = "en") -> list:

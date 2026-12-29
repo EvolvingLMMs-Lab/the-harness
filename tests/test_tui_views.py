@@ -510,6 +510,7 @@ class StatusTests(unittest.TestCase):
     def test_spending_in_the_status_line(self):
         self.assertEqual(life_view.spend({"spent_today": 0.4567, "quota": {"limit": None, "left": 100}}), ["$0.46 today"])
         self.assertEqual(life_view.spend({"spent_today": 0.4567, "quota": {"limit": 5.0, "left": 90}}), ["$0.46 today", "24-hour limit $5"])
+        self.assertEqual(life_view.spend({"budget_available": False, "spent_today": None, "quota": {"limit": 5.0, "left": 90}}), ["24-hour limit $5"])
 
 
 class SettingsTests(unittest.IsolatedAsyncioTestCase):

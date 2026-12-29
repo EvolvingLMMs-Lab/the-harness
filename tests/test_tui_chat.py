@@ -415,6 +415,18 @@ class WorkingTests(Driven):
         await self.press(TAB, " the inbox", ENTER)
         self.assertEqual(self.sent, [("Use your skill tidy-notes. the inbox", [])])
 
+    async def test_a_command_that_is_not_here_is_not_taken_for_one_that_begins_so(self):
+        chat = await self.open(Host())
+        opened, chat.do_model = [], lambda words: opened.append(words)
+        await self.press("/mode")
+        await self.until(lambda: chat.buffer.complete_state is not None)
+        await self.press(ENTER)
+        self.assertEqual((opened, self.printed[-1]), ([], "/mode is for a session, and none is open here"))
+        await self.press("/mod")
+        await self.until(lambda: chat.buffer.complete_state is not None)
+        await self.press(ENTER)
+        self.assertEqual(opened, [""])
+
     async def test_the_status_names_what_it_must(self):
         host = Host()
         chat = await self.open(host)

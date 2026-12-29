@@ -42,11 +42,6 @@ class Commands:
         help has its tabs."""
         from .. import __version__
 
-        columns = self.shortcuts()
-        widths = [max(len(text) for text in column) + 3 for column in columns]
-        keys_ = ["".join((column[index] if index < len(column) else "").ljust(width)
-                         for column, width in zip(columns, widths)).rstrip()
-                 for index in range(max(len(column) for column in columns))]
         room = max(self._columns() - 2, 40)
 
         def entry(usage, about):
@@ -59,7 +54,7 @@ class Commands:
         for name, found in sorted(self.offered().items()):
             other = f" (also {', '.join('/' + alias for alias in found.aliases)})" if found.aliases else ""
             listed += entry(f"/{name} {found.words}".strip(), found.note + other)
-        tabs = [("general", [*wrap(ABOUT, room), "", "Shortcuts", *keys_, "", f"For more help: {DOCS}"]),
+        tabs = [("general", [*wrap(ABOUT, room), "", "Shortcuts", *self.shortcut_rows(room), "", f"For more help: {DOCS}"]),
                 ("commands", ["Browse the commands:", "", *listed])]
         if self.skills:
             tabs.append(("skills", ["Skills are called by their name:", "",

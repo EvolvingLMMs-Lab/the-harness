@@ -101,6 +101,10 @@ class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
             missing = [action for action, (context, _) in ACTIONS.items() if context in ("Global", "Chat") and action != "chat:newline"
                        and (key := chat.keymap.key(action)) and not re.search(rf"(?:^|\s){re.escape(key)} ", panel, re.MULTILINE)]
             self.assertEqual(missing, ["app:toggleTimeline"] if identity else [])
+            for room in (120, 80, 60, 40):
+                rows = chat.shortcut_rows(room)
+                self.assertLessEqual(max(map(len, rows)), room)
+                self.assertTrue(all(any(text in row for row in rows) for column in chat.shortcuts() for text in column), room)
 
     def test_tui_calendar_repeats_match_backend_and_clear_sends_none(self):
         # Every TUI repeat option coerced via (opt or None) must be accepted by the calendar.
