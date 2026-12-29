@@ -147,7 +147,7 @@ agent 缺的是对话所在的环境，所以环境会作为工具交给它：�
 
 边想边执行的程序、反应规则、学习库和预算属于 The Harness 自己的 agent。要用到它们的任务（`--library`、`--learn`、预算）需要带 API key 的模型或本机模型。
 
-首次引导、`the-harness model` 和 **设置 › 模型与代理** 固定列出 Claude Code、Codex、Gemini CLI 和 Grok，各带一个状态；同一个列表里的 **More agents…** 列出 ACP Registry 里其余所有 agent。选中一个 agent 后会自动装好连接它所需的东西（`external-agents` 扩展包，桌面 app 自带；以及 ACP Registry 里这个 agent 的适配器）。Gemini CLI、Grok 和 Registry 里的 agent 不需要先在这台电脑上装它们的命令行：适配器就是 agent 本身，没登录时用它自己提供的方式登录（`the-harness agents login 名字` 列出这些方式；app 和终端会在它说“没登录”的地方直接给出）。Claude Code 和 Codex 走它们自己的命令行和登录（`claude`、`codex`）。它的调用计入身份的每日调用次数，不计入美元额度。
+首次引导、`the-harness model` 和 **设置 › 模型与代理** 固定列出 Claude Code、Codex、Antigravity CLI 和 Grok，各带一个状态；同一个列表里的 **More agents…** 列出 ACP Registry 里其余所有 agent，Gemini CLI 也在其中。选中一个 agent 后会自动装好连接它所需的东西（`external-agents` 扩展包，桌面 app 自带；以及 ACP Registry 里这个 agent 的适配器）。Grok 和 Registry 里的 agent 不需要先在这台电脑上装它们的命令行：适配器就是 agent 本身，没登录时用它自己提供的方式登录（`the-harness agents login 名字` 列出这些方式；app 和终端会在它说“没登录”的地方直接给出）。Claude Code、Codex 和 Antigravity CLI 走它们自己的命令行和登录（`claude`、`codex`、`agy`）。它的调用按标价计入身份的 24 小时上限。
 
 Registry 里的 agent 也可以在命令行里添加：
 
@@ -172,7 +172,7 @@ the-harness agents test ACP_REGISTRY_ID
 the-harness run "按日期重命名照片" --folder ./photos --model MODEL
 ```
 
-`the-harness run --continue` 会接着 agent 自己的会话往下做。
+`the-harness run --continue "下一条消息"` 会接着 agent 自己的会话往下做。
 
 agent 上报的费用是按标价折算的金额，不是实际扣费：花费账户把这一轮计入当天的调用次数，把上报的金额记在旁边。
 
@@ -192,5 +192,5 @@ agent 上报的费用是按标价折算的金额，不是实际扣费：花费�
 
 - 按任务选模型。终端里、文件上或窗口元素上的工作是文本；游戏、画布或摄像头场景要靠图像了解，需要能读图的模型，或者在旁边配一个视觉模型（见下）。
 - 推理强度低的快速模型能让 agent 保持响应及时；每当有新情况发生，它都会再次询问模型，所以许多短调用好过少数长调用。
-- `[limits]` 用模型调用次数和分钟数限制一个对话。App 和终端不显示花费，也不设金额上限：只有 OpenRouter 会报告一次调用的花费。
+- `[limits]` 用模型调用次数和分钟数限制一个对话。身份以美元计的 24 小时上限按标价限制它的模型用掉多少（[花费](/docs/zh-cn/use/spending/)）。
 - 子 agent 可以使用同一 provider 的另一个模型，作为更便宜或更强的帮手（[子 agent](/docs/zh-cn/use/sessions/#子-agent)）。

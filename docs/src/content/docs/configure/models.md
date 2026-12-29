@@ -182,15 +182,15 @@ Programs that keep running while the model thinks, reactive rules, learning libr
 belong to The Harness's own agent. A task that asks for them (`--library`, `--learn`, a budget)
 needs a model with an API key or a local one.
 
-Claude Code, Codex, Gemini CLI and Grok are always listed by the first run, `the-harness model`
+Claude Code, Codex, Antigravity CLI and Grok are always listed by the first run, `the-harness model`
 and **Settings › Models & Agents**, each with its state, and **More agents…** in the same list offers
-every other agent of the ACP Registry. Choosing an agent installs what connects it (the
+every other agent of the ACP Registry, Gemini CLI among them. Choosing an agent installs what connects it (the
 `external-agents` package, which the desktop app brings with it, and the agent's adapter
-from the ACP Registry). Gemini CLI, Grok and the agents of the registry need no command
+from the ACP Registry). Grok and the agents of the registry need no command
 line of theirs on this computer: the adapter is the agent, and when it is not signed in you
 sign in to it through the ways it offers (`the-harness agents login NAME` lists them; the app
-and the terminal offer them where the agent said it is not signed in). Claude Code and
-Codex go through their own command line and its sign-in (`claude`, `codex`). Its calls count against the
+and the terminal offer them where the agent said it is not signed in). Claude Code, Codex and
+Antigravity CLI go through their own command line and its sign-in (`claude`, `codex`, `agy`). Its calls count against the
 identity's 24-hour limit at list prices.
 
 An agent of the registry can also be added from the command line:
@@ -217,7 +217,7 @@ offers for its model and reasoning options:
 the-harness run "Rename the photos by date" --folder ./photos --model MODEL
 ```
 
-`the-harness run --continue` goes on with the agent's own session.
+`the-harness run --continue "next message"` goes on with the agent's own session.
 
 What an agent reports as cost is a list price, not a charge: a spending account counts the
 turn against the day's calls and keeps the reported amount beside it.
@@ -251,7 +251,7 @@ A model that reads none is sent none:
   and needs a model that reads them or a vision model beside it (below).
 - Fast models with low reasoning effort keep the agent responsive; it asks the model
   again whenever something new happens, so many short calls beat a few long ones.
-- `[limits]` bounds a conversation by model calls and minutes. The app and the terminal
-  show no cost and set no dollar limit: only OpenRouter reports what a call cost.
+- `[limits]` bounds a conversation by model calls and minutes. An identity's 24-hour limit
+  in US dollars bounds what its model uses, at list prices ([Spending](/docs/use/spending/)).
 - A sub-agent can use another model of the same provider, for a cheaper or a stronger
   helper ([sub-agents](/docs/use/sessions/#sub-agents)).
