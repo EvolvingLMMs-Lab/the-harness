@@ -39,7 +39,7 @@ from harness_agent.app.attachments import STORED, stored
 from harness_agent.app.exchange import event_key
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.app.participants import MADE_BY
-from harness_agent.memory.state import read, save
+from harness_agent.memory.state import display_name, read, save
 from harness_agent.places.chats import MAIN
 from harness_agent.places.commons import reply_excerpt
 from harness_agent.runtime import contents, earlier_files
@@ -499,7 +499,7 @@ class LifeChat:
         sender, content = own["sender"], own["content"]
         by = {"event": "reply"} if sender == AGENT_ITSELF else {"event": "user", "from_owner": sender == PERSON} | (
             {} if sender == PERSON else {"sender": participant_name(sender) if "account" in sender else sender["object"],
-                                         "name": _handed_over(content).get("name") or sender.get("account")})
+                                         "name": self._name(sender, _handed_over(content).get("name")) if "account" in sender else _handed_over(content).get("name")})
         called = {"client_id": self._called[path]} if path in self._called else {}
         text, files = self._drawn(path, content)
         return {"seq": place, "time": own["time"], "id": path, "message_id": path, "text": text, "state": own["state"], **({"files": files} if files else {}),
@@ -556,6 +556,10 @@ class LifeChat:
             earlier = sum(own.get("earlier", 0) for _, own, _ in self._parts(path))
         return about | {"unread": len(unread), "last_unread_seq": unread[-1] if unread else None, "earlier": earlier}
 
+    def _name(self, who: dict[str, str], said: str | None) -> str:
+        """What the frontends call a participant: another agent here by its name, anybody else as the platform `said`, or by the account."""
+        return display_name(self._life.identity.root / who["account"]) if who["platform"] == PLATFORM else said or who["account"]
+
     def _called_there(self, path: str) -> dict[str, Any]:
         """The platform and the name of a participant or a group."""
         own, place = self._content(path) or {}, path.split("/")[2]
@@ -564,7 +568,8 @@ class LifeChat:
             place, called = who["platform"], who.get("account") or who.get("group")
             thing = f"private:{called}" if "account" in who else called
             title = next((said for _, _, message in self._messages(path, range(own.get("messages", 0), 0, -1)[:50])
-                          if (said := _handed_over(message["content"]).get("name" if "account" in who else "group_name"))), None) or called
+                          if (said := _handed_over(message["content"]).get("name" if "account" in who else "group_name"))), None)
+            title = self._name(who, title) if "account" in who else title or called
         else:
             thing, title = own.get("id"), own.get("name")
         connection = (self._life.connected.content(place) or {}).get("title") if place not in (CHAT, GROUP_CHAT) else None

@@ -88,14 +88,12 @@ export async function decide(id, object, kind, content, failed = (r) => said(r))
     return !!r.data.waits
 }
 
-// The one sentence of what it costs, at the place where it is confirmed; none for what costs nothing that its name does not say.
+// The one sentence of what it costs, at the place where it is confirmed: of a command that is `always` allowed, and of what is installed or removed.
+// None for all else, which the request itself shows.
 export function cost(one, always = false) {
-    if (isCommand(one) || (one.program || EXECUTE) === EXECUTE) return costOf(one.where, always)
-    return ['install', 'remove'].includes(one.program) ? word('cost', one.program) : ''
-}
-export function costOf(where, always = false) {
-    if (where && !where.here) return word('cost', always ? 'always there' : 'there', { machine: where.machine })
-    return word('cost', always ? 'always here' : 'here')
+    if (!isCommand(one) && (one.program || EXECUTE) !== EXECUTE) return ['install', 'remove'].includes(one.program) ? word('cost', one.program) : ''
+    if (!always) return ''
+    return one.where && !one.where.here ? word('cost', 'there', { machine: one.where.machine }) : word('cost', 'here')
 }
 // What is asked before something is always allowed.
 export const alwaysText = (program = EXECUTE) => (program === EXECUTE ? word('answer', 'always commands') : word('answer', 'always', { program: programText(program) }))
@@ -137,8 +135,8 @@ function card(id, one, name = '') {
         + (why && !held ? `<p class="c-failed">${esc(why)}</p>` : '')
         + (held ? `<p class="ask-held">${icon('clock', 13)}<span>${esc(kept)} · ${esc(word('consent', 'held'))}</span></p>`
             : asked ? `<div class="na">${asked.map((o) => act('choose', exact(o.name), o.kind === 'allow_once' ? ' class="pri"' : '', o.optionId)).join('')}</div>`
-            : `${cost(one) ? `<p class="ask-cost">${esc(cost(one))}</p>` : ''}<div class="na">${act('once', word('answer', ONCE), ' class="pri"')}`
-                + (open?.who === 'nobody' && open.held !== ALLOW ? act('always', word('answer', ALLOW)) : '') + `${act('refuse', word('answer', REFUSE))}</div>`)
+            : `${cost(one) ? `<p class="ask-cost">${esc(cost(one))}</p>` : ''}<div class="na">${act('once', word('answer', ONCE), ' class="pri"')}${act('refuse', word('answer', REFUSE))}`
+                + (open?.who === 'nobody' && open.held !== ALLOW ? act('always', `${word('answer', ALLOW)}…`, ' class="lasting"') : '') + '</div>')
         + `</div>`
 }
 const attrs = (id, one) => `data-ask="${esc(keyOf(one))}" data-identity="${esc(id)}"`

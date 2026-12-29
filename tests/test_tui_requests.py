@@ -29,13 +29,10 @@ HERE, THERE = {"here": True, "folder": None}, {"here": False, "folder": "/srv", 
 
 
 class WordTests(unittest.TestCase):
-    def test_the_one_sentence_that_holds_where_it_is_executed(self):
-        local = "Once allowed, this command can do anything you can do on this computer."
-        self.assertEqual([requests.cost({"where": where}) for where in (HERE, {"here": True, "folder": "/srv", "machine": "ada@localhost"}, THERE)],
-                         [local, local, "This command runs on ada@far and can change anything your account there can change."])
-        self.assertEqual([requests.cost({"where": where}, True) for where in (HERE, THERE)],
-                         [word("cost", "always here"),
-                          "Commands run on ada@far and can change anything your account there can change."])
+    def test_what_commands_can_do_is_said_where_they_are_always_allowed(self):
+        self.assertEqual([requests.cost({"where": where}) for where in (HERE, THERE)], ["", ""])
+        self.assertEqual([requests.cost({"where": where}, True) for where in (HERE, {"here": True, "folder": "/srv", "machine": "ada@localhost"}, THERE)],
+                         [word("cost", "here")] * 2 + [word("cost", "there", machine="ada@far")])
         self.assertEqual([requests.where_text(where) for where in (HERE, THERE)], [OWN, "SSH · ada@far:22 · /srv"])
 
     def test_what_is_requested_of_a_connection_or_the_app(self):
@@ -108,7 +105,8 @@ class RequestTests(ChatCase):
         self.until(lambda: self.chat.ask is not None)
         self.assertEqual((self.chat.ask["what"], self.options()), ("$ echo hi", ["Allow once", "Always allow", "Refuse", "Later"]))
         drawn = "".join(text for _, text in self.chat._asking())
-        self.assertIn(f"Ada · {OWN}\n  Once allowed, this command can do anything you can do on this computer.", drawn)
+        self.assertIn(f"Ada · {OWN}\n", drawn)
+        self.assertNotIn(word("cost", "here"), drawn)
         self.assertIn("❯ 4. Later", drawn)
         self.assertIn("Enter to answer · esc: Refuse", drawn)
         self.pick("Allow once")

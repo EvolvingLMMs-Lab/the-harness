@@ -75,8 +75,8 @@
   {"given": ["qq:7"], "en": "qq:7", "zh": "qq:7"}
  ],
  "cost": [
-  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": true, "folder": null}}, false], "en": "Once allowed, this command can do anything you can do on this computer.", "zh": "同意之后，这条命令能做你在这台电脑上能做的任何事。"},
-  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}}, false], "en": "This command runs on ada@far and can change anything your account there can change.", "zh": "这条命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。"},
+  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": true, "folder": null}}, false], "en": "", "zh": ""},
+  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}}, false], "en": "", "zh": ""},
   {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": true, "folder": null}}, true], "en": "It will run commands here without asking you; they can do anything you can do on this computer.", "zh": "之后它在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。"},
   {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}}, true], "en": "Commands run on ada@far and can change anything your account there can change.", "zh": "命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。"},
   {"given": [{"program": "install", "arguments": {"what": "discord"}, "where": null}, false], "en": "What is installed runs on this computer and can do anything you can do on it.", "zh": "装上的东西在这台电脑上运行，能做你在这台电脑上能做的任何事。"},

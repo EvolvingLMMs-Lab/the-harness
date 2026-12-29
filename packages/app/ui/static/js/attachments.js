@@ -131,7 +131,7 @@ export function formatBytes(n) {
 
 function cardMetaLine(item, state = 'ready') {
     if (state === 'uploading') return tt('上传中…', 'Uploading…')
-    if (state === 'failed') return tt('上传失败', 'Upload failed')
+    if (state === 'failed') return item.problem?.error || tt('上传失败', 'Upload failed')
     const ext = attachmentExt(item).toUpperCase()
     const sz = formatBytes(item.size)
     return [ext || tt('文件', 'FILE'), sz].filter(Boolean).join(' · ')

@@ -178,7 +178,6 @@ test('the global search has every page under where it is, and not the page that 
     const calls = []
     const cmds = palette.buildViewCommands({
         go: 'Go to',
-        openCalendar: () => calls.push(['calendar']),
         openCustomizations: (tab, opts) => calls.push(['customize', tab, ...(opts ? [opts.view] : [])]),
         openSettings: (id) => calls.push(['settings', id]),
         settingsKeys: '⌘,',
@@ -189,8 +188,8 @@ test('the global search has every page under where it is, and not the page that 
     for (const page of ['Look', 'Profile', 'Behavior tree', 'Blackboard', 'Memory', 'Tools & Permissions', 'Modules', 'Channels', 'Budget', 'Usage']) assert.ok(byTitle.has(`Customize › ${page}`), page)
     assert.ok(!cmds.some((c) => /commons/i.test(`${c.title} ${c.also}`)))
     assert.equal(byTitle.get('Settings › General').keys, '⌘,')
-    for (const title of ['Customize › Behavior tree', 'Customize › Blackboard', 'Customize › Budget', 'Settings › Rules', 'Calendar']) byTitle.get(title).run()
-    assert.deepEqual(calls, [['customize', 'tree'], ['customize', 'tree', 'blackboard'], ['customize', 'budget'], ['settings', 'rules'], ['calendar']])
+    for (const title of ['Customize › Behavior tree', 'Customize › Blackboard', 'Customize › Budget', 'Settings › Rules']) byTitle.get(title).run()
+    assert.deepEqual(calls, [['customize', 'tree'], ['customize', 'tree', 'blackboard'], ['customize', 'budget'], ['settings', 'rules']])
 
     // Live palette filtering across English & Chinese keywords
     for (const [query, expectedTitle] of [

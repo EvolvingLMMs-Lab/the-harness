@@ -10,13 +10,13 @@
 import { mountUnifiedShell } from './unified_shell.js'
 import { SHELL_PAGES, isPartnerPage } from './shell_logic.js'
 import { get, post, failed, onReach, unreachable, agent } from './api.js'
-import { esc, tt, when, setLanguage, onLanguageChange, word } from './i18n.js'
-import { $, ic, tips, toast, said, dialog, closeDialog, escapeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
+import { esc, problemLines, tt, when, setLanguage, onLanguageChange, word } from './i18n.js'
+import { $, ic, tips, toast, said, ask, dialog, closeDialog, escapeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy, opening, closed } from './ui.js'
 import { icon } from './icons.js'
 import { sortIdentities } from './settings_logic.js'
 import { prefs, perIdentity, resolveRestoredChat } from './prefs.js'
 import * as keys from './keys.js'
-import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands } from './palette.js'
+import { openPalette, closePalette, paletteOpen, openShortcuts, shortcutsOpen, buildViewCommands } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
 import { reconcilePending, collectPreviewHandoff } from './chat.js'
@@ -41,6 +41,7 @@ import { localFileContext, revealInFileManager } from './file-reveal.js'
 import * as steps from './steps.js'
 import { isWorkspace, nameOf, ordered, stateText, whereOf } from './workspaces.js'
 import { byMessage, draftOf, draftText, isDraft } from './branches.js'
+import { excerpt } from './talk_logic.js'
 import * as plugins from './plugins.js'
 import * as consent from './consent.js'
 import * as objects from './objects.js'
@@ -60,8 +61,8 @@ const workspaceOrder = perIdentity('workspaces.order') // paths, as this window 
 const rememberIdentityChat = (identityId, chat) => { if (identityId && chat && !isDraft(chat)) lastChats.set(identityId, chat) }
 
 // What the app keeps for each chat, under the chat's name. A name can come from the address, so these have no prototype: __proto__ is one more name.
-const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping']
-const byChat = () => ({ ...Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)])), works: new Map(), opened: new Map() })
+const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder']
+const byChat = () => ({ ...Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)])), works: new Map(), opened: new Map(), stopping: new Map() })
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { busy: [], stopping: [] }, chats: [], workspaces: [], chat: 'main',
     ...byChat(),
@@ -100,8 +101,10 @@ app.navForward = () => {
 }
 // Something goes on for the conversation, or was just sent there.
 app.busy = (chat) => !!app.live[chat] || (app.life.busy || []).includes(chat)
-app.isStopping = (chat = app.chat) => app.busy(chat) && (Boolean(app.stopping[chat]) || (app.life.stopping || []).includes(chat))
-app.setStopping = (chat, on) => { if (on) app.stopping[chat] = true; else delete app.stopping[chat] }
+// Whether the host says so of a conversation: `name` is busy or stopping.
+const setLife = (name, chat, on) => { app.life[name] = [...(app.life[name] || []).filter((c) => c !== chat), ...(on ? [chat] : [])] }
+// What goes on is to stop: the host says so, or was asked for it and has said nothing since of what became of that (app.stopping).
+app.isStopping = (chat = app.chat) => app.busy(chat) && (app.stopping.has(chat) || (app.life.stopping || []).includes(chat))
 // The list's row of a conversation (the open one by default), or what its own record says of it.
 app.row = (chat = app.chat) => app.chats.find((c) => c.chat === chat)
     || (isWorkspace(chat) ? { chat, kind: 'workspace', title: app.workspaceName(chat) || chat } : null)
@@ -134,9 +137,9 @@ ${sash.sashHtml('side')}
       <span class="state"></span>
       <span class="grow"></span>
       ${ic('search', tt('查找', 'Find'), { act: 'find', keys: keys.keysOf('find') })}
-      ${ic('terminal', tt('底部终端', 'Terminal'), { act: 'terminal-toggle', keys: keys.keysOf('terminal'), cls: 'term-toggle', attrs: 'aria-pressed="false"' })}
+      ${ic('terminal', tt('终端', 'Terminal'), { act: 'terminal-toggle', keys: keys.keysOf('terminal'), cls: 'term-toggle', attrs: 'aria-pressed="false"' })}
       ${ic('moreVert', tt('更多操作', 'More actions'), { act: 'chat-more' })}
-      ${ic('overview', tt('右侧边栏', 'Right side panel'), { act: 'tools-toggle', keys: keys.keysOf('tools'), cls: 'overview-toggle', attrs: 'aria-pressed="false"' })}
+      ${ic('overview', tt('展开右侧面板', 'Show side panel'), { act: 'tools-toggle', keys: keys.keysOf('tools'), cls: 'overview-toggle', attrs: 'aria-pressed="false"' })}
     </header>
     <div class="pg-reach" hidden></div>
     <div class="pg-canvas">
@@ -158,7 +161,7 @@ ${sash.sashHtml('side')}
   </div>
   ${sash.sashHtml('panel')}
   <div class="pg-panel-backdrop" data-act="tools-close" aria-hidden="true"></div>
-  <section class="pg-panel" aria-label="${tt('右侧工作栏', 'Side panel')}" hidden>
+  <section class="pg-panel" aria-label="${tt('右侧面板', 'Side panel')}" hidden>
     <header class="pg-panel-head"></header>
     <div class="pg-panel-stage"><div class="pg-pane"></div></div>
   </section>
@@ -195,7 +198,7 @@ function drawDiffBar() {
     const html = `<button type="button" class="diffbar-btn" data-act="tool" data-arg="changes">`
         + `${icon('changes', 13)}<span class="diffbar-txt">${esc(tt(`${dirty} 个文件已改动`, `${dirty} file${dirty === 1 ? '' : 's'} changed`))}</span>`
         + (stats ? `<span class="diffbar-stat">${stats}</span>` : '')
-        + `<span class="grow"></span><span class="diffbar-cta">${esc(tt('审查', 'Review'))}${icon('right', 12)}</span></button>`
+        + `<span class="grow"></span><span class="diffbar-cta">${esc(tt('查看', 'View'))}${icon('right', 12)}</span></button>`
     bar.hidden = false
     if (bar._html !== html) { bar._html = html; bar.innerHTML = html }
 }
@@ -214,7 +217,7 @@ function drawBar() {
     const { text, kind } = chatBarState({ paused: app.life.paused, state: app.life.state, problem: app.life.problem, stopping, busy, presence })
     s.className = kind ? `state ${kind}` : 'state'
     s.textContent = [stateText(workspace), text].filter(Boolean).join(' · ')
-    s.title = kind === 'presence' ? presence : [app.life.problem?.error, app.life.problem?.fix].filter(Boolean).join('\n')
+    s.title = kind === 'presence' ? presence : problemLines(app.life.problem).join('\n')
 }
 function drawChat(opts = {}) {
     cancelStreamDraw()
@@ -313,7 +316,8 @@ function pull(opts = {}) {
     }
     return pulling.promise
 }
-function applyChatPayload(id, chat, got, { fromStream = false, initial = false, epoch = identityEpoch } = {}) {
+// `older`: the stream said since how it is, so of what goes on this says nothing.
+function applyChatPayload(id, chat, got, { fromStream = false, initial = false, older = false, epoch = identityEpoch } = {}) {
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     delete app.problems[chat]
     app.loaded[chat] = true
@@ -369,27 +373,19 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         if (typeof got.newest_seq === 'number' && got.newest_seq > 0) app.last[chat] = got.newest_seq
         if (typeof got.has_more === 'boolean') app.hasMore[chat] = got.has_more
     }
-    app.live[chat] = got.live || null
-    app.waiting[chat] = got.waiting || []
-    if (typeof got.state === 'string') { app.life.state = got.state; app.life.problem = got.problem }
+    if (!older) {
+        app.live[chat] = got.live || null
+        app.waiting[chat] = got.waiting || []
+        if (typeof got.state === 'string') { app.life.state = got.state; app.life.problem = got.problem }
+    }
     settlePending(chat, unseen)
-    if (typeof got.busy === 'boolean') {
+    if (!older && typeof got.busy === 'boolean') {
         if (fromStream) lastSseBusyAt[chat] = Date.now()
-        const curBusy = Array.isArray(app.life.busy) ? app.life.busy : []
-        if (got.busy && !curBusy.includes(chat)) app.life.busy = [...curBusy, chat]
-        else if (!got.busy && curBusy.includes(chat)) app.life.busy = curBusy.filter((c) => c !== chat)
+        setLife('busy', chat, got.busy)
+        setLife('stopping', chat, got.busy && got.stopping)
+        if (!got.busy || got.stopping) app.stopping.delete(chat) // what follows is not what was asked to stop
     }
     const nowBusy = app.busy(chat)
-    if (!nowBusy) {
-        delete app.stopping[chat]
-        if (Array.isArray(app.life.stopping) && app.life.stopping.includes(chat)) {
-            app.life.stopping = app.life.stopping.filter((c) => c !== chat)
-        }
-    } else if (got.stopping === true) {
-        app.setStopping(chat, true)
-        const curStop = Array.isArray(app.life.stopping) ? app.life.stopping : []
-        if (!curStop.includes(chat)) app.life.stopping = [...curStop, chat]
-    }
     if (fromStream && !initial && !addedRecords && wasBusy === nowBusy) {
         scheduleStreamDraw(epoch, id, chat)
     } else {
@@ -530,14 +526,14 @@ function ensureChatStream() {
 async function read({ initial = false, epoch = identityEpoch } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id) return
-    const after = app.last[chat] || 0
+    const after = app.last[chat] || 0, heard = lastSseBusyAt[chat]
     const got = await agent.chat(id, chat, after, { limit: after === 0 ? INITIAL_CHAT_LIMIT : 0 }, { signal: identitySignal(), low: false })
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     if (!got) {
         if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
         return drawChat()
     }
-    applyChatPayload(id, chat, got, { initial, epoch })
+    applyChatPayload(id, chat, got, { initial, epoch, older: lastSseBusyAt[chat] !== heard })
 }
 app.loadOlder = async (chat = app.chat) => {
     const id = app.identity && app.identity.id, epoch = identityEpoch
@@ -604,7 +600,7 @@ async function openChat(chat) {
         navIndex = navHistory.length - 1
     }
     const root = $('.app')
-    const prevChat = app.chat
+    const prevChat = app.chat, keyboard = document.activeElement
     if (app.view === 'chat') composer.leave(app)
     if (prevChat && prevChat !== chat) clearHandoff(prevChat)
     app.shell?.show('work')
@@ -625,7 +621,10 @@ async function openChat(chat) {
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { seen(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (app.view !== 'chat') return
+    seen(app.identity.id, chat).finally(() => tick())
+    // One can write now, unless the person has put the keyboard elsewhere while the conversation was read.
+    if ([keyboard, document.body].includes(document.activeElement) && !document.querySelector('.pg-layer.open')) composer.focus()
 }
 app.openChat = openChat
 
@@ -635,10 +634,11 @@ app.branchFrom = (r) => {
     composer.prepare(app.identity.id, chat, draftText(r))
     return openChat(chat)
 }
+// A branch with all that was answered. What the person said last without an answer is not taken along: to send that again, changed, is to branch from it.
 app.branchFromLast = () => {
-    const last = (app.records[app.chat] || []).findLast((r) => r.id)
+    const last = (app.records[app.chat] || []).findLast((r) => r.id && r.event !== 'user')
     if (last) return app.branchFrom(last)
-    toast(tt('暂无消息', 'No messages'))
+    toast(tt('空', 'Empty'))
 }
 // Something was said in a branch that was not there before: what is kept for it goes to the conversation it is now. Gives that.
 app.branched = (draft, chat) => {
@@ -655,6 +655,7 @@ app.branched = (draft, chat) => {
     for (const name of BY_CHAT) delete app[name][draft]
     app.works.delete(draft)
     app.opened.delete(draft)
+    app.stopping.delete(draft)
     return chat
 }
 // A message of a conversation, wherever it is in it.
@@ -765,19 +766,28 @@ app.exportChat = () => {
 app.showStatus = () => {
     const m = composer.modelOf(app), workspace = app.workspace(), home = app.life.workspace
     const rows = [
-        [tt('身份', 'Identity'), app.identity.name || app.identity.id],
+        [tt('伙伴', 'Agent'), app.identity.name || app.identity.id],
         [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy(app.chat) ? tt('运行中', 'Running') : tt('空闲', 'Idle'))],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
         workspace ? [tt('工作区', 'Workspace'), whereOf(workspace)] : [word('workspace', 'work directory'), home ? home.path : '—'],
     ]
     const d = dialog(`<h5>${tt('状态', 'Status')}</h5>`
-        + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`
+        + `<dl>${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join('')}</dl>`
         + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default data-dismiss>${tt('关闭', 'Close')}</button></div>`)
     d.querySelector('[data-default]').onclick = closeDialog
 }
+// In a narrow window the left column lies over the page.
+function closeNarrowSide() {
+    const root = $('.app')
+    if (!root.classList.contains('side-open')) return false
+    const column = document.activeElement?.closest('.pg-side, .msg-side, .cust-nav-col, .pc-left')
+    root.classList.remove('side-open')
+    closed('side', column)
+    return true
+}
 function sideToggle() {
     const root = $('.app')
-    if (narrow()) { root.classList.toggle('side-open'); return }
+    if (narrow()) { if (!closeNarrowSide()) { opening('side'); root.classList.add('side-open') } return }
     const hidden = root.classList.toggle('side-hidden')
     prefs.set('side.hidden', hidden)
     if (hidden && root.querySelector('.pg-side').contains(document.activeElement)) composer.focus()
@@ -952,6 +962,25 @@ async function openMade(id) {
     composer.focus()
 }
 app.newIdentity = () => newAgent(app)
+app.renamePartner = async (id) => {
+    const was = app.identities.find((one) => one.id === id)?.name || id
+    const name = await ask({ title: tt('重命名', 'Rename'), label: tt('名字', 'Name'), value: was })
+    if (name === null || name === was) return
+    const r = await post('/api/agent/identity', { action: 'rename', id, name })
+    if (r.ok) await app.reloadIdentities()
+    else said(r)
+}
+// What the person is called everywhere on the page. Nobody said: the same word everywhere.
+app.owner = ''
+app.ownerName = () => app.owner || tt('我', 'Me')
+app.renameOwner = async () => {
+    const name = await ask({ title: tt('怎么称呼你', 'What to call you'), label: tt('名字', 'Name'), value: app.owner })
+    if (name === null || name === app.owner) return
+    const r = await post('/api/agent/owner', { name })
+    if (!r.ok) return said(r)
+    app.owner = r.data.name
+    app.shell.ownerRenamed()
+}
 
 // ── following the life: the list and the life ──
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -993,12 +1022,6 @@ async function list() {
             life.stopping = nextStop
         }
         app.life = life
-        for (const c of Object.keys(app.stopping)) {
-            if (!app.busy(c)) delete app.stopping[c]
-        }
-        for (const c of (life.stopping || [])) {
-            if (app.busy(c)) app.setStopping(c, true)
-        }
     }
     if (chats) app.chats = chats.chats || []
     const was = app.workspace()
@@ -1195,7 +1218,7 @@ async function findEverywhere(words, signal) {
         ...got.chats.filter((c) => c.room).map((c) => ({ title: '#' + c.title, icon: 'users', group: tt('群聊', 'Group'), run: () => app.shell?.reveal(c) })),
         ...got.chats.filter((c) => !c.room && (c.identity !== app.identity.id || !own.has(c.chat))).map((c) => ({ title: c.title, icon: 'chat', group: name(c.identity), run: () => app.shell?.openWork(c.identity, c.chat) })),
         ...got.messages.map((m) => ({
-            title: m.text, icon: 'chat',
+            title: excerpt(m.text), icon: 'chat',
             group: `${m.room ? '#' + m.title : m.chat === 'main' ? name(m.identity) : `${name(m.identity)} · ${m.title}`} · ${when(m.time, { brief: true })}`,
             run: async () => {
                 if (m.room || m.chat === 'main') return app.shell?.reveal(m)
@@ -1212,31 +1235,35 @@ function commands() {
     const tool = (id) => ({ title: tt(`打开${panel.toolName(id)}`, `Open ${panel.toolName(id)}`), group: tt('工具', 'Tools'), icon: id, run: async () => { if (!inChat) await openChat(app.chat); panel.open(app, id) } })
     const themes = [['system', '跟随系统', 'follow the system'], ['light', '浅色', 'light'], ['dark', '深色', 'dark']]
     const languages = [['system', '跟随系统', 'follow the system'], ['zh', '中文', '中文'], ['en', 'English', 'English']]
+    const partners = tt('伙伴', 'Agent')
     return [
+        ...SHELL_PAGES.map(({ id, zh, en }) => ({ title: tt(zh, en), group: go, icon: 'page-' + id, also: `${zh} ${en}`, run: () => app.shell?.go(id) })),
+        { title: tt('新建伙伴', 'New agent'), group: act, icon: 'plus', also: 'new agent 新建伙伴', run: () => app.newIdentity() },
+        { title: tt('打开文件夹…', 'Open folder…'), group: act, icon: 'folderPlus', also: 'open folder workspace 打开文件夹 工作区', run: () => app.openWorkspaceFolder() },
+        { title: tt('检查更新', 'Check for updates'), group: act, icon: 'retry', also: 'update 更新', run: () => { app.openSettings('about'); update.check(app) } },
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
-        { title: tt('在当前对话中查找', 'Find in this chat'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
-        { title: inboxLabel(), group: go, icon: 'inbox', also: 'approvals requests 待批准', run: () => app.shell?.inbox() },
+        { title: tt('查找', 'Find'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
+        { title: inboxLabel(), group: go, icon: 'page-inbox', also: 'approvals requests 待批准', run: () => app.shell?.inbox() },
         { title: tt('搜索对话', 'Search chats'), group: act, icon: 'search', keys: keys.keysOf('search-chats'), run: () => sidebar.search(app) },
         { title: tt('切换模型…', 'Switch model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...buildViewCommands({
             go,
-            openCalendar,
             openCustomizations,
             openSettings: (id) => settings.open(app, id),
             settingsKeys: keys.keysOf('settings'),
         }),
         { title: tt('收起或展开左栏', 'Hide or show the sidebar'), group: act, icon: 'sidebar', keys: keys.keysOf('sidebar'), run: sideToggle },
-        { title: tt('打开或收起概览面板', 'Toggle Overview panel'), group: act, icon: 'overview', keys: keys.keysOf('tools'), run: () => panel.toggle(app) },
+        { title: tt('打开或收起右侧面板', 'Hide or show the side panel'), group: act, icon: 'overview', keys: keys.keysOf('tools'), run: () => panel.toggle(app) },
         { title: tt('打开或收起底部终端', 'Toggle bottom terminal'), group: act, icon: 'terminal', keys: keys.keysOf('terminal'), run: async () => { if (!inChat) await openChat(app.chat); panel.toggleTerminal(app) } },
         ...panel.RAIL.filter(([id]) => id !== 'terminal').map(([id]) => tool(id)),
         { title: tt('打开日志', 'Open logs'), group: act, icon: 'log', also: 'log logs 日志', run: openLogs },
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
-        ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme 主题 外观', run: () => setGeneral('theme', id) })),
+        ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme appearance toggle 切换主题 外观', run: () => setGeneral('theme', id) })),
         ...plugins.paletteCommands(),
         ...languages.map(([id, zh, en]) => ({ title: tt(`语言：${zh}`, `Language: ${en}`), group: look, also: 'language 语言', run: () => setGeneral('language', id) })),
         ...app.identities.map((i) => (i.moved
-            ? { title: tt(`重新启用 ${i.name || i.id}`, `Re-enable ${i.name || i.id}`), group: tt('伙伴', 'Partner'), also: i.id, run: () => app.openSettingsFor('profile', i.id) }
-            : { title: i.name || i.id, group: tt('伙伴', 'Partner'), icon: 'user', also: i.id, run: () => app.shell?.openDirect(i.id) })),
+            ? { title: tt(`重新启用 ${i.name || i.id}`, `Re-enable ${i.name || i.id}`), group: partners, also: i.id, run: () => app.openSettingsFor('profile', i.id) }
+            : { title: i.name || i.id, group: partners, icon: 'user', also: i.id, run: () => app.shell?.openDirect(i.id) })),
         ...app.chats.map((c) => ({ title: sidebar.title(c), group: tt('对话', 'Chat'), also: c.chat, run: () => openChat(c.chat) })),
         ...app.workspaces.map((w) => ({ title: w.title, group: tt('工作区', 'Workspace'), icon: w.place.ssh ? 'server' : 'folder', also: whereOf(w), run: () => openChat(w.workspace) })),
     ]
@@ -1304,6 +1331,13 @@ function actions() {
     on('reload', () => location.reload())
     on('refresh', () => app.refresh())
     on('turn-stop', () => composer.stop(app))
+    on('agent-resume', async (n) => {
+        n.disabled = true
+        const r = await post('/api/agent/resume', { identity: app.identity.id })
+        n.disabled = false
+        if (!r.ok) return said(r)
+        await app.refresh()
+    })
     on('attach', () => composer.attachPick())
     on('attach-remove', (n) => composer.attachRemove(app, +n.dataset.arg))
     on('attach-retry', (n) => composer.attachRetry(app, +n.dataset.arg))
@@ -1333,9 +1367,9 @@ function actions() {
     on('nav-forward', () => app.navForward())
     on('chat-more', (n) => {
         menu(n, [
-            { label: tt('在对话中查找', 'Find in conversation'), icon: 'search', keys: keys.keysOf('find'), run: find },
-            { label: tt('切换底部终端', 'Toggle terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), checked: panel.isTerminalOpen(), run: () => panel.toggleTerminal(app) },
-            { label: tt('切换右侧边栏', 'Toggle side panel'), icon: 'overview', keys: keys.keysOf('tools'), checked: panel.isOpen(), run: () => panel.toggle(app) },
+            { label: tt('查找', 'Find'), icon: 'search', keys: keys.keysOf('find'), run: find },
+            { label: tt('终端', 'Terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), checked: panel.isTerminalOpen(), run: () => panel.toggleTerminal(app) },
+            { label: tt('右侧面板', 'Side panel'), icon: 'overview', keys: keys.keysOf('tools'), checked: panel.isOpen(), run: () => panel.toggle(app) },
             ...(!panel.isOpen() ? [{ label: tt('显示悬浮概览卡', 'Show Overview card'), checked: panel.isOverviewCardVisible(), run: () => panel.setOverviewCardVisible(app, !panel.isOverviewCardVisible()) }] : []),
             '-',
             { label: tt('导出对话', 'Export conversation'), icon: 'file', run: () => app.exportChat() },
@@ -1388,17 +1422,17 @@ function shortcuts() {
     keys.onEscape(60, () => { if (!settings.isOverlay()) return false; settings.closeSettings(app); return true })
     keys.onEscape(65, () => { if (!panel.isOpen() || matchMedia('(min-width: 1040px)').matches) return false; panel.closePanel(app); return true })
     keys.onEscape(68, () => app.view === 'customizations' && !!app.shell?.escape())
-    keys.onEscape(70, () => { const root = $('.app'); if (!root.classList.contains('side-open')) return false; root.classList.remove('side-open'); return true })
+    keys.onEscape(70, closeNarrowSide)
     keys.onEscape(90, () => { if (app.view !== 'chat' || !app.busy(app.chat)) return false; composer.stop(app); return true })
     // with a dialog, a menu or the palette open, the keys are theirs
-    keys.start({ blocked: (id) => (plugins.isBlockingKeys() || dialogOpen() || menuOpen() || paletteOpen()) && id !== 'palette' })
+    keys.start({ blocked: (id) => (plugins.isBlockingKeys() || dialogOpen() || menuOpen() || paletteOpen()) && id !== 'palette' && !(id === 'shortcuts' && shortcutsOpen()) })
 }
 
 async function main() {
-    const [setRaw, idRows, catalog] = await Promise.all([
-        get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'),
+    const [setRaw, idRows, catalog, owner] = await Promise.all([
+        get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'), get('/api/agent/owner'),
     ])
-    app.ownerProfile = { owner_name: (catalog?.persona || []).find((one) => one.id === 'owner_name')?.value || '' }
+    app.owner = owner?.name || ''
     const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []
     setLanguage((app.values.general || {}).language)
@@ -1441,7 +1475,7 @@ async function main() {
         const host = (await get('/api/host')) || {}
         const left = Object.values(host.problems || {})
         $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') }
-            : failed.get('/api/agent/identities') || { error: tt('服务未返回身份信息。', 'Host returned no identity.'), fix: tt('在终端运行 the-harness doctor 查看原因。', 'Run the-harness doctor in a terminal to see why.') },
+            : failed.get('/api/agent/identities') || { error: tt('没有读到伙伴。', 'The agents could not be read.'), fix: tt('在终端运行 the-harness doctor 查看原因。', 'Run the-harness doctor in a terminal to see why.') },
         { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
         return
     }

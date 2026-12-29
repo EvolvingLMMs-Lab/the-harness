@@ -588,7 +588,7 @@ function portraitSvg(base,g,variant,n,dark=false){
 const birth="c52df2368f4cbea6909d0e9e29459345506726e06633b3eefc7236ea6c742364"
 let texture
  function identity(seed=birth){
-   if(typeof seed!=='string'||!/^[a-f0-9]{64}$/.test(seed))throw Error('身份种子格式无效')
+   if(typeof seed!=='string'||!/^[a-f0-9]{64}$/.test(seed))throw Error('形象种子格式无效')
    const g=gene(seed)
    texture??={width:1024,height:1024,data:makeAtlas()}
    const m=material(texture,g,256)

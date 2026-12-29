@@ -1,6 +1,6 @@
 // A conversation as the page shows it: what was said, by whom and what became of it, the messages
 // that wait while the agent is stopped, and what it did and does now (steps.js).
-import { esc, tt, when } from './i18n.js'
+import { esc, problemSaid, tt, when, word } from './i18n.js'
 import { icon } from './icons.js'
 import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
@@ -71,8 +71,8 @@ const button = (act, seq, name, glyph) => `<button type="button" class="ma" data
 
 // What became of a message, when it did not simply arrive.
 function sentState(r) {
-    if (r.state === 'not sent') return `<span class="msg-failed" title="${esc(typeof r.reason === 'string' ? r.reason : '')}">${tt('未送达', 'Not sent')}</span>`
-    if (r.state === 'sending') return `<span>${tt('发送中', 'Sending')}</span>`
+    if (r.state === 'not sent') return `<span class="msg-failed" title="${esc(typeof r.reason === 'string' ? r.reason : '')}">${word('message', 'not sent')}</span>`
+    if (r.state === 'sending' || (r.optimistic && !r.messageId && !r.queuedId)) return `<span class="msg-state">${word('message', 'sending')}</span>`
     return ''
 }
 
@@ -90,9 +90,10 @@ function aboutHtml(r, ctx) {
     return name ? `<button type="button" class="msg-about" data-act="chat-open" data-arg="${esc(r.about)}" title="${esc(name)}">${icon('folder', 12)}<span>${esc(name)}</span></button>` : ''
 }
 
-function mine(r, ctx, { attrs, waiting = false }) {
+// `unanswered`: nothing was said after it, so it says itself where it is.
+function mine(r, ctx, { attrs, waiting = false, unanswered = false }) {
     const { imagesHtml, filesHtml } = renderAttachments(r.files || [], 'message', ctx)
-    const state = waiting ? `<span class="msg-unread-tag">${tt('等待中', 'Waiting')}</span>` : sentState(r)
+    const state = waiting ? `<span class="msg-unread-tag">${word('message', 'waiting')}</span>` : sentState(r) || (unanswered ? `<span class="msg-state">${word('message', 'delivered')}</span>` : '')
     const cls = `pe say me${waiting ? ' unread' : ''}${r.text || filesHtml ? '' : ' media-only'}`
     return `<div class="pe pe-user-wrap" ${attrs}>${imagesHtml}<div class="${cls}">${aboutHtml(r, ctx)}`
         + `${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${foot(r, state, tt('复制', 'Copy'), ctx)}</div></div>`
@@ -124,16 +125,19 @@ export function commandRow(command, opened, { attrs, act, name: answer, more }) 
 }
 
 // Why it takes nothing now, or why its model failed the last time.
-export function stateCard({ state, problem } = {}) {
-    const name = lifeState(state, problem)
+export function stateCard({ state, problem, busy } = {}) {
+    const name = lifeState(state, problem, busy)
     if (!name) return ''
+    if (state === 'paused') problem = null // the person paused it, whatever happened before
+    const told = problem && problemSaid(problem)
     const act = (id, glyph, label, arg = '') => `<button type="button" data-act="${id}"${arg ? ` data-arg="${arg}"` : ''}>${icon(glyph, 14)}${label}</button>`
-    const acts = state === 'paused' || state === 'out of quota' ? act('settings', 'sliders', tt('额度', 'Budget'), 'budget')
+    const acts = state === 'paused' ? act('agent-resume', 'play', word('pause', 'resume'))
+        : state === 'out of quota' ? act('settings', 'sliders', tt('额度', 'Budget'), 'budget')
         : state === 'not open' ? act('host-logs', 'log', tt('打开日志', 'Open logs'))
             : act('model-pick', 'model', tt('换模型', 'Switch model')) + (problem ? act('host-logs', 'log', tt('打开日志', 'Open logs')) : '')
     return `<div class="pe card fail" role="group" aria-label="${esc(name)}"><div class="ah"><b>${icon('alert')}<span>${esc(name)}</span></b></div>`
-        + (problem?.error ? `<p class="why">${esc(problem.error)}</p>` : '')
-        + (problem?.fix ? `<p class="fix">${esc(problem.fix)}</p>` : '')
+        + (told?.error ? `<p class="why">${esc(told.error)}</p>` : '')
+        + (told?.fix ? `<p class="fix">${esc(told.fix)}</p>` : '')
         + `<div class="na">${acts}</div></div>`
 }
 
@@ -152,13 +156,14 @@ export function renderFeed(records, given) {
     // What it does now is the last row of what it did, or a row of its own if something was said since.
     const lately = ctx.busy && !ctx.waiting?.length && between.findLast((one) => one.time !== Infinity)
     const within = lately && lately.open && lately.work === ctx.live?.work && !shown.some((r) => r.time > lately.time) ? lately : null
-    const htmlOf = (one) => (one.work == null ? one.html : one.html({ live: ctx.live, stopping: ctx.stopping, last: one === within }))
+    const card = stateCard(ctx), failedAt = card && ctx.state !== 'paused' ? ctx.problem?.time : null
+    const htmlOf = (one) => (one.work == null ? one.html : one.html({ live: ctx.live, stopping: ctx.stopping, last: one === within, told: one.time <= failedAt && failedAt <= (one.ended ?? Infinity) }))
     const until = (time) => { while (between.length && between[0].time < time) rows.push(htmlOf(between.shift())) }
     for (const [at, r] of shown.entries()) {
         until(r.time)
         if (at === line) branchLine()
         if (r.event === 'user' && r.from_owner !== false) {
-            rows.push(mine(r, ctx, { attrs: r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"` }))
+            rows.push(mine(r, ctx, { unanswered: at === shown.length - 1, attrs: r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"` }))
         } else rows.push(said(r, ctx))
     }
     if (line === shown.length) branchLine()
@@ -167,7 +172,6 @@ export function renderFeed(records, given) {
         rows.push(mine({ text: m.text, files: m.files, time: m.queued, about: m.about }, ctx, { attrs: `data-waiting="${esc(m.id || '')}"`, waiting: true }))
     }
     if (ctx.busy && !within) rows.push(steps.nowHtml(ctx.live, ctx.stopping))
-    const why = stateCard(ctx)
-    if (why) rows.push(why)
+    if (card) rows.push(card)
     return rows
 }

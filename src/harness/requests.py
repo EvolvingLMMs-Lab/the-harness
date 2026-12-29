@@ -116,14 +116,15 @@ def where_text(where: dict | None) -> str:
 
 
 def cost(one: dict, always: bool = False) -> str:
-    """The one sentence of what it costs, where it is confirmed; none for what costs nothing that is not said by what it is."""
+    """The one sentence of what it costs, where it is confirmed: of a command that is `always` allowed, and of what is installed or removed. None for all else,
+    which the request itself shows."""
     where = one.get("where")
     program = EXECUTE if executes(one) else one.get("program", EXECUTE)
     if program != EXECUTE:
         return word("cost", program) if program in ("install", "remove") else ""
-    if where and not where.get("here"):
-        return word("cost", "always there" if always else "there", machine=where["machine"])
-    return word("cost", "always here" if always else "here")
+    if not always:
+        return ""
+    return word("cost", "there", machine=where["machine"]) if where and not where.get("here") else word("cost", "here")
 
 
 def by_text(one: dict, agent: str) -> str:

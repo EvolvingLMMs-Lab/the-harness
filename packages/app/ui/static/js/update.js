@@ -25,7 +25,7 @@ export async function refresh(app) {
     draw(app)
     if (asked && st && st.restart && (st.busy || []).length) waiting(app)
     else if (asked) installing()
-    if (app.section === 'about') drawAbout()
+    drawAbout()
     schedule(app)
 }
 function schedule(app) {
@@ -48,9 +48,13 @@ export function draw(app) {
         + (windows() ? `<small>${esc(closesNote())}</small>` : '')
 }
 
-// the menu's item (always there while an update is ready)
+// Whether there is a version that is not installed yet.
+export const isNews = () => ['found', 'ready'].includes(state().phase)
+// The item of the menu at the foot of the rail: what can be done now, and under it where the update is.
 export function menuItem(app) {
-    return readyVersion() ? { label: state().label, icon: 'retry', run: () => restart(app) } : null
+    const { phase, label, text, disabled } = state(), ready = phase === 'ready'
+    const run = { ready: () => restart(app), found: () => app.openSettings('about') }[phase] || (() => check(app))
+    return { label: phase === 'found' ? text : label, sub: ready || phase === 'found' ? '' : text, icon: 'retry', disabled, stays: !isNews(), run }
 }
 
 export async function restart(app, interrupt = false) {
@@ -87,7 +91,13 @@ export async function check(app) {
     drawAbout()
     schedule(app)
 }
-function drawAbout() { const box = $('.pg-settings [data-upd-about]'); if (box) box.innerHTML = aboutState() }
+let watching = null // whoever else shows where the update is
+export function watch(changed) { watching = changed }
+function drawAbout() {
+    const box = $('.pg-settings [data-upd-about]')
+    if (box) box.innerHTML = aboutState()
+    watching?.()
+}
 
 // while the agent is at work: what it waits for, and the choice to interrupt
 function waiting(app) {

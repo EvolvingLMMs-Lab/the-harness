@@ -128,6 +128,29 @@ class SourcesTests(Fresh):
             onboarding._told("acp:goose", False)
             self.assertEqual([(row["name"], row["signed_in"]) for row in onboarding.agent_sources() if row["provider"] == "acp:goose"], [("Goose", False)])
 
+    def test_every_failure_of_a_model_is_said_in_chinese_too_with_what_the_provider_said(self):
+        agent, api = {"provider": "acp:claude-acp", "model": "default"}, {"provider": "openrouter", "model": "x/y"}
+        limited = RuntimeError("until 5")
+        limited.limited = True
+        for entry, error, code, why, then in (
+                (agent, limited, "plan_limit", "M 已到套餐上限：until 5", "等它重置，或换一个"),
+                (agent, "extra usage only", "extra_usage", "M 的套餐不包含这种用法：extra usage only", "在它的账号里看用量设置，或换一个"),
+                (agent, "fetch failed", "network", "连不上 M", "检查网络，再试一次"),
+                (agent, "please log in", "not_signed_in", "M 还没有登录", "运行 claude 登录，再试一次"),
+                (agent, "closed", "agent_failed", "M 没有回应：closed", "再试一次，或换一个"),
+                (api, "maximum context length is 8192 tokens", "context_too_long", "这段对话太长，M 放不下：maximum context length is 8192 tokens", "换一个上下文更大的模型"),
+                (api, "HTTP 401", "key_refused", "M 不接受这个 Key", "检查它是否完整、是不是这个提供方的"),
+                (api, "HTTP 402", "no_credit", "M 的账户没有余额", "充值，或换一个"),
+                (api, "HTTP 404", "no_model", "M 没有这个模型：x/y", "从列表里选一个"),
+                (api, "HTTP 429", "rate_limited", "M 暂时限制了请求", "过一分钟再试"),
+                (api, "timed out", "network", "连不上 M", "检查网络，再试一次"),
+                (api, "HTTP 500", "model_failed", "M 没有回应：HTTP 500", "再试一次，或换一个")):
+            with self.subTest(code), mock.patch.object(onboarding.providers, "which_agent", return_value="claude"):
+                said = onboarding.refused(entry, "M", RuntimeError(error) if isinstance(error, str) else error)
+                self.assertEqual((said.code, said.zh, said.fix_zh), (code, why, then))
+                told = Problem.of(said.as_dict())
+                self.assertEqual((told.zh, told.fix_zh), (why, then))
+
     def test_no_network_is_told_apart_from_no_sign_in(self):
         entry = {"provider": "acp:claude-acp", "model": "default"}
         for text in ("request to https://auth.example failed, reason: getaddrinfo ENOTFOUND auth.example", "<urlopen error [Errno 11001] getaddrinfo failed>", "TypeError: fetch failed"):

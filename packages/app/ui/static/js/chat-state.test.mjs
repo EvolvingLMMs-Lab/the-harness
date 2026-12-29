@@ -22,6 +22,7 @@ test('why the agent takes nothing or the model does not execute has a name', () 
         assert.deepEqual(chatBarState({ state, presence: 'at work' }), { text: name, kind: '' })
     }
     assert.equal(chatBarState({ state: 'running', problem: { error: 'no connection' } }).text, '● Model error')
+    assert.equal(chatBarState({ state: 'running', problem: { error: 'no connection' }, busy: true }).text, '● running')
     const until = Date.now() / 1000 + 60
     assert.equal(chatBarState({ state: 'plan limit', problem: { error: 'limit', until } }).text, `● Plan limit reached · resets ${when(until)}`)
 })

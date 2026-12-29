@@ -21,8 +21,8 @@ export const SHORTCUTS = [
     { id: 'shortcuts', keys: ['mod+/'], where: 'app', group: 'general', zh: '快捷键', en: 'Keyboard shortcuts' },
     { id: 'settings', keys: ['mod+,'], where: 'app', group: 'general', zh: '设置', en: 'Settings' },
     { id: 'sidebar', keys: ['mod+b'], where: 'app', group: 'general', zh: '收起或展开左栏', en: 'Hide or show the sidebar' },
-    { id: 'tools', keys: ['mod+j', 'mod+alt+o'], where: 'app', group: 'general', zh: '打开或收起概览面板', en: 'Toggle Overview panel' },
-    { id: 'terminal', keys: ['mod+`'], where: 'app', group: 'chat', zh: '打开或收起底部终端', en: 'Toggle bottom terminal' },
+    { id: 'tools', keys: ['mod+j', 'mod+alt+o'], where: 'app', group: 'general', zh: '打开或收起右侧面板', en: 'Hide or show the side panel' },
+    { id: 'terminal', keys: ['mod+`'], where: 'app', group: 'chat', zh: '打开或收起终端', en: 'Hide or show the terminal' },
     { id: 'nav-back', keys: ['alt+left'], where: 'app', group: 'general', zh: '返回上一个对话', en: 'Previous conversation' },
     { id: 'nav-forward', keys: ['alt+right'], where: 'app', group: 'general', zh: '前进到下一个对话', en: 'Next conversation' },
     { id: 'chat-up', keys: ['mod+up'], where: 'app', group: 'general', zh: '会话列表：上一个', en: 'Chat list: previous' },
@@ -33,7 +33,7 @@ export const SHORTCUTS = [
     { id: 'send', keys: ['enter'], where: 'composer', group: 'chat', zh: '发送', en: 'Send' },
     { id: 'newline', keys: ['shift+enter'], where: 'composer', group: 'chat', zh: '换行', en: 'New line' },
     { id: 'history', keys: ['up', 'down'], where: 'composer', group: 'chat', zh: '空输入框时浏览历史发送记录', en: 'Recall sent messages when input is empty' },
-    { id: 'find', keys: ['mod+f'], where: 'app', group: 'chat', zh: '在当前对话中查找', en: 'Find in conversation' },
+    { id: 'find', keys: ['mod+f'], where: 'app', group: 'chat', zh: '查找', en: 'Find' },
     { id: 'find-next', keys: ['enter', 'shift+enter'], where: 'find', group: 'chat', zh: '查找时：下一个、上一个', en: 'While finding: next, previous match' },
     { id: 'cal-day', keys: ['d', '1'], where: 'calendar', group: 'calendar', zh: '日视图', en: 'Day view' },
     { id: 'cal-week', keys: ['w', '2'], where: 'calendar', group: 'calendar', zh: '周视图', en: 'Week view' },
@@ -149,6 +149,7 @@ export function start({ blocked }) {
     document.addEventListener('pointerdown', (e) => { lastPointerTarget = e.target }, true)
     document.addEventListener('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229) return // an input method is composing: the key is its own
+        if (e.defaultPrevented) return // the part of the page that has the keyboard acted on it
         const pressed = combo(e)
         if (pressed === 'escape') {
             for (const [, close] of escapes) if (close(e)) { e.preventDefault(); return }

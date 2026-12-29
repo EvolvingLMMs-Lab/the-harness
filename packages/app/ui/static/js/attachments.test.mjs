@@ -54,7 +54,7 @@ test('composer renders both images and files using the same uniform clickable .a
     assert.match(html, /data-act="att-preview" data-scope="composer" data-idx="1"/)
     assert.match(html, /PNG · 41\.0 KB/)
     assert.match(html, /JSON · 2 B/)
-    assert.match(html, /Upload failed/)
+    assert.match(html, /<small class="att-sub">boom<\/small>/)
 })
 
 test('message mode renders clickable preview cards sharing one unified lightbox group across images and files', () => {

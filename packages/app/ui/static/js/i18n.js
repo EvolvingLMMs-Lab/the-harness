@@ -70,6 +70,10 @@ export const word = (group, name, given = {}) => {
     const found = Object.hasOwn(WORDS[group], name) ? WORDS[group][name] : null
     return found ? tt(...found).replace(/\{(\w+)\}/g, (whole, key) => given[key] ?? whole) : String(name ?? '')
 }
+// A problem as the host says it, in English and in Chinese where it can (problems.py): what went wrong and what to do, each a line.
+// After a Chinese one there is no English sentence.
+export const problemSaid = (said) => (lang === 'zh' && said.error_zh ? { error: said.error_zh, fix: said.fix_zh || '' } : { error: said.error || '', fix: said.fix || '' })
+export const problemLines = (said) => (said ? Object.values(problemSaid(said)).filter(Boolean) : [])
 
 export const GLOBAL_SECTIONS = [
     ['general', '通用', 'General'],

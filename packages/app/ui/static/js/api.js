@@ -4,7 +4,7 @@
 // host's {error, fix, log}: what went wrong, what to do, where the log is), so that the
 // page says it instead of showing that part empty. A host that does not answer at all is told
 // to whoever listens (onReach): the frame then says so and keeps asking.
-import { language, tt } from './i18n.js'
+import { problemSaid, tt } from './i18n.js'
 import { at } from './workspaces.js'
 
 const KEY = 'harness.token'
@@ -40,9 +40,7 @@ function problem(status, data, fallback) {
             fix: tt('前端版本高于后台服务，请更新 The Harness 并重启服务。', 'The UI is newer than the host. Update The Harness and restart the service.') }
     }
     const fix = said.fix || (status === 401 ? tt('用 the-harness app 打印的地址重新打开（地址里带着会话密钥）。', 'Open the address the-harness app prints again (it carries the session key).') : '')
-    // The host says it in English, and in Chinese where it can. A Chinese page has no English sentence after a Chinese one.
-    const chinese = language() === 'zh' && said.error_zh
-    return { status, error: chinese || said.error || fallback, fix: chinese ? '' : fix, log: said.log || '', code: said.code || '' }
+    return { status, ...problemSaid({ ...said, error: said.error || fallback, fix }), log: said.log || '', code: said.code || '' }
 }
 
 // Whether the host answers at all: null, or the problem of the request that found it gone.
@@ -132,6 +130,8 @@ export const agent = {
     steps: (identity, chat, asked = {}, opts = {}) => get('/api/agent/steps', { identity, ...at(chat), ...asked }, opts),
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => ask('/api/agent/pulse', { identity, seen }, opts),
+    // How every partner is now: {agents: {id: {state, problem, busy, live}}}.
+    doing: () => get('/api/agent/doing', {}, { low: true }),
     chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),
     // What the person says, a text or content blocks (content.js): {chat: where it is, message_id}, or {queued: id} while the agent is stopped. `more`: {client_id}.
     say: (identity, chat, content, more = {}) => post('/api/agent/say', { identity, ...at(chat), content, ...more }),

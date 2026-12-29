@@ -105,6 +105,7 @@ class MiniEl {
         }
         return false
     }
+    getClientRects() { return [1] }
     focus() { doc.activeElement = this }
     select() {}
     scrollIntoView() {}
