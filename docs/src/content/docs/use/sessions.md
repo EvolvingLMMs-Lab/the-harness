@@ -113,7 +113,7 @@ with your next message and sets up again what it needs.
 ## Side by side
 
 Each session works in a workspace of its own. `workspaces` under `[computer]` in
-`config.toml` (or **Settings › Safety & Defaults**) sets how many work at once, four by default,
+`config.toml` (or **Settings › Safety & Defaults**) sets how many work at once (0, the default, is no limit),
 and `displays` how many of them may be displays of their own, two by default. Beyond that, a new session parks the session that has waited longest for you
 (its workspace is given up, and your next message to it continues it), or waits until one ends.
 
