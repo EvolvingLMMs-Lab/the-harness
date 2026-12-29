@@ -50,6 +50,9 @@ def answer(message):
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
+        if params.get("name") not in [tool["name"] for tool in TOOLS]:
+            return {"jsonrpc": "2.0", "id": request_id,
+                    "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"}}
         arguments = params.get("arguments") or {}
         try:
             value = convert(arguments["value"], arguments["from_unit"], arguments["to_unit"])

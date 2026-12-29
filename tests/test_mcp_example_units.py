@@ -25,6 +25,13 @@ class UnitsServerTests(unittest.TestCase):
         self.assertEqual(reply["result"]["content"][0]["text"], "7.62")
         self.assertNotIn("isError", reply["result"])
 
+    def test_a_tool_the_server_does_not_have_is_an_error(self):
+        for name in ("typo", None, ""):
+            with self.subTest(name=name):
+                reply = call(name, value=3, from_unit="in", to_unit="cm")
+                self.assertNotIn("result", reply)
+                self.assertEqual(reply["error"]["code"], -32602)
+
     def test_a_value_that_is_no_number_is_a_tool_error(self):
         for value in (None, True, False, "3", [1], {}):
             with self.subTest(value=value):
