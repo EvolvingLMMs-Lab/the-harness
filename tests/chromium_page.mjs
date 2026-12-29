@@ -19,7 +19,7 @@ export async function inChromium(page) {
         if (path === '/') return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page)
         const type = ['/app.css', '/unified_shell.css', '/tokens.css', '/moments.css', '/archive/archive.css'].includes(path) ? 'text/css'
             : /^\/archive\/fonts\/[a-z0-9-]+\.ttf$/.test(path) ? 'font/ttf'
-            : /^\/(js|vendor)\/[a-z0-9_-]+\.js$/.test(path) ? 'text/javascript' : null
+            : /^\/(js|js\/pages|vendor)\/[a-z0-9_-]+\.js$/.test(path) ? 'text/javascript' : null
         if (!type) return res.writeHead(404).end()
         try {
             const data = await readFile(new URL(path.slice(1), staticRoot))
