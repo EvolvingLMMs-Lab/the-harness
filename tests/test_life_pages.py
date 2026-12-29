@@ -187,7 +187,7 @@ class PagesTests(AgentCase):
 
     def test_an_agent_that_did_not_begin_has_an_empty_memory(self):
         with mock.patch.object(type(self.ada), "_content_there", return_value=None):
-            self.assertEqual(self.ask("memory"), {"identity": "ada", "records": [], "before": None, "objects": {}})
+            self.assertEqual(self.ask("memory"), {"identity": "ada", "records": [], "before": None, "objects": {}, "allowed": [], "persona": None})
 
     def test_a_page_of_many_records_reads_only_these(self):
         for number in range(2000):

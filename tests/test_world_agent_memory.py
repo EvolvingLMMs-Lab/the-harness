@@ -16,7 +16,7 @@ from harness_agent.world.objects import Failed
 from test_world_agent_growth import LAST, NOTHING
 from test_world_agent_signals import PROBING
 from test_world_agent_tick import ADA
-from test_world_agent_wake import BOB, call, calls_in
+from test_world_agent_wake import BOB, call
 from test_world_objects import execute
 
 MEMORY = "/Agent/memory"
