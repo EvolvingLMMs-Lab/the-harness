@@ -313,15 +313,27 @@ def _continued(args):
     return host, conversation, max((int(record.get("seq", -1)) for record in records), default=-1)
 
 
+# The options that a new session begins with, as the parsers keep them. One that goes on has them already.
+NEW_SESSION = ("model", "effort", "agent", "folder", "space", "isolation", "mcp_tools", "workspace", "managed_workspace", "vm_image", "library", "learn",
+               "learn_while_working", "physical", "allow_app", "deny_app", "ask_app", "window_details", "think", "think_interval", "agents", "bare")
+
+
+def _given(args, names) -> list[str]:
+    """Those of the options that were given, as they are typed."""
+    return ["--share-mcp-tool" if name == "mcp_tools" else "--" + name.replace("_", "-")
+            for name in names if getattr(args, name, None) not in (None, []) and getattr(args, name) is not False]
+
+
 def _check_continuation_options(args, identity: bool = False):
     """What goes on uses the settings it has; reject the options of a new session before any host call. `identity`: it is a conversation with an identity."""
-    if not (getattr(args, "continue_last", False) or getattr(args, "session", None)):
-        return
-    selection = any(getattr(args, key, None) is not None for key in ("model", "effort", "workspace", "vm_image", "library"))
-    if selection or _coding(args) or _run_options(args) or getattr(args, "learn_while_working", False):
-        raise UsageError("what goes on keeps its model, workspace and settings: leave out --model, --effort and the other options of a new session; "
-                         + ("in the chat, /model and /effort change those of the identity" if identity else
-                            "in its chat, /effort LEVEL changes its effort, and the-harness run \"TASK\" --model MODEL begins one with another model"))
+    last = getattr(args, "continue_last", False)
+    given = _given(args, NEW_SESSION) if last or getattr(args, "session", None) else []
+    if given:
+        going = "--continue" if last else "--session" if getattr(args, "command", None) == "run" else "--resume"
+        in_chat = set(given) <= ({"--model", "--effort"} if identity else {"--effort"})  # what a command of the open chat changes
+        instead = f"use {' and '.join(f'/{flag[2:]}' for flag in given)} in the chat" if in_chat else \
+            f"leave out {', '.join(given)}" if identity else f"leave out {going} to begin a new session"
+        raise UsageError(f"{', '.join(given)} cannot be used with {going}: {instead}")
 
 
 def version_line() -> str:
@@ -2086,7 +2098,7 @@ def _chat(words) -> int:
         return 0
     prompt = " ".join(args.prompt).strip()
     if args.continue_last and args.session is not None:
-        raise UsageError("give -c (the last conversation) or -r CHAT, not both")
+        raise UsageError("give -c or -r CHAT, not both")
     if args.print_mode:
         return _print_mode(args, prompt)
     if args.output_format != "text":
@@ -2170,11 +2182,10 @@ def _answer_as_identity(args, text: str) -> int:
     from .host import Host
     from .problems import Problem
 
-    if getattr(args, "model", None) or getattr(args, "effort", None):
-        raise UsageError("-p is answered by the identity with its own model: the-harness run \"QUESTION\" -p --model MODEL --effort LEVEL "
-                         "answers once with another, and /model in the chat changes the identity's")
+    if given := _given(args, ("model", "effort")):
+        raise UsageError(f"{', '.join(given)} cannot be used with -p: use the-harness run \"QUESTION\" -p {' '.join(f'{flag} {flag[2:].upper()}' for flag in given)}")
     if args.session is not None:
-        raise UsageError("-p is a message in the main conversation: the-harness agent say \"TEXT\" --chat CHAT is one in another (the-harness sessions lists them)")
+        raise UsageError("--resume cannot be used with -p: use the-harness agent say \"TEXT\" --chat CHAT")
     host = Host.connect(log=_note)
     rows = host.get("/api/agent/identities")
     if not rows:

@@ -5,7 +5,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import tempfile
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -92,16 +91,24 @@ class WordsTests(Base):
             asked.clear()
         with mock.patch("harness.extensions.first", return_value=object()), mock.patch("harness.packages.activate"), \
                 mock.patch("harness.host.Host.connect", side_effect=AssertionError("it is said before anything is started")):
-            for words, instead in ((("-p", "why?", "--model", "fast"), "the-harness run \"QUESTION\" -p --model MODEL"),
-                                   (("-p", "why?", "--effort", "low"), "/model in the chat"),
-                                   (("-p", "why?", "-r", "trip notes"), "the-harness agent say \"TEXT\" --chat CHAT")):
+            for words, given, instead in ((("-p", "why?", "--model", "fast"), "--model", "the-harness run \"QUESTION\" -p --model MODEL"),
+                                          (("-p", "why?", "--effort", "low"), "--effort", "the-harness run \"QUESTION\" -p --effort EFFORT"),
+                                          (("-p", "why?", "-r", "trip notes"), "--resume", "the-harness agent say \"TEXT\" --chat CHAT")):
                 status, _, err = run(*words)
                 self.assertEqual(status, 2)
-                self.assertIn(instead, json.loads(err)["error"])
-            for identity, instead in ((True, "in the chat, /model and /effort change those of the identity"), (False, 'the-harness run "TASK" --model MODEL')):
-                for given in ({"model": "fast"}, {"effort": "low"}):
-                    with self.assertRaisesRegex(cli.UsageError, re.escape(instead)):
-                        cli._check_continuation_options(SimpleNamespace(continue_last=True, **given), identity)
+                said, _, way = json.loads(err)["error"].removeprefix("usage: ").partition(": ")
+                self.assertIn(given, said)
+                self.assertIn(instead, way)
+        for identity, given, instead in ((True, {"model": "fast"}, ["/model"]), (True, {"model": "fast", "effort": "low"}, ["/model", "/effort"]),
+                                         (True, {"library": "notes"}, ["leave out --library"]),
+                                         (False, {"effort": "low"}, ["/effort"]), (False, {"model": "fast", "effort": "low"}, ["leave out --continue"])):
+            with self.subTest(identity=identity, given=given), self.assertRaises(cli.UsageError) as refused:
+                cli._check_continuation_options(SimpleNamespace(continue_last=True, **given), identity)
+            said, _, way = str(refused.exception).partition(": ")
+            for option in given:
+                self.assertIn(f"--{option}", said)
+            for one in instead:
+                self.assertIn(one, way)
         status, _, err = run("--output-format", "json", "hello")
         self.assertEqual(status, 2)
         self.assertIn("--output-format goes with -p", err)
