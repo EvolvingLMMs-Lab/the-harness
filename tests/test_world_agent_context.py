@@ -217,8 +217,10 @@ class ProgramTests(ContextCase):
 
 class ContainerTests(ContextCase):
     def conversation(self, given):
-        text = part(given, f"What the program `read` of {CHAT} gives")
-        return [words(one["content"]) for one in json.loads(text.split("\n", 1)[1])["messages"]] if text else None
+        """What the context has of the conversation as a container; there can be others before it, as of what else came."""
+        lines = iter(next((entry["text"] for entry in given if entry.get("kind") == "container"), "").splitlines())
+        found = next((next(lines) for line in lines if line.startswith(f"What the program `read` of {CHAT} gives")), None)
+        return [words(one["content"]) for one in json.loads(found)["messages"]] if found else None
 
     def test_the_messages_before(self):
         for number in (1, 2):

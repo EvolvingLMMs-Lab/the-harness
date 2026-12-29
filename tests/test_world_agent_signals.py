@@ -603,6 +603,7 @@ class AgainTests(SignalCase):
         self.assertEqual(self.triggered(tick), [grown])
 
     def test_for_a_part_of_what_one_is_for_another_grows(self):
+        self.each_with_another_strength()  # that of the App is the strongest whatever comes, and so nothing but what came is judged
         whole = self.begun(*self.BOTH, BROWSING)
         self.arrive(BROWSING)
         [other] = self.ended[-1].grown
@@ -610,6 +611,7 @@ class AgainTests(SignalCase):
         self.assertEqual(self.triggered(self.arrive(BROWSING)[0]), [other])
 
     def test_what_the_model_added_or_rewrote_stays_as_it_is(self):
+        self.each_with_another_strength()  # none is as strong as can be, and so what is rewritten to hold only for that does not hold for the one that comes
         whole = self.begun(CHATTING)
         own = nodes.fields(self.content(whole))
         added = self.add(own)
