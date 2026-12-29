@@ -405,7 +405,7 @@ class _LifeWorldMixin:
         except (Preempted, SpendingLimit):  # it was stopped, or may not execute: that is no problem of the model
             raise
         except BaseException as error:
-            if begun and begun[-1].stopped:
+            if begun[-1].stopped if begun else call.to_stop():  # it was stopped, also before it began, as while it waited for its turn
                 raise
             self.problem = {"state": "failed" if begun else "not begun", "time": self.clock(), **self._explained(error)}
             if (until := getattr(error, "limited_until", None)) is not None and until > self.clock():
