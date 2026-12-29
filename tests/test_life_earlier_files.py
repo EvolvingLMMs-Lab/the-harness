@@ -17,7 +17,7 @@ from test_life_exchange import on_host
 from test_life_world import until
 from test_world_agent_wake import cause_in
 
-from earlier_agent import earlier_world
+from earlier_worlds import before_ticks
 from harness_agent import host
 from harness_agent.app import exchanged
 from harness_agent.memory.state import STORAGE, Identity, save
@@ -134,7 +134,7 @@ class BroughtTests(EarlierFilesCase):
         self.assertEqual(self.content(life, "/App/echo")["state"], "disconnected")
         self.assertEqual(self.talk(life, "echo/private:u1"), [(LIN, "hi", "received"), (AGENT, "hello", "not sent"), (AGENT, "again", "sent"),
                                                            (AGENT, "from elsewhere", "sent")])
-        self.assertEqual([row["title"] for row in self.ask("chats", identity="cy")["chats"]], ["Main conversation", "Echo · Lin", "ada", "bo"])
+        self.assertEqual([row["title"] for row in self.ask("chats", identity="cy")["chats"]], ["Main conversation", "Echo · Lin"])
 
         about = (self.folder / "USER.md").stat().st_mtime
         now = self.remembered(life)[-1][1]
@@ -281,9 +281,9 @@ class OnceTests(EarlierFilesCase):
     def test_a_world_that_has_the_last_messages_already(self):
         """The version before this one had what was said both in its files and in the world, whose Agent becomes the present one."""
         self.all_of_it()
-        with earlier_world(self.identity, lambda: THEN + 8.5) as (world, _):
+        with before_ticks(self.identity, lambda: THEN + 8.5) as (world, _):
             world.event_occurred("external event", exchanged("chat", "message", participant=on_host(USER), content={"text": "thanks"}))
-        with earlier_world(self.identity, lambda: THEN + 12) as (world, start):
+        with before_ticks(self.identity, lambda: THEN + 12) as (world, start):
             start.call("/App/chat", "send", {"participant": on_host(USER), "content": {"text": "any time"}})
             start.call("/App/chat", "send", {"participant": on_host(USER), "content": {"text": "any time"}})  # once more, and no file has it
         life = self.opened()
@@ -309,7 +309,7 @@ class OnceTests(EarlierFilesCase):
         data = {"chat": "private:own", "from": "echo:own", "message": "m1", "text": "from my phone", "owner": True}
         self.said("main", ("user", {"text": "hi"}), ("event", {"kind": "echo.message", "place": "echo", "data": data}),
                   ("user", {"text": "from my phone", "channel": "echo"}))
-        with earlier_world(self.identity, lambda: THEN + 2) as (world, _):
+        with before_ticks(self.identity, lambda: THEN + 2) as (world, _):
             said = exchanged("chat", "message", participant={"platform": "echo", "account": "own"}, content={"text": "from my phone"})
             world.event_occurred("external event", said)
         life = self.opened()

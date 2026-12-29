@@ -21,12 +21,12 @@ def content(agent: str) -> dict[str, Any]:
 
 def _write(me: Any, arguments: dict[str, Any]) -> None:
     only_in(me, me.id(mine(me, "..")), MEASURE)
-    me.change({name: value for name, value in me.content().items() if name != "cause"} | {"items": arguments["items"]})
+    me.change(me.content() | {"items": arguments["items"]})
 
 
 @takes()
 def _read(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
-    return situation.read(me.content())
+    return {"items": me.content()["items"]}
 
 
 # What there is besides what came. `me` is the Agent, while it executes a program or as an execution of it that goes on.

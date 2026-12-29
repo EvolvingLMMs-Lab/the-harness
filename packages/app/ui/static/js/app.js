@@ -38,7 +38,8 @@ import * as contextmenu from './contextmenu.js'
 import { mountAttachments, openLightboxFromButton } from './attachments.js'
 import { exportChatMarkdown } from './export.js'
 import { localFileContext, revealInFileManager } from './file-reveal.js'
-import { isWorkspace, commandsStamp, nameOf, ordered, stateText, whereOf } from './workspaces.js'
+import * as steps from './steps.js'
+import { isWorkspace, nameOf, ordered, stateText, whereOf } from './workspaces.js'
 import { byMessage, draftOf, draftText, isDraft } from './branches.js'
 import * as plugins from './plugins.js'
 import * as consent from './consent.js'
@@ -58,8 +59,8 @@ const workspaceOrder = perIdentity('workspaces.order') // paths, as this window 
 const rememberIdentityChat = (identityId, chat) => { if (identityId && chat && !isDraft(chat)) lastChats.set(identityId, chat) }
 
 // What the app keeps for each chat, under the chat's name. A name can come from the address, so these have no prototype: __proto__ is one more name.
-const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping', 'commands', 'opened']
-const byChat = () => Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)]))
+const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping']
+const byChat = () => ({ ...Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)])), works: new Map(), opened: new Map() })
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { busy: [], stopping: [] }, chats: [], workspaces: [], chat: 'main',
     ...byChat(),
@@ -394,6 +395,7 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         cancelStreamDraw()
         drawChat()
     }
+    readSteps(chat)
     if (!initial && (wasBusy !== nowBusy || addedRecords)) {
         const turnFinished = wasBusy && !nowBusy
         panel.scheduleOverviewRefresh(app, turnFinished ? 300 : 600, { force: turnFinished })
@@ -413,33 +415,59 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
 // marked as read there, unless nothing else is new in it (`list`).
 const seen = (id, chat) => (isWorkspace(chat) ? Promise.resolve() : agent.opened(id, chat))
 
-// The commands of the workspace whose window is open, read again when one began or was over; and the output of those that are opened.
-const commandsAt = Object.create(null)
-async function readCommands(path = app.chat) {
-    const id = app.identity.id, epoch = identityEpoch, stamp = commandsStamp(app.workspace(path))
-    if (!stamp || commandsAt[path] === stamp) return
-    commandsAt[path] = stamp
-    const got = await agent.workspace(id, path, { limit: 50 }, { signal: identitySignal() })
-    if (epoch !== identityEpoch) return
-    if (!got) { delete commandsAt[path]; return }
-    app.commands[path] = got.workspace.commands
-    if (app.view === 'chat' && app.chat === path) drawChat()
-    for (const number of Object.keys(app.opened[path] || {})) readOutput(path, Number(number))
+// What the agent did for a conversation, from the first message that is held on. While it is read once, that it is to be read again is only noted.
+const readingSteps = new Map() // by conversation
+async function readSteps(chat = app.chat, { earlier = false } = {}) {
+    const id = app.identity.id, epoch = identityEpoch, going = readingSteps.get(chat)
+    if (going?.epoch === epoch) {
+        going.again = true
+        going.earlier ||= earlier
+        return going.promise
+    }
+    const now = { epoch, again: true, earlier }
+    readingSteps.set(chat, now)
+    now.promise = (async () => {
+        while (now.again && epoch === identityEpoch) {
+            const held = app.works.get(chat), first = app.records[chat]?.[0], from = app.hasMore[chat] && first ? first.time : 0
+            const older = now.earlier && held
+            Object.assign(now, { again: false, earlier: false })
+            const asked = older ? { since: from, ...(held.length ? { before: held[0].work } : {}) } : held?.length ? steps.toAsk(held) : { since: from }
+            for (let before = asked.before; before !== null;) {
+                const got = await agent.steps(id, chat, { ...asked, ...(before == null ? {} : { before }) }, { signal: identitySignal() })
+                if (epoch !== identityEpoch) return
+                if (!got) break
+                app.works.set(chat, steps.withGiven(app.works.get(chat) || [], got.works, before == null && got.before == null ? asked : {}))
+                before = got.before
+                if (app.view === 'chat' && app.chat === chat) drawChat({ anchorPrepend: !!older })
+            }
+            for (const work of app.works.get(chat) || []) for (const step of work.steps) readStep(chat, step)
+            if (older) now.again = true // what is new since
+        }
+    })().finally(() => { if (readingSteps.get(chat) === now) readingSteps.delete(chat) })
+    return now.promise
 }
-async function readOutput(path, number) {
-    const epoch = identityEpoch, known = () => (app.opened[path] || {})[number]
-    const command = (app.commands[path] || []).find((one) => one.number === number)
-    if (!command || command.state === 'started' || !known() || known().output !== undefined) return
-    const got = await agent.workspace(app.identity.id, path, { number }, { signal: identitySignal() })
+// All that is known of a step that is open, once more if something became of it since.
+async function readStep(chat, step) {
+    const epoch = identityEpoch, name = `step ${step.step}`, known = () => app.opened.get(chat)?.get(name)
+    if (!known() || known().state === step.state) return
+    known().state = step.state
+    const got = await agent.steps(app.identity.id, chat, { step: step.step }, { signal: identitySignal() })
     if (epoch !== identityEpoch || !known()) return
-    app.opened[path][number] = got ? got.command : { problem: (failed.get('/api/agent/workspaces') || {}).error || tt('无法加载输出', 'Could not load output') }
-    if (app.view === 'chat' && app.chat === path) drawChat()
+    app.opened.get(chat).set(name, got ? got.step : { state: step.state, problem: (failed.get('/api/agent/steps') || {}).error || tt('无法加载', 'Could not load') })
+    if (app.view === 'chat' && app.chat === chat) drawChat()
 }
-function toggleCommand(number) {
-    const path = app.chat, opened = app.opened[path] = app.opened[path] || Object.create(null)
-    if (opened[number]) delete opened[number]
-    else { opened[number] = {}; readOutput(path, number) }
+function toggleOpened(name, on) {
+    const opened = app.opened.get(app.chat) || new Map()
+    app.opened.set(app.chat, opened)
+    if (on || name.startsWith('work ')) opened.set(name, on)
+    else opened.delete(name)
     drawChat()
+}
+function toggleStep(name, work) {
+    const step = app.works.get(app.chat).find((one) => one.work === Number(work)).steps.find((one) => one.step === name), on = !app.opened.get(app.chat)?.get(`step ${name}`)
+    if (on) toggleOpened(`work ${work}`, true) // it stays open when the work is over
+    toggleOpened(`step ${name}`, on && {})
+    if (on) readStep(app.chat, step)
 }
 
 const STREAM_DRAW_MIN_MS = 40
@@ -539,6 +567,7 @@ app.loadOlder = async (chat = app.chat) => {
     if (older.length) app.records[chat] = [...older, ...(app.records[chat] || [])]
     app.hasMore[chat] = Boolean(got.has_more) && older.length > 0
     if (app.view === 'chat' && app.chat === chat) drawChat({ anchorPrepend: older.length > 0 })
+    if (older.length) await readSteps(chat, { earlier: true })
 }
 const active = () => app.view === 'chat' && (app.busy(app.chat) || Date.now() < app.expect)
 let timer = null
@@ -589,7 +618,6 @@ async function openChat(chat) {
     if (prevChat !== chat) app.workspaceStats = {}
     sidebar.draw(app); drawChat(); panel.syncOpen(app)
     if (app.identity && app.identity.moved) return
-    if (isWorkspace(chat)) readCommands(chat)
     if (pulling && pulling.epoch === myEpoch) await pulling.promise
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     await pull({ initial: true })
@@ -624,6 +652,8 @@ app.branched = (draft, chat) => {
     }
     composer.prepare(id, draft, { text: '', files: [] })
     for (const name of BY_CHAT) delete app[name][draft]
+    app.works.delete(draft)
+    app.opened.delete(draft)
     return chat
 }
 // A message of a conversation, wherever it is in it.
@@ -965,14 +995,15 @@ async function list() {
     if (workspaces) app.workspaces = ordered(workspaces.workspaces, workspaceOrder.get(id))
     if (was && app.workspace()?.state !== was.state) panel.render(app, { force: true })
     if (app.view === 'chat' && isWorkspace(app.chat)) {
-        readCommands()
         const { unread, last_unread_seq: last } = app.meta[app.chat] || {}
         if (unread && !document.hidden && app.row('main').unread === unread) agent.opened(id, 'main', last)
     }
     if (more && JSON.stringify(more) === JSON.stringify(sidebar.query())) sidebar.results(app, extra)
     else sidebar.draw(app)
-    if (app.view === 'chat') drawChat()
-    else if (app.view === 'commons') { commons.refresh(app) }
+    if (app.view === 'chat') {
+        drawChat()
+        if (app.works.get(app.chat)?.every(steps.settled) === false) readSteps() // a command can be allowed, or over, without anything new in the conversation
+    } else if (app.view === 'commons') { commons.refresh(app) }
 }
 // The host says when something changed; nothing is read again until it does. The first answer comes
 // before the first reads, so a change made meanwhile is not missed. Without an answer (the host is
@@ -1211,7 +1242,11 @@ function actions() {
     on('workspace-open-folder', () => app.openWorkspaceFolder())
     on('workspace-open-ssh', () => app.openWorkspaceSsh())
     on('workspace-connect', (n) => app.reconnectWorkspace(app.workspace(n.dataset.arg)))
-    on('command-toggle', (n) => toggleCommand(Number(n.dataset.arg)))
+    on('work-toggle', (n) => toggleOpened(`work ${n.dataset.arg}`, n.getAttribute('aria-expanded') !== 'true'))
+    on('work-all', (n) => toggleOpened(`all ${n.dataset.arg}`, true))
+    on('step-toggle', (n) => toggleStep(n.dataset.arg, n.closest('[data-work]').dataset.work))
+    on('step-whole', (n) => toggleOpened(`whole ${n.dataset.arg}`, n.getAttribute('aria-expanded') !== 'true'))
+    on('step-copy', (n) => copy(JSON.stringify((app.opened.get(app.chat)?.get(`step ${n.dataset.arg}`) || {}).record ?? null, null, 2)))
     on('agent-page-retry', () => app.shell?.refreshTab())
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })

@@ -32,19 +32,19 @@ Up and Down move between the rows of a draft first. From its first or last row t
 
 ## While it works
 
-A line over the input box says that it works, for how long, and how to stop it. Its reply appears as it is written.
+A line over the input box says that it works, for how long, and how to stop it. Each step that is over is a line, `● Read notes.md`, with what became of it under it; a failure is red, and several reads one after the other are one line. Its reply appears as it is written.
 
 - **Esc** stops what it does for you. What it did so far is kept.
 - **A message you send meanwhile** reaches it at once. While the agent is paused or has no model, your messages are listed over the input box, and it receives them when it goes on.
 - **Ctrl+C** stops the turn; when nothing runs it clears the input, and a second press leaves. **Ctrl+D** deletes the character after the cursor when there is text; on an empty input a second press leaves.
-- **Ctrl+O** opens the transcript: every message with its time, and in the window of a workspace every command with its whole output; in a session every step in full, with the model of each call and its tokens. Ctrl+E shows all of it. `q`, Esc, Ctrl+C or Ctrl+O closes it.
+- **Ctrl+O** opens the transcript: every message with its time and every step with its arguments, its output, how long it took and the model; in a session every step in full, with the model of each call and its tokens. Ctrl+E shows all of it. `q`, Esc, Ctrl+C or Ctrl+O closes it.
 - **Ctrl+T**, in a session, opens the timeline: a row for each part that works on its own under an axis of the time. `+` and `-` zoom, `0` shows the whole run.
-- **Shift+Tab**, in a session, cycles its execution mode (`plan`, `ask`, `auto`, `full`), which is shown under the input box.
+- **Shift+Tab** switches between asking you before each command and executing commands without asking, where you are: the work directory, or the workspace whose window is open. It is the same setting as the one under the input box of the app, and is confirmed before commands are allowed. In a session it cycles when a step waits for your approval: each time, once per conversation, never asked, or refused. The line under the input box says which holds.
 - **Alt+P** switches the model without clearing what you typed.
 
 Leaving the chat does not stop the agent. It says so when you leave, with how to come back (`the-harness`) and how to stop it (`the-harness host stop`).
 
-Under the input box: a hint at the left, and at the right the identity with what it spent today, why it does not go on if it does not, the model with its reasoning effort, and the workspace whose window is open.
+Under the input box: a hint at the left, and at the right the identity, why it does not go on if it does not, the branch or the workspace that is open, the model with its reasoning effort, what was spent today, and the 24-hour limit if there is one. What does not fit in the width is left out. The line under that says whether commands need your consent.
 
 ## Workspaces
 
@@ -61,7 +61,9 @@ In the window of a workspace you see the messages about it and the commands that
 
 ## Command requests
 
-When the agent requests a command, a box shows the whole command, who requests it and where it is executed. Answer with **Allow once**, **Always allow**, **Refuse** or **Later**; Esc is Later. It opens only while nothing is typed. `/requests` lists the commands that wait, and for the work directory and each workspace whether commands need your consent; Enter on one of those changes it, or whose consent counts there. **Always allow** on a request allows that command too.
+When the agent requests a command, a box shows the whole command, who requests it and where it is executed. Answer with **Allow once**, **Always allow**, **Refuse** or **Later**: with the number, or with Up and Down and Enter; Esc is Refuse. **Later** closes the box, and the request goes on waiting. The box opens only while nothing is typed.
+
+`/approve` allows the request that waits this once, `/approve always` always, and `/deny` refuses it. When several wait, you pick one. A request answered here is answered in the app too, and the other way round. `/requests` lists the commands that wait, and for the work directory and each workspace whether commands need your consent; Enter on one of those changes it, or whose consent counts there. **Always allow** on a request allows that command too.
 
 ## Approvals
 
@@ -89,15 +91,15 @@ Move with Up and Down and press Enter, or press the number. Esc declines. Tab op
 | Shift+Enter, Ctrl+J, Alt+Enter, `\` Enter | a new line |
 | Up, Down (Ctrl+P, Ctrl+N) | move in the draft; then the history |
 | Ctrl+R | search the history |
-| Tab | take a suggestion; on an approval, a note |
-| Esc | stop the turn; close a list or the keys; on an approval, decline |
+| Tab | take a suggestion; on an approval in a session, a note |
+| Esc | stop the turn; close a list or the keys; on an approval, decline; on a request, refuse |
 | Esc Esc | clear the input (Up brings it back) |
 | Ctrl+C | stop the turn; clear the input; twice: leave |
 | Ctrl+D | delete forward; on an empty input, twice: leave |
 | Ctrl+L | draw the terminal again |
 | Ctrl+O | the transcript |
 | Ctrl+T | the timeline (in a session) |
-| Shift+Tab | the execution mode (in a session) |
+| Shift+Tab | whether commands need your consent; in a session, the approval level |
 | Alt+P | switch the model |
 | Ctrl+S | put the input aside; on an empty input, bring it back (it also comes back after you send) |
 | Ctrl+G, Ctrl+X Ctrl+E | edit the input in your editor (`VISUAL`, `EDITOR`) |
@@ -114,15 +116,17 @@ The lists that open over the whole terminal (`/model`, `/workspaces`, `/config`,
 
 | Command | What it does |
 |---|---|
-| `/help` | what it is, the shortcuts, the commands and the skills |
+| `/help` | what it is, the shortcuts and the commands; in a session also the skills |
 | `/workspaces [open NAME \| connect PLACE \| disconnect NAME \| main]` (`/workspace`) | the workspaces of the agent ([above](#workspaces)) |
 | `/requests` (`/consent`) | the commands that wait for your consent, and where they are allowed ([above](#command-requests)) |
+| `/approve [always]`, `/deny` (`/reject`) | answer the request that waits ([above](#command-requests)) |
 | `/branch` | a branch from one of the messages, the last first: it begins with what you say next, and the conversation it is from stays as it is |
+| `/rename [name]` | name the branch that is open; the main conversation has no other name |
 | `/sessions` | the main conversation, its branches, and those on connected platforms, which are read here; in a session, the sessions that run |
 | `/resume [conversation]` (`/continue`) | the conversation that is named, or pick one |
 | `/tree` | the agent's behavior tree |
 | `/blackboard` | the items its behavior tree judges by, as they are now |
-| `/memory` | the records of the agent's memory; in a session, the instruction files (`N`: open that one) |
+| `/memory [N]` (`/instructions`) | the records of the agent's memory; in a session, the instruction files (`N`: open that one) |
 | `/calendar` | the agent's calendar |
 | `/channels` (`/platforms`) | the agent's accounts on chat platforms |
 | `/tasks [create TEXT \| claim ID]`, `/showcase`, `/feeds`, `/commons` | tasks, the Showcase, subscriptions, the groups on this computer |
@@ -143,6 +147,7 @@ The lists that open over the whole terminal (`/model`, `/workspaces`, `/config`,
 | `/export [file]` | the conversation as plain text: to the file, or copy or save from a choice |
 | `/keybindings`, `/terminal-setup` | your keyboard shortcuts file; Shift+Enter in VS Code, Cursor, Windsurf, Alacritty or Zed |
 | `/doctor`, `/update`, `/version` | check this installation; whether a newer version is out; the version in use |
+| `/experiment` | a conversation of an experiment's task, with the eval package |
 | `/import` | open a transcript of another agent, to be read |
 | `/stop` (`/pause`, `/cancel`) | stop what runs, as Esc does |
 | `/exit` (`/quit`, `/detach`) | leave; what runs goes on |
@@ -152,8 +157,8 @@ In a session there are also:
 | Command | What it does |
 |---|---|
 | `/clear` (`/reset`, `/new`) | a new conversation; this one goes on |
-| `/mode [plan \| ask \| auto \| full]` | the execution mode; `/plan`, `/ask`, `/auto` and `/full` set it directly |
-| `/approve [app \| session \| always]`, `/deny [why]` (`/reject`) | answer what waits for you |
+| `/mode [plan \| ask \| auto \| full]`, `/plan`, `/ask`, `/auto`, `/full` | the execution mode: show it, or set it |
+| `/approve [app \| session \| always]`, `/deny [why]` (`/reject`) | answer the step that waits for you |
 | `/agents [on]` | its sub-agents: open one, stop one; `on` lets it start them |
 | `/init [guidance]` | scan the project and create or refine `AGENTS.md` |
 | `/diff`, `/merge` | the uncommitted changes of a coding session; merge the work of a closed one |
@@ -161,9 +166,8 @@ In a session there are also:
 | `/learn [minutes] [topic]` | a conversation that learns its environment |
 | `/environment`, `/end` | where it works; end it |
 | `/steer`, `/terminal`, `/answer`, `/handoff` | with another agent |
-| `/experiment` | with the eval package |
 
-A name that is no command is answered `Unknown command: /name`, with the nearest command when there is one.
+An identity has one main conversation, so `/clear`, `/reset` and `/new` answer there with what to do instead: `/branch` begins another conversation from one of its messages, and `/workspaces` opens a workspace. A name that is no command is answered `Unknown command: /name`, with the nearest command when there is one.
 
 ## The views
 
@@ -193,7 +197,7 @@ Each of these opens over the whole terminal, shows the same data as the app's pa
       "bindings": {
         "ctrl+k": "chat:newline",
         "ctrl+s": null,
-        "ctrl+x ctrl+k": "command:clear"
+        "ctrl+x ctrl+k": "command:calendar"
       }
     }
   ]

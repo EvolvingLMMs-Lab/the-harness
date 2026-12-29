@@ -47,7 +47,6 @@ from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, fitting, growth, memory, nodes, situation
 from harness_agent.agent.context import CONTEXTS, EXECUTED, OWN_TOOLS, QUEUED, TICKS
-from harness_agent.agent.initial import ACCESSORIES, BROUGHT
 from harness_agent.agent.nodes import AGENT, CONCLUDE, DETERMINE, IN_ORDER, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records, outcome_of
 from harness_agent.agent.tick import FAILURE, GOING_ON, RUNNING, SUCCESS, Node, Tick, Tree, Waited, awaited, begins, handled_in, handler, in_progress, read_tree, signals_asked_for, walk
@@ -66,16 +65,15 @@ _LOG = logging.getLogger(__name__)
 
 class AgentExecutions:
     """Given to `open_world` as `go_on`. `ask` has the model execute (`wake.Ask`). `on_end(wake)` is given each wake that ends, in its
-    thread, when its context is gone. `worn` gives, for up to which version the Agent was brought, what it wore for which there were no objects then (`initial.beginning`).
+    thread, when its context is gone.
 
     With a world that was open before, `resume` is called before `World.begin`. Before the world is closed, `close`."""
 
-    def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None, worn: Callable[[int], list[dict[str, Any]]] = lambda _brought: []) -> None:
-        self._ask, self._on_end, self._worn = ask, on_end, worn
+    def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None) -> None:
+        self._ask, self._on_end = ask, on_end
         self._lock = threading.Lock()
         self._changing = threading.RLock()  # held while thresholds change and conditions are determined anew at the end of a wake or a tick
         self._records: Records | None = None  # read when they are needed for the first time
-        self._brought = False  # whether the Agent and the nodes are as they are now (`_bring`)
         self._reviewed: set[str] = set()  # the leaves that were looked at in this opening of the world
         self._judged_by: tuple[int, Tree] | None = None  # the tree for what came by one change, with the number of the first tick for that
         self._ahead: deque[UnfinishedExecution] = deque()  # ticks that are not walked yet
@@ -175,7 +173,7 @@ class AgentExecutions:
                 self._interrupt(execution)
                 return
             tree = self._tree_for(execution)
-            waited = awaited(execution.world, execution.content().get(GOING_ON, {}), tree)
+            waited = awaited(execution.world, execution.content()[GOING_ON], tree)
             wakes = {str(wake.execution.number): self._calls(wake.execution) for wake in self.wakes if wake.execution is not None}
             asked, kept = signals_asked_for(tree), self._kept(execution)
             came, begun = self._came(execution), {}
@@ -247,7 +245,7 @@ class AgentExecutions:
     def _leave_what_is_of_no_node(self, tick: Tick, me: Own, waited: Waited) -> None:
         """When a tick begins: what is running of a node that is gone, or has another action now, is stopped and kept no more. Neither is what was stopped before and has ended."""
         own = me.content()
-        going_on = own.get(GOING_ON, {})
+        going_on = own[GOING_ON]
         if len(waited) == len(going_on):
             return
         for path, one in going_on.items():
@@ -259,7 +257,7 @@ class AgentExecutions:
         """When a tick is over: what a node is running with is kept if it returned that. What has ended has its result in the record of the trigger and is kept no more. A leaf that is running and
         did not return it is stopped, and that is its result until it is waited for again. `begun` has the records of the nodes that contain others and were triggered."""
         own = me.content()
-        before = own.get(GOING_ON, {})
+        before = own[GOING_ON]
         going_on = before | {path: {"record": record, "action": None} for path, record in begun.items() if tick.returned.get(path) == RUNNING}
         kept = {}
         for path, one in going_on.items():
@@ -291,7 +289,7 @@ class AgentExecutions:
 
     @staticmethod
     def _kept(execution: UnfinishedExecution) -> dict[str, Any]:
-        return execution.content().get(TICKS, {}).get(str(execution.number), {})
+        return execution.content()[TICKS].get(str(execution.number), {})
 
     def _came(self, execution: UnfinishedExecution) -> list[dict[str, Any]]:
         """What came, without these signals, which are no other thing that came:
@@ -299,7 +297,7 @@ class AgentExecutions:
         - of one that contains that and was created by the same change, as the conversation is with a new participant;
         - of an object that the one which contains it names by a path in its own content, as a message does what it is about, if that one came too or is
           named by the event (`_goes_with`)."""
-        came = [one for one in execution.value if situation.arrives(one["what"])]  # from an earlier version there can be a clock event among them
+        came = execution.value
         event = next((one for one in came if one["what"].startswith(situation.EXTERNAL)), None)
         if isinstance(execution.record.cause, Call):  # that was done for all that came by the change
             return came
@@ -369,7 +367,7 @@ class AgentExecutions:
 
     def _go_on_with(self, execution: UnfinishedExecution, me: UnfinishedExecution | Own, rest: list[dict[str, Any]]) -> int | None:
         """Another tick follows for the rest of what came, wherever the Agent is by now. Gives its number, None if there is nothing."""
-        if not (rest := [one for one in rest if situation.arrives(one["what"])]):
+        if not rest:
             return None
         event = me.content()[TICKS][str(execution.number)].get("event")
         return me.call(AGENT, TICK, {"events": [situation.as_event(one, event) for one in rest]})
@@ -378,7 +376,6 @@ class AgentExecutions:
         """The tree by which a tick is judged: as it is now, but if the tick is for the rest of what came by one change with the thresholds there were for the first."""
         since = self._kept(execution).get("since") or execution.number
         with self._changing:
-            self._bring(execution)
             tree = self._tree(execution)
         if self._judged_by is not None and self._judged_by[0] == since:
             tree = tree.judged_as(self._judged_by[1])
@@ -389,107 +386,13 @@ class AgentExecutions:
     def _tree(execution: UnfinishedExecution) -> Tree:
         return read_tree(execution.world, execution.world.resolve(behavior_tree.NAME, execution.object))
 
-    def _bring(self, execution: UnfinishedExecution) -> None:
-        """In a world that began with an earlier version, have the Agent and its nodes be as they are now. That is done once for a world (`initial.BROUGHT`), and whatever is missing
-        later was changed or removed by somebody:
-        - the Agent gets the programs that nodes call now, and the tree and the nodes get those that they have now;
-        - what the first node wrote of the record there was at the beginning, a node of its own writes;
-        - the first node writes all else that it writes now. One that the model added stays as it is;
-        - no condition says of an item that it has to be the only one that caused the tick;
-        - a node that the tree began with, when what judges whatever came began with a threshold that not all of it reached, has that begin anew, once;
-        - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others;
-        - the Agent gets the programs for what it wears and the one by which it says who may call them, and creates what it had of that outside of the world;
-        - the Agent waits for one time of the clock after another at the interval there is now (`initial.CLOCK_INTERVAL`);
-        - the nodes that grew say of what was about no object that it is about none, and not whatever it is about (`growth.about_none`);
-        - the nodes that grew and wake the model, or cover whatever is in an object, are taken out (`growth.outgrown`), and the Agent gets the program that calls others in order;
-        - the nodes that grew to do nothing until some time after that do so without that end (`growth.without_end`)."""
-        if self._brought:
-            return
-        brought = execution.content().get(BROUGHT, 0)
-        if brought < 1:
-            self._bring_to_the_first(execution)
-        if brought < 2:
-            execution.call(AGENT, DETERMINE, {BROUGHT: 2, "under": self._tree(execution).selector.path})
-        if brought < 4:  # one of version 3 has its accessories
-            execution.call(AGENT, DETERMINE, {BROUGHT: 4, ACCESSORIES: self._worn(brought)})
-        if brought < 6:  # one of version 5 waits so, at another interval
-            execution.call(AGENT, DETERMINE, {BROUGHT: 6})
-        if brought < 9:  # one of version 8 has only nodes that grew for one object, but some of them wake the model
-            tree, grown = self._tree(execution), self._grown(execution)
-            for node in tree.each():
-                if node.path in grown and node.rewritten is None and (condition := growth.about_none(node.condition)) is not None:
-                    execution.call(AGENT, DETERMINE, {"node": node.path, "condition": condition})
-            execution.call(AGENT, DETERMINE, {BROUGHT: 9, "taken": growth.outgrown(self._tree(execution), grown)})
-        if brought < 10:
-            self._bring_without_end(execution)
-            execution.call(AGENT, DETERMINE, {BROUGHT: 10, "taken": {}})
-        self._brought = True
-
-    def _bring_without_end(self, execution: UnfinishedExecution) -> None:
-        world, grown = execution.world, self._grown(execution)
-        tree = self._tree(execution)
-        for unit in growth.units(tree):
-            if unit.path in grown and unit.node.action["kind"] == nodes.NOTHING and (inserted := self._inserted(execution, unit.path)) is not None:
-                condition = growth.without_end(world, tree, unit, self._recorded(execution), CHANGED_NOTHING, inserted.time)
-                if condition is not None:
-                    execution.call(AGENT, DETERMINE, {"node": unit.path, "condition": condition})
-
-    @staticmethod
-    def _inserted(execution: UnfinishedExecution, path: str) -> Execution | None:
-        """The execution that added a node."""
-        container, _, name = path.rpartition("/")
-        return next((one for one in execution.world.executions(object=execution.world.resolve(container), program="insert", latest_first=True) if one.result == name), None)
-
     def _determined_by(self, execution: UnfinishedExecution, path: str) -> tuple[int, list[dict[str, Any]]] | None:
         """The number of the last execution by which a node got a condition by itself, as it grew or was determined anew, and that condition."""
         again = next((one for one in execution.world.executions(object=execution.world.resolve(path), program=DETERMINE, latest_first=True, failed=False) if "condition" in one.arguments), None)
         if again is not None:
             return again.number, again.arguments["condition"]
-        inserted = self._inserted(execution, path)
-        return None if inserted is None else (inserted.number, inserted.arguments["content"]["condition"])
-
-    def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:
-        """All that `_bring` does but for the last five, each of which is a version of its own."""
-        tree = self._tree(execution)
-        record = next((call["arguments"]["record"] for call in tree.last.action["before"] if call["program"] == "write_record"), None) if tree.root is tree.selector else None
-        execution.call(AGENT, DETERMINE, {"record": record, "nodes": [node.path for node in tree.each() if node.path != f"{AGENT}/{behavior_tree.NAME}"]})
-        if (before := behavior_tree.before_as_now(tree.last.action["before"])) is not None:
-            execution.call(AGENT, DETERMINE, {"node": tree.last.path, "before": before})
-        for node in tree.each():
-            if (condition := behavior_tree.condition_as_now(node.condition)) is not None:
-                execution.call(AGENT, DETERMINE, {"node": node.path, "condition": condition})
-        anew = {node.path: condition for node in tree.each() if node.kind == nodes.LEAF and (condition := behavior_tree.begun_anew(
-            node.condition, lambda place, path=node.path: execution.world.drawn(f"{path} anew {place}"))) is not None}
-        for path in self._begun_harder(execution, tree.selector.path, set(anew)) if anew else ():
-            execution.call(AGENT, DETERMINE, {"node": path, "condition": anew[path]})
-
-    @staticmethod
-    def _begun_harder(execution: UnfinishedExecution, first: str, among: set[str]) -> set[str]:
-        """Which of these paths are of nodes that the tree began with, in the Selector at this path, of which a judgment of whatever came did not hold for all of it from
-        the beginning, and whose condition nobody determined since. If it was all right at first, or was determined, what it is now is what somebody made it."""
-        world = execution.world
-        planted = {one.number for one in world.executions(object=world.resolve(behavior_tree.NAME, execution.object), program="plant")}
-        begun = {f"{first}/{one.result}": one.arguments["content"]["condition"] for one in world.executions(object=world.resolve(first), program="insert")
-                 if f"{first}/{one.result}" in among and isinstance(one.cause, Call) and one.cause.number in planted}
-        return {path for path, condition in begun.items() if behavior_tree.begun_anew(condition, lambda _place: 0.0) is not None and not any(
-            "condition" in one.arguments for one in world.executions(object=world.resolve(path), program=DETERMINE))}
-
-    @staticmethod
-    def _grown(execution: UnfinishedExecution) -> set[str]:
-        """The paths of all nodes that grew, with those in them, and of the parts that these were split into."""
-        world = execution.world
-        added: dict[int, list[str]] = {}  # by the execution of `grow` that added them
-        for one in world.executions(program="insert"):
-            if isinstance(one.cause, Call):
-                added.setdefault(one.cause.number, []).append(f"{one.path}/{one.result}")
-        steps = [*world.executions(object=world.resolve(behavior_tree.NAME, execution.object), program="grow"), *world.executions(program=SPLIT)]
-        paths: set[str] = set()
-        for one in sorted(steps, key=lambda one: one.number):  # a part can be split again
-            if one.program == "grow" and (isinstance(one.cause, Call) and one.cause.program == CONCLUDE or one.arguments.get("under") in (None, *paths)):
-                paths.update(added.get(one.number, ()))
-            elif one.program == SPLIT and one.path in paths:  # by an earlier version, in which the parts were created so
-                paths |= {change.path for change in one.changed if change.how == "created"}
-        return paths
+        added = growth.inserted(execution.world, path)
+        return None if added is None else (added.number, added.arguments["content"]["condition"])
 
     @staticmethod
     def _was_walked(execution: UnfinishedExecution) -> bool:
@@ -524,7 +427,7 @@ class AgentExecutions:
             result["reason"] = str(err)
         if told["result"] == RUNNING:  # it has the rest done when that is over
             begun = {"record": record, "action": node.action, "execution": told["execution"], "stopped": False}
-            me.revise(lambda content: content | {GOING_ON: content.get(GOING_ON, {}) | {node.path: begun}})
+            me.revise(lambda content: content | {GOING_ON: content[GOING_ON] | {node.path: begun}})
         elif record is not None and "wake" not in told:  # and so has a wake that goes on
             me.call(AGENT, CONCLUDE, {"record": record, "result": result | {"returned": told["result"]}})
         return told["result"]
@@ -682,7 +585,7 @@ class AgentExecutions:
             done = None
             while done is None:
                 tree = self._tree(wake.execution)
-                grown = growth.grown(world, wake, tree, self._recorded(wake.execution), lambda: self._grown(wake.execution), _to_repeat(wake, calls),
+                grown = growth.grown(world, wake, tree, self._recorded(wake.execution), lambda: growth.all_that_grew(world, world.resolve(behavior_tree.NAME, wake.execution.object)), _to_repeat(wake, calls),
                                      functools.partial(self._determined_by, wake.execution)) if wake.executed else None
                 done = wake.execution.call(AGENT, CONCLUDE, given | {"grown": grown, behavior_tree.REWRITES: tree.rewrites})
             wake.grown, wake.due = done["grown"], done["due"]
@@ -1091,7 +994,7 @@ def _open_records(execution: UnfinishedExecution) -> list[str]:
     paths = [execution.value["record"]] if execution.record.program == WAKE else [
         one.result["record"] for one in world.executions(execution.number, object=execution.object, program=TRIGGER)
         if isinstance(one.cause, Call) and one.cause.number == execution.number]
-    going_on = {one["record"] for one in execution.content().get(GOING_ON, {}).values()}
+    going_on = {one["record"] for one in execution.content()[GOING_ON].values()}
     return [path for path in paths if path not in going_on and world.content(world.resolve(path))["result"] is None]
 
 
@@ -1102,9 +1005,9 @@ def _left_wake(execution: UnfinishedExecution) -> Wake:
     world, value, own = execution.world, execution.value, execution.content()
     [begun] = world.executions(value["tick"] - 1, limit=1)
     told = begun.result.get("triggered") if isinstance(begun.result, dict) else None  # None if the tick was cut short too
-    tick = Tick(UnfinishedExecution(world, begun, None, True), situation=situation.read(world.content(world.resolve(value["record"]))["situation"]),
+    tick = Tick(UnfinishedExecution(world, begun, None, True), situation=world.content(world.resolve(value["record"]))["situation"],
                 triggered=[one for one in told if isinstance(one, dict) and "node" in one and "result" in one] if isinstance(told, list) else [])
-    queued, executed = execution.number in own.get(QUEUED, []), execution.number in own[EXECUTED]
+    queued, executed = execution.number in own[QUEUED], execution.number in own[EXECUTED]
     wake = Wake(tick, value["node"], value["record"], value["condition"], execution, begun=not queued, queued=queued,
                 executed=executed, ended=INTERRUPTED if executed else NOT_BEGUN)
     wake.calls = [entry for entry in own[CONTEXTS].get(str(execution.number), []) if entry["from"] == "call"]
@@ -1116,6 +1019,6 @@ def _left_wake(execution: UnfinishedExecution) -> Wake:
                 made.pop(0)
             path = made.pop(0).path if made else path
         wake.made.append({name: value for name, value in context.for_record(entry).items() if name != "from"} | {"path": path})
-    for entry in own.get(OWN_TOOLS, {}).get(str(execution.number), []):
+    for entry in own[OWN_TOOLS].get(str(execution.number), []):
         _made_by_own_tool(wake, entry)
     return wake

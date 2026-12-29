@@ -32,19 +32,19 @@ Ctrl+J 和 `\` 加 Enter 在任何终端里都能换行。Shift+Enter 取决于�
 
 ## 它在做事的时候
 
-输入框上方有一行说明它在做事、已经多久、怎么停下。回复随它写出来而出现。
+输入框上方有一行说明它在做事、已经多久、怎么停下。做完的每一步是一行，如 `● 读取 notes.md`，下面跟着结果；失败标红，连续的读取合成一行。回复随它写出来而出现。
 
 - **Esc** 停下它正在为你做的事。已经做完的保留。
 - **这时发出的消息**立刻送达。agent 暂停或没有模型时，你的消息列在输入框上方，它继续时收到。
 - **Ctrl+C** 停下这一回合；没有在做事时清空输入，再按一次退出。**Ctrl+D** 在有文字时删除光标后的字符；输入框为空时按第二次退出。
-- **Ctrl+O** 打开详细记录：每条消息和它的时间，在工作区的窗口里还有每条命令和完整输出；在会话里是每一步的全部内容，带每次调用用的模型和 token 数。Ctrl+E 显示全部。`q`、Esc、Ctrl+C 或 Ctrl+O 关闭。
+- **Ctrl+O** 打开详细记录：每条消息和它的时间，每一步的参数、输出、用时和用的模型；在会话里是每一步的全部内容，带每次调用用的模型和 token 数。Ctrl+E 显示全部。`q`、Esc、Ctrl+C 或 Ctrl+O 关闭。
 - **Ctrl+T** 在会话里打开时间线：每个独立做事的部分一行，上方是时间轴。`+`、`-` 缩放，`0` 显示整次运行。
-- **Shift+Tab** 在会话里切换执行模式（`plan`、`ask`、`auto`、`full`），当前模式显示在输入框下方。
+- **Shift+Tab** 在“执行命令要先同意”和“执行命令不用问”之间切换，管的是你所在的地方：工作目录，或者打开着窗口的那个工作区。它和 app 输入框下面的那一项是同一个设置；改成不用问之前要确认一次。在会话里，它轮换一步什么时候要等你批准：每次都问、每个对话问一次、不问直接允许、一律不允许。输入框下面那一行写着现在是哪一种。
 - **Alt+P** 换模型，不清空已经输入的内容。
 
 退出对话不会停掉 agent。退出时会说明这一点，以及怎么回来（`the-harness`）、怎么停掉它（`the-harness host stop`）。
 
-输入框下方：左边是提示，右边是身份和它今天的花费、它停下时的原因、模型和思考强度，以及打开的是哪个工作区的窗口。
+输入框下方：左边是提示，右边依次是身份、它停下时的原因、打开的是哪个分支或工作区、模型和思考强度、今天的花费，以及 24 小时上限（设了才有）。宽度放不下的不显示。再下面一行写着执行命令要不要先同意。
 
 ## 工作区
 
@@ -61,7 +61,9 @@ Ctrl+J 和 `\` 加 Enter 在任何终端里都能换行。Shift+Enter 取决于�
 
 ## 命令请求
 
-Agent 请求执行命令时，会出现一个框，显示命令全文、谁请求的、在哪里执行。可以选 **Allow once**（允许这一次）、**Always allow**（以后都允许）、**Refuse**（拒绝）或 **Later**（以后再说），Esc 就是 Later。输入框里有字时不弹出。`/requests` 列出等着的命令，以及工作目录和每个工作区里执行命令要不要先同意，在后者上按 Enter 可以改，也可以改谁的同意算数。从一项请求上选 **Always allow**，这一条也会执行。
+Agent 请求执行命令时，会出现一个框，显示命令全文、谁请求的、在哪里执行。可以选 **Allow once**（允许这一次）、**Always allow**（以后都允许）、**Refuse**（拒绝）或 **Later**（以后再说）：按数字，或者用上下键移动后按 Enter；Esc 等于拒绝。**Later** 关掉这个框，请求继续等着。输入框里有字时不弹出。
+
+`/approve` 允许正在等的那一条，只这一次；`/approve always` 以后都允许；`/deny` 拒绝。有几条在等时，先从列表里选一条。在这里答过的，在 app 里也就答过了，反过来也一样。`/requests` 列出等着的命令，以及工作目录和每个工作区里执行命令要不要先同意，在后者上按 Enter 可以改，也可以改谁的同意算数。从一项请求上选 **Always allow**，这一条也会执行。
 
 ## 批准
 
@@ -89,15 +91,15 @@ Agent 请求执行命令时，会出现一个框，显示命令全文、谁请�
 | Shift+Enter、Ctrl+J、Alt+Enter、`\` Enter | 换行 |
 | 上、下（Ctrl+P、Ctrl+N） | 在草稿里移动；然后翻历史 |
 | Ctrl+R | 搜索历史 |
-| Tab | 接受补全；在批准提示里，打开补充说明 |
-| Esc | 停下这一回合；关闭列表或按键面板；在批准提示里，拒绝 |
+| Tab | 接受补全；在会话的批准提示里，打开补充说明 |
+| Esc | 停下这一回合；关闭列表或按键面板；在批准提示和命令请求里，拒绝 |
 | Esc Esc | 清空输入（上键找回） |
 | Ctrl+C | 停下这一回合；清空输入；按两次退出 |
 | Ctrl+D | 删除光标后的字符；输入框为空时按两次退出 |
 | Ctrl+L | 重画终端 |
 | Ctrl+O | 详细记录 |
 | Ctrl+T | 时间线（在会话里） |
-| Shift+Tab | 执行模式（在会话里） |
+| Shift+Tab | 执行命令要不要先同意；在会话里，批准的档位 |
 | Alt+P | 换模型 |
 | Ctrl+S | 暂存输入；输入框为空时取回（发送之后也会自动回来） |
 | Ctrl+G、Ctrl+X Ctrl+E | 用你的编辑器编辑输入（`VISUAL`、`EDITOR`） |
@@ -114,15 +116,17 @@ Agent 请求执行命令时，会出现一个框，显示命令全文、谁请�
 
 | 命令 | 作用 |
 |---|---|
-| `/help` | 它是什么、快捷键、命令和技能 |
+| `/help` | 它是什么、快捷键和命令；在会话里还有技能 |
 | `/workspaces [open NAME \| connect PLACE \| disconnect NAME \| main]`（`/workspace`） | 这个 agent 的工作区（[见上](#工作区)） |
 | `/requests`（`/consent`） | 等你同意的命令，以及哪里已经允许（[见上](#命令请求)） |
+| `/approve [always]`、`/deny`（`/reject`） | 回答正在等的请求（[见上](#命令请求)） |
 | `/branch` | 从一条消息分支，最后一条排在最前：从你接下来说的话开始，原来的对话不变 |
+| `/rename [name]` | 给打开的分支改名；主对话没有别的名字 |
 | `/sessions` | 主对话和它的分支，以及已连接平台上的对话（在这里只读）；在会话里，正在运行的会话 |
 | `/resume [conversation]`（`/continue`） | 指定的那个对话，或者从列表里选 |
 | `/tree` | agent 的行为树 |
 | `/blackboard` | 行为树据以判断的各项，现在的值 |
-| `/memory` | agent 记忆里的记录；在会话里是指令文件（`N`：打开对应的文件） |
+| `/memory [N]`（`/instructions`） | agent 记忆里的记录；在会话里是指令文件（`N`：打开对应的文件） |
 | `/calendar` | agent 的日历 |
 | `/channels`（`/platforms`） | agent 在聊天平台上的账号 |
 | `/tasks [create TEXT \| claim ID]`、`/showcase`、`/feeds`、`/commons` | 任务、展示、订阅、这台电脑上的群 |
@@ -143,6 +147,7 @@ Agent 请求执行命令时，会出现一个框，显示命令全文、谁请�
 | `/export [file]` | 把对话导出成纯文本：写到文件，或者选择复制或保存 |
 | `/keybindings`、`/terminal-setup` | 你的快捷键文件；让 Shift+Enter 在 VS Code、Cursor、Windsurf、Alacritty 或 Zed 里换行 |
 | `/doctor`、`/update`、`/version` | 检查这次安装；有没有新版本；当前版本 |
+| `/experiment` | 做一个实验任务的对话，需要 eval 包 |
 | `/import` | 打开别的 agent 的记录，只读 |
 | `/stop`（`/pause`、`/cancel`） | 停下正在做的事，和 Esc 一样 |
 | `/exit`（`/quit`、`/detach`） | 退出；正在运行的继续 |
@@ -152,8 +157,8 @@ Agent 请求执行命令时，会出现一个框，显示命令全文、谁请�
 | 命令 | 作用 |
 |---|---|
 | `/clear`（`/reset`、`/new`） | 开一个新对话；当前对话继续 |
-| `/mode [plan \| ask \| auto \| full]` | 执行模式；也可以直接用 `/plan`、`/ask`、`/auto`、`/full` |
-| `/approve [app \| session \| always]`、`/deny [why]`（`/reject`） | 回答等你决定的事 |
+| `/mode [plan \| ask \| auto \| full]`、`/plan`、`/ask`、`/auto`、`/full` | 执行模式：查看，或者设成哪一种 |
+| `/approve [app \| session \| always]`、`/deny [why]`（`/reject`） | 回答等你批准的那一步 |
 | `/agents [on]` | 它的子 agent：打开、停掉其中一个；`on` 允许它启动子 agent |
 | `/init [guidance]` | 扫描项目并创建或完善 `AGENTS.md` |
 | `/diff`、`/merge` | 编程会话中未提交的改动；合并一个已关闭的会话的工作 |
@@ -161,9 +166,8 @@ Agent 请求执行命令时，会出现一个框，显示命令全文、谁请�
 | `/learn [minutes] [topic]` | 一个熟悉环境的对话 |
 | `/environment`、`/end` | 它在哪里工作；结束它 |
 | `/steer`、`/terminal`、`/answer`、`/handoff` | 和别的 agent 的会话 |
-| `/experiment` | 装了 eval 包时 |
 
-不是命令的名字会得到 `Unknown command: /name`，有相近的命令时一并给出。
+身份只有一个主对话，所以在那里输入 `/clear`、`/reset`、`/new`，得到的回答是改用什么：`/branch` 从其中一条消息另开一个对话，`/workspaces` 打开一个工作区。不是命令的名字会得到 `Unknown command: /name`，有相近的命令时一并给出。
 
 ## 各个视图
 
@@ -193,7 +197,7 @@ Agent 请求执行命令时，会出现一个框，显示命令全文、谁请�
       "bindings": {
         "ctrl+k": "chat:newline",
         "ctrl+s": null,
-        "ctrl+x ctrl+k": "command:clear"
+        "ctrl+x ctrl+k": "command:calendar"
       }
     }
   ]

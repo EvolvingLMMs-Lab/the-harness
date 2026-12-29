@@ -21,10 +21,6 @@ test('a record says each thing that came', () => {
     assert.match(words(recordHtml(samples.own.memory.records[0])), /Done in a wake that goes on \/App\/tasks\/9 [\d.]+/)
 })
 
-test('what an earlier version recorded with one cause is shown with that one', () => {
-    assert.match(words(recordHtml(samples.earlier.memory.records[0])), /Signal that arrived \/App\/chat 60\.25/)
-})
-
 test('a record of a node that is gone names it', () => {
     const there = new Set(samples.rewritten.behavior_tree.nodes.map((one) => one.node))
     const gone = samples.rewritten.memory.records.filter((one) => one.node && !there.has(one.node))

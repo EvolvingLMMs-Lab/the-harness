@@ -65,6 +65,10 @@ class MainConversationTests(TalkCase):
     def said(following):
         return [(row["event"], row["text"]) for row in following.records if row.get("event") in ("user", "reply")]
 
+    def places(self):
+        """The conversations on what is connected."""
+        return [row["chat"] for row in self.ask("chats")["chats"] if row["kind"] == "place"]
+
     def test_what_is_said_and_sent(self):
         person = {"platform": "harness", "account": "@user"}
         self.ada.given_ask.answer = lambda context, *_: Reply([asked("/App/chat", "send", participant=person, content={"text": "Hello, owner."})]
@@ -122,8 +126,8 @@ class MainConversationTests(TalkCase):
         again, _ = self.follow(branch.chat)
         self.assertTrue(until(lambda: again.is_branch and not again.read_only))
         rows = main.client.get("chats")["chats"]
-        self.assertEqual([name for _, name in agent_text.conversations(rows)], ["Main conversation", "  instead", "bo"])
-        self.assertEqual([name for _, name in agent_text.conversations([row | {"hidden": "branched" in row} for row in rows])], ["Main conversation", "bo"])
+        self.assertEqual([name for _, name in agent_text.conversations(rows)], ["Main conversation", "  instead"])
+        self.assertEqual([name for _, name in agent_text.conversations([row | {"hidden": "branched" in row} for row in rows])], ["Main conversation"])
 
     def test_the_command_branch(self):
         kept = life_view.Client(Routes(self.server), "ada").post("attach", {"name": "shot.png", "type": "image/png", "data": "iVBORw=="})
@@ -162,10 +166,44 @@ class MainConversationTests(TalkCase):
         self.assertEqual((put[-1], found.conversation.chat), ("look", life_view.BRANCH + self.ask("chat")["records"][0]["id"]))
         self.connected(self.ada)
         self.ada.tell("echo", self.entry("private:u1"))
-        self.assertTrue(until(lambda: len(self.ask("chats")["chats"]) == 3))
-        found.conversation = life_view.AgentChat(found.host, found.identity, next(row["chat"] for row in self.ask("chats")["chats"] if row["kind"] == "place"))
+        self.assertTrue(until(self.places))
+        found.conversation = life_view.AgentChat(found.host, found.identity, self.places()[0])
         run()
         self.assertEqual((tasks, found.notes[-1]), ([], "This conversation is read only: /sessions opens the main one"))
+
+    def test_the_command_rename(self):
+        self.ask("say", content=[{"type": "text", "text": "one"}])
+        found, tasks = bare_chat(host=Routes(self.server), identity={"id": "ada", "name": "ada"}), []
+        found.app.create_background_task, found._view = tasks.append, lambda view: view
+
+        def rename(words=""):
+            found.notes.clear()
+            found.do_rename(words)
+            while tasks:
+                asyncio.run(tasks.pop())
+            return found.notes
+
+        def opened(chat):
+            found.conversation = life_view.AgentChat(found.host, found.identity, chat)
+            next(found.conversation.records(threading.Event()), None)  # what the host says of it is read
+
+        opened("main")
+        self.assertEqual(rename("other"), ["Only a branch can be renamed: an identity has one main conversation"])
+        found.conversation.about = "/App/terminal/papers"
+        self.assertEqual(rename("other"), ["Only a branch can be renamed: this is the window of a workspace"])
+        found.conversation = life_view.AgentChat(found.host, found.identity, life_view.BRANCH + self.ask("chat")["records"][0]["id"])
+        self.assertEqual(rename("other"), ["The branch begins with what is said in it next: it can be renamed then"])
+        found.conversation.send("instead")
+        opened(found.conversation.chat)
+        self.assertEqual((rename("Plan B"), found.conversation.title), (["Renamed: Plan B"], "Plan B"))
+        self.assertIn("Plan B", [row["title"] for row in self.ask("chats")["chats"]])
+
+        async def typed(title, default):
+            self.assertEqual((title, default), ("Rename", "Plan B"))
+            return ""
+
+        with mock.patch.object(views, "ask", typed):
+            self.assertEqual(rename(), ["Renamed: instead"])  # its first message again
 
     def test_why_its_model_does_not_execute_is_in_the_status_line(self):
         conversation, _ = self.follow()
@@ -196,11 +234,9 @@ class MainConversationTests(TalkCase):
         self.connected(self.ada)
         conversation, following = self.follow()
         self.ada.tell("echo", self.entry("private:u1"))
-        listed = life_view.Client(Routes(self.server), "ada")
-        self.assertTrue(until(lambda: len(listed.get("chats")["chats"]) == 3))
+        self.assertTrue(until(self.places))
         self.assertTrue(until(lambda: any(row.get("event") == "notice" and "Lin" in row["text"] for row in following.records)))
-        other = listed.get("chats")["chats"][1]
-        there, _ = self.follow(other["chat"])
+        there, _ = self.follow(self.places()[0])
         self.assertTrue(there.read_only)
         self.assertEqual(life_view.lines(there.transcript_records()[0]), [("◆ Lin: hello", "yellow")])
 

@@ -40,6 +40,7 @@ from harness_agent.runtime.life_consent import LifeConsent
 from harness_agent.runtime.life_feeds import LifeFeeds
 from harness_agent.runtime.life_group_chat import COMMONS, LifeGroupChat
 from harness_agent.runtime.life_showcase import LifeShowcase
+from harness_agent.runtime.life_steps import LifeSteps
 from harness_agent.runtime.life_tasks import LifeTasks
 from harness_agent.runtime.life_terminal import LifeTerminal
 from harness_agent.runtime.life_world import NO_MODEL, _LifeWorldMixin
@@ -178,6 +179,7 @@ class Life(_LifeWorldMixin):
         self.activity = Activity(self)
         self.calendar = LifeCalendar(self)
         self.world_chat = LifeChat(self)
+        self.steps = LifeSteps(self)
         self.group_chat = LifeGroupChat(self)
         self.feeds = LifeFeeds(self, feed_fetcher)
         self.showcase = LifeShowcase(self)
