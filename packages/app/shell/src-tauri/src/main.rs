@@ -18,11 +18,14 @@
 //!   the-harness                     open the window (start the host when none runs)
 //!   the-harness URL                 open the window on URL (harness app)
 //!   the-harness --focus             raise the running window; exit 1 when none runs
-//!   the-harness --host              the login item: the session host, waited for, plus the
-//!                                   tray when there is a display
+//!   the-harness --host [--data DIR] [--home DIR]
+//!                                   the login item: the session host, waited for, plus the
+//!                                   tray when there is a display (without it for another data
+//!                                   folder than this user's shell has: that one's tray stays)
 //!   the-harness --autostart on|off|default
 //!                                   switch the login item (default: on unless the
-//!                                   installer's default was applied before) and exit
+//!                                   installer's default was applied before or it is on) and
+//!                                   exit
 //!   the-harness --stop-host         ask the host to stop (installers, before replacing files)
 //!   the-harness --path on|off|status [--report FILE]
 //!                                   the `harness` command for terminals: on the PATH, off
@@ -1027,14 +1030,17 @@ fn upgrade_installed() {
 }
 
 /// --autostart default: on, the first time only (as Ollama's installer does); after that the
-/// login item stays as the user left it. Explicit `on` / `off` also record the marker so a
-/// later startup never overrides the user's choice.
+/// login item stays as the user left it, and one that is on already stays as it is. Explicit
+/// `on` / `off` also record the marker so a later startup never overrides the user's choice;
+/// `on` is what the installer and the tray say of this app, so the item starts this app then.
+/// Which item it is, by the channel and the folders, is known to harness.host.login alone.
 fn autostart(choice: &str) -> i32 {
     let marker = data_dir().join("host").join("shell-autostart-default");
     let words: &[&str] = match choice {
         "on" => &["install"],
         "off" => &["uninstall"],
         "default" if marker.exists() => return 0,
+        "default" if login_on() == Some(true) => &["status"],
         "default" => &["install"],
         _ => {
             eprintln!("--autostart on, off or default");
@@ -1570,14 +1576,17 @@ mod macos_dock {
     }
 }
 
-/// The login item as the system has it (`harness host status`), into the tray's check mark.
+/// Whether the login item is on, as the system has it (`harness host status`); None: not known.
+fn login_on() -> Option<bool> {
+    let found: Value = serde_json::from_str(login(&["status", "--json"]).ok()?.trim()).ok()?;
+    Some(found["on"].as_bool().unwrap_or(false))
+}
+
+/// The same, into the tray's check mark.
 fn refresh_login(state: &State, item: &CheckMenuItem<tauri::Wry>) {
-    if let Ok(text) = login(&["status", "--json"]) {
-        if let Ok(found) = serde_json::from_str::<Value>(text.trim()) {
-            let on = found["on"].as_bool().unwrap_or(false);
-            state.lock().unwrap().autostart = on;
-            let _ = item.set_checked(on);
-        }
+    if let Some(on) = login_on() {
+        state.lock().unwrap().autostart = on;
+        let _ = item.set_checked(on);
     }
 }
 
@@ -2002,6 +2011,16 @@ fn take_reopen() -> Option<Value> {
 
 // -- the login item's process --------------------------------------------------------------
 
+/// The folder that the login item gives after `flag` (harness.host.login, `command`).
+fn folder_given(args: &[String], flag: &str) -> Option<PathBuf> {
+    args.iter().skip_while(|word| *word != flag).nth(1).map(PathBuf::from)
+}
+
+fn same_folder(one: &std::path::Path, other: &std::path::Path) -> bool {
+    let real = |folder: &std::path::Path| folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    real(one) == real(other)
+}
+
 /// `python -m harness.host.login run`: the session host, waited for. When the host ends on
 /// its own with a failure, it prints why on its standard output (told).
 fn host_child() -> std::io::Result<Child> {
@@ -2112,8 +2131,21 @@ fn main() {
         std::process::exit(code);
     }
     let host_mode = flag("--host").is_some();
-    if host_mode && !has_display() {
-        // A server without a display: the host alone, as the login item's process.
+    let mut elsewhere = false;
+    if host_mode {
+        // From here on this process and all it starts have the folders of the item that started it.
+        let data = folder_given(&args, "--data");
+        elsewhere = data.as_ref().is_some_and(|data| !same_folder(data, &data_dir()));
+        for (name, folder) in [("HARNESS_DATA", data), ("HARNESS_HOME", folder_given(&args, "--home"))] {
+            if let Some(folder) = folder {
+                std::env::set_var(name, folder);
+            }
+        }
+    }
+    if host_mode && (elsewhere || !has_display()) {
+        // The host alone, as the login item's process: on a server without a display, and for
+        // another data folder than this user's shell has. There is one shell at a time, and
+        // that one's login item would find the place taken and start nothing.
         if take_reopen().is_some() {
             upgrade_installed();
         }
@@ -2247,6 +2279,15 @@ mod tests {
         assert!(!due("none", None, false) && !due("none", None, true));
         // an unknown value checks as manual does
         assert!(!due("sometimes", None, false));
+    }
+
+    #[test]
+    fn a_login_item_gives_its_folders() {
+        let args: Vec<String> = ["the-harness", "--host", "--data", "/srv/agent data", "--home"].iter().map(|word| word.to_string()).collect();
+        assert_eq!(folder_given(&args, "--data"), Some(PathBuf::from("/srv/agent data")));
+        assert_eq!((folder_given(&args, "--home"), folder_given(&args[..2], "--data")), (None, None));
+        let here = std::env::temp_dir();
+        assert!(same_folder(&here, &here.join(".")) && !same_folder(&here, &here.join("no-such-folder")));
     }
 
     #[test]
