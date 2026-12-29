@@ -602,14 +602,16 @@ class Commands:
                 if effort and row and row.get("efforts") and effort not in row["efforts"]:
                     raise ValueError("this model does not offer that reasoning effort")
                 generation = self.generation
+                # "default" is the model's own default; an empty effort would fall back to the identity's.
+                chosen = level if level == "default" else effort
 
                 def update():
-                    conversation.set_model(reasoning_effort=effort)
+                    conversation.set_model(reasoning_effort=chosen)
 
                     def applied():
                         if generation != self.generation or self.conversation is not conversation:
                             return
-                        self.model_effort = effort or None
+                        self.model_effort = chosen or None
                         self.note(f"Effort: {level}")
                         self.app.invalidate()
 

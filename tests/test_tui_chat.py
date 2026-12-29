@@ -559,6 +559,11 @@ class SettingsTests(Driven):
                 "identity": "default", "action": "model",
                 "model": "entry-a", "effort": "high", "model_options": {"thinking": "on"},
             })
+            # "The model's default" (/effort default) keeps the sentinel: the model's own default, not the identity's effort
+            chat.do_effort("default")
+            await self.until(lambda: host.posted("chats")[-1].get("effort") != "high")
+            self.assertEqual(host.posted("chats")[-1]["effort"], "default")
+            await self.until(lambda: chat.model_effort == "default")
             # _use_model posts to /api/agent/chats and never mutates global providers.save()
             chat._use_model(entry_b, [entry_a, entry_b])
             await self.until(lambda: any(b.get("model") == "entry-b" for b in host.posted("chats"))
