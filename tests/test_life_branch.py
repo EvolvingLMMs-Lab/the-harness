@@ -265,6 +265,22 @@ class StoppedTests(BranchCase):
         self.assertIn("a title is at most 80 characters, and this one is 87", str(refused.exception))
         self.assertEqual(self.rows()[branch]["title"], "x" * 80)
 
+    def test_one_that_is_not_shown_is_shown_again_when_the_person_says_something_in_it(self):
+        self.talked(("one", "two"))
+        first, second = (self.say(text, chat=f"branch:{HERE}/2")["chat"] for text in ("tea", "coffee"))
+        self.settled(self.ada)
+        for chat in (first, second):
+            self.ask("opened", chat=chat)
+            self.ask("chats", action="hide", chat=chat)
+        self.assertEqual([self.rows()[chat].get("hidden") for chat in (first, second)], [True, True])
+        self.say("more", chat=first)  # as from a window that still has it open
+        self.ask("pause")
+        self.assertIn("queued", self.say("later", chat=second))
+        self.assertEqual([self.rows()[chat].get("hidden") for chat in (first, second)], [None, None])
+        self.ask("resume")
+        self.settled(self.ada)
+        self.assertEqual((self.shown(first)[-1], self.shown(second)[-1]), ("more", "later"))
+
     def test_what_is_said_while_the_world_is_stopped(self):
         self.talked(("one", "two"), ("three", "four"))
         there = self.say("a", chat=f"branch:{HERE}/2")["chat"]

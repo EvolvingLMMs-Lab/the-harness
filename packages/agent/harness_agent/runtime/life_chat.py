@@ -224,6 +224,8 @@ class LifeChat:
         if not occurred.entered and not isinstance(occurred, Held):
             raise Problem(f"the message was not received: {occurred.reason}", "send it again", code="not_received")
         self.entered(id, occurred)
+        if object is not None and self._shown.get(object, {}).get("hidden"):  # something new is said in a branch that was not listed
+            self.show(self.chat_of(object), hidden=False)
         self._life.chats.notify()
         return occurred, id
 
