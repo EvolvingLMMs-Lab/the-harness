@@ -8,6 +8,11 @@ from __future__ import annotations
 from typing import Any
 
 
+def agent_of(me: Any) -> str:
+    """The id of the Agent that an object is, or that contains it. It is an object of the top level."""
+    return me.id("/" + me.path().split("/")[1])
+
+
 def only_in(me: Any, agent: str, *programs: str) -> int:
     """Refuse whoever calls but one of these programs of the Agent, which is given by its id. Gives the number of the execution that called."""
     cause = me.execution()["cause"]

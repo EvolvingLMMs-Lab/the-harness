@@ -18,7 +18,8 @@ let llm = {provider:'openrouter',model:'deepseek/deepseek-v4.1-flash',ready:fals
 let chosen = ''
 const app = {identity:{id:'default',name:'Default'},identities:[{id:'default',name:'Default'}],
     switchIdentity:async()=>{},reloadIdentities:async()=>{},refresh:async()=>{},modelHint:()=>{}}
-async function api(path) {
+async function api(path, asked) {
+    if (path === '/api/agent/presets' && asked) return {wrong:{}}
     if (path === '/api/app') return {llm}
     if (path === '/api/app/models') return {models:[local]}
     if (path === '/api/agent/presets') return {title:{zh:'新建伙伴',en:'New partner'},persona:[],fields:[['name','text'],['avatar','avatar'],['model','model']].map(([id,kind])=>({id,kind,label:{zh:id,en:id}}))}
@@ -26,8 +27,8 @@ async function api(path) {
     if (path === '/api/app/elsewhere') return {found:[]}
     return {}
 }
-window.fetch = async url => Response.json(await api(new URL(url, location.href).pathname))
-const ctx = {id:'default',name:'Default',app,get:api,value:key=>key==='agent.model'?chosen:'',setting:()=>'',spec:()=>({}),group:()=>'',advanced:[]}
+window.fetch = async (url, given) => Response.json(await api(new URL(url, location.href).pathname, given?.body))
+const ctx = {id:'default',name:'Default',app,advanced:[],get:api,value:key=>key==='agent.model'?chosen:'',setting:()=>'',spec:()=>({}),group:()=>''}
 const check = (cond,msg) => { if(!cond) throw new Error(msg) }
 try {
     setLanguage('en')
@@ -38,7 +39,7 @@ try {
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Follow global default (Not set)'),theme+': profile')
         await newAgent(app)
-        check($('[data-model]').textContent.trim() === 'Select model…',theme+': new partner')
+        check($('[data-model]').textContent.trim() === 'Select model…',theme+': new partner: '+$('[data-model]').textContent)
         chosen = 'local'
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Local model'),theme+': explicit override')
@@ -47,7 +48,7 @@ try {
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Follow global default (Local model)'),theme+': ready default')
         await newAgent(app)
-        check($('[data-model]').textContent.trim() === 'Local model',theme+': ready new partner')
+        check($('[data-model]').textContent.trim() === 'Local model',theme+': ready new partner: '+$('[data-model]').textContent)
     }
     $('#result').textContent = 'PASS'
 } catch (error) { $('#result').textContent = 'FAIL: '+error.stack }

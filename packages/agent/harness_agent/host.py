@@ -1287,13 +1287,15 @@ TREE = "/Agent/behavior_tree"
 
 
 def behavior_tree(server, body):
-    """GET {identity}: {identity, nodes, rewrites}: the nodes of the behavior tree in the order they are walked, the root first. A node is {node: its path, kind:
+    """GET {identity}: {identity, nodes, rewrites, allowed}: the nodes of the behavior tree in the order they are walked, the root first. A node is {node: its path, kind:
     "leaf" | "Selector" | "Sequence" | "Parallel", condition: [{item, direction, threshold}], and action or children: names}. The thresholds are as
     they are now. `item` is "cause" for whatever came, or {what, object | in}, or {what, any: [{what, object | in}]}; the threshold for the clock is {at, given}, else
     it is a number. A node that was rewritten has as `rewritten` the number of the last record there was then. `rewrites` is how often the tree was rewritten.
+    `allowed` is which of "add", "change" and "remove" the agent lets the person at the frontend do. That is done by `exchange`, component "App", kind "behavior_tree", content {program, arguments}.
     A node also has `learned`, whether the tree did not begin with it as it is, `triggers`, how often it was triggered, and `running` if what its last trigger led to goes on."""
-    from harness_agent.agent.behavior_tree import FIRST_NODES, REWRITES
+    from harness_agent.agent.behavior_tree import BY_PERMISSION, FIRST_NODES, REWRITES
     from harness_agent.agent.nodes import REWRITTEN, TRIGGER
+    from harness_agent.runtime.life_calendar import PERSON
 
     identity, nodes = _read_there(server, body, TREE, "read")
     found = _life(server, body)
@@ -1307,7 +1309,8 @@ def behavior_tree(server, body):
         node["triggers"] = found.times_executed(node["node"], TRIGGER)
         if node["node"] in running:
             node["running"] = True
-    return {"identity": identity, "nodes": nodes, "rewrites": (there(TREE) or {}).get(REWRITES, 0)}
+    return {"identity": identity, "nodes": nodes, "rewrites": (there(TREE) or {}).get(REWRITES, 0),
+            "allowed": found.lets_by_the_app(TREE, BY_PERMISSION, PERSON)}
 
 
 def behavior_tree_changes(server, body):

@@ -39,13 +39,13 @@ CTRL_C, CTRL_D, CTRL_J, CTRL_R, CTRL_S, CTRL_UNDERSCORE = "\x03", "\x04", "\n", 
 
 class Host:
     """A session host's /api/agent routes for one identity, in memory: the messages of its main
-    conversation, what it did and does now, and what waits while it is stopped."""
+    conversation, what it did and does now, and what waits while it is stopped. (`state` of a host is of the host itself.)"""
 
     url = "http://127.0.0.1:0"
 
     def __init__(self):
         self.records, self.waiting, self.live, self.busy = [], [], None, False
-        self.calls, self.state, self.works, self.quota, self.titles = [], "running", [], None, {}
+        self.calls, self.life, self.works, self.quota, self.titles = [], "running", [], None, {}
 
     def record(self, event, **data):
         self.records.append({"seq": len(self.records) + 1, "event": event, "time": time.time(), **data})
@@ -56,7 +56,7 @@ class Host:
 
     def resume(self):
         """It goes on: what waited enters."""
-        self.state, waiting, self.waiting = "running", self.waiting, []
+        self.life, waiting, self.waiting = "running", self.waiting, []
         for row in waiting:
             self.record("user", text=row["text"], from_owner=True)
         self.busy = bool(waiting)
@@ -66,12 +66,12 @@ class Host:
         name, query = parts.path.rsplit("/", 1)[1], {key: value[0] for key, value in parse_qs(parts.query).items()}
         self.calls.append(("GET", name, query))
         if name == "life":
-            return {"busy": ["main"] if self.busy else [], "state": self.state, "problem": None, "spent_today": 0.12, "quota": self.quota}
+            return {"busy": ["main"] if self.busy else [], "state": self.life, "problem": None, "spent_today": 0.12, "quota": self.quota}
         if name == "chats":
             return {"chats": [{"chat": "main", "title": "Main conversation", "updated": 1.0}]}
         if name == "chat":
             return {"records": [row for row in self.records if row["seq"] > int(query.get("after") or 0)], "live": self.live,
-                    "busy": self.busy, "stopping": False, "state": self.state, "problem": None, "waiting": list(self.waiting)}
+                    "busy": self.busy, "stopping": False, "state": self.life, "problem": None, "waiting": list(self.waiting)}
         if name == "steps":
             return {"works": self.works, "before": None}
         raise RemoteError("no such route")
@@ -81,7 +81,7 @@ class Host:
         self.calls.append(("POST", name, body))
         if name == "say":
             text = "\n".join(block["text"] for block in body["content"] if block["type"] == "text")
-            if self.state != "running":
+            if self.life != "running":
                 self.waiting.append({"id": f"w{len(self.waiting)}", "text": text, "queued": time.time(), "files": []})
                 return {"chat": "main", "queued": self.waiting[-1]["id"]}
             self.record("user", text=text, from_owner=True)
@@ -137,7 +137,10 @@ class Driven(unittest.IsolatedAsyncioTestCase):
             self.sent = []
             self.chat.send = lambda text, files=(), **more: self.sent.append((text, list(files)))
             self.chat._open = lambda: None
-        self.running = asyncio.ensure_future(self.chat.app.run_async(pre_run=self.chat._begin))
+        # What the app throws where nobody waits for it would stop it with "Press ENTER to continue", and the keys that follow are lost.
+        self.thrown = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, what: self.thrown.append(what.get("exception") or what["message"]))
+        self.running = asyncio.ensure_future(self.chat.app.run_async(pre_run=self.chat._begin, set_exception_handler=False))
         await self.until(lambda: self.chat.app.is_running and self.chat.app.render_counter > 0)
         if host is not None:
             await self.until(lambda: self.chat.conversation is not None and self.chat.status != "starting")
@@ -150,6 +153,7 @@ class Driven(unittest.IsolatedAsyncioTestCase):
             if not self.running.done():
                 chat.app.exit()
             await asyncio.wait_for(self.running, 3)
+            self.assertEqual(self.thrown, [])
 
     async def press(self, *texts):
         for text in texts:
@@ -336,7 +340,7 @@ class WorkingTests(Driven):
 
     async def test_what_is_said_while_it_is_paused_waits_and_is_listed(self):
         host = Host()
-        host.state = "paused"
+        host.life = "paused"
         chat = await self.open(host)
         await self.press("first", ENTER)
         await self.until(lambda: len(chat.unsent) == 1)
@@ -356,9 +360,20 @@ class WorkingTests(Driven):
         await self.press("a long task", ENTER)
         await self.until(lambda: chat.status == "RUNNING")
         await self.press(ESC)
-        await self.until(lambda: "  ⎿  Stopped" in self.printed, 4)
+        await self.until(lambda: "  ⎿  Stopped" in self.printed and chat.status == "IDLE", 4)
         self.assertEqual(host.posted("stop"), [{"identity": "default", "chat": "main"}])
-        self.assertEqual((chat.status, chat.interrupted), ("IDLE", False))
+        self.assertFalse(chat.interrupted)
+
+    async def test_what_comes_after_it_was_stopped_before_its_first_step_is_shown(self):
+        host = Host()
+        chat = await self.open(host)
+        await self.press("a long task", ENTER)
+        await self.until(lambda: chat.status == "RUNNING")
+        await self.press(ESC)
+        await self.until(lambda: "  ⎿  Stopped" in self.printed)
+        host.finish("what came later")
+        await self.until(lambda: chat.status == "IDLE" and any("what came later" in line for line in self.printed))
+        self.assertIs(chat.host, host)
 
     async def test_what_it_does_shows_with_the_time_it_takes(self):
         host = Host()
