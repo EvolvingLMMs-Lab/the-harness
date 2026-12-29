@@ -28,7 +28,7 @@ import sqlite3
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack, closing
 from heapq import merge
 from itertools import islice
@@ -41,6 +41,7 @@ from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning
 from harness_agent.agent.executions import Calling
 from harness_agent.agent.wake import Wake
 from harness_agent.agent.nodes import TICK, WAKE
+from harness_agent.agent.permission import lets
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_conversations, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
 from harness_agent.app.chat import MESSAGE, NAME as CHAT
@@ -55,7 +56,7 @@ from harness_agent.runtime.world_exchange import others_here
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Execution, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_model, open_world
 from harness_agent.world.backends import READ_AS_TEXT
-from harness_agent.world.programs import outgoing_text, outgoing_value, shortened, sizes_for_bytes
+from harness_agent.world.programs import allows, outgoing_text, outgoing_value, shortened, sizes_for_bytes
 
 ENTERING = "world-entering.json"  # beside it: external events that came while the world was stopped
 ASIDE = "to-bring.json"  # in the storage of the world: the name of that of the one that was put aside, until what can be read there is brought
@@ -623,6 +624,15 @@ class _LifeWorldMixin:
                 return None
             wake = next(world.executions(made.cause.number - 1, limit=1), None)
             return None if wake is None or wake.program != WAKE else wake.arguments["record"]
+
+    def lets_by_the_app(self, path: str, programs: Iterable[str], participant: dict[str, str]) -> list[str]:
+        """Which of these programs of an object the Agent lets the App call for a participant (`harness_agent.agent.permission`), for a frontend."""
+        with self._world_lock:
+            if (world := self.world) is None:
+                return []
+            app, obj = world.resolve(f"/{APP}"), world.resolve(path)
+            own = world.content(obj)
+        return [program for program in programs if allows(own["permissions"], app, obj, program) and lets(own, program, participant)]
 
     def times_executed(self, path: str, program: str) -> int:
         """How often a program of an object was executed, for a frontend."""
