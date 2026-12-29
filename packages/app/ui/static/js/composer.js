@@ -452,7 +452,9 @@ function readFileBase64(file) {
         reader.readAsDataURL(file)
     })
 }
+const ATTACHMENT_MB = 20 // the host takes no larger one (places/chats.py)
 async function uploadFileToChat(identity, chat, item) {
+    if (item.file.size > ATTACHMENT_MB * 1048576) return { ok: false, error: tt(`超过 ${ATTACHMENT_MB} MB`, `Over ${ATTACHMENT_MB} MB`) }
     let data
     try {
         data = await readFileBase64(item.file)
@@ -537,15 +539,16 @@ export function stopButtonState(app) {
 export async function stop(app) {
     const chat = app.chat
     if (stopButtonState(app) !== 'ready') return app.busy(chat)
-    app.setStopping(chat, true)
+    const asked = app.stopping, id = app.identity.id
+    asked[chat] = true
     app.drawChat()
-    const r = await agent.stop(app.identity.id, chat)
-    if (!r.ok || !r.data?.stopped) {
-        app.setStopping(chat, false)
+    const r = await agent.stop(id, chat)
+    delete asked[chat]
+    if (app.identity.id === id) {
+        if (r.ok) app.setStopping(chat, r.data?.stopping)
         app.drawChat()
-        if (!r.ok) said(r, tt('停止失败', 'Failed to stop'))
-        else toast(tt('当前没有运行中的任务。', 'No task is currently running.'))
     }
+    if (!r.ok) said(r, tt('停止失败', 'Failed to stop'))
     app.kick()
     return true
 }
@@ -722,9 +725,10 @@ export function pickWhere(app, anchor) {
     const home = app.life.workspace
     menu(anchor && document.contains(anchor) ? anchor : $('.pick.where'), [
         { head: tt('工作区', 'Workspace') },
-        { label: word('workspace', 'work directory'), sub: home ? home.path || '' : '', checked: !isWorkspace(app.chat), run: () => app.openChat('main') },
+        { label: word('workspace', 'work directory'), sub: home?.path || '', icon: 'folder', checked: !isWorkspace(app.chat), run: () => app.openChat('main') },
         ...app.workspaces.map((w) => ({ label: w.title, sub: whereOf(w), icon: isRemote(w) ? 'server' : 'folder', checked: app.chat === w.workspace,
             run: () => app.openChat(w.workspace) })),
+        '-',
         { label: tt('打开文件夹…', 'Open folder…'), icon: 'folderPlus', run: () => openFolder(app) },
         { label: tt('连接 SSH…', 'Connect SSH…'), icon: 'server', run: () => openSsh(app) },
     ], { side: 'top', align: 'start', label: tt('工作区', 'Workspace'), filter: app.workspaces.length > 8 ? tt('搜索工作区', 'Find workspace') : '' })
@@ -765,10 +769,9 @@ export async function openSsh(app, { host: initialHost = '', port: initialPort =
         const base = [h.user ? `${h.user}@` : '', h.hostname || h.host, h.port ? `:${h.port}` : ''].join('')
         return h.proxy_jump ? `${base} via ${h.proxy_jump}` : base
     }
-    const d = dialog(`<div class="ssh-dlg-head"><h5>${tt('连接 SSH 主机', 'Connect to Host')}</h5>${ic('close', tt('关闭', 'Close'), { act: 'ssh-close', cls: 'ssh-x' })}</div><div data-ssh-body></div>`)
-    const bodyEl = d.querySelector('[data-ssh-body]')
-    const closeBtn = d.querySelector('.ssh-x')
-    if (closeBtn) closeBtn.onclick = closeDialog
+    const d = dialog('<h5></h5><div data-ssh-body></div>'), titleEl = d.querySelector('h5'), bodyEl = d.querySelector('[data-ssh-body]')
+    d.onclick = (e) => { if (e.target.closest('[data-ssh-cancel]')) closeDialog() }
+    const cancel = `<button type="button" class="btn quiet" data-ssh-cancel>${tt('取消', 'Cancel')}</button>`
 
     const parseHostInput = (raw, explicitPort) => {
         let host = String(raw || '').trim()
@@ -799,8 +802,7 @@ export async function openSsh(app, { host: initialHost = '', port: initialPort =
         const home = probeData.home || '~'
         const recent = Array.isArray(probeData.recent_folders) ? probeData.recent_folders : []
         const sysMeta = [probeData.os, probeData.arch].filter(Boolean).join(' · ')
-        const titleEl = d.querySelector('.ssh-dlg-head h5')
-        if (titleEl) titleEl.textContent = `${tt('打开远程目录', 'Open Remote Folder')} · ${target}`
+        titleEl.textContent = `${tt('打开远程目录', 'Open Remote Folder')} · ${target}`
 
         bodyEl.innerHTML = `<div class="ssh-sub-row">
   <span class="ssh-meta">${esc(sysMeta || target)}</span>
@@ -814,9 +816,9 @@ export async function openSsh(app, { host: initialHost = '', port: initialPort =
 <div class="ssh-crumbs" data-ssh-crumbs></div>
 ${recent.length ? `<div class="ssh-recent" data-ssh-recent>${recent.map((p) => `<button type="button" class="ssh-crumb" data-jump="${esc(p)}" title="${esc(p)}">${esc(p.split('/').filter(Boolean).pop() || p)}</button>`).join('')}</div>` : ''}
 <div class="ssh-list" role="listbox" aria-label="${tt('远程目录', 'Remote folders')}" data-ssh-dirs></div>
-<div class="row ssh-foot">
+<div class="row">
   <span class="res" role="status"></span>
-  <button type="button" class="btn quiet" data-ssh-cancel>${tt('取消', 'Cancel')}</button>
+  ${cancel}
   <button type="button" class="btn" data-ssh-open data-default>${tt('打开此目录', 'Open Folder')}</button>
 </div>`
 
@@ -903,7 +905,6 @@ ${recent.length ? `<div class="ssh-recent" data-ssh-recent>${recent.map((p) => `
         }
 
         bodyEl.querySelector('[data-ssh-change]').onclick = () => renderHostStep(target)
-        bodyEl.querySelector('[data-ssh-cancel]').onclick = closeDialog
         bodyEl.querySelector('[data-ssh-go]').onclick = () => loadDir(dirInput.value.trim() || '~')
         dirInput.onkeydown = (e) => {
             if (e.key === 'Enter') { e.preventDefault(); loadDir(dirInput.value.trim() || '~') }
@@ -922,15 +923,11 @@ ${recent.length ? `<div class="ssh-recent" data-ssh-recent>${recent.map((p) => `
 
     // Step 1 (Cursor Remote-SSH "Connect to Host"): pick ~/.ssh/config host or enter user@host[:port], probe connectivity first
     const renderHostStep = (prefill = '') => {
-        const titleEl = d.querySelector('.ssh-dlg-head h5')
-        if (titleEl) titleEl.textContent = tt('连接 SSH 主机', 'Connect to Host')
-        bodyEl.innerHTML = `<div class="ssh-top-row">
-  <input class="field ssh-input" data-ssh-host autofocus spellcheck="false" value="${esc(prefill)}" placeholder="user@host[:port]">
-  <button type="button" class="btn ssh-connect" data-default>${tt('连接', 'Connect')}</button>
-</div>
+        titleEl.textContent = tt('连接 SSH', 'Connect SSH')
+        bodyEl.innerHTML = `<label><span>${tt('主机', 'Host')}</span><input class="field" data-ssh-host autofocus spellcheck="false" value="${esc(prefill)}" placeholder="user@host[:port]"></label>
 ${hosts.length ? `<div class="ssh-list-head"><span>SSH Config</span><small data-ssh-count>${hosts.length}</small></div>
 <div class="ssh-list" role="listbox" aria-label="SSH Config" data-ssh-list></div>` : `<div class="ssh-empty">${tt('~/.ssh/config 中无主机', 'No hosts in ~/.ssh/config')}</div>`}
-<div class="row ssh-foot"><span class="res" role="status"></span></div>`
+<div class="row"><span class="res" role="status"></span>${cancel}<button type="button" class="btn" data-default>${tt('连接', 'Connect')}</button></div>`
 
         const hostEl = bodyEl.querySelector('[data-ssh-host]')
         const listEl = bodyEl.querySelector('[data-ssh-list]')
@@ -946,7 +943,7 @@ ${hosts.length ? `<div class="ssh-list-head"><span>SSH Config</span><small data-
             filtered = q ? hosts.filter((h) => `${h.host} ${h.hostname || ''} ${h.user || ''} ${h.proxy_jump || ''}`.toLowerCase().includes(q)) : hosts.slice()
             if (countEl) countEl.textContent = String(filtered.length)
             if (!filtered.length) {
-                listEl.innerHTML = `<div class="ssh-empty">${esc(tt('无匹配主机', 'No matching host'))}</div>`
+                listEl.innerHTML = `<div class="ssh-empty">${esc(tt('没有找到', 'Nothing found'))}</div>`
                 activeIdx = -1
                 return
             }

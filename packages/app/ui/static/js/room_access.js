@@ -149,11 +149,11 @@ export function roomTitle(people, everybody, taken = []) {
 // Who is chosen sits in the field as names; everyone who fits what is typed after them is listed
 // below. `all`: a first row that stands for everybody, those who come later too.
 function peoplePicker(host, { people, chosen = [], all = false, onChange }) {
-    const search = tt('搜索伙伴','Search partners')
+    const search = tt('搜索伙伴','Search agents')
     const picked = new Set(chosen)
     let everybody = false
     host.innerHTML = `<div class="ra-tokens"><input type="text" autocomplete="off" spellcheck="false" aria-label="${search}"></div>
-        <div class="ra-members" role="listbox" aria-multiselectable="true" aria-label="${tt('伙伴','Partners')}"></div>`
+        <div class="ra-members" role="listbox" aria-multiselectable="true" aria-label="${tt('伙伴','Agents')}"></div>`
     const field = host.querySelector('.ra-tokens'), list = host.querySelector('.ra-members'), find = host.querySelector('input')
     const row = (id, on, html, off) => `<button type="button" role="option" data-pick="${esc(id)}" aria-selected="${on}"${off ? ' disabled' : ''}>${html}<b class="ra-tick">${on ? icon('check',14) : ''}</b></button>`
     const token = (id, name, html) => `<button type="button" class="ra-token" data-pick="${esc(id)}" aria-label="${tt('移除','Remove')} ${esc(name)}">${html}<span>${esc(name)}</span>${icon('close',9)}</button>`

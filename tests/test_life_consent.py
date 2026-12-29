@@ -120,8 +120,8 @@ class EntranceTests(AskFirstCase):
         with mock.patch("harness_agent.frontends.connect", lambda: Routes(self.server)), mock.patch("harness_agent.cli.open_identity", lambda given: self.ada.identity), contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(["requests"]), 0)
         rows = [" ".join(line.split()) for line in out.getvalue().splitlines()]
-        self.assertEqual(rows[:2], ["Work directory $ ls -l", ""])
-        self.assertIn("Work directory Run commands Ask first", rows)
+        self.assertEqual(rows[:2], ["Own folder $ ls -l", ""])
+        self.assertIn("Own folder Run commands Ask first", rows)
         self.assertEqual([one["state"] for one in self.content(self.ada, T)["requests"]], ["waiting"])
 
     def test_another_agent_whose_consent_counts(self):

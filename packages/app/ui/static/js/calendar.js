@@ -181,7 +181,7 @@ export function frameHtml() {
     <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
       ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
         .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
-    <div class="pc-budget" hidden><b>${tt('模型额度', 'Model quota')}</b><div class="ubar"><i></i></div><small></small></div>
+    <div class="pc-budget" hidden><b>${tt('额度', 'Budget')}</b><div class="ubar"><i></i></div><small></small></div>
     <div class="pc-agent-slot"></div>
   </div>
   ${sashHtml('side')}
@@ -552,7 +552,7 @@ function place(box, rect) {
 }
 
 // Whose calendar a new entry goes to: the one shown; with all of them shown it can be chosen, and is at first that of the partner in use.
-const partnerField = () => (source ? '' : `<label><span>${tt('伙伴', 'Partner')}</span>${selectTriggerHtml({ cls: 'field', attrs: 'data-partner' })}</label>`)
+const partnerField = () => (source ? '' : `<label><span>${tt('伙伴', 'Agent')}</span>${selectTriggerHtml({ cls: 'field', attrs: 'data-partner' })}</label>`)
 function wirePartner(box, at = app.identity.id) {
     const field = box.querySelector('[data-partner]')
     if (field) wireSelect(field, { options: roster.map((s) => ({ value: s.id, label: s.label })), value: at })

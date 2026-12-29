@@ -34,7 +34,7 @@ try {
         const found = entries.filter((e) => e.title === 'Activity 15').map((e) => ({ ...e, id: 'log-42' }))
         return Response.json(u.pathname.endsWith('/usage') ? {} : { entries: u.searchParams.has('q') ? found : entries })
     }
-    const app = { view: 'calendar', identity: { id: 'fixture', name: 'Fixture' }, identities: [{ id: 'fixture', name: 'Fixture' }] }
+    const app = { view: 'calendar', identity: { id: 'fixture', name: 'Fixture' }, doingText: () => '', identities: [{ id: 'fixture', name: 'Fixture' }] }
     calendar.actions(app, { blocked: () => false })
     keys.onEscape(55, calendar.escape)
     keys.start({ blocked: () => false })
@@ -230,7 +230,7 @@ try {
         if (init.method === 'POST') { writes.push(JSON.parse(init.body)); return Response.json({ entries, result: { id: 'c1', repeat: 'daily' } }) }
         return Response.json(new URL(url, location.href).pathname === '/api/agent/calendar' ? { entries } : {})
     }
-    const app = { view: 'calendar', identity, identities: [identity] }
+    const app = { view: 'calendar', identity, doingText: () => '', identities: [identity] }
     calendar.actions(app, { blocked: () => false })
     wireActions(document.body)
     await calendar.open(app)

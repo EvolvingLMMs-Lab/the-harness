@@ -3,7 +3,7 @@
 // drawer below the conversation. All of it is of the workspace whose window is open, or else of the agent's work directory.
 import { esc, tt, word } from './i18n.js'
 import { get, post, failed, sessionKey } from './api.js'
-import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu, hasOverlayOccluding } from './ui.js'
+import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu, hasOverlayOccluding, opening, closed } from './ui.js'
 import { icon } from './icons.js'
 import { keysOf } from './keys.js'
 import { prefs } from './prefs.js'
@@ -15,7 +15,7 @@ import { isRemote } from './workspaces.js'
 
 export const RAIL = [
     ['overview', '概览', 'Overview'],
-    ['changes', '审查与改动', 'Review / Changes'],
+    ['changes', '改动', 'Changes'],
     ['files', '文件', 'Files'],
     ['terminal', '终端', 'Terminal'],
     ['browser', '浏览器', 'Browser'],
@@ -242,6 +242,11 @@ async function refreshWorkspaceStats(app, { force = false } = {}) {
     return snap
 }
 
+function showSide() {
+    if (!sidePanelOpen) opening('panel')
+    sidePanelOpen = true
+}
+
 export function open(app, id = 'home') {
     if (id === 'terminal') {
         openTerminal(app)
@@ -256,13 +261,13 @@ export function open(app, id = 'home') {
     } else {
         tabStore.openTab(key, { kind: target })
     }
-    sidePanelOpen = true
+    showSide()
     render(app, { force: false })
 }
 
 export function openNewTab(app, { focusInput = true } = {}) {
     tabStore.openTab(panelKey(app), { kind: 'newtab' })
-    sidePanelOpen = true
+    showSide()
     const done = render(app, { force: false })
     if (focusInput && typeof document !== 'undefined') {
         const inp = document.querySelector('.pg-pane .sp-search-in')
@@ -274,7 +279,7 @@ export function openNewTab(app, { focusInput = true } = {}) {
 export function openBrowserTab(app, rawUrl = '', { focusInput = true } = {}) {
     const norm = rawUrl ? normalizeBrowserUrl(rawUrl) : ''
     tabStore.openTab(panelKey(app), { kind: 'browser', url: norm })
-    sidePanelOpen = true
+    showSide()
     const done = render(app, { force: false })
     if (focusInput && !norm && typeof document !== 'undefined') {
         const inp = document.querySelector('.pg-pane .br-url')
@@ -288,7 +293,7 @@ export function activateTab(app, tabId) {
     const prev = tabStore.activeTab(key)
     const same = !!(sidePanelOpen && prev && prev.id === tabId)
     const hit = tabStore.activate(key, tabId)
-    sidePanelOpen = true
+    showSide()
     if (same && !(hit && hit.data && hit.data.error)) return
     render(app, { force: false })
 }
@@ -321,6 +326,7 @@ export function closePanel(app) {
     sidePanelOpen = false
     sidePanelExpanded = false
     render(app, { force: false })
+    closed('panel', $('.pg-panel'), $('.pg-bar .overview-toggle'))
 }
 
 export function backToOverview(app) {
@@ -332,7 +338,7 @@ export function backToOverview(app) {
 
 export function toggle(app) {
     if (sidePanelOpen) { closePanel(app); return }
-    sidePanelOpen = true
+    showSide()
     render(app, { force: false })
 }
 
@@ -352,12 +358,12 @@ export function setOverviewCardVisible(app, on) {
 
 export function overviewMenu(app, anchor) {
     menu(anchor, [
-        ...(!sidePanelOpen ? [{ label: tt('展开完整右侧边栏', 'Open full side panel'), icon: 'overview', keys: keysOf('tools'), run: () => open(app, 'home') }] : []),
+        ...(!sidePanelOpen ? [{ label: tt('展开右侧面板', 'Show side panel'), icon: 'overview', keys: keysOf('tools'), run: () => open(app, 'home') }] : []),
         { label: tt('刷新概览', 'Refresh overview'), icon: 'retry', run: () => render(app, { force: true }) },
         '-',
         ...(!sidePanelOpen
             ? [{ label: tt('隐藏概览卡片', 'Hide Overview card'), icon: 'close', run: () => setOverviewCardVisible(app, false) }]
-            : [{ label: tt('收起右侧边栏', 'Collapse side panel'), icon: 'close', keys: keysOf('tools'), run: () => closePanel(app) }]),
+            : [{ label: tt('收起右侧面板', 'Hide side panel'), icon: 'close', keys: keysOf('tools'), run: () => closePanel(app) }]),
     ], { align: 'end', label: tt('概览', 'Overview') })
 }
 
@@ -365,6 +371,7 @@ export function overviewMenu(app, anchor) {
 let pendingSshAuth = null
 
 export function openTerminal(app) {
+    if (!terminalOpen) opening('terminal')
     terminalOpen = true
     syncTerminal(app)
 }
@@ -372,14 +379,15 @@ export function openTerminal(app) {
 export function openSshAuthTerminal(app, spec) {
     pendingSshAuth = spec ? { ...spec } : null
     closeTermSession(panelKey(app))
-    terminalOpen = true
-    syncTerminal(app)
+    openTerminal(app)
 }
 
 export function closeTerminal(app) {
     terminalOpen = false
     terminalMaximized = false
+    const drawer = $('.pg-term-drawer')
     syncTerminal(app)
+    closed('terminal', drawer, $('.pg-bar .term-toggle'))
 }
 
 export function toggleTerminal(app) {
@@ -501,7 +509,7 @@ export async function openFile(app, relPath, line = null, opts = {}) {
     tab.data.targetLine = targetLine
     tab.data.baseDir = baseDir
     if (targetLine) tab.data.fileMode = 'source'
-    sidePanelOpen = true
+    showSide()
     render(app, { force: false })
     await loadFileTab(app, tab, key)
 }
@@ -605,7 +613,7 @@ export function openUrl(app, rawUrl, { scopeKey = null, newTab = false } = {}) {
     if (!norm) return
     const key = scopeKey || panelKey(app)
     tabStore.openTab(key, { kind: 'browser', url: norm, reuseBlank: !newTab })
-    sidePanelOpen = true
+    showSide()
     if (key === panelKey(app)) render(app, { force: false })
 }
 export function getContextInfo(app) {
@@ -711,7 +719,7 @@ export async function render(app, { force = false } = {}) {
     if (tog) {
         tog.classList.toggle('on', sidePanelOpen)
         tog.setAttribute('aria-pressed', sidePanelOpen ? 'true' : 'false')
-        tog.dataset.tip = sidePanelOpen ? tt('收起右侧边栏', 'Hide side panel') : tt('展开右侧边栏', 'Open side panel')
+        tog.dataset.tip = sidePanelOpen ? tt('收起右侧面板', 'Hide side panel') : tt('展开右侧面板', 'Show side panel')
     }
     const head = panel.querySelector('.pg-panel-head')
     const pane = panel.querySelector('.pg-pane')
@@ -779,7 +787,7 @@ export async function render(app, { force = false } = {}) {
     const expBtn = ic(sidePanelExpanded ? 'minimize' : 'maximize',
         sidePanelExpanded ? tt('恢复分栏', 'Restore split') : tt('展开全宽', 'Expand panel'),
         { act: 'panel-expand', cls: sidePanelExpanded ? 'on' : '' })
-    const closeBtn = ic('overview', tt('收起右侧边栏', 'Collapse side panel'), { act: 'tools-close', cls: 'on', keys: keysOf('tools') })
+    const closeBtn = ic('overview', tt('收起右侧面板', 'Hide side panel'), { act: 'tools-close', cls: 'on', keys: keysOf('tools') })
 
     if (head) {
         if (!chatTabs.items.length) {
@@ -1109,7 +1117,7 @@ async function startTermSession(app, s, key, id) {
         s.host.innerHTML = ''
         s.term = new window.Terminal({
             cursorBlink: true, fontSize: 13, fontFamily, theme: termTheme(), scrollback: 3000,
-            allowProposedApi: false, convertEol: false,
+            allowProposedApi: false, convertEol: false, minimumContrastRatio: 4.5, // the colours a program chooses are for a dark background
         })
         if (window.FitAddon && window.FitAddon.FitAddon) {
             s.fit = new window.FitAddon.FitAddon()
@@ -1309,7 +1317,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
         ? [...baseTools.slice(0, 3), { id: 'browser', label: 'Browser', available: true }, ...baseTools.slice(3)]
         : baseTools
     const toolLabel = (t) => ({
-        changes: tt('审查与改动', 'Review'),
+        changes: tt('改动', 'Changes'),
         files: isFull ? tt('打开文件', 'Open File') : tt('文件', 'Files'),
         terminal: tt('终端', 'Terminal'),
         browser: tt('浏览器', 'Browser'),
@@ -1447,7 +1455,7 @@ function buildSideHomeShellHtml(bodyHtml) {
     return `<div class="pane-scroll sp-home"><div class="sp-home-in">`
         + `<div class="sp-search-row"><form class="sp-search-box">${icon('search', 14)}`
         + `<input type="search" class="sp-search-in" placeholder="${esc(tt('搜索文件或输入网址…', 'Search files or enter a URL'))}" autocomplete="off" spellcheck="false">`
-        + `</form>${ic('moreVert', tt('侧边栏操作', 'Side panel actions'), { act: 'overview-menu' })}`
+        + `</form>${ic('moreVert', tt('右侧面板菜单', 'Side panel menu'), { act: 'overview-menu' })}`
         + `<div class="sp-search-pop" hidden></div></div>`
         + `<div class="sp-home-body">${bodyHtml}</div>`
         + `</div></div>`

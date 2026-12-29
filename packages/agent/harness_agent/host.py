@@ -223,6 +223,15 @@ def avatar(server, body):
     return _serve
 
 
+def owner(server, body):
+    """What the person at the frontends is called: GET: {name}, "" if nobody said. POST {name}: that from now on; the agents that there are keep what they were told."""
+    from harness_agent.identity import presets as presets_mod
+
+    said = body.get("name")
+    found = presets_mod.read_owner_profile() if said is None else presets_mod.save_owner_profile(str(said))
+    return {"name": found.get("owner_name") or ""}
+
+
 def presets(server, body):
     """GET: what there is to choose for a new agent: `title`, `fields` and `persona`, the choices that a persona is drafted from (`harness_agent.identity.creation`).
     POST {action: "synthesize", persona: {choice: value}, name?, lang?, text?}: {text}, a draft of who it is, from these choices."""
@@ -735,6 +744,7 @@ def _pulse(server, found) -> dict:
         + ":" + ",".join(sorted(f"{row['id']}={int(bool(row.get('online')))}" for row in list(space._members.values()))),
         "moments": _stamp(_moments_store(server).store_path),
         "out_of_quota": sorted(life.identity.id for life in lives if not life.world_model.remaining().left),
+        "doing": {life.identity.id: [life.state(), life.executing()] for life in lives},
         "consent": {life.identity.id: life.consent.stamp() for life in lives},
         "accessories": _stamp(*(life.identity.directory / state.ACCESSORIES for life in lives)),
     }
@@ -746,7 +756,7 @@ def pulse(server, body):
     """GET {identity, seen}: what changed, in one request for every open page of a frontend. The
     answer waits until something differs from `seen` (the `token` of the last answer), at most
     PULSE_HOLD_SEC, and names each part with its own stamp, so a frontend reads again only the
-    parts whose stamp moved: `chats` per identity, `life` of this identity, `commons`, `moments`, whose model is `out_of_quota`,
+    parts whose stamp moved: `chats` per identity, `life` of this identity, `commons`, `moments`, whose model is `out_of_quota`, `doing` per identity: [its state, whether it is awake], which `doing` says in full,
     `consent` per identity: [the stamp of what `consent` gives, how many requests nobody has answered], and `accessories`, what the agents wear,
     which is in `identities`."""
     found = _life(server, body)
@@ -758,6 +768,16 @@ def pulse(server, body):
         if now["token"] != seen or not found.alive or time.monotonic() >= deadline:
             return now
         found.chats.wait_change(version, timeout=PULSE_STEP_SEC)
+
+
+def doing(server, body):
+    """GET: how every agent is now, {agents: {id: {state, problem, busy, live}}}: `state` and `problem` as in `life`, `busy` whether its model is awake,
+    and `live` where it is with what goes on for a conversation (`LifeChat.live`), None if nothing does."""
+    found = {}
+    for life in _service(server).active():
+        lives = (life.world_chat.live(chat) for chat in life.busy)
+        found[life.identity.id] = {"state": life.state(), "problem": life.problem, "busy": life.executing(), "live": next((one for one in lives if one), None)}
+    return {"agents": found}
 
 
 def notifications(server, body):
@@ -1707,7 +1727,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications": notifications, "settings": settings, "life": life, "chats": chats, "chat": chat,
-       "stream": stream, "steps": steps, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
+       "stream": stream, "steps": steps, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "doing": doing, "owner": owner, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
        "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "behavior_tree_changes": behavior_tree_changes, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
        "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,

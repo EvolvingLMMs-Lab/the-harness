@@ -132,7 +132,7 @@ export function reconcileFeed(feed, html, { prepend = false } = {}) {
 export function frameHtml() {
     return `<div class="pg-thread"><div class="pg-feed" tabindex="-1" role="region" aria-label="${tt('对话记录', 'Transcript')}">${loading()}</div>`
         + `<button type="button" class="pg-latest" data-act="latest" hidden>${icon('latest', 14)}<span></span></button>`
-        + `<div class="pg-findbar" role="search" hidden><input type="text" autocomplete="off" spellcheck="false" placeholder="${tt('在当前对话中查找', 'Find in this chat')}" aria-label="${tt('在当前对话中查找', 'Find in this chat')}"><span class="n" aria-live="polite"></span>`
+        + `<div class="pg-findbar" role="search" hidden><input type="text" autocomplete="off" spellcheck="false" placeholder="${tt('查找', 'Find')}" aria-label="${tt('查找', 'Find')}"><span class="n" aria-live="polite"></span>`
         + ic('up', tt('上一个', 'Previous match'), { act: 'find-prev', keys: label('shift+enter') }) + ic('down', tt('下一个', 'Next match'), { act: 'find-next', keys: label('enter') })
         + ic('close', tt('关闭查找', 'Close find'), { act: 'find-close', keys: 'Esc' }) + `</div></div>`
 }
@@ -185,7 +185,7 @@ const key = (app) => `${app.identity.id}/${app.chat}`
 function emptyState(app) {
     if (isWorkspace(app.chat)) return `<div class="pg-empty start"><b>${tt('空', 'Empty')}</b></div>`
     const who = app.identity && app.identity.name && app.identity.name !== 'default' ? app.identity.name : ''
-    return `<div class="pg-empty start"><b>${esc(who || tt('暂无消息', 'No messages'))}</b></div>`
+    return `<div class="pg-empty start"><b>${esc(who || tt('空', 'Empty'))}</b></div>`
 }
 
 const latestMessageSeq = (records) => {

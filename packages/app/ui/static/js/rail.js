@@ -1,7 +1,7 @@
 import { tt, esc } from './i18n.js'
 import { prefs } from './prefs.js'
 import { keysOf, run } from './keys.js'
-import { menu, said } from './ui.js'
+import { menu, rowMenus, said } from './ui.js'
 import * as update from './update.js'
 import { SHELL_PAGES } from './shell_logic.js'
 import { label as inboxLabel, mountInbox } from './inbox.js'
@@ -20,9 +20,8 @@ export function mountRail(app, body, go, openWork) {
     const rail = document.createElement('nav')
     rail.className = 'pg-rail'
     rail.setAttribute('aria-label', tt('主页', 'Main navigation'))
-    const owner = app.ownerProfile?.owner_name || tt('我', 'Me')
-    rail.innerHTML = `<button class="rail-me" aria-label="${tt('我的状态', 'My status')}" aria-haspopup="menu">
-        <span class="rail-me-av">${esc([...owner][0])}</span><span class="rail-me-dot"></span></button>
+    rail.innerHTML = `<button class="rail-me" aria-label="${tt('我', 'Me')}" aria-haspopup="menu">
+        <span class="rail-me-av"></span><span class="rail-me-dot"></span></button>
         <div class="rail-nav">${SHELL_PAGES.map(({id, zh, en}) =>
             `<button class="rail-page-btn rail-btn" data-rail-page="${id}" data-tip="${tt(zh,en)}" data-keys="${keysOf('page-' + id)}">
             <span class="rail-ic">${RAIL_ICONS[id]}</span><span class="rail-label">${tt(zh, en)}</span></button>`).join('')}</div>
@@ -45,11 +44,12 @@ export function mountRail(app, body, go, openWork) {
     const states = [
         ['online', tt('在线', 'Online')], ['focus', tt('专注中', 'Focus')], ['away', tt('离开', 'Away')],
     ]
-    function drawStatus() {
+    function drawMe() {
         me.dataset.status = prefs.get('owner.status', 'online')
-        me.dataset.tip = owner + ' · ' + (states.find(s => s[0] === me.dataset.status) || states[0])[1]
+        find('.rail-me-av').textContent = [...app.ownerName()][0]
+        me.dataset.tip = app.ownerName() + ' · ' + (states.find(s => s[0] === me.dataset.status) || states[0])[1]
     }
-    drawStatus()
+    drawMe()
     async function status(next) {
         const focus = next === 'focus'
         const wasOn = app.values.general?.notifications !== false
@@ -59,25 +59,31 @@ export function mountRail(app, body, go, openWork) {
             if (!result.ok) return said(result)
         }
         prefs.set('owner.status', next)
-        drawStatus()
+        drawMe()
     }
-    me.onclick = () => menu(me, [
-        { label: owner, disabled: true },
-        ...states.map(([id, label]) => ({ label, icon: me.dataset.status === id ? 'check' : '', run: () => status(id) })),
-    ])
+    const mine = () => [
+        { head: app.ownerName() },
+        ...states.map(([id, label]) => ({ label, checked: me.dataset.status === id, run: () => status(id) })),
+        '-',
+        { label: tt('修改称呼', 'Change name'), icon: 'edit', key: 'f2', run: () => app.renameOwner() },
+    ]
+    me.onclick = () => menu(me, mine())
+    rowMenus(rail, '.rail-me', mine)
     const more = find('.rail-more')
     more.onclick = () => {
         const dark = document.documentElement.dataset.theme === 'dark'
         const command = (icon, label, id) => ({ icon, label, keys: keysOf(id), run: () => run(id) })
-        menu(more, [
-            command('search', tt('全局搜索', 'Search everywhere'), 'palette'),
-            command('sidebar', tt('切换左栏', 'Toggle sidebar'), 'sidebar'),
+        const items = () => [
+            command('search', tt('全局搜索', 'Search'), 'palette'),
+            command('sidebar', tt('左栏', 'Sidebar'), 'sidebar'),
             { icon: 'sliders', label: dark ? tt('浅色模式', 'Light mode') : tt('深色模式', 'Dark mode'),
                 run: async () => { const r = await app.saveSetting('general', 'theme', dark ? 'light' : 'dark'); if (!r.ok) said(r) } },
             command('keyboard', tt('快捷键', 'Keyboard shortcuts'), 'shortcuts'),
-            command('settings', tt('系统设置', 'Settings'), 'settings'),
-            update.menuItem(app) || { icon: 'retry', label: tt('检查更新', 'Check for updates'), run: () => update.check(app) },
-        ], { side: 'top' })
+            command('settings', tt('设置', 'Settings'), 'settings'),
+            update.menuItem(app),
+        ]
+        const open = menu(more, items(), { side: 'top' })
+        update.watch(() => { mark(); open?.updateItems(items()) })
     }
 
     const inbox = mountInbox(app, find('.rail-inbox'), {
@@ -87,5 +93,6 @@ export function mountRail(app, body, go, openWork) {
             find('.rail-inbox').setAttribute('aria-label', n ? `${inboxLabel()} · ${n}` : inboxLabel())
         },
     })
-    return { sync() { badge('more', update.menuItem(app)); inbox.sync() }, badge, inbox }
+    const mark = () => badge('more', update.isNews())
+    return { sync() { mark(); inbox.sync() }, badge, inbox, drawMe }
 }

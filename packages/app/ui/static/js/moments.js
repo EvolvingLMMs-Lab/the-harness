@@ -111,7 +111,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     let connected = false, pending = false, picture = '', imageVersion = 0, reading = false
     const identity = id => app.identities?.find(i => i.id === id)
     const name = item => isOwner(author(item))
-        ? app.ownerProfile?.owner_name || item.author_name || tt('我', 'Me')
+        ? app.owner || item.author_name || app.ownerName()
         : identity(author(item))?.name || item.author_name || author(item)
     const avatar = (id, size) => isOwner(id)
         ? `<span class="mom-monogram">${esc(Array.from(name({ author_id: id }))[0])}</span>`

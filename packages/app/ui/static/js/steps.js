@@ -75,11 +75,14 @@ function stepHtml(step, opened) {
         + `${known ? `<div class="did-more">${resultHtml(step, known, opened)}</div>` : ''}</div>`
 }
 
-// The row that turns while a wake goes on: the step that it is at, or that it works, and since when.
-export function nowHtml(live, stopping = false, cls = 'pe think') {
+// What a wake that goes on is at: a step, or that it works.
+export function nowText(live, stopping = false) {
     const step = live?.step && stepText(live.step)
-    const label = stopping ? tt('正在停止…', 'Stopping…') : step ? [step.verb, step.object].filter(Boolean).join(' ') : word('step', 'working')
-    return `<div class="${cls}${stopping ? ' stopping' : ''}" data-now role="status">${spinning}<span class="t">${esc(label)}</span>${stopping ? '' : timer(Number(step ? live.step.time : live?.since) || 0)}</div>`
+    return stopping ? tt('正在停止…', 'Stopping…') : step ? [step.verb, step.object].filter(Boolean).join(' ') : word('step', 'working')
+}
+// The row that turns while a wake goes on: that, and since when.
+export function nowHtml(live, stopping = false, cls = 'pe think') {
+    return `<div class="${cls}${stopping ? ' stopping' : ''}" data-now role="status">${spinning}<span class="t">${esc(nowText(live, stopping))}</span>${stopping ? '' : timer(Number(live?.step ? live.step.time : live?.since) || 0)}</div>`
 }
 
 // One work. `live` is what goes on for the conversation; with `last` the last row of this work says what that does.

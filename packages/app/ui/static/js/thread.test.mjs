@@ -290,13 +290,13 @@ test('what waits is shown after what was said, with nothing to press on it, and 
     assert.match(wait.textContent, /later/)
     assert.match(wait.textContent, /Waiting/)
     assert.equal(wait.querySelectorAll('button').length, 0)
-    assert.match(feed.children.at(-1).textContent, /Identity paused/)
+    assert.match(feed.children.at(-1).textContent, /Paused/)
 })
 
 test('a branch says why the agent takes nothing as the main conversation does, and where it is from', () => {
     draw(makeApp({ chat: 'c-1', records: [said(1), said(2, 'user')], life: { state: 'paused' }, meta: { kind: 'branch', branched: { chat: 'main', seq: 1, after: 1 } } }))
     assert.match(feed.children[1].textContent, /Branched from Main/)
-    assert.match(feed.children.at(-1).textContent, /Identity paused/)
+    assert.match(feed.children.at(-1).textContent, /Paused/)
 })
 
 test('a conversation on a connected platform does not say why the agent takes nothing', () => {

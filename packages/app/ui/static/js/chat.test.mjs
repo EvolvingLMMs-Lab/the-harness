@@ -30,6 +30,17 @@ test('a message shows its words, who said it, and what became of it', () => {
     assert.match(sending, /Sending/)
 })
 
+test('what the person said last says itself where it is until something is said after it', () => {
+    const state = (...records) => renderFeed(records, ctx).map((row) => row.match(/class="msg-(?:state|unread-tag)">([^<]+)/)?.[1] || '')
+    const mine = (seq, more) => ({ seq, event: 'user', text: 'x', time: seq, ...more })
+    assert.deepEqual(state(mine(1), mine(2)), ['', 'Delivered'])
+    assert.deepEqual(state(mine(1), { seq: 2, event: 'reply', text: 'y', time: 2 }), ['', ''])
+    const sent = mine(undefined, { optimistic: true, clientId: 'p' })
+    assert.deepEqual(state(mine(1), sent), ['', 'Sending'])
+    assert.deepEqual(state({ ...sent, messageId: 'm' }), ['Delivered'])
+    assert.match(renderFeed([mine(1)], { ...ctx, waiting: [{ id: 'q', text: 'z' }] }).at(-1), />Waiting</)
+})
+
 test('where the person says nothing, the only thing to do with a message is to copy it', () => {
     const html = renderFeed([{ seq: 1, event: 'user', text: 'a' }, { seq: 2, event: 'reply', text: 'b' }], ctx).join('')
     assert.deepEqual([...html.matchAll(/data-act="([^"]+)"/g)].map((m) => m[1]), ['msg-copy', 'msg-copy'])
@@ -56,6 +67,8 @@ test('a message from which something branches says how many do, and a branch say
 
 test('why it takes nothing is one card with what can be done about it', () => {
     assert.equal(stateCard({ state: 'running' }), '')
+    const paused = stateCard({ state: 'paused' })
+    assert.deepEqual([...paused.matchAll(/data-act="([^"]+)">.*?<\/svg>([^<]+)/g)].map((m) => [m[1], m[2]]), [['agent-resume', 'Resume']])
     assert.match(stateCard({ state: 'out of quota' }), /Out of quota[\s\S]*data-act="settings" data-arg="budget"/)
     const failed = stateCard({ state: 'running', problem: { error: '<401>', fix: 'sign in' } })
     assert.match(failed, /Model error[\s\S]*&lt;401&gt;[\s\S]*sign in[\s\S]*data-act="model-pick"/)

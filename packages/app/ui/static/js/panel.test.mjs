@@ -68,6 +68,8 @@ function makeEl(tag = 'div', cls = '') {
             if (el.parentNode) el.parentNode.removeChild(el)
         },
         focus() { focused = true; document.activeElement = el },
+        contains: (node) => node === el,
+        getClientRects: () => [],
         get _focused() { return focused },
         querySelector(sel) {
             if (sel === '.pg-panel-head') return el._head || null

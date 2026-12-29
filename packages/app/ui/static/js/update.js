@@ -1,17 +1,18 @@
 // The app's own update (/api/app/update). The desktop shell checks and downloads in the
 // background; once an update is ready, "Restart to update to x.y.z" sits at the bottom of the left
-// column beside the identity (dismissed, it stays in the identity menu; the tray has it too) and
+// column (dismissed, it stays in the menu at the foot of the rail; the tray has it too) and
 // Settings › About shows the version, the state and Check for updates. The click installs and
 // restarts onto the same chat; while the agent is at work it waits, or interrupts if the owner
 // says so. A pip install is updated with `harness update`.
 import { get, post } from './api.js'
-import { esc, tt, word } from './i18n.js'
+import { esc, tt, when as told, word } from './i18n.js'
 import { $, dialog, closeDialog, closeMenu, said } from './ui.js'
 import { icon } from './icons.js'
 
 let st = null // the host's answer
 let asked = false // the owner clicked Restart to update, and it has not happened yet
 let timer = null
+let checking = false, unasked = null // the owner asked to check: it is on its way, or the host could not be asked
 
 const readyVersion = () => (st && st.shell && st.shell.phase === 'ready' ? st.shell.version : null)
 const windows = () => !!(st && st.shell && st.shell.os === 'windows')
@@ -24,7 +25,7 @@ export async function refresh(app) {
     draw(app)
     if (asked && st && st.restart && (st.busy || []).length) waiting(app)
     else if (asked) installing()
-    if (app.section === 'about') { const box = $('.pg-settings [data-upd-about]'); if (box) box.innerHTML = aboutState() }
+    drawAbout()
     schedule(app)
 }
 function schedule(app) {
@@ -42,15 +43,18 @@ export function draw(app) {
     const show = version && st.dismissed !== version
     box.hidden = !show
     if (!show) { box.innerHTML = ''; return }
-    box.innerHTML = `<button type="button" class="go" data-act="update-go">${icon('retry', 14)}<span>${esc(tt(`重启以更新到 ${version}`, `Restart to update to ${version}`))}</span></button>`
-        + `<button type="button" class="x" data-act="update-hide" aria-label="${tt('收起到身份菜单', 'Move it to the identity menu')}" data-tip="${tt('收起到身份菜单', 'Move it to the identity menu')}">${icon('close', 12)}</button>`
+    box.innerHTML = `<button type="button" class="go" data-act="update-go">${icon('retry', 14)}<span>${esc(state().label)}</span></button>`
+        + `<button type="button" class="x" data-act="update-hide" aria-label="${tt('收起', 'Hide')}" data-tip="${tt('收起', 'Hide')}">${icon('close', 12)}</button>`
         + (windows() ? `<small>${esc(closesNote())}</small>` : '')
 }
 
-// the identity menu's item (always there while an update is ready)
+// Whether there is a version that is not installed yet.
+export const isNews = () => ['found', 'ready'].includes(state().phase)
+// The item of the menu at the foot of the rail: what can be done now, and under it where the update is.
 export function menuItem(app) {
-    const version = readyVersion()
-    return version ? { label: tt(`重启以更新到 ${version}`, `Restart to update to ${version}`), icon: 'retry', run: () => restart(app) } : null
+    const { phase, label, text, disabled } = state(), ready = phase === 'ready'
+    const run = { ready: () => restart(app), found: () => app.openSettings('about') }[phase] || (() => check(app))
+    return { label: phase === 'found' ? text : label, sub: ready || phase === 'found' ? '' : text, icon: 'retry', disabled, stays: !isNews(), run }
 }
 
 export async function restart(app, interrupt = false) {
@@ -78,11 +82,21 @@ export async function cancel(app) {
 }
 
 export async function check(app) {
+    checking = true
+    drawAbout()
     const r = await post('/api/app/update', { action: 'check' })
-    if (!r.ok) return said(r)
-    st = r.data
-    const box = $('.pg-settings [data-upd-about]'); if (box) box.innerHTML = aboutState()
+    checking = false
+    unasked = r.ok ? null : r
+    if (r.ok) st = r.data
+    drawAbout()
     schedule(app)
+}
+let watching = null // whoever else shows where the update is
+export function watch(changed) { watching = changed }
+function drawAbout() {
+    const box = $('.pg-settings [data-upd-about]')
+    if (box) box.innerHTML = aboutState()
+    watching?.()
 }
 
 // while the agent is at work: what it waits for, and the choice to interrupt
@@ -118,34 +132,40 @@ function installing() {
     show(body, 'installing')
 }
 
-// Settings › About
-function aboutState() {
-    if (!st) return ''
-    if (st.installer === 'pip') {
-        const p = st.pip || {}
-        const line = p.newer ? tt(`PyPI 上有 ${p.version}。`, `PyPI has ${p.version}.`) : p.version ? tt(`已是最新（PyPI：${p.version}）。`, `Up to date (PyPI: ${p.version}).`) : ''
-        return `<p>${esc(line)} ${tt('通过 pip 安装的版本请在终端运行', 'Installed via pip; update by running')} <code>the-harness update</code>${tt('。', '.')}${p.error ? ` <span class="c-failed">${esc(p.error)}</span>` : ''}</p>`
-    }
-    const s = st.shell || {}
-    const pct = s.total ? Math.round((s.got / s.total) * 100) : null
+// Where the update is, for every place that shows it: {phase, version, text, failed, detail, act, label, disabled}. `act` is what can be done
+// now, `label` what its button says, `detail` what a failure said. No phase: nothing was checked yet.
+export function state() {
+    const s = (st && st.shell) || {}, pip = (st && st.installer === 'pip' && st.pip) || null
+    const phase = checking ? 'checking' : unasked ? 'error' : pip ? (pip.error ? 'error' : pip.newer ? 'found' : pip.version ? 'latest' : '') : !st ? '' : st.mode === 'none' ? 'off' : s.phase || ''
+    const version = (pip ? pip.version : s.version) || '', pct = s.total ? ` · ${Math.round((s.got / s.total) * 100)}%` : ''
     const text = {
-        checking: tt('正在检查…', 'Checking…'),
-        downloading: tt(`正在下载 ${s.version || ''}${pct !== null ? ` · ${pct}%` : ''}`, `Downloading ${s.version || ''}${pct !== null ? ` · ${pct}%` : ''}`),
-        ready: tt(`${s.version} 已下载并验证签名，重启即可更新。`, `${s.version} is downloaded and its signature verified; restart to update.`),
-        latest: tt('已是最新。', 'Up to date.'),
-        installing: tt('正在安装…', 'Installing…'),
-        error: tt('更新失败：', 'The update failed: ') + (s.error || ''),
-        off: tt('这个版本没有更新密钥，不检查更新。', 'This build has no updater key and does not check.'),
-    }[s.phase] || (st.mode === 'none' ? tt('更新已关闭（app.update = none）。', 'Updates are off (app.update = none).') : '')
-    const when = s.checked ? ` · ${tt('上次检查', 'last checked')} ${new Date(s.checked * 1000).toLocaleString()}` : ''
-    return `<p>${esc(text)}<span style="color:var(--ar-dim)">${esc(when)}</span></p>`
-        + `<div class="btns">${s.phase === 'ready' ? `<button type="button" class="b" data-act="update-go">${icon('retry', 14)}${esc(tt(`重启以更新到 ${s.version}`, `Restart to update to ${s.version}`))}</button>` : ''}`
-        + `<button type="button" class="b" data-act="update-check"${st.mode === 'none' || ['checking', 'downloading', 'installing'].includes(s.phase) ? ' disabled' : ''}>${tt('检查更新', 'Check for updates')}</button></div>`
-        + (s.phase === 'ready' && windows() ? `<p class="note">${esc(closesNote())}</p>` : '')
+        checking: tt('检查中…', 'Checking…'), latest: tt('已是最新', 'Up to date'),
+        found: tt(`有更新 ${version}`, `${version} is available`), ready: tt(`有更新 ${version}`, `${version} is available`),
+        downloading: tt(`正在下载 ${version}${pct}`, `Downloading ${version}${pct}`), installing: tt('正在安装…', 'Installing…'),
+        error: s.phase === 'error' && s.version ? tt('更新失败', 'The update failed') : tt('检查更新失败', 'Could not check for updates'), off: tt('已关闭', 'Off'),
+    }[phase] || ''
+    const failed = phase === 'error', ready = phase === 'ready'
+    return {
+        phase, version, text, failed, detail: failed ? (unasked && unasked.error) || (pip ? pip.error : s.error) || '' : '',
+        act: ready ? 'update-go' : 'update-check',
+        label: ready ? tt(`重启以更新到 ${version}`, `Restart to update to ${version}`) : failed ? tt('重试', 'Try again') : tt('检查更新', 'Check for updates'),
+        disabled: ['checking', 'downloading', 'installing', 'off'].includes(phase),
+    }
+}
+
+// Settings › About
+export function aboutState() {
+    const now = state(), checked = st && st.shell && st.shell.checked
+    const when = checked && now.phase !== 'checking' ? tt(`上次检查 ${told(checked)}`, `Last checked ${told(checked)}`) : ''
+    return `<div class="sr"><div><b>${tt('版本更新', 'Update')}</b>${when ? `<small>${esc(when)}</small>` : ''}</div>`
+        + `<div class="ctl"><span class="${now.failed ? 'c-failed' : 'ro'}" role="status"${now.detail ? ` data-tip="${esc(now.detail)}"` : ''}>${esc(now.text)}</span>`
+        + (now.phase === 'found' ? '<code>the-harness update</code>' : '')
+        + `<button type="button" class="b" data-act="${now.act}"${now.disabled ? ' disabled' : ''}>${esc(now.label)}</button></div></div>`
+        + (now.phase === 'ready' && windows() ? `<p class="note">${esc(closesNote())}</p>` : '')
 }
 export async function about(app, setting) {
     st = (await get('/api/app/update', { chat: app.chat })) || st
     return `<div class="lg">${tt('更新', 'Updates')}</div>`
-        + (st && st.installer === 'desktop' ? setting('app.update') : '')
         + `<div data-upd-about>${aboutState()}</div>`
+        + (st && st.installer === 'desktop' ? setting('app.update') : '')
 }

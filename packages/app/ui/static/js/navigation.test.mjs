@@ -151,7 +151,7 @@ test('Profile shows an id only where it differs from the name, and the working c
         id: 'default', name, app: { identity: { id: 'default' } }, get: async (url) => (url === '/api/app/about' ? { workspace: { path: '/homes/a & b/world', used_mb: 1.5 } } : {}), setting: () => '', group: () => '', spec: () => ({}), value: () => '',
     })
     const html = await draw('default')
-    assert.match(html, /Work directory[\s\S]*\/homes\/a &amp; b\/world · 1\.5 MB/)
+    assert.match(html, /Own folder[\s\S]*\/homes\/a &amp; b\/world · 1\.5 MB/)
     assert.doesNotMatch(html, /data-ws-pick|data-ws-path/) // it cannot be changed
     assert.match(html, /data-face aria-label="Appearance"/)
     assert.doesNotMatch(html, /Worktrees|SOUL|Persona files/)
@@ -173,59 +173,31 @@ test('App README lists the current settings page titles and Commons tabs', async
     }
 })
 
-test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior Tree, and Settings', () => {
-    assert.equal(typeof palette.buildViewCommands, 'function', 'palette.js must export buildViewCommands')
+test('the global search has every page under where it is, and not the page that nothing else opens', () => {
     const calls = []
     const cmds = palette.buildViewCommands({
-        tt: (_zh, en) => en,
         go: 'Go to',
-        commonsTabs: commons.TABS,
         openCalendar: () => calls.push(['calendar']),
-        openCommons: (tab) => calls.push(['commons', tab]),
         openCustomizations: (tab, opts) => calls.push(['customize', tab, ...(opts ? [opts.view] : [])]),
-        openSettings: () => calls.push(['settings']),
+        openSettings: (id) => calls.push(['settings', id]),
         settingsKeys: '⌘,',
     })
-
     const byTitle = new Map(cmds.map((c) => [c.title, c]))
-    assert.ok(byTitle.has('Calendar'))
-    assert.ok(byTitle.has('Commons'))
-    assert.ok(byTitle.has('Commons › Showcase'))
-    assert.ok(byTitle.has('Commons › Feeds'))
-    assert.ok(byTitle.has('Behavior tree'))
-    assert.ok(byTitle.has('Settings'))
-    assert.equal(byTitle.get('Settings').keys, '⌘,')
-
-    byTitle.get('Commons').run()
-    byTitle.get('Commons › Showcase').run()
-    byTitle.get('Commons › Tasks').run()
-    byTitle.get('Commons › Feeds').run()
-    byTitle.get('Behavior tree').run()
-    byTitle.get('Blackboard').run()
-    byTitle.get('Memory').run()
-    byTitle.get('Settings').run()
-    assert.deepEqual(calls, [
-        ['commons', 'commons'],
-        ['commons', 'showcase'],
-        ['commons', 'tasks'],
-        ['commons', 'feeds'],
-        ['customize', 'tree'],
-        ['customize', 'tree', 'blackboard'],
-        ['customize', 'memory'],
-        ['settings'],
-    ])
+    assert.equal(byTitle.size, cmds.length)
+    assert.deepEqual(cmds.map((c) => c.title).filter((title) => title.startsWith('Settings › ')), ['General', 'Models & Agents', 'Safety & Defaults', 'Rules', 'Skills', 'MCP', 'Packages', 'Data & About'].map((title) => `Settings › ${title}`))
+    for (const page of ['Look', 'Profile', 'Behavior tree', 'Blackboard', 'Memory', 'Modules', 'Channels', 'Budget', 'Usage']) assert.ok(byTitle.has(`Customize › ${page}`), page)
+    assert.ok(!cmds.some((c) => /commons/i.test(`${c.title} ${c.also}`)))
+    assert.equal(byTitle.get('Settings › General').keys, '⌘,')
+    for (const title of ['Customize › Behavior tree', 'Customize › Blackboard', 'Customize › Budget', 'Settings › Rules', 'Calendar']) byTitle.get(title).run()
+    assert.deepEqual(calls, [['customize', 'tree'], ['customize', 'tree', 'blackboard'], ['customize', 'budget'], ['settings', 'rules'], ['calendar']])
 
     // Live palette filtering across English & Chinese keywords
     for (const [query, expectedTitle] of [
-        ['commons', 'Commons'],
-        ['公共空间', 'Commons'],
-        ['showcase', 'Commons › Showcase'],
-        ['作品橱窗', 'Commons › Showcase'],
-        ['feeds', 'Commons › Feeds'],
-        ['世界订阅', 'Commons › Feeds'],
-        ['行为树', 'Behavior tree'],
-        ['黑板', 'Blackboard'],
-        ['记忆', 'Memory'],
+        ['budget', 'Customize › Budget'],
+        ['规则', 'Settings › Rules'],
+        ['行为树', 'Customize › Behavior tree'],
+        ['黑板', 'Customize › Blackboard'],
+        ['记忆', 'Customize › Memory'],
     ]) {
         palette.openPalette(cmds)
         const layer = appBody.children.find((c) => c.className === 'pal-layer')
@@ -240,7 +212,6 @@ test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior 
 
     const appSrc = read('js/app.js')
     assert.match(appSrc, /buildViewCommands\(/, 'app.js commands() must consume palette.buildViewCommands()')
-    assert.match(appSrc, /commonsTabs:\s*commons\.TABS/, 'app.js must pass commons.TABS into buildViewCommands')
 })
 
 test('settings.renderNav wraps scrollable sections inside .nav-scroll and narrow <700px CSS uses 2-row Grid with non-wrapping tabs', () => {

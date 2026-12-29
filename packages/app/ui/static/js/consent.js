@@ -88,14 +88,12 @@ export async function decide(id, object, kind, content, failed = (r) => said(r))
     return !!r.data.waits
 }
 
-// The one sentence of what it costs, at the place where it is confirmed; none for what costs nothing that its name does not say.
+// The one sentence of what it costs, at the place where it is confirmed: of a command that is `always` allowed, and of what is installed or removed.
+// None for all else, which the request itself shows.
 export function cost(one, always = false) {
-    if (isCommand(one) || (one.program || EXECUTE) === EXECUTE) return costOf(one.where, always)
-    return ['install', 'remove'].includes(one.program) ? word('cost', one.program) : ''
-}
-export function costOf(where, always = false) {
-    if (where && !where.here) return word('cost', always ? 'always there' : 'there', { machine: where.machine })
-    return word('cost', always ? 'always here' : 'here')
+    if (!isCommand(one) && (one.program || EXECUTE) !== EXECUTE) return ['install', 'remove'].includes(one.program) ? word('cost', one.program) : ''
+    if (!always) return ''
+    return one.where && !one.where.here ? word('cost', 'there', { machine: one.where.machine }) : word('cost', 'here')
 }
 // What is asked before something is always allowed.
 export const alwaysText = (program = EXECUTE) => (program === EXECUTE ? word('answer', 'always commands') : word('answer', 'always', { program: programText(program) }))
@@ -126,7 +124,7 @@ const byText = (one, name) => (one.by?.path === '/Agent' ? name : one.by?.path |
 function card(id, one, name = '') {
     const { seconds } = one.arguments, held = heldFor(id, one), open = rule(id, one.object, one.program), why = failureOf(id, one)
     // The model asks for a permission itself, for a tool of its own: the answers are the options that it gives.
-    const asked = one.options, title = asked ? tt('请求许可', 'Permission request') : isCommand(one) ? tt('执行命令', 'Run command') : programText(one.program)
+    const asked = one.options, title = asked ? tt('审批', 'Approval') : isCommand(one) ? tt('执行命令', 'Run command') : programText(one.program)
     const kept = held && { [ONCE]: word('answer', ONCE), [REFUSE]: word('answer', REFUSE), [ALLOW]: word('answer', ALLOW), [CHOOSE]: exact(asked?.find((o) => o.optionId === held.content.option)?.name) }[held.kind]
     const act = (kind, label, cls = '', arg = null) => `<button type="button"${cls} data-act="ask-${kind}"${arg == null ? '' : ` data-arg="${esc(arg)}"`}>${esc(label)}</button>`
     const place = [placeText(id, one), seconds && tt(`${seconds} 秒`, `${seconds} s`)].filter(Boolean).join(' · ')
@@ -137,8 +135,8 @@ function card(id, one, name = '') {
         + (why && !held ? `<p class="c-failed">${esc(why)}</p>` : '')
         + (held ? `<p class="ask-held">${icon('clock', 13)}<span>${esc(kept)} · ${esc(word('consent', 'held'))}</span></p>`
             : asked ? `<div class="na">${asked.map((o) => act('choose', exact(o.name), o.kind === 'allow_once' ? ' class="pri"' : '', o.optionId)).join('')}</div>`
-            : `${cost(one) ? `<p class="ask-cost">${esc(cost(one))}</p>` : ''}<div class="na">${act('once', word('answer', ONCE), ' class="pri"')}`
-                + (open?.who === 'nobody' && open.held !== ALLOW ? act('always', word('answer', ALLOW)) : '') + `${act('refuse', word('answer', REFUSE))}</div>`)
+            : `${cost(one) ? `<p class="ask-cost">${esc(cost(one))}</p>` : ''}<div class="na">${act('once', word('answer', ONCE), ' class="pri"')}${act('refuse', word('answer', REFUSE))}`
+                + (open?.who === 'nobody' && open.held !== ALLOW ? act('always', `${word('answer', ALLOW)}…`, ' class="lasting"') : '') + '</div>')
         + `</div>`
 }
 const attrs = (id, one) => `data-ask="${esc(keyOf(one))}" data-identity="${esc(id)}"`
@@ -211,7 +209,7 @@ export function ruleItems(id, object, title) {
             run: () => found.who === 'nobody' || found.held === WITHDRAW ? always(id, object, { where: found.where }) : null },
         ...(found.who === 'anyone' ? [{ label: ruleText('anyone'), checked: true }] : []),
         '-',
-        { label: tt('谁能同意…', 'Who can approve…'), icon: 'users', run: () => people(id, object, title) },
+        { label: tt('谁能答应…', 'Who can approve…'), icon: 'users', run: () => people(id, object, title) },
     ]
 }
 
@@ -222,7 +220,7 @@ export function rulesDialog(id, object, title) {
         const open = rule(id, object, program)
         return `<div><span title="${esc(program)}">${esc(programText(program))}${open.held ? ` · ${esc(word('consent', 'held'))}` : ''}</span>${selectText(whoMay(open), program)}</div>`
     }).join('')}</div>`
-        + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-people>${esc(tt('谁能同意…', 'Who can approve…'))}</button><button type="button" class="btn" data-dismiss>${esc(tt('关闭', 'Close'))}</button></div>`)
+        + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-people>${esc(tt('谁能答应…', 'Who can approve…'))}</button><button type="button" class="btn" data-dismiss>${esc(tt('关闭', 'Close'))}</button></div>`)
     d.classList.add('ra-dialog')
     const res = d.querySelector('.res'), failed = (r) => { res.innerHTML = `<span class="c-failed">${esc(r.error)}</span>` }
     d.querySelector('[data-dismiss]').onclick = closeDialog
@@ -251,7 +249,7 @@ export function participantOf(text, identities = []) {
     return platform ? { platform, account } : null
 }
 
-function people(id, object, title) {
+export function people(id, object, title) {
     const all = of(id).objects.find((o) => o.object === object)?.consenting || []
     const d = dialog(`<h5>${esc(word('consent', 'who'))} · ${esc(title)}</h5><div class="ra-members">${all.map((one, n) => {
         const name = participantText(one)

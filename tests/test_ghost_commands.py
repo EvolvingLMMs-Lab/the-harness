@@ -59,9 +59,9 @@ class GhostCommandTests(TalkCase):
         self.assertEqual(json.loads(self.run_(cli.usage, "--json", "--range", "week")[1])["quota"], self.ask("usage")["quota"])
 
     def test_it_is_stopped_and_goes_on(self):
-        self.assertEqual(self.ghost("pause"), "ada · Identity paused\n")
+        self.assertEqual(self.ghost("pause"), "ada · Paused\n")
         self.assertTrue(self.ada.paused)
-        self.assertRegex(self.ghost("list"), r"ada +ada +Identity paused\n")
+        self.assertRegex(self.ghost("list"), r"ada +ada +Paused\n")
         self.assertEqual(self.ghost("say", "later", "--no-wait"), "waits until ada goes on\n")
         self.assertNotIn("paused", self.ghost("resume"))
         self.assertNotIn("paused", self.ghost("list"))

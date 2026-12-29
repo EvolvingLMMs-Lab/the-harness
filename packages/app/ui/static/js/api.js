@@ -130,6 +130,8 @@ export const agent = {
     steps: (identity, chat, asked = {}, opts = {}) => get('/api/agent/steps', { identity, ...at(chat), ...asked }, opts),
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => ask('/api/agent/pulse', { identity, seen }, opts),
+    // How every partner is now: {agents: {id: {state, problem, busy, live}}}.
+    doing: () => get('/api/agent/doing', {}, { low: true }),
     chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),
     // What the person says, a text or content blocks (content.js): {chat: where it is, message_id}, or {queued: id} while the agent is stopped. `more`: {client_id}.
     say: (identity, chat, content, more = {}) => post('/api/agent/say', { identity, ...at(chat), content, ...more }),

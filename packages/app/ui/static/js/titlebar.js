@@ -61,15 +61,15 @@ function openTitleMenu(app, kind, anchor) {
     }
     if (kind === 'view') {
         menu(anchor, [
-            { label: tt('命令面板', 'Command Palette'), icon: 'command', keys: keys.keysOf('palette'), run: () => keys.run('palette') },
+            { label: tt('全局搜索', 'Search'), icon: 'command', keys: keys.keysOf('palette'), run: () => keys.run('palette') },
             { label: tt('快捷键', 'Keyboard Shortcuts'), icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: () => keys.run('shortcuts') },
             '-',
-            { label: tt('切换左侧栏', 'Toggle Sidebar'), icon: 'sidebar', keys: keys.keysOf('sidebar'), run: () => keys.run('sidebar') },
-            { label: tt('切换概览面板', 'Toggle Overview'), icon: 'overview', keys: keys.keysOf('tools'), run: () => keys.run('tools') },
-            { label: tt('切换底部终端', 'Toggle Terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), run: () => keys.run('terminal') },
+            { label: tt('左栏', 'Sidebar'), icon: 'sidebar', keys: keys.keysOf('sidebar'), run: () => keys.run('sidebar') },
+            { label: tt('右侧面板', 'Side panel'), icon: 'overview', keys: keys.keysOf('tools'), run: () => keys.run('tools') },
+            { label: tt('终端', 'Terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), run: () => keys.run('terminal') },
             '-',
             { label: tt('日历', 'Calendar'), icon: 'calendar', run: () => app.openCalendar() },
-            { label: tt('自定义中心', 'Customizations'), icon: 'sliders', run: () => app && app.openCustomizations && app.openCustomizations() },
+            { label: tt('自定义', 'Customize'), icon: 'sliders', run: () => app && app.openCustomizations && app.openCustomizations() },
         ], { align: 'start', label: tt('视图', 'View') })
         return
     }

@@ -1,3 +1,5 @@
+import { GLOBAL_SECTIONS, sectionName, tt } from './i18n.js'
+
 // These positions also drive the shortcut registry and the rail.
 export const SHELL_PAGES = [
     ['messages', '消息', 'Messages'], ['work', '工作区', 'Workspace'],
@@ -8,7 +10,7 @@ export const SHELL_PAGES = [
 // What a partner is made of, each on its own page of Customize. A page with no name of its own is a
 // settings page, named by sectionName. The Settings overlay holds the rest: the pages of this computer.
 export const CUSTOMIZE_TABS = [
-    ['appearance', 'image', '形象装扮', 'Appearance'], ['profile', 'user'],
+    ['appearance', 'image', '形象', 'Look'], ['profile', 'user'],
     null,
     ['tree', 'branch', '行为树', 'Behavior tree'], ['memory', 'archive', '记忆', 'Memory'],
     null,
@@ -16,6 +18,11 @@ export const CUSTOMIZE_TABS = [
 ]
 const PARTNER_PAGES = CUSTOMIZE_TABS.filter(t => t && !t[2]).map(t => t[0])
 export const isPartnerPage = id => PARTNER_PAGES.includes(id)
+// Every page that a search can open, under where it is: with those of a partner, or with those of this computer.
+export const pages = () => [
+    ...CUSTOMIZE_TABS.filter(Boolean).map(([id, icon, zh, en]) => ({ id, icon, partner: true, title: `${tt('自定义', 'Customize')} › ${zh ? tt(zh, en) : sectionName(id)}`, also: `customize ${id} ${zh || ''} ${en || ''}` })),
+    ...GLOBAL_SECTIONS.map(([id, zh, en]) => ({ id, icon: 'settings', partner: false, title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, also: `settings ${zh} ${en}` })),
+]
 
 // Special scopes have no identity id. Even a partner named "all" remains addressable.
 export function pickerRows(identities, calendar, labels) {
@@ -27,7 +34,7 @@ export function pickerRows(identities, calendar, labels) {
         if (!identity.id || identity.moved) continue
         const { name, id, model, role, status } = identity
         rows.push({ kind: 'partner', identity, id, label: name || id,
-            sub: status || role || labels.subOf?.(identity) || '',
+            sub: labels.doing?.(identity) || status || role || labels.model?.(identity) || '',
             keywords: [id, model, role, status] })
     }
     // An id tells two partners of one name apart, and is not shown for any other.

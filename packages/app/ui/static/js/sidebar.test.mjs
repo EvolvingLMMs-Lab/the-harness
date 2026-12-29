@@ -75,7 +75,7 @@ test('toggleSearch opens and closes cleanly even when focus moves to the search 
     }
 })
 
-test('the list holds the main conversation, the workspaces with their state, and what is on connected platforms, which has no menu', async () => {
+test('the list holds the main conversation, the workspaces with their state, and what is said with others, a partner by its name', async () => {
     const { setLanguage } = await import('./i18n.js')
     const prevDoc = globalThis.document
     const listEl = { innerHTML: '' }
@@ -86,10 +86,11 @@ test('the list holds the main conversation, the workspaces with their state, and
             { chat: 'qq/1', kind: 'place', title: 'QQ · <b>friends</b>', updated: 20, unread: 2 },
             { chat: 'main', kind: 'main', updated: 10 },
             { chat: 'qq/2', kind: 'place', title: 'QQ · work', updated: 30 },
+            { chat: 'c-7', kind: 'place', place: 'harness', thing: 'private:mika-7f', title: 'Mika', updated: 5 },
         ],
         workspaces: [{ workspace: path, title: 'repo', state: 'connected', running: 0, place: { folder: '/repo' } },
             { workspace: '/App/terminal/far', title: '<i>srv</i> @ far', state: 'disconnected', running: 0, place: { ssh: { target: 'ada@far', folder: '/srv' } } }],
-        life: { busy: ['qq/2'] },
+        life: { busy: ['qq/2'] }, identities: [{ id: 'neon', name: 'Neon' }, { id: 'mika-7f', name: 'Mika' }],
         identity: { id: 'neon', name: 'Neon' }, chat: path, view: 'chat', section: null,
     }
     try {
@@ -97,13 +98,16 @@ test('the list holds the main conversation, the workspaces with their state, and
         prefs.set('side.view', null)
         sidebar.draw(app)
         const html = listEl.innerHTML
-        const order = ['data-chat="main"', `data-workspace="${path}"`, 'data-workspace="/App/terminal/far"', 'data-chat="qq/2"', 'data-chat="qq/1"'].map((part) => html.indexOf(part))
+        const order = ['data-chat="main"', `data-workspace="${path}"`, 'data-workspace="/App/terminal/far"', 'data-chat="qq/2"', 'data-chat="qq/1"', 'data-chat="c-7"'].map((part) => html.indexOf(part))
         assert.deepEqual(order, [...order].sort((a, b) => a - b))
         assert.ok(order.every((at) => at >= 0))
         assert.match(html, /data-act="chat-open" data-arg="\/App\/terminal\/%2Frepo" aria-current="page"[^>]*>.*<span>repo<\/span>/)
         assert.match(html, /<span>&lt;i&gt;srv&lt;\/i&gt; @ far<\/span><span class="chat-meta">Disconnected<\/span>/)
         assert.match(html, /&lt;b&gt;friends/)
-        assert.doesNotMatch(html, /chat-menu|chat-new|archive/)
+        assert.match(html, /<span>With others<\/span>[\s\S]*data-arg="c-7"[^>]*><span class="chat-line"><span class="chat-face">.*<span class="chat-name">Mika<\/span>/)
+        assert.doesNotMatch(html, /mika-7f/)
+        assert.deepEqual([...html.matchAll(/data-act="chat-menu"[^>]*data-arg="([^"]+)"/g)].map((m) => m[1]), ['main', 'c-7'])
+        assert.doesNotMatch(html, /chat-new|archive/)
         app.chat = 'main'
         prefs.set('side.view', { filter: 'unread' })
         sidebar.draw(app)
@@ -123,14 +127,14 @@ test('the branches are under the main conversation, each with its own menu, and 
     globalThis.document = { documentElement: {}, activeElement: null, querySelector: (sel) => (sel === '.pg-list' ? listEl : null), querySelectorAll: () => [] }
     const branch = (n, more) => ({ chat: `c-${n}`, kind: 'branch', title: `<${n}>`, updated: n, branched: { chat: 'main' }, ...more })
     const app = { chats: [{ chat: 'main', kind: 'main', updated: 10 }, branch(1, { unread: 1 }), branch(2), branch(3, { hidden: true }), { chat: 'qq', kind: 'place', title: 'QQ', updated: 1 }],
-        workspaces: [], life: { busy: [] }, identity: { id: 'neon', name: 'Neon' }, chat: 'main', view: 'chat', section: null }
+        workspaces: [], life: { busy: [] }, identities: [], identity: { id: 'neon', name: 'Neon' }, chat: 'main', view: 'chat', section: null }
     const rows = () => [...listEl.innerHTML.matchAll(/class="pg-row([^"]*)" data-chat="([^"]+)"/g)].map((m) => [m[2], m[1].includes('branch')])
     try {
         setLanguage('en')
         prefs.set('side.view', null)
         sidebar.draw(app)
         assert.deepEqual(rows(), [['main', false], ['c-2', true], ['c-1', true], ['qq', false]])
-        assert.equal(listEl.innerHTML.match(/data-act="branch-menu"/g).length, 2)
+        assert.equal(listEl.innerHTML.match(/data-act="chat-menu"/g).length, 3)
         assert.match(listEl.innerHTML, /&lt;1&gt;<\/span><span class="chat-meta"><span class="dot"/)
         app.chat = 'c-3'
         sidebar.draw(app)

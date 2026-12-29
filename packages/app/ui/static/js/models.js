@@ -1355,7 +1355,8 @@ export function openModelConfigPopover(anchor, {
     const onOutside = (e) => {
         if (!root.contains(e.target) && !(subEl && subEl.contains(e.target)) && !(anchor && anchor.contains(e.target))) closeModelConfigPopover()
     }
-    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeModelConfigPopover(true) } }
+    // Esc closes this and not the page under it.
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeModelConfigPopover(true) } }
     const onGone = () => closeModelConfigPopover()
     document.addEventListener('mousedown', onOutside, true)
     document.addEventListener('keydown', onKey, true)
