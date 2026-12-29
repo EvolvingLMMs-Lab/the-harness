@@ -20,7 +20,7 @@ worker 并说明它是哪种环境；agent 的 skill 无需修改就能在上面
 
 ## 1. worker
 
-worker 是一个对象，具有 `reset(task, seed)` 以及它所属种类的调用。每个 worker 都响应以下调用：
+worker 是一个对象，具有 `name`、`reset(task, seed)`、`close()`、`tools()` 以及它所属种类的调用（调用的名字列在 `methods` 里）。每个 worker 都响应以下调用：
 
 | 调用 | 返回 |
 |---|---|
@@ -36,6 +36,9 @@ worker 是一个对象，具有 `reset(task, seed)` 以及它所属种类的调�
 ```python
 # mygame/worker.py
 class MyGame:
+    name = "mygame"
+    methods = ("profile", "state", "tick", "observe", "claim_outcome", "outcome")
+
     def reset(self, task="play", seed=0):
         ...                                  # start the level; return the first observation
 
@@ -48,6 +51,12 @@ class MyGame:
 
     # state, tick, observe, claim_outcome, outcome ...
 
+    def tools(self):
+        return []
+
+    def close(self):
+        ...                                  # stop the game
+
 
 def create_environment(**options):
     return MyGame(**options)
@@ -58,10 +67,10 @@ def create_environment(**options):
 ## 2. 提供服务
 
 ```bash
-the-harness serve --factory mygame.worker:create_environment --port 8765
+PYTHONPATH=. the-harness serve --factory mygame.worker:create_environment --port 8765
 ```
 
-worker 开始监听后会打印一行它的地址。它一次只响应一个请求，且只响应这台电脑；要把它提供给另一台电脑，设置
+在放着 `mygame/` 的文件夹里运行，Python 才能找到这个模块。worker 开始监听后会打印一行它的地址。它一次只响应一个请求，且只响应这台电脑；要把它提供给另一台电脑，设置
 `HARNESS_WORKER_TOKEN`，此后每个请求都必须带上它。
 
 ## 3. 检查每一步
@@ -97,7 +106,35 @@ tasks = ["play"]
 seeds = [0, 1, 2]
 ```
 
+The Harness 在已安装的包里查找 bench、它的 embodiment 和它的种类，`the-harness run experiment` 由 `eval` 包提供。给这个文件夹加一个 `package.toml`、bench 指明的 embodiment，以及 `kinds.toml` 里的一张表（当已安装的包都没有注册这个种类时；`session` 指明在这个种类上驱动对话的类）；然后链接这个文件夹，查看计划：
+
+```toml
+# package.toml
+[package]
+name = "mygame"
+version = "0.1.0"
+summary = "My game, played from its pixels"
+```
+
+```toml
+# kinds.toml
+[game]
+what = "a game played from its pixels"
+file_keys = ["name", "control_hz"]
+session = "mygame.session:GameSession"
+verifier = "Check the claim against the last frames of the game. Answer on the first line with exactly YES or NO, then one sentence of evidence."
+state_label = "Game state"
+```
+
+```toml
+# embodiments/mygame/embodiment.toml
+name = "mygame"
+kind = "game"
+control_hz = 20
+```
+
 ```bash
+the-harness install . --link --yes
 the-harness run experiment experiments/mygame.toml --dry-run
 ```
 

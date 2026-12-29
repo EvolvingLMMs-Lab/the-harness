@@ -24,8 +24,8 @@ closest to, and the agent's prompts and skills for that kind apply.
 
 ## 1. The worker
 
-A worker is an object with `reset(task, seed)` and the calls of its kind. Every worker
-answers these:
+A worker is an object with a `name`, `reset(task, seed)`, `close()`, `tools()` and the
+calls of its kind, which it names in `methods`. Every worker answers these:
 
 | Call | Returns |
 |---|---|
@@ -42,6 +42,9 @@ mouse motion for one control period) and returns frames as images. The
 ```python
 # mygame/worker.py
 class MyGame:
+    name = "mygame"
+    methods = ("profile", "state", "tick", "observe", "claim_outcome", "outcome")
+
     def reset(self, task="play", seed=0):
         ...                                  # start the level; return the first observation
 
@@ -54,6 +57,12 @@ class MyGame:
 
     # state, tick, observe, claim_outcome, outcome ...
 
+    def tools(self):
+        return []
+
+    def close(self):
+        ...                                  # stop the game
+
 
 def create_environment(**options):
     return MyGame(**options)
@@ -65,10 +74,11 @@ read and copy.
 ## 2. Serve it
 
 ```bash
-the-harness serve --factory mygame.worker:create_environment --port 8765
+PYTHONPATH=. the-harness serve --factory mygame.worker:create_environment --port 8765
 ```
 
-The worker prints one line with its address once it listens. It answers one request at
+Run it from the folder that holds `mygame/`, so that Python finds the module. The worker
+prints one line with its address once it listens. It answers one request at
 a time on this computer only; to serve it to another computer, set
 `HARNESS_WORKER_TOKEN`, which every request must then carry.
 
@@ -109,7 +119,39 @@ tasks = ["play"]
 seeds = [0, 1, 2]
 ```
 
+The Harness finds a bench, its embodiment and its kind in an installed package, and
+`the-harness run experiment` comes with the `eval` package. Give the folder a `package.toml`,
+the embodiment the bench names, and a table in `kinds.toml` for a kind no installed package
+registers (`session` names the class that drives a conversation on it); then link the
+folder and look at the plan:
+
+```toml
+# package.toml
+[package]
+name = "mygame"
+version = "0.1.0"
+summary = "My game, played from its pixels"
+```
+
+```toml
+# kinds.toml
+[game]
+what = "a game played from its pixels"
+file_keys = ["name", "control_hz"]
+session = "mygame.session:GameSession"
+verifier = "Check the claim against the last frames of the game. Answer on the first line with exactly YES or NO, then one sentence of evidence."
+state_label = "Game state"
+```
+
+```toml
+# embodiments/mygame/embodiment.toml
+name = "mygame"
+kind = "game"
+control_hz = 20
+```
+
 ```bash
+the-harness install . --link --yes
 the-harness run experiment experiments/mygame.toml --dry-run
 ```
 
