@@ -48,6 +48,7 @@ from typing import Any
 
 from harness_agent.app.component import ANYONE, NOBODY, InitialAgent, mine, native, takes
 from harness_agent.app.exchange import participant_name
+from harness_agent.world.parameters import ANY_TEXT, A_PATH, A_TEXT, SOME_FIELDS, WHOLE, list_of, or_null
 
 ALLOW = "allow"
 WITHDRAW = "withdraw"
@@ -242,9 +243,9 @@ def ask_for(me: Any, own: dict[str, Any], **asked: Any) -> int:
 def requesting_any(check: Callable[[Any, dict[str, Any], str, dict[str, Any], str], str], asker: Callable[[Any, Any], Any] = lambda me, _by: me.caller()) -> Any:
     """The program `REQUEST` for any program of an object that participants decide on. `check(me, own, program, arguments, path)` raises if that is none, or these are not
     such arguments as it takes, and gives the program as participants decide on it. `asker` gives who asks, from what is given as `by`."""
-    @takes({"program": "the name of a program that participants decide on"},
-           {"arguments": "what it takes, by their names", "object": "the path of the object whose program it is, if it is one that this object contains",
-            "by": "only of an object that hands a request on: who asked it"})
+    @takes({"program": ("the name of a program that participants decide on", A_TEXT)},
+           {"arguments": ("what it takes, by their names", SOME_FIELDS), "object": ("the path of the object whose program it is, if it is one that this object contains", A_PATH),
+            "by": ("only of an object that hands a request on: who asked it", SOME_FIELDS)})
     def request(me: Any, arguments: dict[str, Any]) -> int:
         _known(arguments, request)
         given, own = arguments.get("arguments", {}), me.content()
@@ -293,8 +294,8 @@ def _choose(me: Any, own: dict[str, Any], given: dict[str, Any], participant: An
 
 def asking(where: Callable[[dict[str, Any]], Any]) -> Callable[[Any, dict[str, Any]], int]:
     """The program `ASK`, given what it is about and the `options`. Gives the number of the request."""
-    @takes({"command": "what the model asks to do by a tool of its own. A wake itself calls this, and its model cannot", "kind": "of tool", "paths": "a list of those it is about",
-            "options": "a list of the answers there are, each `{\"optionId\": text, \"name\": text, \"kind\": text}`"})
+    @takes({"command": ("what the model asks to do by a tool of its own. A wake itself calls this, and its model cannot", ANY_TEXT), "kind": ("of tool", ANY_TEXT), "paths": ("a list of those it is about", list_of(ANY_TEXT)),
+            "options": ("a list of the answers there are, each `{\"optionId\": text, \"name\": text, \"kind\": text}`", list_of(SOME_FIELDS))})
     def ask(me: Any, arguments: dict[str, Any]) -> int:
         wake, own = by_a_wake(me), me.content()
         number, about = own["last_request"] + 1, {name: arguments[name] for name in ("command", "kind", "paths")}
@@ -306,8 +307,8 @@ def asking(where: Callable[[dict[str, Any]], Any]) -> Callable[[Any, dict[str, A
     return ask
 
 
-@takes({"state": f"what it is then, such as {UNANSWERED!r} or {CANCELLED!r}. A wake itself calls this, and its model cannot"},
-       {"request": "the number of the request that waits no more; all of the wake if not given"})
+@takes({"state": (f"what it is then, such as {UNANSWERED!r} or {CANCELLED!r}. A wake itself calls this, and its model cannot", A_TEXT)},
+       {"request": ("the number of the request that waits no more; all of the wake if not given", or_null(WHOLE))})
 def ask_no_more(me: Any, arguments: dict[str, Any]) -> None:
     """The program `ASK_NO_MORE`: a `request` of the wake that calls, or all of them, that waits still has another `state` now."""
     wake, own, state = by_a_wake(me), me.content(), arguments["state"]

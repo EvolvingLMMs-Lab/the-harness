@@ -34,27 +34,29 @@ from harness_agent.agent.permission import PERMIT, for_whom, permitting
 from harness_agent.agent.tick import Node, Tree, reaches
 from harness_agent.app.component import ANYONE, having, mine, native, only, takes
 from harness_agent.world import signals
+from harness_agent.world.parameters import A_PATH, A_TIME, COUNTED, SOME_FIELDS, YES_OR_NO, list_of, one_of, or_null
 
 NAME = "behavior_tree"
 REWRITES = "rewrites"  # how often the tree was rewritten
 BY_PERMISSION = ("add", "change", "remove")
 STEPS = ("write_programs", "write_container", "write_records", "write_wakes")  # what the first node calls between what is so all the time and what came
 
+_KIND = one_of(nodes.LEAF, *nodes.COMPOSITES)
 _NODE = {
-    "condition": 'a list of judgments that all have to hold, each {"item", "direction", "threshold"}: the item is "cause", whatever came, '
+    "condition": ('a list of judgments that all have to hold, each {"item", "direction", "threshold"}: the item is "cause", whatever came, '
                  'or {"what", "object"} with what "signal received", "signal that arrived", "done in a wake that goes on", "external event <component>/<kind>", '
                  '"strongest signal received", "clock", "time of day" or "remaining quota" and the path of the object it is about, or {"what", "in"} with '
                  'the path of the object that contains it, or {"what", "no_object": true} for an external event that is about no object, or {"any": [...]} for any of several of these; beside "object" there can be the "id" of the object, by which it is no other one that is at that path later; the direction is "not below" or "not '
                  f'above"; the threshold is a number, from 0 to {signals.MOST:g} but for the remaining quota, from 0 to {situation.greatest(situation.QUOTA):g}, for the clock '
-                 'and for the time of day, which is the hours since midnight, from 0 to 24',
-    "action": 'of a leaf: {"kind": "call", "path", "program", "arguments"}, {"kind": "wake", "before": [{"path", "program", "arguments"}, '
-              '...]} or {"kind": "nothing"}',
-    "children": "of the others: the nodes it contains, each with its kind, condition, and action or children",
-    "succeeds": 'of a Parallel: "one" if it succeeds when one of its nodes does; when all do if not given',
-    "under": "the path of the Selector, Sequence or Parallel to add it to; if not given the one that contains `before`, or else the Selector whose last node handles what no other does",
-    "before": "the path of the node there that it comes directly before, null for the last place",
-    "position": "in place of `before`, how many nodes there are to come before it; if neither is given it is the last, but in a Selector whose last node wakes the model it is "
-                "before that one, and before all that do so if it does not",
+                 'and for the time of day, which is the hours since midnight, from 0 to 24', list_of(SOME_FIELDS)),
+    "action": ('of a leaf: {"kind": "call", "path", "program", "arguments"}, {"kind": "wake", "before": [{"path", "program", "arguments"}, '
+              '...]} or {"kind": "nothing"}', SOME_FIELDS | {"properties": {"kind": one_of(nodes.CALL, nodes.WAKE_MODEL, nodes.NOTHING)}, "required": ["kind"]}),
+    "children": ("of the others: the nodes it contains, each with its kind, condition, and action or children", list_of(SOME_FIELDS) | {"minItems": 1}),
+    "succeeds": ('of a Parallel: "one" if it succeeds when one of its nodes does; when all do if not given', one_of(nodes.ONE, "all")),
+    "under": ("the path of the Selector, Sequence or Parallel to add it to; if not given the one that contains `before`, or else the Selector whose last node handles what no other does", A_PATH),
+    "before": ("the path of the node there that it comes directly before, null for the last place", or_null(A_PATH)),
+    "position": ("in place of `before`, how many nodes there are to come before it; if neither is given it is the last, but in a Selector whose last node wakes the model it is "
+                 "before that one, and before all that do so if it does not", COUNTED),
 }
 
 
@@ -125,7 +127,7 @@ GROWS = "At the end of a wake a node grows for what caused it, unless a node han
 
 
 @for_whom("add")
-@takes({"kind": '"leaf", "Selector", "Sequence" or "Parallel"'}, _NODE)
+@takes({"kind": ('"leaf", "Selector", "Sequence" or "Parallel"', _KIND)}, _NODE)
 def _add(me: Any, arguments: dict[str, Any]) -> str:
     """Add a node, with those it contains. Gives its path."""
     given = dict(arguments)
@@ -149,7 +151,7 @@ def _add(me: Any, arguments: dict[str, Any]) -> str:
     if following is not None and _apart(following)[0] != under:
         raise ValueError(f"{following}, which it is to come before, is not in {under}")
     depth = under.count("/") - here.count("/")
-    node = nodes.checked(given, me.given_path, me.path(mine(me, "..")), _draws(me), depth + 1)
+    node = nodes.checked(given, me.given_path, me.path(mine(me, "..")), _taken_by(me), _draws(me), depth + 1)
     place = there[under]
     if place.kind == nodes.LEAF:
         raise ValueError("a leaf contains no nodes")
@@ -165,13 +167,13 @@ def _add(me: Any, arguments: dict[str, Any]) -> str:
 
 
 @for_whom("change")
-@takes({"node": f"the path of the node to change; what is not given of it stays as it is. {GROWS}"},
+@takes({"node": (f"the path of the node to change; what is not given of it stays as it is. {GROWS}", A_PATH)},
        {name: _NODE[name] for name in ("condition", "action", "succeeds")} | {
-           "before": "to give it another place: the path of the node beside it that it comes directly before from now on, null for the last place. All others stay, in their order",
-           "kind": '"leaf", "Selector", "Sequence" or "Parallel"; a leaf becomes one of the others if this and `children` are given, and stays the same node',
-           "children": 'of the others: the nodes it contains from now on, in their order. Each is a whole new node; or {"node": the path of one that is there}, which can also '
+           "before": ("to give it another place: the path of the node beside it that it comes directly before from now on, null for the last place. All others stay, in their order", or_null(A_PATH)),
+           "kind": ('"leaf", "Selector", "Sequence" or "Parallel"; a leaf becomes one of the others if this and `children` are given, and stays the same node', _KIND),
+           "children": ('of the others: the nodes it contains from now on, in their order. Each is a whole new node; or {"node": the path of one that is there}, which can also '
                        'have the parts of that one that change. If that is in this one already it stays the same node. If it is elsewhere in the tree it moves here, as a new node. If it is this '
-                       'node itself, a new one is as this one was, with thresholds near those if none are given. A node that is not among them is removed; to move only one of them, change that one with `before`'})
+                       'node itself, a new one is as this one was, with thresholds near those if none are given. A node that is not among them is removed; to move only one of them, change that one with `before`', _NODE["children"][1])})
 def _change(me: Any, arguments: dict[str, Any]) -> list[str]:
     """Change a node. The threshold of a judgment that is given without one stays as it is, if the node had the same judgment. Gives the paths of the nodes that are new."""
     before, time = _as_it_is(me)
@@ -196,7 +198,7 @@ def _change(me: Any, arguments: dict[str, Any]) -> list[str]:
 
 
 @for_whom("remove")
-@takes({"node": f"the path of the node to remove, with all it contains. {GROWS}"})
+@takes({"node": (f"the path of the node to remove, with all it contains. {GROWS}", A_PATH)})
 def _remove(me: Any, arguments: dict[str, Any]) -> None:
     """Remove a node. Its records stay."""
     before, time = _as_it_is(me)
@@ -289,7 +291,7 @@ class _Change:
         fields = None if was is None else {"kind": was.kind, "condition": was.condition, "children": [
             {"node": child.path} for child in was.children if child.path not in self._named]} | {
                 name: value for name, value in (("action", was.action), (nodes.SUCCEEDS, was.succeeds)) if value is not None}
-        return nodes.checked(given, self._me.given_path, self._agent, self._draw, depth, fields, lambda child, depth: self._child(child, at, depth))
+        return nodes.checked(given, self._me.given_path, self._agent, _taken_by(self._me), self._draw, depth, fields, lambda child, depth: self._child(child, at, depth))
 
     def _child(self, given: Any, container: str | None, depth: int) -> dict[str, Any]:
         if not isinstance(given, dict) or "node" not in given:
@@ -350,6 +352,11 @@ def _place(me: Any, path: str, following: str | None) -> None:
     _change_node(me, order) if under == me.path() else me.call(under, "change", order)
 
 
+def _taken_by(me: Any) -> Callable[[str, str], dict[str, Any] | None]:
+    """What the program of the object at a path takes, None if nothing says it or there is no such program."""
+    return lambda path, program: None if me.path(path) in (None, "/") else me.programs(path, parameters=True).get(program)
+
+
 def _draws(me: Any) -> Callable[[], float]:
     number, numbers = me.execution()["number"], count()
     return lambda: me.drawn(f"{number} {next(numbers)}")
@@ -396,7 +403,7 @@ def _grow(me: Any, arguments: dict[str, Any]) -> list[str] | None:
     return [_put_in(me, under, one["node"], one["position"]) for one in arguments["nodes"]]
 
 
-@takes(optional={"node": "the path of a node, for only this one and those it contains", "only": "true for none of those that it contains"})
+@takes(optional={"node": ("the path of a node, for only this one and those it contains", A_PATH), "only": ("true for none of those that it contains", YES_OR_NO)})
 def _read(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
     """The nodes in the order they are walked, each with its path as `node` and its fields; `children` are names. The conditions are as they are
     now: they change by themselves."""
@@ -456,7 +463,7 @@ def _remove_node(me: Any, arguments: dict[str, Any]) -> None:
     me.remove(name)
 
 
-@takes(optional={"time": "to have the thresholds as they are then, in seconds since the epoch; now if not given"})
+@takes(optional={"time": ("to have the thresholds as they are then, in seconds since the epoch; now if not given", A_TIME)})
 def _read_node(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     own = me.content()
     return nodes.fields(own | {"condition": nodes.up_to(own, arguments.get("time", me.time()))})

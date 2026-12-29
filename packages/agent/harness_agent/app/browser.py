@@ -29,6 +29,7 @@ from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
 from harness_agent.app.exchange import created_for, event_key, exchanged, participant_name, remembering
+from harness_agent.world.parameters import A_PATH, A_TEXT, COUNTED, WHOLE, or_null, up_to
 
 NAME = "browser"
 OPEN = "open"
@@ -52,11 +53,11 @@ LISTED_AT_MOST = 100
 ITEMS = 300  # that a subscription keeps, and as many that came are known
 
 # What the programs take that several have.
-URL = {"url": "text"}
-PART = {"start": "the first character of the text, or the first result, counted from 0",
-        "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
-LAST = {"before": "only pages or items with a lower number than this",
-        "limit": f"how many at most, up to {LISTED_AT_MOST}; {LISTED} if not given"}
+URL = {"url": ("text", A_TEXT | {"format": "uri"})}
+PART = {"start": ("the first character of the text, or the first result, counted from 0", or_null(COUNTED)),
+        "limit": (f"how many at most, up to {READ_AT_MOST}; {READ} if not given", or_null(up_to(READ_AT_MOST)))}
+LAST = {"before": ("only pages or items with a lower number than this", or_null(WHOLE)),
+        "limit": (f"how many at most, up to {LISTED_AT_MOST}; {LISTED} if not given", or_null(up_to(LISTED_AT_MOST)))}
 
 
 def subscription_name(url: Any) -> str:
@@ -96,7 +97,7 @@ def _open(me: Any, arguments: dict[str, Any]) -> str:
     return _open_page(me, OPEN, {"url": _text(arguments, "url")}, {"title": None, "text": "", "state": OPENING})
 
 
-@takes({"query": "text"})
+@takes({"query": ("text", A_TEXT)})
 def _search(me: Any, arguments: dict[str, Any]) -> str:
     """Search for a `query`. Gives the path of the page the results will be on."""
     return _open_page(me, SEARCH, {"query": _text(arguments, "query")}, {"results": [], "state": SEARCHING})
@@ -113,10 +114,10 @@ def _open_page(me: Any, kind: str, asked: dict[str, str], nothing: dict[str, Any
 
 
 @takes(optional={
-    "page": "the path of a page or a subscription, to read what is there; without it the last pages are listed",
-    "start": f"of a page: {PART['start']}",
-    "before": f"of a list: {LAST['before']}",
-    "limit": f"how many at most: {READ} characters or results of a page if not given, or {LISTED} of a list"})
+    "page": ("the path of a page or a subscription, to read what is there; without it the last pages are listed", A_PATH),
+    "start": (f"of a page: {PART['start'][0]}", PART["start"][1]),
+    "before": (f"of a list: {LAST['before'][0]}", LAST["before"][1]),
+    "limit": (f"how many at most: {READ} characters or results of a page if not given, or {LISTED} of a list", PART["limit"][1])})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Read the `page` at a path; the rest is as for `_read_page`, or for `_read_subscription` if a subscription is
     there. Without a page this gives the pages opened last, the
@@ -132,7 +133,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
             "subscriptions": [{"subscription": mine(me, subscription_name(url)), "url": url} for url in own["subscriptions"]]}
 
 
-@takes(URL, {"title": "what to call it; if not given, what the source calls itself"})
+@takes(URL, {"title": ("what to call it; if not given, what the source calls itself", or_null(A_TEXT))})
 def _subscribe(me: Any, arguments: dict[str, Any]) -> str:
     """Subscribe to a `url`. Gives the path of the subscription, of the one there is if there is one."""
     given, creator = _asked(me, arguments)

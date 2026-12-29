@@ -55,11 +55,12 @@ from typing import Any
 from harness_agent.app import browser, chat, group_chat, showcase, terminal
 from harness_agent.app.component import ANYONE, NOBODY, Component, given_object, having, mine, native, only, takes
 from harness_agent.app.consent import REQUEST
-from harness_agent.app.exchange import EVENTS_KEPT, NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
+from harness_agent.app.exchange import A_PARTICIPANT, EVENTS_KEPT, NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 from harness_agent.app.given import to_give
 from harness_agent.app.tasks import defaults
 from harness_agent.world.backends import is_text
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, check_time
+from harness_agent.world.parameters import A_PATH, A_TEXT, A_TIME, SOME_FIELDS, SOME_SECONDS, either, fields_of, or_null, up_to
 
 NAME = "tasks"
 CREATE = "create"
@@ -107,16 +108,16 @@ def _task(fields: dict[str, Any], tasks: str) -> dict[str, Any]:
 # Programs of the tasks.
 
 
-@takes({"text": "what is to be done; with `delivers`, a word on what was made, which can be left out"}, {
-    "target": "a path the task has a link to",
-    "assigned_to": 'the only one who can claim it: {"object": path} or {"platform": text, "account": text}',
-    "done_when": '{"object": path, "program": name}: it is completed by this call; without, by acceptance of what is delivered',
-    "appears": "a time, in seconds since the epoch",
-    "open_until": "a time, in seconds since the epoch",
-    "deliver_within": "seconds after the claim",
-    "attached": '{"name": name, "content": fields}: an object that is created at the top level when the task is completed',
-    "delivers": "the path of the task you claimed, which this one delivers; besides it only `text` and `target`",
-    "board": 'the participant on whose board of tasks it is to be, {"platform": text, "account": text}; without it, on yours. `target`, `done_when` and `attached` are then about the objects of that world'})
+@takes({"text": ("what is to be done; with `delivers`, a word on what was made, which can be left out", A_TEXT)}, {
+    "target": ("a path the task has a link to", or_null(A_PATH)),
+    "assigned_to": ('the only one who can claim it: {"object": path} or {"platform": text, "account": text}', or_null(either(A_PARTICIPANT, fields_of(object=A_PATH)))),
+    "done_when": ('{"object": path, "program": name}: it is completed by this call; without, by acceptance of what is delivered', or_null(fields_of(object=A_PATH, program=A_TEXT))),
+    "appears": ("a time, in seconds since the epoch", A_TIME),
+    "open_until": ("a time, in seconds since the epoch", A_TIME),
+    "deliver_within": ("seconds after the claim", SOME_SECONDS),
+    "attached": ('{"name": name, "content": fields}: an object that is created at the top level when the task is completed', or_null(fields_of(name=A_TEXT, content=SOME_FIELDS))),
+    "delivers": ("the path of the task you claimed, which this one delivers; besides it only `text` and `target`", A_PATH),
+    "board": ('the participant on whose board of tasks it is to be, {"platform": text, "account": text}; without it, on yours. `target`, `done_when` and `attached` are then about the objects of that world', or_null(A_PARTICIPANT))})
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create a task: its `text`. Also, where it is not to be as `defaults` says: the `target`, a path the task contains a
     link to; `assigned_to`, the only participant who can claim it; `done_when`, `{"object": path, "program": name}`,
@@ -141,7 +142,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     return mine(me, number)
 
 
-@takes({"task": "the path of a task"})
+@takes({"task": ("the path of a task", A_PATH)})
 def _claim(me: Any, arguments: dict[str, Any]) -> str | None:
     """Claim the `task` at a path. If it is on the board of another participant that one is asked for it, and this gives its path."""
     who, asked = _participant(me, arguments)
@@ -171,9 +172,9 @@ def _claim(me: Any, arguments: dict[str, Any]) -> str | None:
 
 
 @takes(optional={
-    "task": "the path of a task, to read everything about it; without it the tasks that concern you",
-    "after": "what the result before this one gave as `after`",
-    "limit": f"how many at most, up to {defaults.READ_AT_MOST}; {defaults.READ} if not given"})
+    "task": ("the path of a task, to read everything about it; without it the tasks that concern you", A_PATH),
+    "after": ("what the result before this one gave as `after`", or_null(A_TEXT)),
+    "limit": (f"how many at most, up to {defaults.READ_AT_MOST}; {defaults.READ} if not given", up_to(defaults.READ_AT_MOST))})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The tasks that concern the reader now: those assigned to it, claimed by it, created by it and open to all, in this
     order, each group in the order they were created; none that has ended. At most `limit`, and

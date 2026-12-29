@@ -89,6 +89,7 @@ from harness.sdk import Credentials, Problem, data
 
 from harness_agent.app.admission import ALL, ASK_FIRST, EVERYONE, GROUPS, LISTED, PEOPLE
 from harness_agent.memory.state import read, save
+from harness_agent.world.parameters import in_words
 
 PRIVATE = "private:"  # what the name of a private chat begins with, if the channel does not say
 THING = "chat"  # the kind of thing there is if the channel says of none
@@ -253,16 +254,15 @@ def taken(schema) -> dict:
     """What a program takes, as programs say it, from a JSON schema of named values."""
     schema = schema if isinstance(schema, dict) else {}
     properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    return {name: {"required": name in (schema.get("required") or ()), "about": _about(one if isinstance(one, dict) else {})} for name, one in properties.items()}
+    said = {name: one if isinstance(one, dict) else {} for name, one in properties.items()}
+    return {name: {"required": name in (schema.get("required") or ()), "about": _about(one), "schema": {word: value for word, value in one.items() if word != "description"}}
+            for name, one in said.items()}
 
 
 def _about(one) -> str:
     said = " ".join(str(one.get("description") or "").split())
-    limits = {"enum": "one of {}", "minimum": "at least {}", "maximum": "at most {}", "maxLength": "of at most {} characters"}
-    kind = one.get("type") if isinstance(one.get("type"), str) else None
-    parts = [{"string": "text", "integer": "a whole number", "number": "a number", "boolean": "true or false", "array": "a list", "object": "named fields"}.get(kind)] + [
-        how.format(", ".join(map(str, one[name])) if isinstance(one[name], list) else one[name]) for name, how in limits.items() if name in one]
-    if kind in ("array", "object") and (one.get("items") or one.get("properties")):
+    parts = [in_words(one)]
+    if one.get("type") in ("array", "object") and (one.get("items") or one.get("properties")):
         import json
 
         parts.append("as in " + json.dumps(one.get("items") or one["properties"], ensure_ascii=False)[:500])

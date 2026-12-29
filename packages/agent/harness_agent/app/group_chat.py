@@ -38,6 +38,7 @@ from harness_agent.app.chat import MOVED, contain_where, elsewhere, still_here
 from harness_agent.app.conversations import ABOUT, CHANGED, CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, change_message, contained
 from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name
+from harness_agent.world.parameters import A_TEXT, fields_of
 
 NAME = "group_chat"
 JOIN = "join"
@@ -52,7 +53,7 @@ JOINING = "joining"
 LEAVING = "leaving"
 _IN = (JOINED, LEAVING)
 
-GROUP = {"group": '{"platform": text, "group": text}'}  # what the programs take that is a group
+GROUP = {"group": ('{"platform": text, "group": text}', fields_of(platform=A_TEXT, group=A_TEXT) | {"format": "group"})}  # what the programs take that is a group
 
 
 def group_name(group: Any) -> str:

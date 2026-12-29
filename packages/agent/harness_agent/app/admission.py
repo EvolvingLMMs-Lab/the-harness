@@ -35,6 +35,7 @@ from harness_agent.app.component import ANYONE, given_name, having, mine, native
 from harness_agent.app.consent import ADMIT, ADMITTING, closed, counts, only_these
 from harness_agent.app.exchange import participant_name
 from harness_agent.world.backends import Native
+from harness_agent.world.parameters import A_PATH, YES_OR_NO
 
 PEOPLE = "people"
 GROUPS = "groups"
@@ -60,6 +61,8 @@ ADMITTED = "admitted"
 REFUSED = "refused"
 
 OPEN = ("admit", "read_request")
+
+ONE_REQUEST = {"request": ("the name or the path of a request that is in this object", A_PATH)}  # what its programs take
 
 
 def fields(people: str = EVERYONE, groups: str = EVERYONE) -> dict[str, Any]:
@@ -210,13 +213,13 @@ def natives(name: str, becomes: Becomes) -> dict[str, Native]:
         me.change(new)
         return {"kind": kind, "object": me.path()}
 
-    @takes({"request": "the name or the path of a request that is in this object"}, {"admitted": "false if it is refused"})
+    @takes(ONE_REQUEST, {"admitted": ("false if it is refused", YES_OR_NO)})
     def admit(me: Any, arguments: dict[str, Any]) -> str:
         """Gives the path of what the messages are in now that were held."""
         only_these(arguments, "request", "admitted")
         return (settled(me, arguments, {"object": me.caller()["path"]}) or {"object": mine(me, _asked(me, arguments["request"]))})["object"]
 
-    @takes({"request": "the name or the path of a request that is in this object"})
+    @takes(ONE_REQUEST)
     def read_request(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
         """What was said until now by whom a request is of."""
         only_these(arguments, "request")

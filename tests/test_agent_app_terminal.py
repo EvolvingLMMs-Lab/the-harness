@@ -23,6 +23,7 @@ from harness_agent.app.terminal import (COMMAND, CONNECT, DISCONNECT, ENDED, EXE
                                         READ, SECONDS, SECONDS_AT_MOST, TERMINAL, workspace_name)
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError, open_world
+from harness_agent.world import parameters
 from test_agent_app import ALONE, OWNER, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
@@ -231,9 +232,9 @@ class CommandTests(TerminalCase):
         found = {name for node in ast.walk(tree) for name in (
             [alias.name for alias in node.names] if isinstance(node, ast.Import) else
             [node.module] if isinstance(node, ast.ImportFrom) else [])}
-        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.consent", "harness_agent.app.exchange"})
+        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.consent", "harness_agent.app.exchange", "harness_agent.world.parameters"})
         self.assertEqual({function.__module__ for function in TERMINAL.natives.values()}, {module.__name__, consent.__name__})
-        for one in (component, consent, exchange):
+        for one in (component, consent, exchange, parameters):
             self.assertFalse({"subprocess", "os", "socket"} & set(vars(one)))
 
 

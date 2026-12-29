@@ -46,7 +46,8 @@ from harness_agent.agent.situation import cause
 from harness_agent.agent.tick import FAILURE
 from harness_agent.agent.wake import NOT_BEGUN
 from harness_agent.app.component import ANYONE, having, mine, native, only, takes
-from harness_agent.app.exchange import participant_name
+from harness_agent.app.exchange import A_PARTICIPANT, participant_name
+from harness_agent.world.parameters import ANY_TEXT, A_PATH, A_TEXT, A_TIME, WHOLE, YES_OR_NO, either, fields_of, list_of, one_of, or_null, up_to
 from harness_agent.world.programs import RECORDED_SIZE, RECORDED_TEXT, ReadingOwn
 
 NAME = "memory"
@@ -71,7 +72,7 @@ def of_record(agent: str) -> dict[str, Any]:
     return having(read=(native("Agent.memory.record.read"), ANYONE), complete=(native("Agent.memory.record.complete"), only(agent)))
 
 
-@takes({"text": "what the record says"})
+@takes({"text": ("what the record says", A_TEXT)})
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create a record. Gives its path."""
     text = arguments.get("text")
@@ -124,19 +125,26 @@ def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = No
     return mine(me, name)
 
 
-@takes(optional={"text": "only records that say this, in upper or lower case",
-                 "node": "the path of a node, also of one that was removed, for only the records of its triggers",
-                 "since": "only what was recorded at this time or later, in seconds since the epoch",
-                 "until": "only what was recorded at this time or earlier",
-                 "before": "only records with a lower number than this",
-                 "objects": "a list of paths, for only the records about one of these objects or what it contains",
-                 "participant": '{"platform": text, "account": text}, or a list of these, for only the records about that participant; with `objects`, about either',
-                 "cause": 'what caused the tick, such as "clock event", or a list of such, for only the records about that',
-                 "also": "a list of the paths of records that are to count as being about what `objects`, `participant` and `cause` say",
-                 "without": "an object with `objects`, `participant` and `cause`, for only the records that are about none of these",
-                 "kind": '"text" for only the records that were created with a text, "trigger" for only those of triggers',
-                 "acted": "true for only those of triggers in which the model executed or a program was called that did not only write to the context",
-                 "limit": f"how many at most, up to {FOUND_AT_MOST}; {FOUND} if not given"})
+# What names one or several things that records can be about.
+OBJECTS = or_null(list_of(A_PATH))
+PARTICIPANTS = or_null(either(A_PARTICIPANT, list_of(A_PARTICIPANT)))
+CAUSES = or_null(either(A_TEXT, list_of(A_TEXT)))
+
+
+@takes(optional={"text": ("only records that say this, in upper or lower case", or_null(ANY_TEXT)),
+                 "node": ("the path of a node, also of one that was removed, for only the records of its triggers", or_null(A_PATH)),
+                 "since": ("only what was recorded at this time or later, in seconds since the epoch", or_null(A_TIME)),
+                 "until": ("only what was recorded at this time or earlier", or_null(A_TIME)),
+                 "before": ("only records with a lower number than this", or_null(WHOLE)),
+                 "objects": ("a list of paths, for only the records about one of these objects or what it contains", OBJECTS),
+                 "participant": ('{"platform": text, "account": text}, or a list of these, for only the records about that participant; with `objects`, about either', PARTICIPANTS),
+                 "cause": ('what caused the tick, such as "clock event", or a list of such, for only the records about that', CAUSES),
+                 "also": ("a list of the paths of records that are to count as being about what `objects`, `participant` and `cause` say", OBJECTS),
+                 "without": ("an object with `objects`, `participant` and `cause`, for only the records that are about none of these",
+                             or_null(fields_of(more={"objects": OBJECTS, "participant": PARTICIPANTS, "cause": CAUSES}))),
+                 "kind": ('"text" for only the records that were created with a text, "trigger" for only those of triggers', one_of(TEXT, OF_TRIGGER, None)),
+                 "acted": ("true for only those of triggers in which the model executed or a program was called that did not only write to the context", YES_OR_NO),
+                 "limit": (f"how many at most, up to {FOUND_AT_MOST}; {FOUND} if not given", up_to(FOUND_AT_MOST))})
 def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The last records, the latest of them first. Of a situation only what caused the tick is given, as `cause`, with `each` of it if that was more than one; `read` gives all. A record with a text
     has the paths of the objects it is `about`. `before` in the result is what to give to look on from there, None if there is no more; it can be a
@@ -445,7 +453,7 @@ def _created_in_wakes(me: Any) -> Iterator[tuple[int, int]]:
                 yield _number(one["result"]), cause["number"]
 
 
-@takes({"record": "the path of the record"})
+@takes({"record": ("the path of the record", A_PATH)})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     path = me.given_path(arguments["record"])
     if path is None or path.rpartition("/")[0] != me.path():
@@ -453,7 +461,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return me.call(path, "read")
 
 
-@takes(optional={"brief": "true for only what caused the tick, as `cause`, in place of the situation"})
+@takes(optional={"brief": ("true for only what caused the tick, as `cause`, in place of the situation", YES_OR_NO)})
 def _read_record(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     own = {name: value for name, value in me.content().items() if name in ("text", "node", "tick", "participant", "situation", "came", "result", "time")}
     return in_brief(own) if arguments.get("brief") and "situation" in own else own
