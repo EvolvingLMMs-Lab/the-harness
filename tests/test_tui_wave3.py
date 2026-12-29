@@ -158,6 +158,23 @@ class ModelOptionsAndHostConsolidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Model options" in ln and "context=256k" in ln and "fast=true" in ln for ln in lines))
 
 
+    async def test_status_names_the_provider_of_the_first_enabled_model_when_config_chooses_none(self):
+        """/status and `the-harness status` read the model by one rule: with no [model] in config.toml, the first enabled entry."""
+        import json
+        import os
+        import tempfile
+
+        from harness import providers
+
+        chat = make_agent_chat(FakeHost())
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"HARNESS_DATA": folder, "HARNESS_HOME": folder}), \
+                mock.patch.object(chat, "_host", return_value=None), \
+                mock.patch.object(providers, "reach", side_effect=AssertionError("no other provider is asked")):
+            with open(os.path.join(folder, "models.json"), "w", encoding="utf-8") as file:
+                json.dump([{"provider": "acp:codex-acp", "model": "default", "name": "Codex", "enabled": True}], file)
+            lines = chat._status_lines()
+        self.assertEqual([line for line in lines if "Provider" in line], ["  Provider      acp:codex-acp (external agent)"])
+
     async def test_host_api_consolidation_for_settings_mode_and_models(self):
         host = FakeHost(
             app_settings={"values": {"approvals": {"programs": "allow", "mode": "ask"}, "terminal": {"editor_mode": "vim"}}},

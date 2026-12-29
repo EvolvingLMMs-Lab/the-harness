@@ -378,6 +378,7 @@ class Commands:
         """What /status says: a name and its value on each line, the host's own lines under it."""
         from .. import __version__
         from ..cli import host_lines
+        from ..model_list import select
         from ..providers import PROVIDERS, load, reach
         from ..settings import Credentials
         from .chat import LEVELS
@@ -393,7 +394,7 @@ class Commands:
                  *([] if self._identity_chat() else
                    [f"  Approvals     {dict(LEVELS).get(self.level, self.level)} (/permissions)"])]
         try:
-            chosen = load(data())
+            chosen = select(data()) or load(data())  # as `the-harness status` reads it: the enabled model that is the default
             provider = PROVIDERS.get(chosen["provider"])
             if provider is None:
                 lines.append(f"  Provider      {chosen['provider']} (external agent)")
