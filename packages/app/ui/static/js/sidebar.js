@@ -98,7 +98,7 @@ export function actions(app) {
         await app.refreshList()
     })
     on('chat-menu', (n) => menu(n, chatItems(app, n.dataset.arg)))
-    on('workspace-menu', (n) => workspaceMenu(app, n.dataset.arg, n))
+    on('workspace-menu', (n) => menu(n, workspaceItems(app, n.dataset.arg)))
 }
 
 const activeChatOf = (app) => (app.view === 'chat' && !app.section ? app.chat : null)

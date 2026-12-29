@@ -189,3 +189,21 @@ test('what is to stop is what went on when it was asked: what begins after that 
         check(!shown('.pg-compose .stop'), 'nothing goes on')
     `)), 'PASS')
 })
+
+test('the row of a workspace has the same menu under its button as under the right button', { skip }, async () => {
+    assert.equal(await inChromium(shell(`
+        answers['/api/agent/workspaces'] = () => ({ workspaces: [{ workspace: '/App/terminal/site', title: 'site', state: 'connected', place: { folder: 'C:/work/site' } }] })
+        await choose('mika')
+        const row = $('.pg-ws')
+        check(row, 'the workspace is listed')
+        row.querySelector('[data-act="workspace-menu"]').click()
+        await settle()
+        const under = labels()
+        check(under.startsWith('Copy path'), 'under the button: ' + under)
+        key('Escape')
+        await settle()
+        right(row)
+        await settle()
+        check(labels() === under, 'under the right button: ' + labels())
+    `)), 'PASS')
+})

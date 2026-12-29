@@ -215,6 +215,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
 # The app in a real browser, which HARNESS_TEST_CHROME names. Not among the default groups, as not every computer has one.
 BROWSER_TESTS: tuple[str, ...] = (
     "tests/partner_switch_browser.test.mjs",
+    "tests/shell_browser.test.mjs",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (

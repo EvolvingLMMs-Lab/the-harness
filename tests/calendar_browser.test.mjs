@@ -121,7 +121,7 @@ const schedules = async () => {
 try {
     setLanguage('en')
     const identities = [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }, { id: 'c', name: 'Retired', moved: true }]
-    const app = { view: 'calendar', identity: identities[0], identities }
+    const app = { view: 'calendar', identity: identities[0], doingText: () => '', identities }
     const reads = [], writes = [], changed = {}
     const start = new Date().setHours(10, 0, 0, 0) / 1000
     // Calendar ids and chat ids are only unique within one identity.
