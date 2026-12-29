@@ -43,8 +43,8 @@ from harness_avatar import (
 from harness.sdk import Problem
 
 
-def _make_png_bytes(*, recipe: dict[str, Any] | None = None) -> bytes:
-    """Build a valid 1x1 RGBA PNG, optionally embedding a `gbRC` recipe chunk."""
+def _make_png_bytes(*, worn: list[dict[str, Any]] | None = None) -> bytes:
+    """Build a valid 1x1 RGBA PNG, optionally with what is worn in it (the `gbRC` chunk)."""
 
     def _chunk(ctype: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
@@ -54,8 +54,8 @@ def _make_png_bytes(*, recipe: dict[str, Any] | None = None) -> bytes:
     ihdr = _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
     idat = _chunk(b"IDAT", zlib.compress(b"\x00\x20\x80\xff\xff"))
     extra = (
-        _chunk(b"gbRC", json.dumps(recipe, separators=(",", ":")).encode("utf-8"))
-        if recipe is not None
+        _chunk(b"gbRC", json.dumps(worn, separators=(",", ":")).encode("utf-8"))
+        if worn is not None
         else b""
     )
     iend = _chunk(b"IEND", b"")
@@ -320,7 +320,7 @@ class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
         self.assertTrue(verify_iris_skin(skin))
         self.assertEqual(skin.pubkey_hex, ident.public_key.hex())
 
-        # Legacy identity with plain uploaded PNG vs recipe-chunk generated PNG.
+        # An identity with an uploaded PNG, and one with a PNG that was drawn from what is worn.
         legacy_up = state.create("legacy-up", root=self.agents_dir)
         (legacy_up.directory / "avatar_iris.json").unlink()
         (legacy_up.directory / "avatar.png").write_bytes(_make_png_bytes())
@@ -328,10 +328,8 @@ class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
         self.assertEqual(reopened_up.avatar_info()["avatar_source"], "uploaded")
 
         legacy_gen = state.create("legacy-gen", root=self.agents_dir)
+        legacy_gen.save_avatar_png(_make_png_bytes(worn=[{"hair": "bob"}, {"wear": "tee"}]))
         (legacy_gen.directory / "avatar_iris.json").unlink()
-        (legacy_gen.directory / "avatar.png").write_bytes(
-            _make_png_bytes(recipe={"version": 6, "variation": 1, "hair": "bob", "wear": "tee", "face": "base", "eyes": "base", "decor": [], "colors": {}})
-        )
         reopened_gen = state.Identity("legacy-gen", root=self.agents_dir, create=False)
         self.assertEqual(reopened_gen.avatar_info()["avatar_source"], "generated")
 

@@ -94,19 +94,19 @@ export async function currentPortraitUrl(identity, size, runtime) {
 // per theme, one after another between frames, and named by a short address.
 const looks = new Map(), shownLook = new Map()
 let studio, line = Promise.resolve()
-const isDrawn = row => !row?.has_avatar
+const isDrawn = row => !row?.has_avatar && Array.isArray(row?.accessories)
 const lookKey = row => JSON.stringify([row?.id, row?.accessories])
 function look(identity) {
     const key = lookKey(identity)
     let entry = looks.get(key)
     if (!entry) {
-        const { id, accessories } = identity
+        const { accessories } = identity
         entry = { urls: new Map() }
         entry.ready = line = line.then(async () => {
             studio ||= Promise.all([import('./partner_recipe.js'), import('./partner_face.js')]).catch(err => { studio = undefined; throw err })
-            const [{ birthFace, faceOf }, { Face }] = await studio
+            const [{ faceOf }, { Face }] = await studio
             await new Promise(resolve => setTimeout(resolve))
-            const face = Array.isArray(accessories) ? faceOf(accessories) : birthFace(id)
+            const face = faceOf(accessories)
             entry.draw = dark => Face.url(face, 384, dark)
             lookUrl(entry)
         }).catch(() => { if (looks.get(key) === entry) looks.delete(key) }).finally(() => { entry.loaded = true })

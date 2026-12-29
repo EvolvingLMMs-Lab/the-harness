@@ -17,7 +17,7 @@ usage: harness ["first message"]     the chat with the agent on this computer
   -v, --version               the version
 
 Every day
-  setup         the first run again: the model, an agent to bring over, the background
+  setup         the first run again: the model, the first agent, the background
   model         choose the model: an agent signed in here, a provider's key, a local model
   status        version, model, identity, session host and what is connected
   doctor        what is missing on this computer, each with its fix

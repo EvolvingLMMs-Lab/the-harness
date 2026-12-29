@@ -394,7 +394,7 @@ test('BDD: First-run onboarding (first=true) hides checkbox and always sends set
         default_updated: true,
     })
 
-    const d = await modelDialog({}, { first: true })
+    const d = await modelDialog({ identity: { id: 'a' } }, { first: true })
     await flush()
 
     assert.equal(d.querySelector('[data-set-default]'), null, 'First-run onboarding must not render optional default checkbox')

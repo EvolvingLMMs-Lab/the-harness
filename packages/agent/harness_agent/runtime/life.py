@@ -27,7 +27,7 @@ from typing import Any
 
 from harness.sdk import Problem
 from harness_agent.memory.activity import Activity
-from harness_agent.memory.state import Identity, IdentityError, agents_root, first, identities, read, release, save
+from harness_agent.memory.state import Identity, IdentityError, agents_root, identities, read, release, save
 from harness_agent.places import channels as channels_module
 from harness_agent.places import places as places_module
 from harness_agent.places.chats import Chats
@@ -557,7 +557,6 @@ class Service:
     def start(self) -> None:
         from harness_agent.runtime.recover import heal_identity
 
-        first()  # a new user has the identity `default` from the first start on
         for name in identities():
             try:
                 identity = Identity(name, create=False)

@@ -11,11 +11,11 @@ const chrome = process.env.HARNESS_TEST_CHROME
 const staticRoot = new URL('../packages/app/ui/static/', import.meta.url)
 const fixture = `<!doctype html><html lang="en"><meta charset="utf-8">
 <link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/app.css">
-<div class="app"><main id="profile"></main><div id="wizard"></div></div>
+<div class="app"><main id="profile"></main><div class="pg-layer"></div></div>
 <output id="result">RUNNING</output>
 <script type="module">
 import * as profile from '/js/pages/profile.js'
-import { openBotWizard } from '/js/bot_wizard.js'
+import { newAgent } from '/js/new_agent.js'
 import { setLanguage } from '/js/i18n.js'
 const $ = s => document.querySelector(s)
 const local = {id:'local',provider:'ollama',model:'local-model',model_name:'Local model'}
@@ -26,6 +26,7 @@ const app = {identity:{id:'default',name:'Default'},identities:[{id:'default',na
 async function api(path) {
     if (path === '/api/app') return {llm}
     if (path === '/api/app/models') return {models:[local]}
+    if (path === '/api/agent/presets') return {title:{zh:'新建伙伴',en:'New partner'},persona:[],fields:[['name','text'],['avatar','avatar'],['model','model']].map(([id,kind])=>({id,kind,label:{zh:id,en:id}}))}
     if (path === '/api/app/persona') return {files:[]}
     if (path === '/api/app/elsewhere') return {found:[]}
     return {}
@@ -41,8 +42,8 @@ try {
         chosen = ''
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Follow global default (Not set)'),theme+': profile')
-        await openBotWizard(app,{mode:'new',existingDialog:$('#wizard')})
-        check($('[data-model]').textContent.includes('Follow global default (Not set)'),theme+': wizard')
+        await newAgent(app)
+        check($('[data-model]').textContent.includes('Follow global default (Not set)'),theme+': new partner')
         chosen = 'local'
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Local model'),theme+': explicit override')
@@ -50,14 +51,14 @@ try {
         llm = {...local,ready:true}
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Follow global default (Local model)'),theme+': ready default')
-        await openBotWizard(app,{mode:'new',existingDialog:$('#wizard')})
-        check($('[data-model]').textContent.includes('Follow global default (Local model)'),theme+': ready wizard')
+        await newAgent(app)
+        check($('[data-model]').textContent.includes('Follow global default (Local model)'),theme+': ready new partner')
     }
     $('#result').textContent = 'PASS'
 } catch (error) { $('#result').textContent = 'FAIL: '+error.stack }
 </script>`
 
-test('Chromium renders only usable global defaults in profile and wizard, both themes', { skip: !chrome }, async () => {
+test('Chromium renders only usable global defaults in profile and the card of a new partner, both themes', { skip: !chrome }, async () => {
     const server = createServer(async (req, res) => {
         const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname
         if (pathname === '/fixture.html') {

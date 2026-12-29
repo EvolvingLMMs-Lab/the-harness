@@ -27,7 +27,7 @@ desktop shell (`shell/`, a Tauri window) is installed, it opens the shell's wind
 | Behavior tree | Read-only: the nodes with their judgments and actions, and the `Blackboard` as its second view |
 | Memory | Read-only: the records by time, with search |
 | Settings | SSOT `CATALOG_PAGES` split into **Settings** (global: `General`, `Models & Agents`, `Safety & Defaults`, `Rules`, `Skills`, `MCP`, `Packages`, `Data & About`) and **Customize** (of one partner: `Profile`, `Channels`, `Budget`, `Usage`), with live cross-page search |
-| Ghost Bot wizard | Switch, import from OpenClaw or Hermes, or create/onboard in three steps (name, model and limits; how it is; the text of who it is) |
+| New partner | One card with what `/api/agent/presets` declares (name, look, model, persona, workspace; more: id, 24-hour limit, work directory). The first run shows it after the model. Import from OpenClaw or Hermes, or of a shared agent, is in it |
 
 The desktop shell raises system notifications from `/api/agent/notifications`.
 

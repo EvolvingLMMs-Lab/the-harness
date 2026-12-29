@@ -1,13 +1,7 @@
-"""Single source of truth for Ghost Bot creation presets, cute ghost avatars,
-the owner nickname, and the draft of the text that says who a new agent is.
-
-Shared across:
-- Web / Desktop App 3-page BotWizard (first-run onboarding & "+ New Ghost Bot")
-- Settings > Profile avatar picker
-- CLI / TUI (`harness agent new`)
-"""
+"""What can be chosen of a new agent besides words of one's own: a color, and the choices that a draft of its persona is made from. `creation.py` has them all as the fields of a new agent."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 from pathlib import Path
 import re
@@ -30,10 +24,6 @@ def normalize_avatar_preset(value: str | None) -> str | None:
     return None
 
 
-def is_valid_avatar_preset(value: str | None) -> bool:
-    return normalize_avatar_preset(value) is not None
-
-
 # 8 minimal flat cyber-soul avatar color presets (rendered as crisp vector SVGs in UI;
 # arbitrary #rrggbb hex colors are also accepted by normalize_avatar_preset).
 AVATAR_PRESETS: tuple[dict[str, Any], ...] = (
@@ -49,109 +39,73 @@ AVATAR_PRESETS: tuple[dict[str, Any], ...] = (
 AVATAR_PRESET_IDS: frozenset[str] = frozenset(p["id"] for p in AVATAR_PRESETS)
 
 
-DISPOSITIONS: tuple[dict[str, Any], ...] = (
-    {"id": "active", "label": {"zh": "主动", "en": "Proactive"}},
-    {"id": "quiet", "label": {"zh": "安静", "en": "Quiet"}},
-    {"id": "observant", "label": {"zh": "爱观察", "en": "Observant"}},
-    {"id": "reserved", "label": {"zh": "克制", "en": "Restrained"}},
+MAX_TRAITS = 5
+
+
+def _amount(id: str, label: dict[str, str], value: str = "default", less: tuple[str, str] = ("少", "Less"), more: tuple[str, str] = ("多", "More")) -> dict[str, Any]:
+    return {"id": id, "kind": "one", "label": label, "value": value, "options": [{"id": one, "label": {"zh": zh, "en": en}} for one, (zh, en) in (("less", less), ("default", ("默认", "Default")), ("more", more))]}
+
+
+# The choices that a draft of a persona is made from, in the order they are shown: of `one` an option, of `some` up to `most`, of `text` a line. `value` is what is chosen at first.
+PERSONA: tuple[dict[str, Any], ...] = (
+    {"id": "disposition", "kind": "one", "label": {"zh": "性情", "en": "Disposition"}, "value": "active", "options": [
+        {"id": "active", "label": {"zh": "主动", "en": "Proactive"}},
+        {"id": "quiet", "label": {"zh": "安静", "en": "Quiet"}},
+        {"id": "observant", "label": {"zh": "爱观察", "en": "Observant"}},
+        {"id": "reserved", "label": {"zh": "克制", "en": "Restrained"}},
+    ]},
+    {"id": "style", "kind": "one", "label": {"zh": "基础风格", "en": "Base style"}, "value": "default", "options": [
+        {"id": "default", "label": {"zh": "默认", "en": "Default"}},
+        {"id": "professional", "label": {"zh": "专业", "en": "Professional"}},
+        {"id": "friendly", "label": {"zh": "友好", "en": "Friendly"}},
+        {"id": "candid", "label": {"zh": "直率", "en": "Candid"}},
+        {"id": "efficient", "label": {"zh": "高效", "en": "Efficient"}},
+        {"id": "cynical", "label": {"zh": "毒舌", "en": "Cynical"}},
+    ]},
+    _amount("warmth", {"zh": "热情", "en": "Warmth"}),
+    _amount("length", {"zh": "回复长度", "en": "Response length"}, less=("简短", "Short"), more=("详细", "Detailed")),
+    _amount("pushback", {"zh": "提出反对意见", "en": "Pushback"}),
+    _amount("emoji", {"zh": "表情符号", "en": "Emoji"}, "less"),
+    {"id": "traits", "kind": "some", "label": {"zh": "性格标签", "en": "Traits"}, "value": [], "most": MAX_TRAITS, "options": [
+        {"id": "calm", "label": {"zh": "冷静", "en": "Calm"}},
+        {"id": "rigorous", "label": {"zh": "严谨", "en": "Rigorous"}},
+        {"id": "witty", "label": {"zh": "幽默", "en": "Witty"}},
+        {"id": "gentle", "label": {"zh": "温柔", "en": "Gentle"}},
+        {"id": "direct", "label": {"zh": "直爽", "en": "Direct"}},
+        {"id": "reserved", "label": {"zh": "话少", "en": "Reserved"}},
+        {"id": "tsundere", "label": {"zh": "傲娇", "en": "Tsundere"}},
+        {"id": "sarcastic", "label": {"zh": "毒舌", "en": "Sarcastic"}},
+        {"id": "thorough", "label": {"zh": "细致", "en": "Thorough"}},
+        {"id": "curious", "label": {"zh": "爱追问", "en": "Curious"}},
+    ]},
+    {"id": "owner_name", "kind": "text", "label": {"zh": "怎么称呼你", "en": "What to call you"}, "value": ""},
 )
 
 
-# Aligned with ChatGPT Personalization "Base style and tone" (plain labels).
-BASE_STYLES: tuple[dict[str, Any], ...] = (
-    {"id": "default", "label": {"zh": "默认", "en": "Default"}},
-    {"id": "professional", "label": {"zh": "专业", "en": "Professional"}},
-    {"id": "friendly", "label": {"zh": "友好", "en": "Friendly"}},
-    {"id": "candid", "label": {"zh": "直率", "en": "Candid"}},
-    {"id": "efficient", "label": {"zh": "高效", "en": "Efficient"}},
-    {"id": "cynical", "label": {"zh": "毒舌", "en": "Cynical"}},
-)
-BASE_STYLE_IDS: frozenset[str] = frozenset(s["id"] for s in BASE_STYLES)
-
-
-# Aligned with ChatGPT Personalization "Characteristics" (3-way toggles).
-CHARACTERISTICS: tuple[dict[str, Any], ...] = (
-    {
-        "id": "warmth",
-        "label": {"zh": "热情", "en": "Warmth"},
-        "default": "default",
-        "options": [
-            {"id": "less", "label": {"zh": "少", "en": "Less"}},
-            {"id": "default", "label": {"zh": "默认", "en": "Default"}},
-            {"id": "more", "label": {"zh": "多", "en": "More"}},
-        ],
-    },
-    {
-        "id": "length",
-        "label": {"zh": "回复长度", "en": "Response length"},
-        "default": "default",
-        "options": [
-            {"id": "less", "label": {"zh": "简短", "en": "Short"}},
-            {"id": "default", "label": {"zh": "默认", "en": "Default"}},
-            {"id": "more", "label": {"zh": "详细", "en": "Detailed"}},
-        ],
-    },
-    {
-        "id": "pushback",
-        "label": {"zh": "提出反对意见", "en": "Pushback"},
-        "default": "default",
-        "options": [
-            {"id": "less", "label": {"zh": "少", "en": "Less"}},
-            {"id": "default", "label": {"zh": "默认", "en": "Default"}},
-            {"id": "more", "label": {"zh": "多", "en": "More"}},
-        ],
-    },
-    {
-        "id": "emoji",
-        "label": {"zh": "表情符号", "en": "Emoji"},
-        "default": "less",
-        "options": [
-            {"id": "less", "label": {"zh": "少", "en": "Less"}},
-            {"id": "default", "label": {"zh": "默认", "en": "Default"}},
-            {"id": "more", "label": {"zh": "多", "en": "More"}},
-        ],
-    },
-)
-
-
-# Aligned with Nomi optional clickable trait chips (up to MAX_TRAIT_TAGS).
-MAX_TRAIT_TAGS = 5
-TRAIT_TAGS: tuple[dict[str, Any], ...] = (
-    {"id": "calm", "label": {"zh": "冷静", "en": "Calm"}},
-    {"id": "rigorous", "label": {"zh": "严谨", "en": "Rigorous"}},
-    {"id": "witty", "label": {"zh": "幽默", "en": "Witty"}},
-    {"id": "gentle", "label": {"zh": "温柔", "en": "Gentle"}},
-    {"id": "direct", "label": {"zh": "直爽", "en": "Direct"}},
-    {"id": "reserved", "label": {"zh": "话少", "en": "Reserved"}},
-    {"id": "tsundere", "label": {"zh": "傲娇", "en": "Tsundere"}},
-    {"id": "sarcastic", "label": {"zh": "毒舌", "en": "Sarcastic"}},
-    {"id": "thorough", "label": {"zh": "细致", "en": "Thorough"}},
-    {"id": "curious", "label": {"zh": "爱追问", "en": "Curious"}},
-)
-TRAIT_TAG_IDS: frozenset[str] = frozenset(t["id"] for t in TRAIT_TAGS)
-
-
-DEFAULT_SPEC: dict[str, Any] = {
-    "disposition": "active",
-    "base_style": "default",
-    "characteristics": {c["id"]: c["default"] for c in CHARACTERISTICS},
-    "traits": [],
-}
+def checked(chosen: Mapping[str, Any]) -> dict[str, Any]:
+    """What was chosen of `PERSONA`, `{choice: value}`; a ValueError if there is no such choice, or not that value of it. One that is empty was not made."""
+    among, found = {one["id"]: one for one in PERSONA}, {}
+    for id, value in chosen.items():
+        if (one := among.get(id)) is None:
+            raise ValueError(f"a persona has no {id!r}; it has {', '.join(among)}")
+        if value in (None, "", []):
+            continue
+        if one["kind"] == "text":
+            found[id] = str(value).strip()[:80]
+            continue
+        options = [option["id"] for option in one["options"]]
+        if unknown := [each for each in (value if one["kind"] == "some" else [value]) if each not in options]:
+            raise ValueError(f"{id} has no {unknown[0]!r}; it has {', '.join(options)}")
+        if one["kind"] == "some" and len(value) > one["most"]:
+            raise ValueError(f"{id}: {one['most']} at most")
+        found[id] = value
+    return found
 
 
 def default_avatar_for_id(identity_id: str) -> str:
     """Deterministic cute ghost preset for an identity that has no explicit preset saved."""
     digest = hashlib.sha256(str(identity_id or "default").encode("utf-8")).digest()
     return AVATAR_PRESETS[digest[0] % len(AVATAR_PRESETS)]["id"]
-
-
-def pick_next_avatar_preset(used_presets: list[str] | set[str]) -> str:
-    """Pick the first unused ghost color preset so multiple bots look distinct immediately."""
-    used = {str(p) for p in used_presets if p in AVATAR_PRESET_IDS}
-    for item in AVATAR_PRESETS:
-        if item["id"] not in used:
-            return item["id"]
-    return AVATAR_PRESETS[len(used_presets) % len(AVATAR_PRESETS)]["id"]
 
 
 def read_owner_profile(root: Path | None = None) -> dict[str, Any]:
@@ -276,52 +230,16 @@ _DISPOSITION_LINES = {
 }
 
 
-def _resolve_lang(lang: str | None, *, default: str = "zh") -> str:
-    """Resolve preset language to 'zh' or 'en', matching community-locale English fallback."""
-    raw = str(lang or "").strip().lower()
-    if not raw:
-        return default
-    return "zh" if raw.startswith("zh") else "en"
-
-
-def synthesize(spec: dict[str, Any] | None, *, name: str = "", owner_name: str = "", lang: str = "zh", extra_text: str = "") -> str:
-    """A draft of the text that says who a new agent is, from the choices of the wizard. `extra_text` follows as it is."""
-    lang = _resolve_lang(lang)
-    chosen = {**DEFAULT_SPEC, **(spec or {})}
-    characteristics = {**DEFAULT_SPEC["characteristics"], **(chosen.get("characteristics") or {})}
-    lines = [_DISPOSITION_LINES[lang].get(str(chosen["disposition"])), _STYLE_LINES[lang].get(str(chosen["base_style"])),
-             *((_CHAR_LINES[lang].get(one) or {}).get(str(characteristics.get(one))) for one in ("warmth", "length", "pushback", "emoji")),
-             *(_TRAIT_LINES[lang].get(one) for one in [one for one in chosen.get("traits") or () if one in TRAIT_TAG_IDS][:MAX_TRAIT_TAGS])]
+def synthesize(chosen: Mapping[str, Any], *, name: str = "", lang: str | None = None, extra_text: str = "") -> str:
+    """A draft of the text that says who a new agent is, from what was `chosen` of `PERSONA`, in Chinese or else in English. `extra_text` follows as it is."""
+    lang = "zh" if str(lang or "").lower().startswith("zh") else "en"
+    chosen = {one["id"]: one["value"] for one in PERSONA} | checked(chosen)
+    lines = [_DISPOSITION_LINES[lang].get(chosen["disposition"]), _STYLE_LINES[lang].get(chosen["style"]),
+             *(lines.get(chosen[one]) for one, lines in _CHAR_LINES[lang].items()), *(_TRAIT_LINES[lang][one] for one in chosen["traits"])]
     text = [f"- {line}" for line in lines if line]
     if name.strip():
         text.insert(0, f"你是 {name.strip()}。" if lang == "zh" else f"You are {name.strip()}.")
-    if owner_name.strip():
-        text.append(f"- 创建你的人叫 {owner_name.strip()}。" if lang == "zh" else f"- The person who created you is called {owner_name.strip()}.")
+    if owner := chosen["owner_name"]:
+        text.append(f"- 创建你的人叫 {owner}。" if lang == "zh" else f"- The person who created you is called {owner}.")
     extra = extra_text.replace("\r\n", "\n").strip()
     return "\n".join(text) + (f"\n\n{extra}" if extra else "")
-
-
-def catalog_payload(root: Path | None = None) -> dict[str, Any]:
-    """Full SSOT catalog returned by `GET /api/agent/presets` for Web App & CLI/TUI."""
-    from harness_agent.memory import state
-
-    used_presets: list[str] = []
-    for ident_id in state.identities(root):
-        try:
-            used_presets.append(state.Identity(ident_id, root=root, create=False).avatar_preset)
-        except Exception:
-            continue
-    owner = read_owner_profile(root)
-    return {
-        "avatars": list(AVATAR_PRESETS),
-        "suggested_avatar": pick_next_avatar_preset(used_presets),
-        "dispositions": list(DISPOSITIONS),
-        "base_styles": list(BASE_STYLES),
-        "characteristics": list(CHARACTERISTICS),
-        "trait_tags": list(TRAIT_TAGS),
-        "max_trait_tags": MAX_TRAIT_TAGS,
-        "defaults": {
-            **DEFAULT_SPEC,
-            "owner_name": str(owner.get("owner_name") or ""),
-        },
-    }
