@@ -19,13 +19,13 @@ the-harness mcp add --env API_KEY=... files -- npx -y @example/files-server /dat
 the-harness mcp list
 the-harness mcp test files          # connects once and lists its tools
 the-harness mcp get files
+the-harness mcp edit --env API_KEY=new files        # change one; what is not given stays
 the-harness mcp disable files       # off without removing it; enable switches it on again
 the-harness mcp remove files
 the-harness mcp browse              # the directory; with words, the MCP Registry's that match too
 the-harness mcp install linear      # one of it; one that signs in opens your browser
 the-harness mcp install --value BRAVE_API_KEY=... brave-search
 the-harness mcp import claude_desktop_config.json   # the servers of the JSON other tools keep
-the-harness mcp edit --env API_KEY=new files        # change one; what is not given stays
 the-harness mcp tools --off delete_note notes       # turn tools off; --on turns them on
 the-harness mcp login notes         # sign in again, in your browser; logout forgets it
 ```

@@ -17,13 +17,13 @@ the-harness mcp add --env API_KEY=... files -- npx -y @example/files-server /dat
 the-harness mcp list
 the-harness mcp test files          # connects once and lists its tools
 the-harness mcp get files
+the-harness mcp edit --env API_KEY=new files        # 修改一个；没给的保持不变
 the-harness mcp disable files       # off without removing it; enable switches it on again
 the-harness mcp remove files
 the-harness mcp browse              # 目录；带上关键词时，也列出 MCP Registry 里匹配的
 the-harness mcp install linear      # 从目录添加；需要登录的会打开你的浏览器
 the-harness mcp install --value BRAVE_API_KEY=... brave-search
 the-harness mcp import claude_desktop_config.json   # 导入别的工具保存的 JSON 里的服务器
-the-harness mcp edit --env API_KEY=new files        # 修改一个；没给的保持不变
 the-harness mcp tools --off delete_note notes       # 关掉工具；--on 重新打开
 the-harness mcp login notes         # 在浏览器里重新登录；logout 忘掉登录
 ```
