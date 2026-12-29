@@ -451,16 +451,17 @@ def _runs(args):
         result = run_task(config, args.output, script=script)
         output(result)
         return 1 if any(item["status"] == "error" for item in result["episodes"]) else 0
-    from harness_eval.suite import preview, run_suite
+    from harness_eval.suite import check_arguments, preview, run_suite
 
     invocation = _invocation(args, run, script, recorded)
     if args.dry_run:
         output(preview(run, args.output, script=script, rerun_errors=args.rerun_errors,
-                       max_total_cost_usd=args.max_total_cost_usd, invocation=invocation))
+                       max_total_cost_usd=args.max_total_cost_usd, invocation=invocation, gpus=args.gpus,
+                       workers_per_gpu=args.workers_per_gpu, workspaces=args.workspaces))
         return 0
 
-    if args.workspaces is not None and (args.gpus or args.workers_per_gpu):
-        raise UsageError("--workspaces runs on this machine's workspaces: leave out --gpus and --workers-per-gpu")
+    check_arguments(run, gpus=args.gpus, workers_per_gpu=args.workers_per_gpu, workspaces=args.workspaces,
+                    max_total_cost_usd=args.max_total_cost_usd)
     result = run_suite(run, args.output, gpus=[int(g) for g in args.gpus.split(",")] if args.gpus else None,
                        workers_per_gpu=args.workers_per_gpu, base_port=args.base_port, workspaces=args.workspaces,
                        rerun_errors=args.rerun_errors, script=script, max_total_cost_usd=args.max_total_cost_usd,

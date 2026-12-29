@@ -33,9 +33,9 @@ import threading
 import time
 from types import SimpleNamespace
 
-from harness.sdk import (KERNEL_PYTHON_ENV, ROOT, RemoteEnvironment, atomic_write, file_lock, format as formats,
-                         free_ports, hidden_window_kwargs, python_launch, python_path, scripted_models, sha256, toml_dumps,
-                         version)
+from harness.sdk import (KERNEL_PYTHON_ENV, ROOT, RemoteEnvironment, UsageError, atomic_write, file_lock,
+                         format as formats, free_ports, hidden_window_kwargs, python_launch, python_path, scripted_models,
+                         sha256, toml_dumps, version)
 from harness_eval.bench import bench_table, load_bench
 from harness_eval.run import run_program_episode
 from harness_eval.runs import RUNNING, inspect_suite, running_entry, running_processes
@@ -399,11 +399,31 @@ def experiment_for(run, task, seeds):
     return run.task_config(task, seeds)
 
 
+def check_arguments(run, *, gpus=None, workers_per_gpu=None, workspaces=None, max_total_cost_usd=None):
+    """Refuse the suite options that cannot be run, for the preview as for the run: the two
+    placements together, a count below 1, a cost cap that is not positive. Returns the cost
+    cap in force (the command line's, else the experiment's budget.max_total_cost_usd)."""
+    if workspaces is not None and (gpus or workers_per_gpu is not None):
+        raise UsageError("--workspaces runs on this machine's workspaces: leave out --gpus and --workers-per-gpu")
+    if workspaces is not None and int(workspaces) < 1:
+        raise UsageError("--workspaces is at least 1")
+    if workers_per_gpu is not None and int(workers_per_gpu) < 1:
+        raise UsageError("--workers-per-gpu is at least 1")
+    if max_total_cost_usd is not None and not float(max_total_cost_usd) > 0:
+        raise UsageError("--max-total-cost-usd must be a positive number")
+    budget = run.budget.get("max_total_cost_usd")
+    if budget is not None and (isinstance(budget, bool) or not isinstance(budget, (int, float)) or not budget > 0):
+        raise ValueError("budget.max_total_cost_usd must be a positive number")
+    return budget if max_total_cost_usd is None else float(max_total_cost_usd)
+
+
 def suite_arguments(run, *, gpus=None, workers_per_gpu=None, base_port=None, rerun_errors=False, script=None,
                     max_total_cost_usd=None, prepared=None, workspaces=None):
     """The suite's settings: the run's, the deploy's [sim] section (or the bench's slots,
     or `workspaces` of this machine), then the command line."""
     sim = dict(getattr(run.deploy, "sim", {}) or {})
+    max_total_cost_usd = check_arguments(run, workers_per_gpu=workers_per_gpu, workspaces=workspaces,
+                                         max_total_cost_usd=max_total_cost_usd)
     suite = run.suite
     bench = load_bench(run.bench)
     contract = run.agent.runtime.get("contract", "native")
@@ -419,7 +439,7 @@ def suite_arguments(run, *, gpus=None, workers_per_gpu=None, base_port=None, rer
         boot_timeout=float(suite.get("boot_timeout", 600)),
         max_model_calls=run.budget.get("max_model_calls"), rerun_errors=rerun_errors,
         max_cost_usd=run.budget.get("max_cost_usd"),
-        max_total_cost_usd=max_total_cost_usd or run.budget.get("max_total_cost_usd"),
+        max_total_cost_usd=max_total_cost_usd,
         unstable_spares=int(suite.get("unstable_spares", 5)),
         contract=contract, embodiment=bench.spec.embodiment, script_replies=script,
         # The run's physical-input policy (--physical, --allow-app...), for a bench whose
@@ -429,8 +449,6 @@ def suite_arguments(run, *, gpus=None, workers_per_gpu=None, base_port=None, rer
         # variables, when the harness installed them (install.prepare).
         python=(prepared or {}).get("python"), checkout=(prepared or {}).get("checkout"),
         environment=(prepared or {}).get("env"), workspaces=int(workspaces) if workspaces else None)
-    if workspaces is not None and int(workspaces) < 1:
-        raise ValueError("--workspaces is at least 1")
     slots = bench.workspace_slots(args, args.workspaces) if args.workspaces else bench.slots(args)
     if slots is not None:
         gpus, workers_per_gpu = slots, 1
@@ -440,6 +458,8 @@ def suite_arguments(run, *, gpus=None, workers_per_gpu=None, base_port=None, rer
         raise ValueError("No GPUs for simulator workers: give --gpus or a deploy file with [sim] gpus")
     args.gpus = ",".join(str(g) for g in gpu_list)
     args.workers_per_gpu = int(workers_per_gpu or sim.get("workers_per_gpu", 1))
+    if args.workers_per_gpu < 1:
+        raise ValueError("[sim] workers_per_gpu of the deploy is at least 1")
     # The first worker's port when the command line, the bench or the deploy names one; else
     # the workers take ports the system gives (core/ports.py), never one another's.
     args.base_port = int(base_port or sim.get("base_port") or 0) or None
@@ -577,16 +597,19 @@ def check_resume(output, settings, previous=None):
     return sorted((set(settings) - set(recorded)) | set(previous.get("legacy_unchecked_fields", [])))
 
 
-def preview(run, output, *, script=None, rerun_errors=False, max_total_cost_usd=None, invocation=None):
+def preview(run, output, *, script=None, rerun_errors=False, max_total_cost_usd=None, invocation=None,
+            gpus=None, workers_per_gpu=None, workspaces=None):
     """Describe the selected experiment without installing or executing it.
 
     Configuration resolution has already happened (automatic placement may cache its
     deploy). This is a configuration preview, not a hardware or service readiness check
     (harness doctor EXPERIMENT is). `invocation` is the command line the run would record
-    (run_suite).
+    (run_suite). The options the run would refuse are refused here too (check_arguments).
     """
     from harness_local_models.provision import services_used
 
+    max_total_cost_usd = check_arguments(run, gpus=gpus, workers_per_gpu=workers_per_gpu, workspaces=workspaces,
+                                         max_total_cost_usd=max_total_cost_usd)
     output = Path(output).resolve()
     settings = execution_settings(run, script)
     unchecked = check_resume(output, settings)
@@ -600,7 +623,7 @@ def preview(run, output, *, script=None, rerun_errors=False, max_total_cost_usd=
         "skills": run.agent.runtime.get("skills", []),
         "skills_dropped": run.agent.runtime.get("skills_dropped", {}),
         "services": services_used(run.agent),
-        "max_total_cost_usd": max_total_cost_usd or run.budget.get("max_total_cost_usd"),
+        "max_total_cost_usd": max_total_cost_usd,
         "resume": {"existing_suite": (output / "suite.json").is_file(),
                    "unchecked_legacy_fields": unchecked, "rerun_errors": rerun_errors,
                    "policy": "skip episodes with summaries; restart incomplete episodes from reset"},
