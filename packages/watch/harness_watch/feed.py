@@ -133,6 +133,12 @@ class WatchSpace:
             vocabulary=vocabulary, store=store, keep_seconds=90 * 86400 if store else None,
             hello={"inspector.profile": {"role": "member", "owner": "owner"}},
         )
+        # What the record holds is recent after a restart too; it is not told again.
+        for event in (store.read() if store else [])[-self.order.maxlen:]:
+            told = event.get("data")
+            if event.get("type") == source.event and isinstance(told, dict) and told.get("message"):
+                thing = {name: value for name, value in told.items() if name not in ("in", "message")}
+                self._keep({"id": told["message"], "type": f"{ns}.item", **thing, "time": event.get("time")})
         h = self.space.handlers
         h.observe = self._observe
         h.admit = self._admit

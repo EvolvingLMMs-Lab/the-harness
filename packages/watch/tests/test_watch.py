@@ -295,7 +295,7 @@ def notification(id):
 
 
 class RecordTest(unittest.TestCase):
-    """What a poll that failed leaves of what is told."""
+    """What a poll that failed and a restart leave of what is told."""
 
     def space(self, folder, answers):
         source = HuggingFace(get=lambda url, headers, body=None: answers.pop(0), token=lambda: "t0k")
@@ -318,6 +318,24 @@ class RecordTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(asyncio.run(go(folder)), ([True, False, True], ["A", "B", "C"], ["A", "B", "C"]))
+
+    def test_what_was_told_is_recent_after_a_restart_and_not_told_again(self):
+        a, b = notification("A"), notification("B")
+
+        async def go(folder, answers):
+            space = self.space(folder, answers)
+            before = self.shown(space)
+            for _ in list(answers):
+                self.assertTrue(await space.poll_once())
+            told = [event["data"]["title"] for event in space.space.store.read() if event["type"] == "huggingface.notification"]
+            shown = self.shown(space)
+            await space.space.close()
+            return before, shown, told
+
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(asyncio.run(go(folder, [{"notifications": []}, {"notifications": [a]}])), ([], ["A"], ["A"]))
+            self.assertEqual(asyncio.run(go(folder, [{"notifications": [a]}, {"notifications": [b, a]}])), (["A"], ["A", "B"], ["A", "B"]))
+
 
 class DeclarationTest(unittest.TestCase):
     def test_each_space_names_its_entry(self):
