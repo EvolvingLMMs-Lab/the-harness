@@ -43,14 +43,14 @@
   {"given": [{"ended": "done", "calls": [{"path": "/Agent", "program": "look", "arguments": {}, "failed": "no such path"}, {"own_tool": "execute", "title": "ls", "result": "a\nb\n"}]}], "en": {"state": "Done", "due": "", "reason": "", "calls": [{"text": "/Agent look", "output": "", "failed": "no such path"}, {"text": "Own tool · ls", "output": "a\nb", "failed": ""}]}}
  ],
  "life": [
-  {"given": ["paused", null], "en": "Identity paused", "zh": "身份已暂停"},
+  {"given": ["paused", null], "en": "Paused", "zh": "已暂停"},
   {"given": ["no model", null], "en": "No model", "zh": "未配置模型"},
   {"given": ["out of quota", null], "en": "Out of quota", "zh": "额度已用完"},
   {"given": ["plan limit", null], "en": "Plan limit reached", "zh": "已到套餐上限"},
   {"given": ["not open", null], "en": "Not running", "zh": "未运行"},
   {"given": ["", {"error": "no connection"}], "en": "Model error", "zh": "模型出错"},
   {"given": ["", null], "en": "", "zh": ""},
-  {"given": ["paused", {"error": "x"}], "en": "Identity paused", "zh": "身份已暂停"}
+  {"given": ["paused", {"error": "x"}], "en": "Paused", "zh": "已暂停"}
  ],
  "messages": [
   {"given": [0], "en": "0 messages", "zh": "0 条消息"},
@@ -77,7 +77,7 @@
  "cost": [
   {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": true, "folder": null}}, false], "en": "Once allowed, this command can do anything you can do on this computer.", "zh": "同意之后，这条命令能做你在这台电脑上能做的任何事。"},
   {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}}, false], "en": "This command runs on ada@far and can change anything your account there can change.", "zh": "这条命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。"},
-  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": true, "folder": null}}, true], "en": "The Agent will run commands here without asking you; they can do anything you can do on this computer.", "zh": "之后 Agent 在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。"},
+  {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": true, "folder": null}}, true], "en": "It will run commands here without asking you; they can do anything you can do on this computer.", "zh": "之后它在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。"},
   {"given": [{"program": "execute", "arguments": {"command": "ls"}, "where": {"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}}, true], "en": "Commands run on ada@far and can change anything your account there can change.", "zh": "命令在 ada@far 上执行，能动你在那台机器上的账号能动的一切。"},
   {"given": [{"program": "install", "arguments": {"what": "discord"}, "where": null}, false], "en": "What is installed runs on this computer and can do anything you can do on it.", "zh": "装上的东西在这台电脑上运行，能做你在这台电脑上能做的任何事。"},
   {"given": [{"program": "remove", "arguments": {}, "where": null}, false], "en": "Everything in it is gone, and that cannot be undone.", "zh": "里面的内容会一起没有，不能恢复。"},
@@ -97,18 +97,18 @@
   {"given": ["a\u001b[2J‮b\r\n\tc"], "en": "a\\u001b[2J\\u202eb\\u000d\n\tc"}
  ],
  "where": [
-  {"given": [{"here": true, "folder": null}], "en": "Work directory", "zh": "工作目录"},
+  {"given": [{"here": true, "folder": null}], "en": "Own folder", "zh": "个人空间"},
   {"given": [{"here": false, "folder": "/srv", "machine": "ada@far", "port": 22}], "en": "SSH · ada@far:22 · /srv", "zh": "SSH · ada@far:22 · /srv"},
   {"given": [{"here": true, "folder": "/srv"}], "en": "/srv", "zh": "/srv"},
   {"given": [null], "en": "", "zh": ""}
  ],
  "rule": [
-  {"given": [{"who": "nobody", "held": null}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "要先同意"}},
-  {"given": [{"who": "agent", "held": null}], "en": {"on": true, "text": "Always allow"}, "zh": {"on": true, "text": "以后都允许"}},
+  {"given": [{"who": "nobody", "held": null}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "先问我"}},
+  {"given": [{"who": "agent", "held": null}], "en": {"on": true, "text": "Don't ask"}, "zh": {"on": true, "text": "不用问"}},
   {"given": [{"who": "anyone", "held": null}], "en": {"on": true, "text": "Allowed for all objects"}, "zh": {"on": true, "text": "所有对象都允许"}},
-  {"given": [{"who": "nobody", "held": "allow"}], "en": {"on": true, "text": "Always allow"}, "zh": {"on": true, "text": "以后都允许"}},
-  {"given": [{"who": "agent", "held": "withdraw"}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "要先同意"}},
-  {"given": [{"who": "anyone", "held": "withdraw"}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "要先同意"}}
+  {"given": [{"who": "nobody", "held": "allow"}], "en": {"on": true, "text": "Don't ask"}, "zh": {"on": true, "text": "不用问"}},
+  {"given": [{"who": "agent", "held": "withdraw"}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "先问我"}},
+  {"given": [{"who": "anyone", "held": "withdraw"}], "en": {"on": false, "text": "Ask first"}, "zh": {"on": false, "text": "先问我"}}
  ],
  "workspace": [
   {"given": [{"running": 0, "state": "connected"}], "en": "Connected", "zh": "已连接"},

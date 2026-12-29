@@ -78,7 +78,7 @@ The panel on the right (Ctrl+J) and the terminal below (Ctrl+`) are of the works
 
 ### The model
 
-The picker beside the composer chooses the model the agent uses, and its reasoning effort where the model has levels. Its headings are the sources: an agent signed in here, a provider's key, or this computer. **Settings › Models & Agents** changes the default for every agent.
+The picker beside the composer chooses the model the agent uses, and its reasoning effort where the model has levels. Its headings are the sources: an agent signed in here, a provider's key, or this computer. **Settings › Models & External Agents** changes the default for every agent.
 
 ## Messages
 
@@ -101,14 +101,15 @@ It shows entries that you, an agent or another agent made, and what was done. An
 
 | Page | What is there |
 |---|---|
-| Appearance | The portrait |
-| Profile | Its name, its model, its work directory, whether it may search the web and open pages, and its data: share, export a card, back up, restore, bring one over, retire, delete ([Take an identity with you](/docs/use/take-it-with-you/)) |
+| Look | The portrait |
+| Profile | Its name, its model, its own folder, the persona it was created with, and its data: share, export a card, back up, restore, bring one over, retire, delete ([Take an identity with you](/docs/use/take-it-with-you/)) |
 | Behavior tree | The tree as a drawing, in four layouts, or as a list; all nodes, or only those the agent learned. Select a node to see when it is triggered, what it does and its last five triggers. **History** has each change of the tree, and selecting one rings its nodes. **Export** saves the drawing as PNG or SVG. **Blackboard** has what the last tick measured. Read only |
-| Memory | Its records, the latest first, with a search. Read only |
+| Memory | What it remembered, and its history: what came and what it did. Select one to see what it is about and where it was written. Read only |
+| Tools & Permissions | Whether it asks before it runs commands and who can approve, web search and web pages, its workspaces, its MCP servers and channels |
 | Modules | The packages an agent can use |
 | Channels | Its accounts on chat platforms |
-| Budget | The 24-hour limit of its model and what is left, pause, and its workspaces |
-| Usage | What was spent and how many calls were made, by day, conversation and model |
+| Budget | The 24-hour limit of its model and what is left, and pause |
+| Usage | What was spent, what a plan covers, the calls whose price is not known, by day, conversation and model |
 
 What an agent does and remembers is changed by telling it, not on these pages ([Ghost Bot](/docs/concepts/resident-agent/)).
 
@@ -119,15 +120,15 @@ What an agent does and remembers is changed by telling it, not on these pages ([
 | Page | What is there |
 |---|---|
 | General | Language, theme, notifications, starting with the computer |
-| Models & Agents | The models that are kept, under their sources, and the default one; **Add a source** |
+| Models & External Agents | The models that are kept, under their sources, the default one, and the external agents; **Add a source** |
 | Safety & Defaults | What tasks ask before they do it, their limits, the real mouse and keyboard, and what they see of your other windows ([Permissions](/docs/configure/permissions/)) |
 | Rules | Your own `AGENTS.md`, and the `AGENTS.md` and `CLAUDE.md` of the connected folders |
 | Skills | The skills that tasks use |
-| MCP | The MCP servers and the external agents that tasks use |
+| MCP | The MCP servers |
 | Packages | Installed packages, and the registry to search and install from |
-| Data & About | The version, updates, and which `the-harness` a terminal runs |
+| Data & About | The version, **Check for updates**, and which `the-harness` a terminal runs |
 
-A *task* is a conversation of `the-harness run`, a coding session or a sub-agent ([Sessions](/docs/use/sessions/)), not the conversation with an agent.
+A *task* is a conversation of `the-harness run`, a coding session or a subtask ([Sessions](/docs/use/sessions/)), not the conversation with an agent.
 
 ## Keyboard
 
