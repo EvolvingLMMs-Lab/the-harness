@@ -641,8 +641,8 @@ class _LifeWorldMixin:
 
     def lets_by_the_app(self, path: str, programs: Iterable[str], participant: dict[str, str]) -> list[str]:
         """Which of these programs of an object the Agent lets the App call for a participant (`harness_agent.agent.permission`), for a frontend."""
-        with self._world_lock:
-            if (world := self.world) is None:
+        with self.seeing_world() as world:
+            if world is None:
                 return []
             app, obj = world.resolve(f"/{APP}"), world.resolve(path)
             own = world.content(obj)

@@ -66,6 +66,7 @@ class GoingOn(NamedTuple):
 
     made: list[Any]
     changed_by: list[dict[str, Any]]
+    used: dict[str, Any]
 
 
 class LifeSteps:
@@ -227,9 +228,9 @@ class LifeSteps:
         return work
 
     @staticmethod
-    def _used(records: list[dict[str, Any]], wakes: Mapping[str, Wake]) -> dict[str, Any]:
+    def _used(records: list[dict[str, Any]], wakes: Mapping[str, GoingOn]) -> dict[str, Any]:
         """The tokens that the wakes of a work used together, and the context of the last."""
-        return tokens_of(wakes[one["record"]].used() if one["record"] in wakes else (one["result"] or {}).get("used", {}) for one in records)
+        return tokens_of(wakes[one["record"]].used if one["record"] in wakes else (one["result"] or {}).get("used", {}) for one in records)
 
     def _models(self, begun: float, ended: float | None) -> list[str]:
         """The models that executed for this agent in a stretch of time, as its account has them."""
@@ -245,7 +246,7 @@ class LifeSteps:
     def _wakes(self) -> dict[str, GoingOn]:
         """Those that go on, by the paths of their records. To be asked before the world is looked at."""
         executions = self._life._executions
-        return {} if executions is None else {wake.record: GoingOn(list(wake.made), list(wake.changed_by)) for wake in executions.wakes}
+        return {} if executions is None else {wake.record: GoingOn(list(wake.made), list(wake.changed_by), wake.used()) for wake in executions.wakes}
 
     def _records(self, scope: list[str], before: int | None) -> tuple[list[dict[str, Any]], int | None]:
         if (world := self._life.world_seen) is None:
