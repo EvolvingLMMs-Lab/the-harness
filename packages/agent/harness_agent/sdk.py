@@ -243,10 +243,16 @@ class Ghost:
 
     @classmethod
     def restore(cls, path, passphrase, *, replace=False) -> "Agent":
-        """The identity of a backup, restored here; log in to its channels again."""
+        """The identity of a backup, restored here; log in to its channels again. A backup that
+        is refused (the identity is here already, a wrong passphrase, no backup) is a Problem
+        with its fix, as the host says it."""
         from harness_agent.identity import take
 
-        return cls(take.restore(path, passphrase, replace=replace)["identity"])
+        try:
+            restored = take.restore(path, passphrase, replace=replace)
+        except ValueError as error:
+            raise take.refusal(error) from error
+        return cls(restored["identity"])
 
     def retire(self) -> dict:
         """Stop it on this computer after it moved; opening it here then says so."""

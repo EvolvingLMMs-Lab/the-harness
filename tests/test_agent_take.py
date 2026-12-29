@@ -178,6 +178,24 @@ class Take(TestCase):
             self.assertIn(CHANNEL_TOKEN, (there / "agents" / "yu" / "channels" / "qq-10001.json").read_text(encoding="utf-8"))
             agent._identity.live()  # it lives there now
 
+    def test_a_restore_the_sdk_refuses_is_a_problem_with_its_fix(self):
+        from harness.sdk import Problem
+        from harness_agent.sdk import Agent
+
+        identity, _ = self.identity()
+        Agent("yu").backup(self.root / "yu.harness-backup", "correct horse")
+        # The identity is here already: refused as the host refuses it, and nothing here is touched.
+        with self.assertRaises(Problem) as refused:
+            Agent.restore(self.root / "yu.harness-backup", "correct horse")
+        self.assertEqual(refused.exception.code, "identity_exists")
+        self.assertIn("identity yu is here already", refused.exception.reason)
+        self.assertTrue(refused.exception.fix)
+        self.assertTrue((identity.directory / "identity.json").is_file())
+        with self.assertRaises(Problem) as refused:
+            Agent.restore(self.root / "yu.harness-backup", "wrong horse", replace=True)
+        self.assertEqual(refused.exception.code, "backup_passphrase")
+        self.assertEqual(Agent.restore(self.root / "yu.harness-backup", "correct horse", replace=True).id, "yu")
+
     def test_retired_identity_says_it_moved(self):
         from harness_agent.identity import take
         from harness_agent.memory import state
