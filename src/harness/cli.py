@@ -1944,7 +1944,7 @@ DAILY = (
     ("library", "the libraries: ls | show; an identity's tree | memory"),
 )
 CONNECT = (
-    ("channels", "chat channels: kinds | add | groups | pair | test | remove"),
+    ("channels", "chat channels: list | kinds | add | set | who | disconnect | remove | test"),
     ("mcp", "MCP servers: list | add | remove | test; serve: The Harness as one"),
     ("agents", "external agents (ACP): list | add | remove | test"),
     ("install", "install or update packages (and services, benches)"),

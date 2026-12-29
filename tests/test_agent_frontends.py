@@ -259,6 +259,26 @@ class ChannelTests(Base):
             given = json.loads(out)
             self.assertEqual((found, given["account"], [(row["state"], row["reason"]) for row in given["channels"]]), (status, "telegram", [(state, reason)]), err)
 
+    def test_the_commands_the_help_names_are_the_commands_there_are(self):
+        """The line of `the-harness --help` for channels, which the core has and the package gives, names what `the-harness channels` takes."""
+        import tomllib
+
+        from harness import cli
+        from harness_agent.frontends import channels_main
+
+        root = Path(__file__).resolve().parents[1]
+        lines = {dict(cli.CONNECT)["channels"], tomllib.loads((root / "packages" / "agent" / "commands.toml").read_text(encoding="utf-8"))["channels"]}
+        self.assertEqual(len(lines), 1, lines)
+        named = lines.pop().partition(": ")[2].split(" | ")
+        self.assertGreater(len(named), 3)
+        for command in named:
+            with self.assertRaises(SystemExit) as ended:
+                run(channels_main, command, "--help")
+            self.assertEqual(ended.exception.code, 0, command)
+        with self.assertRaises(SystemExit) as ended:  # and one that there is not ends otherwise
+            run(channels_main, "pair", "--help")
+        self.assertEqual(ended.exception.code, 2)
+
     def test_what_is_decided_needs_an_account(self):
         from harness_agent.frontends import channels_main
 

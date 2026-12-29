@@ -31,7 +31,7 @@ Every day
   library       what it learned: skills | tree | memory | undo
 
 Connect and extend
-  channels      chat channels: kinds | add | groups | pair | test | remove
+  channels      chat channels: list | kinds | add | set | who | disconnect | remove | test
   mcp           MCP servers: list | add | remove | test; serve: The Harness as one
   agents        external agents (ACP): list | add | remove | test
   skills        skills and their sources: list | sources | add | test | remove
