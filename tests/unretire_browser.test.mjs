@@ -126,7 +126,8 @@ try {
     check($$('[data-act="data-retire"]').length === 0, 'retire button hidden while already retired')
     const rLight = unretireBtns[0].getBoundingClientRect()
     check(rLight.width > 40 && rLight.height > 18, 'light theme re-enable button visible')
-    check($('.pg-settings .pane .ev-off')?.textContent.trim(), 'is marked as retired')
+    const marks = () => $$('.pg-settings .pane .ev-off').map((mark) => mark.textContent).join()
+    check(marks() === '已停用,已停用', 'top + bottom say 已停用 when retired, got: ' + marks())
 
     // 2. Click Re-enable -> POST unretire -> UI flips back to active with Retire button
     unretireBtns[0].click()
@@ -134,7 +135,7 @@ try {
     await nextFrame()
     check(state.calls.some((c) => c.action === 'unretire' && c.identity === 'deepseek'), 'unretire API called')
     check($$('[data-act="data-unretire"]').length === 0, 're-enable buttons gone after unretire')
-    check(!$('.pg-settings .pane .ev-off'), 'and the mark')
+    check(!$('.pg-settings .pane').textContent.includes('已停用'), '已停用 gone after unretire')
     check($$('[data-act="data-retire"]').length === 1, 'retire button restored after unretire')
 
     // 3. Dark theme: retire deepseek through confirmation dialog -> immediately flips to Re-enable
@@ -150,6 +151,7 @@ try {
     check(state.calls.some((c) => c.action === 'retire' && c.identity === 'deepseek'), 'retire API called')
     const darkBtns = $$('[data-act="data-unretire"]')
     check(darkBtns.length === 2, 'dark theme shows re-enable buttons immediately after retiring, got ' + darkBtns.length + ', pane=' + $('.pg-settings .pane').textContent.slice(0, 200))
+    check(marks() === '已停用,已停用', 'dark theme says 已停用 again after retiring, got: ' + marks())
     const rDark = darkBtns[0].getBoundingClientRect()
     check(rDark.width > 40 && rDark.height > 18, 'dark theme re-enable button visible')
 

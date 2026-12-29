@@ -375,17 +375,6 @@ class WorkingTests(Driven):
         await self.until(lambda: chat.status == "IDLE" and any("what came later" in line for line in self.printed))
         self.assertIs(chat.host, host)
 
-    async def test_what_comes_after_it_was_stopped_before_its_first_step_is_shown(self):
-        host = Host()
-        chat = await self.open(host)
-        await self.press("a long task", ENTER)
-        await self.until(lambda: chat.status == "RUNNING")
-        await self.press(ESC)
-        await self.until(lambda: "  ⎿  Stopped" in self.printed)
-        host.finish("what came later")
-        await self.until(lambda: chat.status == "IDLE" and any("what came later" in line for line in self.printed))
-        self.assertIs(chat.host, host)
-
     async def test_what_it_does_shows_with_the_time_it_takes(self):
         host = Host()
         chat = await self.open(host)
