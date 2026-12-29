@@ -82,8 +82,9 @@ class Session:
 
     @property
     def approval_id(self):
+        """What waits for an answer, once the state says that it does: before that an answer is refused."""
         try:
-            return self.pending[0].id
+            return self.pending[0].id if self.status == "WAITING_FOR_CONFIRMATION" else None
         except IndexError:
             return None
 

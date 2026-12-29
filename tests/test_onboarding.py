@@ -307,10 +307,13 @@ class TryAndKeepTests(Fresh):
         self.assertEqual([(row["source"], row["model_name"]) for row in said[-1]["models"]], [("Claude Code", "Opus 5.5")])
 
     def test_an_agent_that_is_not_signed_in_says_how_to_sign_in(self):
-        said = onboarding.refused({"provider": "acp:claude-acp", "model": "default"}, "Claude Code",
-                                  OSError("Authentication required: please log in"))
-        self.assertEqual(said.code, "not_signed_in")
-        self.assertIn("run claude and sign in", said.fix)
+        # with its own command line where that is installed, else through the agent
+        for where, how in (("/usr/bin/claude", "run claude and sign in"), (None, "the-harness agents login claude-acp")):
+            with self.subTest(where), mock.patch.object(providers, "which_agent", return_value=where):
+                said = onboarding.refused({"provider": "acp:claude-acp", "model": "default"}, "Claude Code",
+                                          OSError("Authentication required: please log in"))
+                self.assertEqual(said.code, "not_signed_in")
+                self.assertIn(how, said.fix)
 
     def test_the_host_keeps_the_model_only_when_it_answers(self):
         from harness.host.tasks import TaskHost

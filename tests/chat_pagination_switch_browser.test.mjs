@@ -1,17 +1,9 @@
-// HARNESS_TEST_CHROME=/path/to/chrome node --test tests/chat_pagination_switch_browser.test.mjs
 // End-to-end Desktop GUI verification of cursor pagination (`limit`/`before`/`has_more`),
 // scroll anchoring on prepend, and light/dark `.feed-more` rendering in real Chromium.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
-const chrome = process.env.HARNESS_TEST_CHROME
-const chromeFlags = process.env.HARNESS_TEST_CHROME_OUTER_SANDBOX === '1' ? ['--no-sandbox', '--disable-breakpad'] : []
-const staticRoot = new URL('../packages/app/ui/static/', import.meta.url)
+import { inChromium, skip } from './chromium_page.mjs'
 
 const fixture = `<!doctype html><html lang="zh-CN" data-theme="light"><meta charset="utf-8">
 <link rel="stylesheet" href="/archive/archive.css">
@@ -32,7 +24,6 @@ const fixture = `<!doctype html><html lang="zh-CN" data-theme="light"><meta char
 <output id="result">RUNNING</output>
 <script type="module">
 import * as thread from '/js/thread.js'
-import { mergeChatRecords } from '/js/chat.js'
 import { setLanguage } from '/js/i18n.js'
 import { on, wireActions } from '/js/ui.js'
 
@@ -61,6 +52,10 @@ try {
         life: { busy: [], stopping: [] },
         records: { main: allRecords.slice(80) }, // initial latest 40 records (seq 81..120)
         pending: {},
+        waiting: {},
+        meta: {},
+        works: new Map(),
+        opened: new Map(),
         handoff: {},
         live: {},
         loaded: { main: true },
@@ -82,7 +77,7 @@ try {
             const oldest = app.records[chat][0].seq
             const start = Math.max(0, oldest - 41)
             const older = allRecords.slice(start, oldest - 1)
-            app.records[chat] = mergeChatRecords(older, app.records[chat])
+            app.records[chat] = [...older, ...app.records[chat]]
             app.hasMore[chat] = start > 0
             delete app.loadingOlder[chat]
             thread.draw(app, { anchorPrepend: true })
@@ -153,57 +148,6 @@ try {
 }
 </script>`
 
-const mimeOf = (p) => (
-    p.endsWith('.js') || p.endsWith('.mjs') ? 'text/javascript; charset=utf-8'
-        : p.endsWith('.css') ? 'text/css; charset=utf-8'
-            : p.endsWith('.svg') ? 'image/svg+xml'
-                : 'application/octet-stream'
-)
-
-test('cursor pagination, scroll anchoring, and light/dark .feed-more in real Chromium', { skip: !chrome }, async () => {
-    const srv = createServer(async (req, res) => {
-        const u = new URL(req.url, 'http://127.0.0.1')
-        if (u.pathname === '/' || u.pathname === '/test') {
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-            res.end(fixture)
-            return
-        }
-        try {
-            const rel = u.pathname.replace(/^\/+/, '')
-            const data = await readFile(new URL(rel, staticRoot))
-            res.writeHead(200, { 'Content-Type': mimeOf(rel) })
-            res.end(data)
-        } catch {
-            res.writeHead(404)
-            res.end('not found')
-        }
-    })
-    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
-    const { port } = srv.address()
-    const userDir = await mkdtemp(join(tmpdir(), 'harness-chrome-pag-'))
-    try {
-        const out = await new Promise((resolve, reject) => {
-            const proc = spawn(chrome, [
-                '--headless=new', '--disable-gpu', '--dump-dom',
-                '--virtual-time-budget=8000',
-                `--user-data-dir=${userDir}`,
-                ...chromeFlags,
-                `http://127.0.0.1:${port}/test`,
-            ], { stdio: ['ignore', 'pipe', 'pipe'] })
-            let stdout = '', stderr = ''
-            proc.stdout.on('data', (d) => { stdout += d })
-            proc.stderr.on('data', (d) => { stderr += d })
-            proc.on('error', reject)
-            proc.on('close', (code) => {
-                if (code !== 0) reject(new Error(`chrome exited ${code}: ${stderr}`))
-                else resolve(stdout)
-            })
-        })
-        const m = out.match(/<output id="result">([\s\S]*?)<\/output>/)
-        assert.ok(m, 'result element not found in DOM output')
-        assert.equal(m[1].trim(), 'PASS:light+dark', m[1])
-    } finally {
-        srv.close()
-        await rm(userDir, { recursive: true, force: true }).catch(() => {})
-    }
+test('cursor pagination, scroll anchoring, and light/dark .feed-more in real Chromium', { skip }, async () => {
+    assert.equal(await inChromium(fixture, { budget: 8000 }), 'PASS:light+dark')
 })
