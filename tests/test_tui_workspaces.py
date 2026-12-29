@@ -20,8 +20,8 @@ from harness.tui import agent as life_view, views
 from harness_agent import cli, frontends
 from harness_agent.agent import Reply
 from harness_agent.runtime.world_exchange import USER
-from test_life_chat import on_host
-from test_tui_agent import Following, Routes
+from test_life_chat import Routes, on_host
+from test_tui_agent import Following
 from test_tui_recovery import chat as bare_chat
 from test_world_agent_wake import cause_in
 from world_entries import asked
