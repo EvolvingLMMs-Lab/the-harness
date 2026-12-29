@@ -83,7 +83,7 @@ class Chats:
                           "attach a smaller file, or put it in a folder the agent works in", code="too_large")
         id, folder = "f" + uuid.uuid4().hex[:10], self._files(MAIN)
         folder.mkdir(parents=True, exist_ok=True)
-        file = f"{id}-{name}"
+        file = f"{id}-{name}".replace("\\", "_").replace("\x00", "_")  # as the App serves it: by a name that is one on every system
         (folder / file).write_bytes(content)
         given = str(kind or "").split(";")[0].strip().lower()
         mime = given if given and given != "application/octet-stream" else mimetypes.guess_type(name)[0] or "application/octet-stream"
