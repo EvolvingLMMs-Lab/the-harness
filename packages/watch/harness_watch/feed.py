@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -168,7 +169,10 @@ class WatchSpace:
                             things=["account"], source="outside")
 
     def _take(self) -> list[Item]:
-        items = self.source.take(self.settings.seen)
+        # A poll that fails part-way has told nothing: what it marked as told is dropped with it.
+        seen = copy.deepcopy(self.settings.seen)
+        items = self.source.take(seen)
+        self.settings.seen = seen
         self.settings.save()
         return items
 
@@ -176,13 +180,16 @@ class WatchSpace:
         ns = self.source.namespace
         thing = {"id": message_id(ns, item.key), "type": f"{ns}.item", "text": item.text,
                  **item.data, "time": now()}
+        self._keep(thing)
+        self.space.emit(self.source.event,
+                        {**item.data, "in": item.within, "text": item.text, "message": thing["id"]},
+                        things=[thing["id"]], source="outside")
+
+    def _keep(self, thing: dict[str, Any]) -> None:
         self.things[thing["id"]] = thing
         self.order.append(thing["id"])
         while len(self.things) > self.order.maxlen:
             self.things.pop(next(iter(self.things)))
-        self.space.emit(self.source.event,
-                        {**item.data, "in": item.within, "text": item.text, "message": thing["id"]},
-                        things=[thing["id"]], source="outside")
 
     async def poll_once(self) -> bool:
         """One poll; whether it worked."""

@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -288,6 +289,35 @@ class SpaceTest(unittest.TestCase):
                 await asyncio.wait_for(task, 10)
 
         asyncio.run(go())
+
+def notification(id):
+    return {"discussionEventId": id, "type": "repo", "repo": {"name": "me/m", "type": "model"}, "discussion": {"num": 1, "title": id}}
+
+
+class RecordTest(unittest.TestCase):
+    """What a poll that failed leaves of what is told."""
+
+    def space(self, folder, answers):
+        source = HuggingFace(get=lambda url, headers, body=None: answers.pop(0), token=lambda: "t0k")
+        space = feed.WatchSpace(source, settings=feed.Settings(Path(folder) / "huggingface.json"), data=Path(folder))
+        return space
+
+    def shown(self, space):
+        things = space._observe(SimpleNamespace(forms=[]))["structure"]["things"]
+        return [thing["title"] for thing in things if thing["type"] == "huggingface.item"]
+
+    def test_a_poll_that_fails_part_way_marks_nothing_as_told(self):
+        a, b, c = (notification(id) for id in "ABC")
+
+        async def go(folder):
+            space = self.space(folder, [{"notifications": []}, {"notifications": [None, b, a]}, {"notifications": [c, b, a]}])
+            polls = [await space.poll_once() for _ in range(3)]
+            shown, kept = self.shown(space), json.loads((Path(folder) / "huggingface.json").read_text())["seen"]["events"]
+            await space.space.close()
+            return polls, shown, kept
+
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(asyncio.run(go(folder)), ([True, False, True], ["A", "B", "C"], ["A", "B", "C"]))
 
 class DeclarationTest(unittest.TestCase):
     def test_each_space_names_its_entry(self):
