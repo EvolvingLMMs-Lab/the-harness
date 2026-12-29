@@ -51,13 +51,14 @@ def _kind_for_mime(mime: str, filename: str) -> str:
 
 
 def _safe_filename(name: str, default: str = "piece.md") -> str:
-    leaf = Path(str(name or default)).name.strip()
-    clean = _SAFE_NAME_RE.sub("_", leaf).strip("._")
-    if not clean:
-        clean = default
-    if "." not in clean:
-        clean += ".md"
-    return clean[:120]
+    """`name` in letters, digits, `.`, `_` and `-`, of at most 120 characters. The stem and the extension are cleaned
+    apart, so that a name of other characters (`风景.png`) keeps the extension that says what the file is."""
+    stem, dot, ext = Path(str(name or default)).name.strip().rpartition(".")
+    if not dot:
+        stem, ext = ext, ""
+    ext = _SAFE_NAME_RE.sub("", ext)[:16] or "md"
+    stem = _SAFE_NAME_RE.sub("_", stem).strip("._") or Path(default).stem
+    return f"{stem[:120 - len(ext) - 1]}.{ext}"
 
 
 def mime_of(filename: str) -> str:
