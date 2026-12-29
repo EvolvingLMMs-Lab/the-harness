@@ -101,6 +101,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "tasks/create": ("新建了任务", "Task created"), "tasks/claim": ("任务已领取", "Task claimed"), "tasks/told": ("任务有变化", "Task changed"),
         "browser/opened": ("网页已打开", "Page opened"), "browser/not opened": ("网页没有打开", "Page not opened"), "browser/new item": ("订阅有更新", "New item in a subscription"),
         "terminal/ended": ("命令已结束", "Command ended"), "terminal/failed": ("命令没有完成", "Command failed"),
+        "other": ("{object}有变化", "{object} changed"),
     },
     # What a call is given, by the name of it.
     "given": {
@@ -139,6 +140,11 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "created by you": ("由你创建", "Created by you"), "created by the agent": ("由助手创建", "Created by assistant"), "created by": ("由 {name} 创建", "Created by {name}"),
         "requested": ("受托执行", "Requested task"), "on its own": ("自主执行", "Autonomous run"),
         "task": ("任务", "Task"), "reminder": ("提醒", "Reminder"), "goal": ("目标", "Goal"), "plan": ("打算", "Plan"),
+    },
+    # What stays on this computer when an agent is shared, by what the preview says of it.
+    "kept here": {
+        "private key": ("私钥", "Private key"), "channel credentials (channels/, places.json)": ("渠道的凭据", "Channel credentials"), "model keys": ("模型的密钥", "Model keys"),
+        "the world: conversations, memory, behavior tree, calendar": ("对话、记忆、行为树、日历", "Conversations, memory, behavior tree, calendar"), "spending": ("花费", "Spending"),
     },
     "participant": {"you": ("你", "You"), "agent": ("助手", "Assistant"), "app": ("App", "App")},
     "quota": {

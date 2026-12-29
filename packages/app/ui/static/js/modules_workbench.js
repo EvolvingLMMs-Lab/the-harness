@@ -2,7 +2,7 @@
 // here and user-named switch sets are desktop preferences, never host receipts.
 import { get, post, failed } from './api.js'
 import { esc, tt } from './i18n.js'
-import { confirm, ic, menu, said, toast } from './ui.js'
+import { confirm, ic, menu, reasonIn, said, toast } from './ui.js'
 import { icon } from './icons.js'
 import { packageRows, filterPackages, planChanges, installSource } from './modules_workbench_logic.js'
 
@@ -144,8 +144,8 @@ export function mountModules(app, host) {
         ready = Array.isArray(stateData?.packages)
         installed = ready ? stateData.packages : []
         issues = runtime?.problems || {}
-        if (!ready) error = failed.get(api)?.error || tt('读不到已安装的模块', 'Cannot load the installed modules')
-        else if (!state.local && (!directory || directory.error)) error = directory?.error || failed.get(api + '/search')?.error || tt('读不到可获取的模块', 'Cannot load the available modules')
+        if (!ready) error = reasonIn(failed.get(api), tt('读不到已安装的模块', 'Cannot load the installed modules'))
+        else if (!state.local && (!directory || directory.error)) error = reasonIn(directory || failed.get(api + '/search'), tt('读不到可获取的模块', 'Cannot load the available modules'))
         if (!state.local) registry = ready && !error ? directory.results || [] : []
         loading = false
         paint()

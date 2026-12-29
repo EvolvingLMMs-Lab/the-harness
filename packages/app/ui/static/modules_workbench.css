@@ -65,6 +65,7 @@
 .mw-query:focus-within { border-color: var(--ar-accent); }
 .mw-topbar button[data-mw=tag] span { max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
 .mw-notice { color: var(--ar-muted); overflow-wrap: anywhere; max-height: 80px; overflow-y: auto; font-size: var(--fs-12); }
+.mw-notice[role=alert] { color: var(--ar-outcome-failed); }
 .mw-split {
     flex: 1;
     display: grid;

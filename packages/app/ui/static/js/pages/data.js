@@ -2,7 +2,7 @@
 // controls: each thing that can be done with an identity's data is a line with its button. Sharing shows everything that becomes public before it is sent; a backup
 // is encrypted with a passphrase and restored from a file picked here; retiring and deleting
 // say what goes and ask first.
-import { esc, tt, usd } from '../i18n.js'
+import { esc, tt, word, usd } from '../i18n.js'
 import { post, get } from '../api.js'
 import { $$, on, dialog, closeDialog, press, toast, row, mark, lock, selectTriggerHtml, wireSelect } from '../ui.js'
 import { importDialog } from '../new_agent.js'
@@ -84,7 +84,7 @@ function share() {
         if (!d.isConnected) return
         if (!r.ok) { box.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>`; return }
         const p = r.data || {}
-        box.innerHTML = [[tt('文字', 'Texts'), (p.texts || []).map((t) => String(t.file || '').split('/').slice(2).join('/') || t.file)], [tt('其他文件', 'Other files'), (p.other_files || []).map((f) => String(f).split('/').slice(2).join('/'))], [tt('仅保留本地（不导出）', 'Kept locally (excluded)'), p.left_out || []]]
+        box.innerHTML = [[tt('文字', 'Texts'), (p.texts || []).map((t) => String(t.file || '').split('/').slice(2).join('/') || t.file)], [tt('其他文件', 'Other files'), (p.other_files || []).map((f) => String(f).split('/').slice(2).join('/'))], [tt('仅保留本地（不导出）', 'Kept locally (excluded)'), (p.left_out || []).map((one) => word('kept here', one))]]
             .filter(([, list]) => list.length).map(([name, list]) => `<div><i>${esc(name)}</i> ${list.map(esc).join(' · ')}</div>`).join('')
     }
     preview()

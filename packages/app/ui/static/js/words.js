@@ -194,6 +194,7 @@ export const WORDS = {
         "browser/new item": ["订阅有更新", "New item in a subscription"],
         "terminal/ended": ["命令已结束", "Command ended"],
         "terminal/failed": ["命令没有完成", "Command failed"],
+        "other": ["{object}有变化", "{object} changed"],
     },
     "given": {
         "text": ["内容", "Text"],
@@ -280,6 +281,13 @@ export const WORDS = {
         "reminder": ["提醒", "Reminder"],
         "goal": ["目标", "Goal"],
         "plan": ["打算", "Plan"],
+    },
+    "kept here": {
+        "private key": ["私钥", "Private key"],
+        "channel credentials (channels/, places.json)": ["渠道的凭据", "Channel credentials"],
+        "model keys": ["模型的密钥", "Model keys"],
+        "the world: conversations, memory, behavior tree, calendar": ["对话、记忆、行为树、日历", "Conversations, memory, behavior tree, calendar"],
+        "spending": ["花费", "Spending"],
     },
     "participant": {
         "you": ["你", "You"],

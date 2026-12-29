@@ -3,6 +3,7 @@ import { esc, tt, when, word } from './i18n.js'
 import { agent, failed } from './api.js'
 import { empty, loading, mark, problem, radios } from './ui.js'
 import { icon } from './icons.js'
+import { participantText } from './consent.js'
 import { pageHeader } from './page-header.js'
 import { doneText, objectText, readRecords, recordText, triggerName, withLatest } from './agent_text.js'
 
@@ -35,20 +36,29 @@ const callHtml = ({ text, output, failed: why }) => `<li><code>${esc(text)}</cod
     + `${output ? `<pre tabindex="0">${esc(output)}</pre>` : ''}</li>`
 
 const part = (name, inside) => `<h4>${esc(name)}</h4>${inside}`
-const objectOf = (path) => `<span title="${esc(path)}">${esc(objectText(path))}</span>`
+
+// An object as a person calls it: whose conversation, which workspace, or the part of the world that it is in.
+export function objectName(path) {
+    const [, holder, kind, inside] = String(path || '').split('/')
+    if (holder !== 'App' || !inside) return objectText(`/${holder}/${kind || ''}`)
+    const told = decodeURIComponent(inside), [platform, account] = told.split(/:(.*)/s)
+    if (kind === 'chat') return account ? participantText({ platform, account }) : told
+    return `${word('object', kind)} · ${kind === 'group_chat' ? account || told : kind === 'terminal' ? told.split(/[\\/]/).filter(Boolean).at(-1) : told}`
+}
 
 // What the model wrote down. Opened: what it is about, and the time it was written in (`made`: undefined while that is read, null if it is not known).
 export function rememberedHtml(record, { open = false, made } = {}) {
     const about = (record.about || []).filter((path) => path !== record.record)
     return recordRow(record, open, `<span class="ag-said">${esc(record.text)}</span>`, () =>
-        (about.length ? part(tt('和什么有关', 'About'), `<p class="ag-about">${about.map(objectOf).join('')}</p>`) : '')
+        (about.length ? part(tt('和什么有关', 'About'), `<p class="ag-about">${about.map((path) => `<span>${esc(objectName(path))} <code>${esc(path)}</code></span>`).join('')}</p>`) : '')
         + part(tt('哪次写的', 'Written during'), made === undefined ? loading() : made === null ? '<p>—</p>' : `<p class="ag-exp">${experience(made, true)}</p>`))
 }
 
 // One trigger in a line: what came, what was done then, and what became of it.
 function experience(record, dated = false) {
-    const { came, result } = recordText(record), done = doneText(record.result?.calls)
-    return `<b>${esc(triggerName(came))}</b>${came.length === 1 && came[0].object ? objectOf(came[0].object) : came.length > 1 ? `<span class="ag-num">${came.length}</span>` : ''}`
+    const { came, result } = recordText(record), done = doneText(record.result?.calls), name = triggerName(record.cause)
+    const about = came.length === 1 && came[0].object ? objectName(came[0].object) : ''
+    return `<b>${esc(name)}</b>${about ? (name.includes(about) ? '' : `<span>${esc(about)}</span>`) : came.length > 1 ? `<span class="ag-num">${came.length}</span>` : ''}`
         + (done ? `<span class="ag-did">${esc(done)}</span>` : '')
         + (result ? mark(result.state, result.tone) : mark(word('result', 'in progress'), 'prop')) + (dated ? `<time>${esc(when(record.time))}</time>` : '')
 }
@@ -107,7 +117,7 @@ export function mountMemory(app, host) {
     const refresh = reader(async () => {
         const mine = asked, page = await read(mine)
         if (!wanted(mine)) return
-        if (!page) { if (!records) put(body, problem(failed.get('/api/agent/memory'), { retry: 'agent-page-retry' })); return }
+        if (!page) { if (!records) put(body, problem(failed.get('/api/agent/memory'), { title: tt('读不到记忆', 'Failed to load the memory'), retry: 'agent-page-retry' })); return }
         const next = withLatest(records || [], page.records)
         if (!next.joined) before = page.before
         records = next.records

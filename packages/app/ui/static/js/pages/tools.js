@@ -23,7 +23,7 @@ function rulePick(id, object) {
 
 function commandsHtml(id) {
     const own = rule(id, TERMINAL)
-    if (!own) return problem(failed.get('/api/agent/consent'), { retry: 'settings' })
+    if (!own) return problem(failed.get('/api/agent/consent'), { title: tt('读不到权限', 'Failed to load the permissions'), retry: 'settings' })
     const who = (own.consenting || []).map(participantText).join(tt('、', ', '))
     return `<div class="sr"><div><b>${esc(programText('execute'))}</b></div><div class="ctl">${rulePick(id, TERMINAL)}</div></div>`
         + `<div class="sr"><div><b>${esc(word('consent', 'who'))}</b></div><div class="ctl"><span class="ro">${esc(who)}</span><button type="button" class="b" data-act="tools-people">${tt('编辑…', 'Edit…')}</button></div></div>`
@@ -48,7 +48,7 @@ export async function draw(ctx) {
         + head(tt('网络', 'Web'))
         + ctx.setting('access.capabilities', { follows: { web_search: web } })
         + head(tt('工作区', 'Workspaces'))
-        + `<div data-tools-workspaces>${got ? workspacesHtml(ctx.id) : problem(failed.get('/api/agent/workspaces'), { retry: 'settings' })}</div>`
+        + `<div data-tools-workspaces>${got ? workspacesHtml(ctx.id) : problem(failed.get('/api/agent/workspaces'), { title: tt('读不到工作区', 'Failed to load the workspaces'), retry: 'settings' })}</div>`
         + (retired ? '' : `<div class="btns"><button type="button" class="b" data-act="workspaces-folder">${tt('打开文件夹…', 'Open folder…')}</button><button type="button" class="b" data-act="workspaces-ssh">${tt('连接 SSH…', 'Connect SSH…')}</button></div>`)
         + head(tt('MCP 服务', 'MCP servers'), 'mcp')
         + (ch ? (accountRows(ctx, ch, { ...more, mcp: true }) || empty(tt('空', 'Empty'))) + (retired ? '' : mcpButton()) : accountsProblem())

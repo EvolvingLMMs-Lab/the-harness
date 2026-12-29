@@ -96,8 +96,13 @@ function plainValue(value, name = '') {
     return numberText(value)
 }
 
-// What a trigger is called: what came, or that nothing did but the clock went on.
-export const triggerName = (came) => listed(came.map((one) => one.name)) || word('item', 'clock event')
+// What a trigger is called: what came, or that nothing did but the clock went on. A message of a platform has the name of a message, and an event that has none
+// is a change of the object that it is of.
+export const triggerName = (cause) => listed((!cause ? [] : cause.each || [cause]).map(({ what }) => {
+    const [object, kind] = String(what || '').startsWith(EXTERNAL) ? what.slice(EXTERNAL.length).split('/') : []
+    if (!object || Object.hasOwn(WORDS.event, `${object}/${kind}`)) return whatText(what)
+    return kind === 'message' ? word('event', 'chat/message') : word('event', 'other', { object: word('object', object) })
+})) || word('item', 'clock event')
 
 // What was done in it, in the words for the calls of a node, each once. What an external agent did by its own tools has the one name for them, and where the model
 // went before it did something is not said.

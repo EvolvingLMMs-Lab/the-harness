@@ -14,7 +14,7 @@ const quotaRows = (quota) => (quota.limit == null ? '' : `<div class="sr"><div><
     + `<button type="button" class="b" data-quota-fill>${word('quota', 'fill')}</button></div></div>`)
 
 export function quotaSection(quota) {
-    if (!quota) return problem(failed.get('/api/agent/usage'), { title: tt('无法加载额度', 'Failed to load the budget'), retry: 'settings' })
+    if (!quota) return problem(failed.get('/api/agent/usage'), { title: tt('读不到额度', 'Failed to load the budget'), retry: 'settings' })
     return `<div class="sr" data-quota><div><b>${LIMIT()} (US$)</b></div><div class="ctl">`
         + `<input type="number" min="${LEAST}" max="${MOST}" step="1" data-quota-limit value="${quota.limit ?? ''}" placeholder="${word('quota', 'none')}" aria-label="${LIMIT()} (US$)"></div></div>`
         + `<div data-quota-left>${quotaRows(quota)}</div>`
@@ -48,7 +48,7 @@ function wireQuota(ctx, pane) {
 }
 
 export function pauseSection(life) {
-    if (typeof life?.paused !== 'boolean') return problem(failed.get('/api/agent/life'), { title: tt('无法加载运行状态', 'Failed to load whether it runs'), retry: 'settings' })
+    if (typeof life?.paused !== 'boolean') return problem(failed.get('/api/agent/life'), { title: tt('读不到运行状态', 'Failed to load whether it runs'), retry: 'settings' })
     return `<div class="sr" data-life><div><b>${word('pause', 'pause')}</b></div><div class="ctl">${toggle(life.paused, word('pause', 'pause'))}</div></div>`
 }
 

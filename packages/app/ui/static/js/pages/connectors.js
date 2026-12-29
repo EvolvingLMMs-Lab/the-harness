@@ -10,6 +10,7 @@
 // by the consent of the person (consent.js). With no channel package installed, the page says where
 // channels come from.
 import { channelState, messagesText } from '../chat-state.js'
+import { plain } from '../talk_logic.js'
 import { esc, tt, when, word } from '../i18n.js'
 import { get, post, failed } from '../api.js'
 import { $$, on, dialog, closeDialog, press, confirm, said, toast, row, mark, act, empty, problem, radios, toggle, ic, menu, selectTriggerHtml, wireSelect } from '../ui.js'
@@ -45,6 +46,14 @@ const isOff = (a) => ['disconnected', 'not connected'].includes(a.state)
 
 // A server of tools is connected to an agent as a channel is, and is listed apart from them.
 const isServer = (kind) => servers.some((k) => k.kind === kind) || String(kind).startsWith('mcp-')
+// Why an account is not connected. What its owner has yet to give is told by the names that its fields have here; another reason is as its platform gave it.
+const LACKING = 'a participant has to give: '
+export function reasonOf(account, kind) {
+    const reason = account.problem || (account.state === 'connected' ? '' : account.reason) || ''
+    if (!reason.startsWith(LACKING)) return reason
+    const names = reason.slice(LACKING.length).split(', ').map((name) => { const field = (kind.fields || []).find((one) => one.label && one.label.en === name); return field ? words(field.label) : name })
+    return tt(`还没填：${names.join('、')}`, `Not given yet: ${names.join(', ')}`)
+}
 export const accountsProblem = () => problem(failed.get('/api/agent/channels'), { title: tt('读不到连接', 'Failed to load connections'), retry: 'settings' })
 
 // The accounts that an agent has, its MCP servers or its channels, each with its state; `plain`: without what can be done with it.
@@ -54,7 +63,7 @@ export function accountRows(ctx, ch, { mcp = false, retired = false, plain = fal
     servers = ch.mcp || []
     return (ch.channels || []).filter((a) => isServer(a.kind) === mcp).map((a) => {
         const k = kindOf(a.kind) || {}, off = a.state === 'connected' && !a.online, name = words(a.name || k.name) || a.kind
-        return row({ title: esc(a.title || a.account), sub: esc([...new Set([name === (a.title || a.account) ? a.account : name, a.called, a.problem || (a.state === 'connected' ? '' : a.reason)])].filter(Boolean).join(' · ')),
+        return row({ title: esc(a.title || a.account), sub: esc([...new Set([name === (a.title || a.account) ? a.account : name, a.called, reasonOf(a, k)])].filter(Boolean).join(' · ')),
             marks: mark(channelState(a), off ? 'prop' : STATE[a.state] || 'prop'),
             actions: retired || plain ? '' : (isOff(a) ? act(tt('连接…', 'Connect…'), 'channel-connect', a.account) : a.state === 'connecting' ? act(tt('登录…', 'Log in…'), 'channel-login', a.account) : '')
                 + (a.speaks ? act(tt('谁能进来…', 'Who comes in…'), 'channel-who', a.account) : '')
@@ -65,11 +74,11 @@ export function accountRows(ctx, ch, { mcp = false, retired = false, plain = fal
 // Connects the agent to one of the servers that this computer has, or goes where they are added to it.
 export const mcpButton = () => `<div class="btns"><button type="button" class="b" data-act="${servers.length ? 'channel-add-mcp' : 'settings-jump'}" data-arg="mcp">${icon('plus', 14)}${tt('添加 MCP 服务…', 'Add an MCP server…')}</button></div>`
 
-// What somebody who waits to be admitted said, folded when it is long.
+// What somebody who waits to be admitted said, as text without the marks a bubble draws from, folded when it is long.
 const LONG = 200
 export function saidHtml(one) {
-    const lines = (one.words || []).map((said) => `<p>${one.group ? `<b>${esc(said.name || '')}</b> ` : ''}${esc(said.text)}</p>`).join('')
-    const text = (one.words || []).map((said) => said.text || '').join('\n')
+    const lines = (one.words || []).map((said) => `<p>${one.group ? `<b>${esc(said.name || '')}</b> ` : ''}${esc(plain(said.text))}</p>`).join('')
+    const text = (one.words || []).map((said) => plain(said.text)).join('\n')
     if (!lines) return ''
     return text.length <= LONG && text.split('\n').length <= 4 ? `<div class="ch-said">${lines}</div>`
         : `<details class="fold ch-said"><summary><span>${esc(text)}</span><i>${tt('展开', 'Show all')}</i><i>${tt('收起', 'Show less')}</i></summary>${lines}</details>`
@@ -209,7 +218,7 @@ async function login(account, who = c.id) {
             box.innerHTML = `<p class="c-done">✓ ${tt('已连接', 'Connected')}</p>`
             button.disabled = false
             return button.focus()
-        } else if (a.state !== 'connecting') { box.innerHTML = problem({ error: a.problem || a.reason || tt('没有接上', 'not connected') }, { title: tt('没有接上', 'Not connected') }); return }
+        } else if (a.state !== 'connecting') { box.innerHTML = problem({ error: reasonOf(a, kindOf(a.kind) || {}) || tt('没有接上', 'not connected') }, { title: tt('没有接上', 'Not connected') }); return }
         else {
             const shown = a.login || {}
             const html = `<p>${esc(words(shown.text))}</p>`

@@ -21,8 +21,8 @@ const day = (iso) => { const [, m, d] = String(iso || '').split('-'); return m &
 const took = (seconds, calls = 0) => formatDuration(seconds, { calls })
 
 function costCell(r) {
-    if (r.cost_usd > 0) return money(r.cost_usd) + (r.plan_usd > 0 ? `<small>+${money(r.plan_usd)}</small>` : '')
-    if (r.plan_usd > 0 || r.basis === 'plan') return mark(tt('订阅', 'plan'), 'eff') + (r.plan_usd > 0 ? `<small>${money(r.plan_usd)}</small>` : '')
+    if (r.cost_usd > 0) return money(r.cost_usd) + (r.plan_usd > 0 ? `<small>${tt('订阅内', 'in plan')} ${money(r.plan_usd)}</small>` : '')
+    if (r.plan_usd > 0 || r.basis === 'plan') return mark(tt('订阅内', 'in plan'), 'eff') + (r.plan_usd > 0 ? `<small>${money(r.plan_usd)}</small>` : '')
     if (r.unknown_calls || r.basis === 'unpriced') return mark(tt('价格未知', 'price unknown'), 'prop')
     return r.calls ? mark(tt('本地', 'local'), 'none') : '<span class="dim">—</span>'
 }
@@ -136,7 +136,7 @@ function renderBreakdown(u) {
 export async function draw(ctx) {
     c = ctx
     const u = await ctx.get('/api/agent/usage', { identity: ctx.id, range: stretch })
-    if (!u) return problem(failed.get('/api/agent/usage'), { title: tt('无法加载用量数据', 'Failed to load usage'), retry: 'settings' })
+    if (!u) return problem(failed.get('/api/agent/usage'), { title: tt('读不到用量', 'Failed to load usage'), retry: 'settings' })
     lastUsage = u
     const calls = u.calls || {}, days = u.days || [], today = u.today || {}
     const budgetAvailable = u.budget_available !== false && today.budget_available !== false
