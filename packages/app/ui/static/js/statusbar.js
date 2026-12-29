@@ -8,7 +8,7 @@ import { isOwn } from './branches.js'
 
 export const frameHtml = () => `<div class="pg-status" aria-label="${tt('工作区与状态', 'Workspace and status')}">`
     + `<button type="button" class="pick where" data-act="where-pick" data-tip="${tt('工作区', 'Workspace')}"></button>`
-    + `<button type="button" class="pick consent" data-act="consent-pick" data-tip="${tt('执行命令', 'Run commands')}" hidden></button>`
+    + `<button type="button" class="pick consent" data-act="consent-pick" hidden></button>`
     + `<span class="pg-status-meta" role="status"></span></div>`
 
 export function draw(app) {

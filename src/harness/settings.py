@@ -209,8 +209,8 @@ def _labels(*rows):
     return {value: _t(en, zh) for value, en, zh in rows}
 
 
-_LEVELS = _labels(("never", "Never", "从不"), ("ask_each", "Ask every time", "每次询问"),
-                  ("ask_once_session", "Ask once per conversation", "每个对话问一次"), ("allow", "Auto", "自动"))
+_LEVELS = _labels(("never", "Never", "不允许"), ("ask_each", "Ask every time", "每次都问"),
+                  ("ask_once_session", "Ask once per conversation", "每个对话问一次"), ("allow", "Don't ask", "不用问"))
 # Title, Chinese reference (English is in the schema), choice labels, then optional
 # input placeholder or short hint when the title alone leaves the effect unclear.
 _WORDS = {
@@ -243,7 +243,7 @@ _WORDS = {
                                  _labels(("default", "Default", "默认"), ("off", "Off", "关"), ("on", "On", "开"),
                                          ("on_events", "On events", "有事件时"), ("periodic", "Periodic", "定时"))),
     "model.think_interval": (_t("Think interval (no longer used)", "思考间隔（已不使用）"), "为旧配置保留，没有作用。", None),
-    "session.environment": (_t("Default environment", "新对话默认环境"),
+    "session.environment": (_t("Default environment", "默认环境"),
                             "新对话没有指定环境时：ask（每次都问，上次的选择高亮）、last（沿用上次的，不问），或一种环境（none，或已安装的扩展包提供的一种）。", None),
     "session.agents": (_t("Subtasks", "子任务"), "新对话里能不能分出子任务：off（不加载，对话里可以再打开）、on（一开始就加载）。",
                        _labels(("off", "Off until switched on", "默认关，需要时打开"), ("on", "On from the start", "一开始就打开"))),
@@ -255,20 +255,19 @@ _WORDS = {
     "environments.attach": (_t("Attach additional environments", "允许接入其他环境"),
                             "伙伴可不可以把另一种环境接进当前对话（任务需要别的环境才有的东西时）。", _LEVELS),
     "environments.rules": (_t("Rules for single environments", "单个环境的规则"), "给某一种环境单独定的档位，优先于上面的默认。", None),
-    "approvals.mode": (_t("Approvals in new chats", "新对话的审批"),
+    "approvals.mode": (_t("Approval mode", "审批方式"),
                        "新对话开始时怎么审批：plan（只读计划）、ask（操作前询问）、auto（自动执行工作区操作，高风险项询问）、full（完整权限，除硬安全底线外都不问）。",
                        _labels(("plan", "Plan", "计划"), ("ask", "Ask", "询问"),
                                ("auto", "Auto", "自动"), ("full", "Full Access", "完整权限"))),
-    "approvals.ask": (_t("Actions requiring approval", "需要批准的操作"),
+    "approvals.ask": (_t("Steps that ask you first", "哪些步骤先问你"),
                       "sensitive：环境认出的敏感步骤（凭据、付款、发送、删除、不可撤回）；programs：再加上每一个程序。",
-                      _labels(("sensitive", "Sensitive steps", "敏感步骤"), ("programs", "Every program too", "每个程序也要"))),
-    "approvals.programs": (_t("What a program may do outside its folder", "程序在自己文件夹之外能做什么"),
-                           "运行命令、联网、写别处的文件。读取不问；凭据文件和删除始终要问。", _LEVELS, None,
-                           _t("Commands, network access and file writes", "运行命令、联网和写入文件")),
+                      _labels(("sensitive", "Payments, sending, deleting and the like", "付款、发送、删除等"),
+                              ("programs", "These, and every program", "这些，再加上每个程序"))),
+    "approvals.programs": (_t("Commands, network access and writing outside its folder", "执行命令、联网、写它文件夹之外的文件"),
+                           "运行命令、联网、写别处的文件。读取不问；凭据文件和删除始终要问。", _LEVELS),
     "approvals.rules": (_t("Rules for single steps", "单种步骤的规则"),
                         "给一种步骤单独定的档位（command、network、write，加上匹配的程序、主机或文件夹），优先于上面的默认。", None),
-    "approvals.timeout_minutes": (_t("Approval timeout (minutes)", "审批超时时间（分钟）"), "无人回答时自动取消的等待分钟数（0：一直等待）。", None,
-                                  _t("No timeout", "一直等")),
+    "approvals.timeout_minutes": (_t("Approval timeout (no longer used)", "审批超时（已不使用）"), "为旧配置保留，没有作用。", None),
     "instructions.load": (_t("Instruction files scope", "指令文件加载范围"), "新对话开始时读的指令文件：all（你的和项目的）、user（只读你的）、off（都不读）。",
                           _labels(("all", "Yours and the project's", "你的和项目的"), ("user", "Yours only", "只读你的"), ("off", "None", "都不读"))),
     "instructions.files": (_t("Instruction file names", "指令文件名"), "每个目录里按顺序尝试的文件名，用第一个有内容的。", None,
@@ -310,7 +309,7 @@ _WORDS = {
 _SECTION_TITLES = {"learning": {"en": "Tasks", "zh": "任务"}}
 _SURFACES = {"general.thinking": ("tui",)}
 # Core settings that are read and kept but no longer do anything.
-_NOT_SHOWN = ("model.think_while_acting", "model.think_interval")
+_NOT_SHOWN = ("model.think_while_acting", "model.think_interval", "approvals.timeout_minutes")
 # Core settings few people need: a frontend may fold them away.
 _ADVANCED = ("model.max_output_tokens", "model.checker", "model.vision", "model.stream", "instructions.files",
              "instructions.root_markers", "instructions.max_bytes", "instructions.exclude", "packages.registry",
@@ -1080,7 +1079,7 @@ SURFACES = ("app", "tui")
 CATALOG_PAGES = (
     {"id": "general", "scope": "global", "title": {"en": "General", "zh": "通用"}, "aliases": ()},
     {"id": "model", "scope": "global", "title": {"en": "Models & External Agents", "zh": "模型与外部 Agent"}, "aliases": ("models", "models & providers")},
-    {"id": "safety", "scope": "global", "title": {"en": "Safety & Defaults", "zh": "权限与安全"}, "aliases": ("permissions", "computer")},
+    {"id": "safety", "scope": "global", "title": {"en": "Command-line Tasks", "zh": "命令行任务"}, "aliases": ("permissions", "computer", "safety & defaults", "权限与安全")},
     {"id": "rules", "scope": "global", "title": {"en": "Rules", "zh": "规则"}, "aliases": ("instructions",)},
     {"id": "skills", "scope": "global", "title": {"en": "Skills", "zh": "技能"}, "aliases": ()},
     {"id": "mcp", "scope": "global", "title": {"en": "MCP", "zh": "MCP 服务"}, "aliases": ("connectors", "integrations")},

@@ -10,7 +10,7 @@ default = "browser"
 kind = "choice"
 choices = ["desktop", "browser", "apps", "display"]
 about = "the computer kind a new conversation's environment choice highlights before there is a last choice (session.environment asks for each conversation); desktop: control this computer; browser: search and browse in isolated headless Chrome; apps: this computer's applications in the background (Windows, macOS, Linux on X11); display: applications on a display of the conversation's own, never your screen (Linux: a display server; Windows and macOS: a virtual machine)"
-title = { en = "Where a new conversation works first", zh = "新对话默认在哪里做事" }
+title = { en = "Where it uses the computer first", zh = "默认在电脑的哪里做" }
 about_zh = "还没有上次的选择时，新对话的环境选择里先高亮哪一种：desktop（控制这台电脑）、browser（在隔离的无头 Chrome 里搜索和浏览）、apps（在后台用这台电脑上的应用）、display（一块它自己的显示器）。"
 labels = { desktop = { en = "This computer's desktop", zh = "这台电脑的桌面" }, browser = { en = "A background browser", zh = "后台浏览器" }, apps = { en = "This computer's apps, in the background", zh = "这台电脑的应用（后台）" }, display = { en = "A display of its own", zh = "它自己的一块显示器" } }
 
@@ -205,7 +205,7 @@ default = 2.0
 kind = "float"
 bounds = [0.0, 600.0]
 about = "when_idle: seconds the user leaves the computer alone first"
-title = { en = "Seconds you must be away first", zh = "你离开多少秒后" }
+title = { en = "Seconds you must be away before it uses them", zh = "你离开几秒后它才能用鼠标键盘" }
 about_zh = "选“你离开电脑时”的时候：你离开电脑这么多秒之后它才操作。"
 
 [physical.max_hold_seconds]
@@ -221,14 +221,14 @@ about_zh = "一个伙伴占着鼠标键盘超过这么久，就让给排在后�
 default = true
 kind = "bool"
 about = "refuse an agent's step while the user uses the computer"
-title = { en = "Give way while you use the computer", zh = "你在用电脑时让开" }
+title = { en = "Stop while you use the mouse and keyboard", zh = "你用鼠标键盘时它停下" }
 about_zh = "你正在用电脑时，拒绝伙伴的这一步。"
 
 [physical.corner_stop]
 default = true
 kind = "bool"
 about = "the pointer in a corner of the screen stops the agent"
-title = { en = "A screen corner stops it", zh = "把指针移到屏幕角落就停" }
+title = { en = "Stop when you move the pointer to a corner of the screen", zh = "你把指针移到屏幕角落时它停下" }
 about_zh = "把鼠标指针移到屏幕的一个角落，伙伴就停下。"
 
 [privacy.level]

@@ -121,7 +121,7 @@ What an agent does and remembers is changed by telling it, not on these pages ([
 |---|---|
 | General | Language, theme, notifications, starting with the computer |
 | Models & External Agents | The models that are kept, under their sources, the default one, and the external agents; **Add a source** |
-| Safety & Defaults | What tasks ask before they do it, their limits, the real mouse and keyboard, and what they see of your other windows ([Permissions](/docs/configure/permissions/)) |
+| Command-line Tasks | What tasks ask before they do it, their limits, the real mouse and keyboard, and what they see of your other windows ([Permissions](/docs/configure/permissions/)) |
 | Rules | Your own `AGENTS.md`, and the `AGENTS.md` and `CLAUDE.md` of the connected folders |
 | Skills | The skills that tasks use |
 | MCP | The MCP servers |

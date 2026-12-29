@@ -4,8 +4,7 @@ description: "agent 何时可以使用你真实的鼠标和键盘、它会了解
 ---
 
 在你自己电脑上工作的 agent 可以接触到你的应用、账户和文件。本页的设置决定它能走多远。每项设置都是分级的：一个适用于所有情况的级别，以及为某个应用、窗口、操作类型、会话或
-agent 另设级别的规则。它们保存在 `~/.harness/config.toml` 中；app 中它们位于 **Settings → Mouse and keyboard** 和 **Settings → Permissions
-and limits**。
+agent 另设级别的规则。它们保存在 `~/.harness/config.toml` 中；app 中它们位于 **设置 › 命令行任务**。
 
 首次运行桌面或后台应用任务前，需要明确选择真实键鼠权限和其他窗口信息范围，没有直接回车就接受的默认答案；取消则不启动任务。已有明确配置及本次任务参数继续生效。屏幕录像默认关闭，不在首次使用时询问；录制 demo 供回放时再显式开启。
 
@@ -63,7 +62,7 @@ action = "clipboard"
 
 ### 修改它
 
-在 `harness` 里用 `/settings`，在 app 里用 **Settings → Mouse and keyboard**，或者直接编辑 `config.toml`：worker 每次在级别和规则变化时都会重新读取。eval 包的实验可以只为一次运行指定它们（`harness run EXPERIMENT
+在 `harness` 里用 `/settings`，在 app 里用 **设置 › 命令行任务**，或者直接编辑 `config.toml`：worker 每次在级别和规则变化时都会重新读取。eval 包的实验可以只为一次运行指定它们（`harness run EXPERIMENT
 --physical LEVEL`，`--allow-app`、`--ask-app` 和 `--deny-app` 在你的规则之后添加规则）。
 
 ### 你优先

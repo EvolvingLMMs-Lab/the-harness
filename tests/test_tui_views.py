@@ -531,7 +531,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.hours": 5.0}, lang="en")
         self.assertEqual([(row["page"], row["title"], tui_settings.shown(row["description"], row["value"]), row["scope"])
                           for row in rows],
-                         [("Safety & Defaults", "What programs may do", "Allow", "global"),
+                         [("Command-line Tasks", "What programs may do", "Allow", "global"),
                           ("Profile", "Cautious", "on", "identity"),
                           ("Profile", "Hours", "5.0", "identity")])   # the page's looks are left out
         only = tui_settings.settings_rows(self.SCHEMA, {}, None, pages=("General",), lang="en")
@@ -619,7 +619,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(tui_settings, "described", return_value={"approvals": self.SCHEMA["approvals"]}), \
                 mock.patch.object(views, "choose", side_effect=choose), mock.patch.object(views, "ask", side_effect=answered("3.5")):
             changed = await tui_settings.config_view("unused", client)
-        self.assertIn("Safety & Defaults › What programs may do", chosen[0][1][1])
+        self.assertIn("Command-line Tasks › What programs may do", chosen[0][1][1])
         self.assertTrue(chosen[0][1][1].rstrip().endswith("Ask each time"))
         self.assertEqual(client.posted, [("settings", {"key": "agent.hours", "value": 3.5})])
         store.update.assert_not_called()

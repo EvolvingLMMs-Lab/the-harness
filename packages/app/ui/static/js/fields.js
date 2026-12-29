@@ -57,7 +57,7 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
 function switchRows(name, spec, value, follows) {
     const control = (key, words, on) => {
         if (!(key in follows)) return toggle(on, said(words))
-        const choices = [{ value: 'on', label: tt(`跟随默认（${follows[key]}）`, `Follow default (${follows[key]})`) }, { value: '', label: tt('关', 'Off') }]
+        const choices = [{ value: 'on', label: tt(`跟随全局默认（${follows[key]}）`, `Follow global default (${follows[key]})`) }, { value: '', label: tt('关', 'Off') }]
         return selectTriggerHtml({ value: on ? 'on' : '', label: choices[on ? 0 : 1].label, attrs: `aria-label="${esc(said(words))}" data-select data-choices="${esc(JSON.stringify(choices))}"` })
     }
     return Object.entries(spec.labels).map(([key, words]) => `<div class="sr" data-name="${esc(name)}" data-type="switch" data-switch="${esc(key)}" data-map="${esc(JSON.stringify(value || {}))}">`

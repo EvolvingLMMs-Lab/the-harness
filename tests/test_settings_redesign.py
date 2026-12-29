@@ -54,8 +54,6 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
                             self.assertNotRegex(line, r"[\r\n]|the-harness\b|--[a-z]|[A-Z]+_[A-Z_]+|[a-z_]\.[a-z_]")
         for lang in ("en", "zh"):
             rows = {row["name"]: row for row in tui_settings.settings_rows(desc, {}, lang=lang)}
-            for section, key in (("approvals", "programs"),):
-                self.assertEqual(rows[f"{section}.{key}"]["hint"], desc[section][key]["hint"][lang])
             for section, key in (("instructions", "root_markers"), ("computer", "browser_area"), ("limits", "max_steps")):
                 row = rows[f"{section}.{key}"]
                 self.assertFalse(row["hint"])
@@ -83,7 +81,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
     def test_a_number_whose_zero_means_something_says_what(self):
         for section, keys in core_settings.described().items():
             for key, spec in keys.items():
-                if spec["type"] in ("int", "float") and "(0:" in spec["about"]["en"].replace("(0 = ", "(0: "):
+                if spec["shown"] and spec["type"] in ("int", "float") and "(0:" in spec["about"]["en"].replace("(0 = ", "(0: "):
                     self.assertTrue(spec["placeholder"], f"{section}.{key}")
                     self.assertNotRegex(" ".join(spec["placeholder"].values()), "0", f"{section}.{key}")
 

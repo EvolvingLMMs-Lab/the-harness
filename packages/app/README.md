@@ -25,7 +25,7 @@ desktop shell (`shell/`, a Tauri window) is installed, it opens the shell's wind
 | Calendar | Day, week, month, year, and schedule views of agent activity, refusals, sleep windows, and scheduled events |
 | Behavior tree | Read-only: the nodes with their judgments and actions, and the `Blackboard` as its second view |
 | Memory | Read-only: what it remembered and its history, by time, with search |
-| Settings | SSOT `CATALOG_PAGES` split into **Settings** (global: `General`, `Models & External Agents`, `Safety & Defaults`, `Rules`, `Skills`, `MCP`, `Packages`, `Data & About`) and **Customize** (of one partner: `Profile`, `Channels`, `Tools & Permissions`, `Budget`, `Usage`), with live cross-page search |
+| Settings | SSOT `CATALOG_PAGES` split into **Settings** (global: `General`, `Models & External Agents`, `Command-line Tasks`, `Rules`, `Skills`, `MCP`, `Packages`, `Data & About`) and **Customize** (of one partner: `Profile`, `Channels`, `Tools & Permissions`, `Budget`, `Usage`), with live cross-page search |
 | New partner | One card with what `/api/agent/presets` declares (name, look, model, persona, workspace; more: id, 24-hour limit, own folder). The first run shows it after the model. Import from OpenClaw or Hermes, or of a shared agent, is in it |
 
 The desktop shell raises system notifications from `/api/agent/notifications`.

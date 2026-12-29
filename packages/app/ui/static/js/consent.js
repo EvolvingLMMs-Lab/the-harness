@@ -192,12 +192,12 @@ const ruleText = (who) => word('rule', who)
 export const allowed = ({ who, held }) => (held ? held === ALLOW : who !== 'nobody')
 export const whoMay = (open) => ruleText(!allowed(open) ? 'nobody' : open.who === 'nobody' ? 'agent' : open.who)
 
-// The button beside the workspace under the composer, for the commands where the open window has them executed.
+// The button beside the workspace under the composer: what the commands are asked where the open window has them executed.
 // `own`: the person says something in this conversation.
 export const placeOf = (chat, own = chat === 'main') => (isWorkspace(chat) ? chat : own ? TERMINAL : null)
 export function pickHtml(id, chat, own) {
     const found = rule(id, placeOf(chat, own))
-    return found && `${icon('shield', 13)}<span>${esc(ruleText(found.who))}</span>${found.held ? icon('clock', 12) : ''}`
+    return found && `${icon('shield', 13)}<span>${esc(`${programText(EXECUTE)}${tt('：', ': ')}${ruleText(found.who)}`)}</span>${found.held ? icon('clock', 12) : ''}`
 }
 export function ruleItems(id, object, title) {
     const found = rule(id, object), later = word('consent', 'held')

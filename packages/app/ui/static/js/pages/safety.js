@@ -1,5 +1,5 @@
-// Settings › Safety & Defaults (Global): execution permission defaults, fine-grained approval
-// rules, global task limits, physical input & privacy guards, and workspace/display defaults.
+// Settings › Command-line Tasks (Global): what a task of `the-harness run` or a coding session asks before it does it, its limits,
+// the real mouse and keyboard, and where it works. What a partner may do is its own (Customize › Tools & Permissions).
 import { tt } from '../i18n.js'
 
 export const identity = false
@@ -7,9 +7,9 @@ export const identity = false
 export async function draw(ctx) {
     return ``
         + ctx.group(tt('审批', 'Approvals'), [
-            'approvals.mode', 'approvals.timeout_minutes', 'approvals.ask', 'approvals.programs', 'approvals.rules',
+            'approvals.mode', 'approvals.ask', 'approvals.programs', 'approvals.rules',
         ])
-        + ctx.group(tt('任务上限', 'Task limits'), [
+        + ctx.group(tt('上限', 'Limits'), [
             'limits.max_steps', 'limits.max_minutes', 'session.agents', 'limits.agent_depth', 'workspace.workers',
         ])
         + ctx.group(tt('键盘鼠标与隐私', 'Input & Privacy'), [

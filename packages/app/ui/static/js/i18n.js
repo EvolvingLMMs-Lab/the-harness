@@ -78,7 +78,7 @@ export const problemLines = (said) => (said ? Object.values(problemSaid(said)).f
 export const GLOBAL_SECTIONS = [
     ['general', '通用', 'General'],
     ['model', '模型与外部 Agent', 'Models & External Agents'],
-    ['safety', '权限与安全', 'Safety & Defaults'],
+    ['safety', '命令行任务', 'Command-line Tasks'],
     ['rules', '规则', 'Rules'],
     ['skills', '技能', 'Skills'],
     ['mcp', 'MCP 服务', 'MCP'],
@@ -96,8 +96,8 @@ export const SECTIONS = [...GLOBAL_SECTIONS, ...IDENTITY_SECTIONS]
 const ALL_SECTIONS = [
     ...SECTIONS,
     ['models', '模型与外部 Agent', 'Models & External Agents'],
-    ['permissions', '权限与安全', 'Safety & Defaults'],
-    ['computer', '权限与安全', 'Safety & Defaults'],
+    ['permissions', '命令行任务', 'Command-line Tasks'],
+    ['computer', '命令行任务', 'Command-line Tasks'],
     ['instructions', '规则', 'Rules'],
     ['connectors', 'MCP 服务', 'MCP'],
     ['integrations', 'MCP 服务', 'MCP'],

@@ -138,8 +138,8 @@ test('what commands can do is said once, where they are always allowed, and not 
 
 test('who may is seen, allowed and withdrawn where the commands are executed', async (t) => {
     const sent = await host(t, shown({ objects: [object(T, HERE), object(PAPERS, HERE, 'agent')] }))
-    assert.match(consent.pickHtml('ada', 'main'), /Ask first/)
-    assert.match(consent.pickHtml('ada', PAPERS), /Don't ask/)
+    assert.match(consent.pickHtml('ada', 'main'), />Run commands: Ask first</)
+    assert.match(consent.pickHtml('ada', PAPERS), />Run commands: Don't ask</)
     assert.equal(consent.pickHtml('ada', 'qq/1'), null)
     const items = (path) => Object.fromEntries(consent.ruleItems('ada', path, 'x').filter((one) => one.label).map((one) => [one.label, one]))
     await items(PAPERS)['Ask first'].run()
@@ -215,7 +215,7 @@ test('while the agent is stopped nothing is said to have entered', async (t) => 
     assert.doesNotMatch(first, /data-act|Allowed/)
     assert.deepEqual([...second.matchAll(/data-act="([^"]+)"/g)].map((m) => m[1]), ['ask-once', 'ask-refuse'])
     assert.equal(consent.count('ada'), 1)
-    assert.match(consent.pickHtml('ada', 'main'), /Ask first/)
+    assert.match(consent.pickHtml('ada', 'main'), />Run commands: Ask first</)
     assert.equal(consent.ruleItems('ada', T, 'x')[2].sub, 'Takes effect on resume')
 })
 

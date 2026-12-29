@@ -113,7 +113,7 @@ with your next message and sets up again what it needs.
 ## Side by side
 
 Each session works in a workspace of its own. `workspaces` under `[computer]` in
-`config.toml` (or **Settings › Safety & Defaults**) sets how many work at once, four by default,
+`config.toml` (or **Settings › Command-line Tasks**) sets how many work at once, four by default,
 and `displays` how many of them may be displays of their own, two by default. Beyond that, a new session parks the session that has waited longest for you
 (its workspace is given up, and your next message to it continues it), or waits until one ends.
 
@@ -151,7 +151,7 @@ them on when a task splits into parts that can run at the same time:
   `runtime={"agents": True}` in Python;
 - when the agent asks: it may request them, saying why, and they load once you agree.
 
-**Settings › Safety & Defaults** sets how deep they go once on:
+**Settings › Command-line Tasks** sets how deep they go once on:
 0 none, 1 (the default) the conversation's agent starts sub-agents and they start
 none, 2 theirs may start sub-agents too.
 
@@ -173,7 +173,7 @@ The agent does this from its programs:
 
 ## Budgets
 
-A session has limits on model calls and minutes (**Settings › Safety & Defaults**).
+A session has limits on model calls and minutes (**Settings › Command-line Tasks**).
 An experiment's `[budget]` can also cap dollars (`max_cost_usd`), counted only where the
 provider reports a cost (OpenRouter). A sub-agent's budget, `{"calls", "cost",
 "seconds"}`, is at most what its parent has left, and what it spends is charged to its
