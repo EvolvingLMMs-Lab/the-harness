@@ -106,6 +106,7 @@ class RequestTests(ChatCase):
         drawn = "".join(text for _, text in self.chat._asking())
         self.assertIn("Ada · Work directory\n  Once allowed, this command can do anything you can do on this computer.", drawn)
         self.assertIn("❯ 4. Later", drawn)
+        self.assertIn("Enter to answer · esc: Refuse", drawn)
         self.pick("Allow once")
         self.until(lambda: any("Exit 0" in line for line in self.printed))
         self.assertEqual(self.printed[-3:], ["✓ Allowed  $ echo hi  · Work directory", "$ echo hi  · Allowed · Exit 0", "  hi"])
@@ -118,7 +119,7 @@ class RequestTests(ChatCase):
     def test_refused(self):
         self.requested("echo hi")
         self.until(lambda: self.chat.ask is not None)
-        self.pick("Refuse")
+        self.chat._decline()  # Esc
         self.until(lambda: self.printed)
         self.assertEqual((self.printed, self.decided(), self.command()), (["⊘ Refused  $ echo hi  · Work directory"], [(T, "refuse", {"request": 1})], None))
 
@@ -143,6 +144,7 @@ class RequestTests(ChatCase):
         self.assertTrue(asked.wait(60))
         self.until(lambda: self.chat.ask is not None)
         self.assertEqual((self.chat.ask["what"], self.options()), ("Permission  Edit files\n  /x/a.txt", ["Yes, and don't ask again", "No", "Later"]))
+        self.assertEqual(self.chat.ask["no"], 1)  # what Esc is
         self.pick("Yes, and don't ask again")
         self.until(lambda: chosen and chosen[-1]["state"] != "waiting")
         self.assertEqual((chosen[-1]["state"], chosen[-1]["option"], self.decided()), ("allowed", "o1", [(T, "choose", {"request": 1, "option": "o1"})]))
@@ -152,7 +154,7 @@ class RequestTests(ChatCase):
         self.until(lambda: self.chat.ask is not None)
         self.pick("Always allow")
         self.assertEqual((self.options(), self.chat.ask["why"], self.decided()), (["Always allow", "Back"], requests.cost(HERE, True), []))
-        self.pick("Back")
+        self.chat._decline()  # Esc is Back there
         self.assertIn("Refuse", self.options())
         self.pick("Always allow")
         self.pick("Always allow")
@@ -231,12 +233,81 @@ class RequestTests(ChatCase):
     def test_later_keeps_it_among_those_that_are_listed(self):
         self.requested("echo hi")
         self.until(lambda: self.chat.ask is not None)
-        self.chat._decline()  # Esc
+        self.pick("Later")
         self.assertEqual((self.chat.ask, self.decided(), len(self.chat.requests)), (None, [], 1))
         self.assertIn("waits for you", str(self.chat._status()))
         lines = self.listed("Work directory")
         self.assertEqual([" ".join(line.split()) for line in lines], ["Work directory $ echo hi", "Work directory Ask first"])
         self.assertEqual(self.chat.ask["what"], "$ echo hi")
+
+    def test_a_command_answers_the_one_that_waits(self):
+        self.chat.submit("/approve")
+        self.assertEqual(self.chat.notes, ["Nothing waits here"])
+        self.requested("echo hi")
+        self.until(lambda: self.chat.ask is not None)
+        self.pick("Later")
+        self.chat.submit("/deny it is wrong")
+        self.chat.submit("/approve session")
+        self.assertEqual((self.chat.notes[1:], self.decided()), (["A refusal takes no reason: /deny", "Usage: /approve [always]"], []))
+        self.chat.submit("/approve")
+        self.assertEqual((self.decided(), self.chat.ask), ([(T, "allow once", {"request": 1})], None))
+        self.until(lambda: any("Exit 0" in line for line in self.printed))
+        self.requested("echo two")
+        self.until(lambda: self.chat.ask is not None)
+        self.pick("Later")
+        self.chat.submit("/approve always")
+        self.assertEqual((self.options(), len(self.decided())), (["Always allow", "Back"], 1))
+        self.pick("Back")
+        self.pick("Later")
+        self.chat.submit("/reject")
+        self.assertEqual(self.decided()[1:], [(T, "refuse", {"request": 2})])
+
+    def test_a_command_shows_what_was_not_shown_yet_before_it_is_answered(self):
+        self.chat.buffer.set_document(Document("/appro"))
+        self.requested("echo hi")
+        self.until(lambda: self.chat.requests)
+        self.chat.buffer.set_document(Document(""))
+        self.chat.submit("/approve")
+        self.assertEqual((self.chat.ask["what"], self.decided()), ("$ echo hi", []))
+
+    def test_of_several_that_wait_a_command_answers_the_one_that_is_picked(self):
+        lists, tasks = [], []
+        self.chat.app.create_background_task = tasks.append
+        self.chat._view = lambda view: view
+
+        async def choose(title, rows, **_):
+            lists.append((title, [" ".join(row.split()) for row in rows]))
+            return 1
+
+        for number in (1, 2, 3):
+            self.requested(f"echo {number}")
+            self.until(lambda: self.chat.ask is not None)
+            self.pick("Later")
+        with mock.patch.object(views, "choose", choose):
+            for command in ("/approve", "/deny"):
+                self.chat.submit(command)
+                asyncio.run(tasks.pop())
+        rows = [f"Work directory $ echo {number}" for number in (1, 2, 3)]
+        self.assertEqual(lists, [("Allow once", rows), ("Refuse", [rows[0], rows[2]])])
+        self.assertEqual(self.decided(), [(T, "allow once", {"request": 2}), (T, "refuse", {"request": 3})])
+
+    def test_shift_tab_changes_whether_commands_are_executed_without_asking(self):
+        def mode():
+            return "".join(text for _, text in self.chat._mode())
+
+        self.until(lambda: self.chat._rule() is not None or self.conversation.nudge())
+        self.assertEqual(mode(), "  ⏵⏵ Run commands: Ask first (shift+tab to cycle)")
+        self.chat._cycle_level()
+        self.assertEqual((self.options(), self.chat.ask["why"], self.decided()), (["Always allow", "Back"], requests.cost(HERE, True), []))
+        self.pick("Always allow")
+        self.assertEqual((mode(), self.decided()), ("  ⏵⏵ Run commands: Always allow (shift+tab to cycle)", [(T, "allow", {"program": "execute"})]))
+        self.chat._cycle_level()  # that it asks again holds at once
+        self.assertEqual((mode(), self.decided()[-1], self.chat.ask),
+                         ("  ⏵⏵ Run commands: Ask first (shift+tab to cycle)", (T, "withdraw", {"program": "execute"}), None))
+        self.decide("allow", program="execute")  # in the app
+        self.until(lambda: requests.allowed(self.chat._rule()))
+        self.conversation.chat = "c-1"  # a conversation on a platform is only read
+        self.assertIsNone(self.chat._rule())
 
     def test_what_is_typed_answers_no_request(self):
         self.chat.buffer.set_document(Document("1"))
@@ -331,8 +402,22 @@ class KeyTests(tui_chat.Driven):
         host.request("echo three")
         await self.until(lambda: chat.ask is not None)
         await self.press("\x1b")
-        await self.until(lambda: chat.ask is None)
-        self.assertEqual(len(host.posted("consent")), 1)
+        await self.until(lambda: len(host.posted("consent")) == 2)
+        self.assertEqual((host.posted("consent")[-1]["kind"], host.posted("consent")[-1]["content"]), ("refuse", {"request": 3}))
+
+    async def test_the_commands_and_shift_tab_by_the_keys(self):
+        host = RequestingHost()
+        chat = await self.open(host)
+        host.request("echo hi")
+        await self.until(lambda: chat.ask is not None)
+        await self.press("4", "/approve", "\r")
+        await self.until(lambda: host.posted("consent"))
+        await self.press("a draft", "\x1b[Z")
+        await self.until(lambda: chat.ask is not None)
+        await self.press("1")
+        await self.until(lambda: len(host.posted("consent")) == 2)
+        self.assertEqual([(body["kind"], body["content"]) for body in host.posted("consent")], [("allow once", {"request": 1}), ("allow", {"program": "execute"})])
+        self.assertEqual(chat.buffer.text, "a draft")  # it is there again
 
 
 del ChatCase
