@@ -535,7 +535,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(only, [])
 
     def test_a_setting_sits_on_the_page_the_app_has_it_on(self):
-        for name, page in (("agent.autostart", "general"), ("access.capabilities", "profile"), ("limits.max_steps", "safety"),
+        for name, page in (("agent.autostart", "general"), ("access.capabilities", "tools"), ("limits.max_steps", "safety"),
                            ("physical.level", "safety"), ("privacy.level", "safety"), ("agent.model", "profile"),
                            ("model.reasoning_effort", "model"), ("learning.mode", "skills"),
                            ("packages.registry", "packages"), ("data.keep_days", "about"),
@@ -656,7 +656,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "confirm", side_effect=AssertionError("going on asks nothing")):
             await tui_settings.identities_view(host, "neon")
-        self.assertEqual(["Identity paused" in row for row in shown[0]], [True, False])
+        self.assertEqual(["Paused" in row for row in shown[0]], [True, False])
         host.post.assert_called_once_with("/api/agent/resume", {"identity": "neon"})
 
 

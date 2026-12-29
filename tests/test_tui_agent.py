@@ -80,7 +80,7 @@ class MainConversationTests(TalkCase):
         conversation, following = self.follow()
         self.assertEqual(life_view.state_text(conversation.life), "")
         self.ada.pause()
-        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "Identity paused"))
+        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "Paused"))
         conversation.send("later")
         self.assertTrue(until(lambda: [row["text"] for row in conversation.waiting] == ["later"]))
         self.assertEqual(self.said(following), [])
