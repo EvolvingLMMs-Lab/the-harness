@@ -45,6 +45,7 @@ from ..core import format as formats, user_env
 from ..core.procs import file_lock, hidden_window_kwargs, service_environment
 from ..interpreter import python_launch, reached_by_link
 from ..paths import ROOT, home, third_party
+from ..texts import t
 
 
 # The keys of an [environment] table.
@@ -351,21 +352,21 @@ def install(environment: Environment, *, log=print) -> Environment:
         out.write(f"\n=== {time.strftime('%F %T')} {environment.name} {environment.hash}\n")
         out.flush()
         started = time.monotonic()
-        log(f"{environment.name}: installing its environment ({environment.directory}); log {path}")
+        log(t("environment", "installing", name=environment.name, directory=environment.directory, log=path))
         try:
             _install(environment, out, log=log)
         except Exception as error:
             out.write(f"FAILED: {error}\n")
             raise RuntimeError(f"{environment.name}: its environment did not install ({error}); see {path}") \
                 from None
-        log(f"{environment.name}: environment installed in {formats.duration(time.monotonic() - started)}")
+        log(t("environment", "installed", name=environment.name, time=formats.duration(time.monotonic() - started)))
     return environment
 
 
 def on_first_use(environment: Environment, what: str, *, log=print) -> Environment:
     """A frontend's environment (the terminal chat's prompt_toolkit and rich, pywebview, Playwright), installed when first needed, with progress and retry details sent to `log`."""
     if environment.installed() is None:
-        log(f"harness: installing {what} once, into {environment.directory} (log: {home() / 'logs' / f'install-{environment.name}.log'})")
+        log(t("environment", "once", what=what, directory=environment.directory, log=home() / "logs" / f"install-{environment.name}.log"))
         install(environment, log=log)
     return environment
 

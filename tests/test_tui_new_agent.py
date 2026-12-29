@@ -9,9 +9,15 @@ from unittest import mock
 
 from test_agent_creation import Alone, Host  # first: it finds the packages
 
-from harness.tui import views
-from harness.tui.new_agent import new_agent
+from helpers import speaking
+from harness.tui import new_agent, views
 from harness_agent import host
+
+
+def chosen(where, language="zh"):
+    """What is made in the form at the host `where`, which is in this language."""
+    with mock.patch.object(new_agent, "language", mock.AsyncMock(return_value=language)), speaking(language):
+        return asyncio.run(new_agent.new_agent(where))
 
 
 class FormTests(Alone):
@@ -27,7 +33,7 @@ class FormTests(Alone):
             said.extend([await check("小薇"), await check("小赛")])
 
         with mock.patch.object(views, "browse", browse), mock.patch.object(views, "ask", ask):
-            self.assertIsNone(asyncio.run(new_agent(Host(None), "zh")))
+            self.assertIsNone(chosen(Host(None)))
         self.assertEqual(said, ["已经有一个伙伴叫“小薇”，换一个名字", ""])
         self.assertEqual((shown[0][0], [row.split("  ")[0] for row in shown[0][1]]), ("新建伙伴", ["名字", "形象", "模型", "人设", "帮我写…", "工作区", "更多", "创建"]))
 
@@ -40,7 +46,7 @@ class FormTests(Alone):
             return "enter", rows.index("导入本机的 OpenClaw")
 
         with mock.patch.object(views, "browse", browse):
-            self.assertEqual(asyncio.run(new_agent(elsewhere, "zh")), {"id": "clawd", "name": "Clawd"})
+            self.assertEqual(chosen(elsewhere), {"id": "clawd", "name": "Clawd"})
         self.assertEqual(asked, [("/api/agent/take", {"action": "import", "kind": "openclaw"})])
 
     def test_a_refusal_is_said_over_the_card_which_keeps_what_was_chosen(self):
@@ -55,7 +61,7 @@ class FormTests(Alone):
             return wanted and ("enter", next(at for at, one in enumerate(rows) if one.startswith(wanted)))
 
         with mock.patch.object(views, "browse", browse), mock.patch.object(views, "ask", mock.AsyncMock(side_effect=["Nova", str(folder)])), mock.patch.object(views, "confirm", mock.AsyncMock(return_value=True)) as confirm:
-            self.assertIsNone(asyncio.run(new_agent(Host(None), "en")))
+            self.assertIsNone(chosen(Host(None), "en"))
         self.assertEqual(tops, ["", "", "", "", "✗ This folder cannot be its own folder. Choose an empty one"])
         self.assertEqual(confirm.await_args.args, ("Discard what you entered?",))
 
@@ -75,7 +81,7 @@ class FormTests(Alone):
             return shown.index("Mint")
 
         with mock.patch.object(views, "browse", browse), mock.patch.object(views, "choose", choose), mock.patch.object(views, "ask", ask), mock.patch.object(views, "failed", side_effect=AssertionError):
-            made = asyncio.run(new_agent(Host(None), "en"))
+            made = chosen(Host(None), "en")
         self.assertEqual(made, {"id": "nova", "name": "Nova"})
         found = self.made()
         self.assertEqual((found["name"], found["limit"], found["preset"]), ("Nova", 7.0, "ghost-mint"))

@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-import helpers  # noqa: F401
+from helpers import in_language
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
@@ -274,7 +274,7 @@ class InputTests(Driven):
         self.assertTrue(chat.help)
         self.assertEqual(chat.buffer.text, "")
         panel = self.text(chat._keys())
-        for expected in ("! for shell mode", "/ for commands", "@ for file paths", "ctrl+o to see the transcript", "ctrl+_ to undo",
+        for expected in ("! to run a command", "/ for commands", "@ for file paths", "ctrl+o to see the transcript", "ctrl+_ to undo",
                          "alt+p to switch model", "shift+tab to cycle approval level", "ctrl+s to stash prompt", "ctrl+g to edit in $EDITOR",
                          "/keybindings to customize"):
             self.assertIn(expected, panel)
@@ -361,9 +361,7 @@ class WorkingTests(Driven):
         await self.press("first", ENTER)
         await self.until(lambda: len(chat.unsent) == 1)
         self.assertEqual(self.text(chat._waits()), f"› [{word('message', 'waiting')}] first")
-        chat.lang = "zh"
-        self.assertEqual(self.text(chat._waits()), "› [等待中] first")
-        chat.lang = "en"
+        self.assertEqual(in_language("zh", lambda: self.text(chat._waits())), "› [等待中] first")
         self.assertIn(word("life", "paused"), self.text(chat._status()))
         await self.press("second", ENTER)
         await self.until(lambda: len(chat.unsent) == 2)
@@ -392,7 +390,7 @@ class WorkingTests(Driven):
         await self.press(ESC)
         await self.until(lambda: host.stopping and "Stopping" in self.text(chat._working()), 4)
         host.stopping = False  # that is over, and a new message led to another
-        await self.until(lambda: "esc to interrupt" in self.text(chat._working()), 4)
+        await self.until(lambda: "esc to stop" in self.text(chat._working()), 4)
         await self.press(ESC)
         await self.until(lambda: len(host.posted("stop")) == 2, 4)
         host.busy = host.stopping = False
@@ -414,13 +412,13 @@ class WorkingTests(Driven):
         chat = await self.open(host)
         await self.press("write something", ENTER)
         await self.until(lambda: chat.status == "RUNNING")
-        self.assertRegex(self.text(chat._working()), r"Working… \(\d+s · esc to interrupt\)")
+        self.assertRegex(self.text(chat._working()), r"Working… \(\d+s · esc to stop\)")
         host.live = {"job": "wake 7", "text": "", "reasoning": "", "since": time.time() - 75}
         await self.until(lambda: chat.live is not None)
-        self.assertRegex(self.text(chat._working()), r"Thinking… \(1m 1\ds · esc to interrupt\)")
+        self.assertRegex(self.text(chat._working()), r"Thinking… \(1m 1\ds · esc to stop\)")
         host.live = {**host.live, "step": {"step": "7.0", "path": "/notes.md", "program": "read", "files": [{"path": "C:/w/notes.md", "name": "notes.md"}], "state": "in progress"}}
         await self.until(lambda: bool(chat.live.get("step")))
-        self.assertRegex(self.text(chat._working()), r"Read notes\.md \(1m 1\ds · esc to interrupt\)")
+        self.assertRegex(self.text(chat._working()), r"Read notes\.md \(1m 1\ds · esc to stop\)")
         host.live = {**host.live, "text": "A **bold** start"}
         await self.until(lambda: chat.live["text"])
         self.assertIn("A bold start", "".join(part[1] for part in chat._writing().__pt_formatted_text__()))
@@ -684,7 +682,7 @@ class SettingsTests(Driven):
         self.assertEqual(raised.exception.code, "incomplete_history")
         out_file = self.data / "should_not_exist.txt"
         chat_bad.do_export(str(out_file))
-        await self.until(lambda: any("complete conversation history" in line for line in self.printed))
+        await self.until(lambda: any("Could not load the whole conversation" in line for line in self.printed))
         self.assertFalse(out_file.exists())
 
     async def test_failed_send_restores_draft_chips_ahead_of_new_input(self):

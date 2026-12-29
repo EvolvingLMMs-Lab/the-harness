@@ -23,6 +23,7 @@ what comes in them is told in lines starting with "—"."""
 
 import asyncio
 import difflib
+from http.client import HTTPException
 import io
 from itertools import zip_longest
 import locale
@@ -58,6 +59,7 @@ from rich.text import Text
 from rich.theme import Theme
 
 from .. import transcript
+from ..agent_text import took_text
 from ..core import format as formats
 from harness.runtime.safety.approval import say
 from ..core.lanes import Lanes
@@ -68,12 +70,14 @@ from ..problems import Problem, lines as problem_lines
 from .. import extensions, requests, spending
 from harness.runtime.learning.active import progress_line
 from ..terminal import APPROVE_WORDS, all_commands, command, find, item_lines
-from ..words import word as called
+from ..texts import TEXTS, t
+from ..words import speak, spoken, word as called
 from . import agent as life
 from . import editing, keymap as keymaps, keys, steps, terminal_setup, views
 from .answer import Answer
-from .commands import Commands
+from .commands import Commands, environment_name
 from .history import History
+from .settings import choice_name
 
 STYLE = Style.from_dict({"rule": "#585858", "status": "#8a8a8a", "status.state": "bold", "status.busy": "#d7875f",
                          "status.wait": f"bold {views.AMBER}", "status.hint": "#6c6c6c", "placeholder": "#6c6c6c",
@@ -110,12 +114,12 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 # Seconds within which a second Ctrl+C or Ctrl+D leaves, and a second Esc clears the input
 # (Claude Code: "a second press within 800ms exits").
 TWICE = 0.8
-# The status of a conversation that can no longer be followed (its session host is gone).
+# The status of a conversation whose session host does not answer, and the seconds between two looks whether it does again.
 LOST = "LOST"
+RECONNECT = 1.0
 FILE = re.compile(r'@"([^"]+)"|@(\S+)')
-# approvals.programs, in the order Shift+Tab goes through it, as the mode line says each.
-LEVELS = (("ask_each", "ask each time"), ("ask_once_session", "ask once per conversation"), ("allow", "allow"),
-          ("never", "never"))
+# approvals.programs, in the order Shift+Tab goes through it.
+LEVELS = ("ask_each", "ask_once_session", "allow", "never")
 # Records of a conversation kept for the transcript (Ctrl+O).
 KEPT = 5000
 # Messages that wait, as many as the live region shows.
@@ -201,7 +205,7 @@ class Chat(Commands):
                        wrap_lines=True, get_line_prefix=prompt, dont_extend_height=True)
         rule = Window(height=1, char="─", style=lambda: "class:shell" if self.buffer.text.startswith("!") else "class:rule")
         # The completions under the input, as many lines as there are (at most 8).
-        menu = ConditionalContainer(Window(CompletionsMenuControl(), height=lambda: min(len(
+        menu = ConditionalContainer(Window(Offered(), height=lambda: min(len(
             self.buffer.complete_state.completions), 8) if self.buffer.complete_state else 1, scroll_offsets=ScrollOffsets(1, 1),
             dont_extend_width=True, style="class:completion-menu"), has_completions)
         def line(left, right):
@@ -245,25 +249,25 @@ class Chat(Commands):
         return min(12, len(editing.rows(self.buffer.text, max(1, self._columns() - 2))))
 
     def _busy(self) -> bool:
-        return (self.status in ("RUNNING", "starting") or bool((self.live or {}).get("step"))) and self.ask is None
+        return (self.status in ("RUNNING", "starting") or self.status != LOST and bool((self.live or {}).get("step"))) and self.ask is None
 
     def _working(self):
         """The line over the input while it works: what it does, for how long, how to stop it."""
         now = time.time()
         frame = SPINNER[int(now * 8) % len(SPINNER)]
         if self.status == "starting":
-            words, stop = (self.starting or "Starting") + "…", ""
+            words, stop = f"{self.starting or t('doing', 'starting')}…", ""
         elif self.interrupted:
-            words, stop = "Stopping…", ""
+            words, stop = t("doing", "stopping"), ""
         else:
-            label = steps.doing(self.live, self.lang) if self.live else ""
-            words = formats.clip(label, 100) if label else "Thinking…" if self.live and not self.live["text"] else "Working…"
+            label = steps.doing(self.live) if self.live else ""
+            words = formats.shorten(label, max(self._columns() - 30, 20)) if label else t("doing", "thinking") if self.live and not self.live["text"] else t("doing", "working")
             key = self.keymap.key("chat:cancel") if self.status == "RUNNING" else ""
-            stop = f" · {key} to interrupt" if key else ""
+            stop = t("doing", "stop it", key=key) if key else ""
         since = ((self.live or {}).get("step") or {}).get("time") or (self.live or {}).get("since") or self.since
         if since is None:
             since = self.since = now
-        return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({_elapsed(now - float(since))}{stop})")]
+        return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({took_text(int(now - float(since)))}{stop})")]
 
     def _waits(self):
         """The messages that wait until the identity goes on, each on a line."""
@@ -271,9 +275,9 @@ class Chat(Commands):
         out = []
         for row in self.unsent[:WAITING_ROWS]:
             first, _, more = str(row.get("text") or "").partition("\n")
-            out += [("class:queued", f"› [{called('message', 'waiting', self.lang)}] {formats.clip(first, room)}" + (" …" if more else "")), ("", "\n")]
+            out += [("class:queued", f"› [{called('message', 'waiting')}] {formats.shorten(first, room)}" + (" …" if more else "")), ("", "\n")]
         if len(self.unsent) > WAITING_ROWS:
-            out += [("class:queued", f"  and {len(self.unsent) - WAITING_ROWS} more"), ("", "\n")]
+            out += [("class:queued", t("doing", "and more", count=len(self.unsent) - WAITING_ROWS)), ("", "\n")]
         return out[:-1]
 
     def _show_live_thinking(self) -> bool:
@@ -314,13 +318,13 @@ class Chat(Commands):
         status = self.status
         state = None
         if status == LOST:
-            state = ("class:status.wait", "● not connected")
+            state = ("class:status.wait", "● " + t("status", "not connected"))
         elif status == "WAITING_FOR_CONFIRMATION" or self.ask is not None or self.requests or self.elsewhere:
-            state = ("class:status.wait", "● waits for you")
+            state = ("class:status.wait", "● " + t("status", "waits for you"))
         elif status not in (None, "IDLE", "RUNNING", "starting"):
             state = ("class:status.state", "● " + word(status))
         if isinstance(self.conversation, life.AgentChat):
-            title = f"{self.conversation.title} (read only)" if self.conversation.read_only else self.conversation.title if self.conversation.about or self.conversation.is_branch else None
+            title = t("status", "read only", title=self.conversation.title) if self.conversation.read_only else self.conversation.title if self.conversation.about or self.conversation.is_branch else None
             effort = getattr(self.conversation, "effort", None) or self.model_effort
             opts = getattr(self.conversation, "model_options", None) or self.model_options
             opts_label = ", ".join(f"{k}={v}" for k, v in opts.items()) if isinstance(opts, dict) and opts else None
@@ -331,7 +335,7 @@ class Chat(Commands):
             parts = [progress_line(self.learning, short=True) if self.learning else None, self._identity_part(),
                      self.model, self.workspace or (self.environment[0] if self.environment and
                                                     self.conversation is None else None),
-                     f"session {self.session}" if self.session else None]
+                     t("status", "session", session=self.session) if self.session else None]
         out = [state] if state else []
         # What the hint leaves of the line. When not all fits, the model has its short name (without its provider), and then a part that does not fit
         # is left out.
@@ -375,55 +379,55 @@ class Chat(Commands):
     def _hint(self):
         """The left of the line under the input, as Claude Code's footer says it."""
         if self.waiting is not None:
-            return [("class:status.wait", "  waiting · esc to cancel")]
+            return [("class:status.wait", t("hint", "cancel"))]
         leave = self.armed.get("leave")
         if leave and time.time() - leave[1] < TWICE:
-            return [("class:status.wait", f"  Press {leave[0]} again to exit")]
+            return [("class:status.wait", t("hint", "leave", key=leave[0]))]
         if self.search is not None:
             return []
         if self.buffer.text.startswith("!"):
-            return [("class:shell", "  ! for shell mode")]
+            return [("class:shell", t("hint", "shell"))]
         if self.vim:
-            mode = "INSERT" if self.app.vi_state.input_mode in (InputMode.INSERT, InputMode.INSERT_MULTIPLE) else \
-                "REPLACE" if self.app.vi_state.input_mode in (InputMode.REPLACE, InputMode.REPLACE_SINGLE) else "NORMAL"
+            mode = t("hint", "insert") if self.app.vi_state.input_mode in (InputMode.INSERT, InputMode.INSERT_MULTIPLE) else \
+                t("hint", "replace") if self.app.vi_state.input_mode in (InputMode.REPLACE, InputMode.REPLACE_SINGLE) else t("hint", "normal")
             return [("class:status.hint", f"  -- {mode} --")]
         if self.stash is not None:
-            return [("class:status.hint", "  Stashed (comes back after you send)")]
-        return [("class:status.hint", "" if self.buffer.text else "  ? for shortcuts")]
+            return [("class:status.hint", t("hint", "stashed"))]
+        return [("class:status.hint", "" if self.buffer.text else t("hint", "shortcuts"))]
 
     def _mode(self):
         """The approval level, and the key that changes it: in the conversation with an identity whether it executes commands without asking."""
         key = self.keymap.key("chat:cycleMode")
-        level = f"approvals: {dict(LEVELS).get(self.level, self.level)}" if not self._identity_chat() else \
-            f"{requests.program_text(requests.EXECUTE)}: {requests.rule_text(self._rule())}"
+        level = t("status", "approvals", level=choice_name("approvals", "programs", self.level)) if not self._identity_chat() else \
+            t("line", "about", what=requests.program_text(requests.EXECUTE), said=requests.rule_text(self._rule()))
         return [("class:mode", f"  ⏵⏵ {level}"),
-                ("class:status.hint", f" ({key} to cycle)" if key else "")]
+                ("class:status.hint", t("hint", "cycle", key=key) if key else "")]
 
     def _searching(self):
         search = self.search
-        return [("class:search", ("no matching prompt: " if search["failed"] else "search prompts: ") + search["query"])]
+        return [("class:search", (t("hint", "no prompt") if search["failed"] else t("hint", "prompts")) + search["query"])]
 
     def _asking(self):
         """An approval as Claude Code asks a permission: what it is about to do, why it waits
         for you, the answers by number, and a line for a note when Tab opened one."""
         ask = self.ask
         what = ask["what"].replace("\n", "\n  ")
-        out = [("class:ask.title", "● Approval needed\n"), ("class:ask", f"  {what}\n")]
+        out = [("class:ask.title", t("approval", "title")), ("class:ask", f"  {what}\n")]
         if ask.get("why"):
             out.append(("class:ask.why", f"  {ask['why']}\n"))
-        out.append(("", "\n  Do you want to proceed?\n"))
+        out.append(("", t("approval", "proceed")))
         for number, (_, words) in enumerate(ask["options"], 1):
             selected = number - 1 == ask["at"]
             out += [("class:ask.selected" if selected else "", f"  {'❯' if selected else ' '} {number}. {words}"),
                     ("", "\n")]
         tab, no = self.keymap.key("confirm:addNote"), self.keymap.key("confirm:no")
         if ask.get("request"):
-            out.append(("class:status.hint", "  Enter to answer" + (f" · {no}: {ask['options'][ask['no']][1]}" if no else "")))
+            out.append(("class:status.hint", f"  {t('approval', 'enter')}" + (f" · {no} {ask['options'][ask['no']][1]}" if no else "")))
         elif ask["note"]:
-            out.append(("class:status.hint", f"  Type the note below · Enter to answer with it · {tab} to close it"))
+            out.append(("class:status.hint", f"  {t('approval', 'note open', tab=tab)}"))
         else:
             out.append(("class:status.hint", "  " + " · ".join(part for part in (
-                "Enter to answer", f"{no} to decline" if no else "", f"{tab} to add a note" if tab else "") if part)))
+                t("approval", "enter"), t("approval", "decline", no=no) if no else "", t("approval", "add note", tab=tab) if tab else "") if part)))
         return out
 
     def shortcuts(self) -> list:
@@ -431,27 +435,27 @@ class Chat(Commands):
         laid out: what starts an input, then `key to action` for every key that works here."""
         def row(action, words):
             key = self.keymap.key(action)
-            return f"{key} to {words}" if key else None
+            return t("keys", "does", key=key, words=words) if key else None
 
         session = not self._identity_chat()
         newline = [key for key in self.keymap.of("chat:newline")]
         reported = terminal_setup.shift_enter()
         if reported != "native":
             newline = [key for key in newline if key != "shift+enter"]
-        first = [row("chat:submit", "send"), "! for shell mode", "!! to run without sending", "/ for commands", "@ for file paths",
-                 row("autocomplete:accept", "complete"), "\\⏎ for newline", row("chat:cancel", "stop"),
-                 "esc esc to clear input" if self.keymap.key("chat:cancel") == "esc" else None, row("app:interrupt", "stop, twice to leave")]
-        second = [row("chat:cycleMode", "cycle approval level"),
-                  row("app:toggleTranscript", "see the transcript"),
-                  row("app:toggleTimeline", "see the timeline") if session else None,
-                  (" or ".join(newline[:2]) + " for newline") if newline else None,
+        first = [row("chat:submit", t("keys", "send")), t("keys", "shell"), t("keys", "shell only"), t("keys", "commands"), t("keys", "files"),
+                 row("autocomplete:accept", t("keys", "complete")), t("keys", "newline typed"), row("chat:cancel", t("keys", "stop")),
+                 t("keys", "clear") if self.keymap.key("chat:cancel") == "esc" else None, row("app:interrupt", t("keys", "stop or leave"))]
+        second = [row("chat:cycleMode", t("keys", "cycle")),
+                  row("app:toggleTranscript", t("keys", "transcript")),
+                  row("app:toggleTimeline", t("keys", "timeline")) if session else None,
+                  (t("keys", "or").join(newline[:2]) + t("keys", "newline")) if newline else None,
                   "shift+enter: /terminal-setup" if reported == "setup" else None,
-                  " ".join(filter(None, (self.keymap.key("history:previous"), self.keymap.key("history:next")))) + " for history",
-                  row("history:search", "search history"), row("chat:clearInput", "redraw")]
-        third = [row("chat:undo", "undo"), "ctrl+z to suspend" if sys.platform != "win32" else None,
-                 row("chat:imagePaste", "paste images"), row("chat:modelPicker", "switch model"),
-                 row("chat:stash", "stash prompt"), row("chat:externalEditor", "edit in $EDITOR"),
-                 row("app:exit", "delete, twice to leave"), "readline keys to edit", "/keybindings to customize"]
+                  " ".join(filter(None, (self.keymap.key("history:previous"), self.keymap.key("history:next")))) + t("keys", "history"),
+                  row("history:search", t("keys", "search")), row("chat:clearInput", t("keys", "redraw"))]
+        third = [row("chat:undo", t("keys", "undo")), t("keys", "suspend") if sys.platform != "win32" else None,
+                 row("chat:imagePaste", t("keys", "paste")), row("chat:modelPicker", t("keys", "model")),
+                 row("chat:stash", t("keys", "stash")), row("chat:externalEditor", t("keys", "editor")),
+                 row("app:exit", t("keys", "delete or leave")), t("keys", "readline"), t("keys", "customize")]
         return [[text for text in column if text] for column in (first, second, third)]
 
     def shortcut_rows(self, room: int) -> list:
@@ -459,9 +463,9 @@ class Chat(Commands):
         columns = self.shortcuts()
         every = [text for column in columns for text in column]
         for count in range(len(columns), 0, -1):
-            widths = [max(map(len, column)) + 3 for column in columns]
+            widths = [max(map(formats.cells, column)) + 3 for column in columns]
             if sum(widths) - 3 <= room or count == 1:
-                return ["".join(map(str.ljust, row, widths)).rstrip() for row in zip_longest(*columns, fillvalue="")]
+                return ["".join(map(formats.fit, row, widths)).rstrip() for row in zip_longest(*columns, fillvalue="")]
             size = -(-len(every) // (count - 1))
             columns = [every[at:at + size] for at in range(0, len(every), size)]
 
@@ -780,7 +784,7 @@ class Chat(Commands):
             if generation != self.generation:
                 return
             if found is None:
-                self.note("No image on the clipboard.", "yellow")
+                self.note(t("conversation", "no image"), "yellow")
             else:
                 self._later(lambda: generation == self.generation and self.buffer.insert_text(self.attachments.image(found)))
 
@@ -841,17 +845,15 @@ class Chat(Commands):
             return {}
 
     def language(self) -> str:
-        """Resolved UI language ('zh' or 'en') from general.language or system locale."""
-        from . import settings as tui_settings
-
-        return tui_settings.lang_of(self.settings_values())
+        """The language that is spoken here ('zh' or 'en'), for what a package says."""
+        return spoken()
 
     def _read_settings(self):
         """What settings say of the chat (via /api/app/settings when host is connected, else config.toml)."""
         from . import settings as tui_settings
 
         values = self.settings_values()
-        self.lang = tui_settings.lang_of(values)
+        speak(tui_settings.lang_of(values))
         if not values:
             return
         approvals = values.get("approvals") or {}
@@ -876,8 +878,7 @@ class Chat(Commands):
             else:
                 self._ask_always(rule)
             return
-        names = [name for name, _ in LEVELS]
-        level = names[(names.index(self.level) + 1) % len(names)] if self.level in names else names[0]
+        level = LEVELS[(LEVELS.index(self.level) + 1) % len(LEVELS)] if self.level in LEVELS else LEVELS[0]
         try:
             self._update_settings({"approvals": {"programs": level}})
         except Exception as error:  # noqa: BLE001
@@ -1005,12 +1006,12 @@ class Chat(Commands):
         """What leaving says: the agent goes on, how to come back, how to stop it."""
         conversation = self.conversation
         if isinstance(conversation, life.AgentChat) and self.host is not None:
-            name = (self.identity or {}).get("name") or "The agent"
-            lines = [f"{name} goes on in the background.", "  the-harness             come back to it",
-                     "  the-harness host stop   stop it (and what runs in it)"]
+            name = (self.identity or {}).get("name") or t("leave", "the agent")
+            lines = [t("leave", "agent goes on", name=name), t("leave", "agent back"),
+                     t("leave", "agent stop")]
         elif conversation is not None and self.status not in (*ENDED, LOST, None) and self.host is not None:
-            lines = ["The conversation goes on in the background.", "  the-harness -c          come back to it",
-                     "  the-harness host stop   stop the session host (and what runs in it)"]
+            lines = [t("leave", "goes on"), t("leave", "back"),
+                     t("leave", "stop")]
         else:
             return
         for line in lines:
@@ -1032,7 +1033,7 @@ class Chat(Commands):
             self._first_message()
             return
         generation = self.generation
-        self.before_start, self.status, self.starting = None, "starting", "Connecting to the session host"
+        self.before_start, self.status, self.starting = None, "starting", t("start", "connecting")
 
         def connect():
             try:
@@ -1078,7 +1079,7 @@ class Chat(Commands):
             return
         self.status, self.starting = None, None
         self.identity_chat_error = str(error)
-        self.problem(error, "the identity's conversation is not available: ")
+        self.problem(error, t("conversation", "agent unavailable"))
         if isinstance(error, RemoteError):
             self._open_environment()  # the host answers: ask it where the conversation works
 
@@ -1102,7 +1103,7 @@ class Chat(Commands):
             if kind == "reply":
                 self.answers.append(str(record.get("text") or ""))
             if kind != "user" or record.get("history") or not self._pop_echo(record.get("text")):
-                self._print(*[part for text, style in life.lines(record, self.lang)
+                self._print(*[part for text, style in life.lines(record)
                               for part in ((Answer(style), Text("")) if text == "answer" else (Text(text, style=style),))])
         self.app.invalidate()
 
@@ -1191,12 +1192,12 @@ class Chat(Commands):
             self._put(combined, merged or None)
         else:
             self._put(text, kept)
-        self.note("  Your message is back in the input box.")
+        self.note(t("conversation", "back in the box"))
 
     def _client(self):
         """The identity's /api/agent routes on the host; None (and a note) without an identity."""
         if not getattr(self, "identity", None):
-            self.note("This is an agent's: the-harness --identity ID", "yellow")
+            self.note(t("conversation", "only an agent"), "yellow")
             return None
         return life.Client(self._host(), self.identity["id"])
 
@@ -1207,9 +1208,9 @@ class Chat(Commands):
 
         here = os.getcwd().replace(os.path.expanduser("~"), "~", 1)
         identity = getattr(self, "identity", None)
-        who = [part for part in (self.model, f"as {identity['name']}" if identity else None) if part]
+        who = [part for part in (self.model, t("conversation", "as", name=identity['name']) if identity else None) if part]
         self._print(Text.assemble(("▌ ", "#af87ff"), ("The Harness", "bold"), (f" v{__version__}", "dim")),
-                    Text.assemble(("▌ ", "#af87ff"), (" · ".join(who) or "no model yet: /login", "dim")),
+                    Text.assemble(("▌ ", "#af87ff"), (" · ".join(who) or t("conversation", "no model"), "dim")),
                     Text.assemble(("▌ ", "#af87ff"), (here, "dim")), Text(""))
         if warning := getattr(self.start, "warning", None):
             self.note(warning, "yellow")
@@ -1250,6 +1251,10 @@ class Chat(Commands):
         app.renderer.reset(leave_alternate_screen=False)
         app.renderer.request_absolute_cursor_position()
         app.invalidate()
+
+    def _between(self, title: str) -> None:
+        """The line between two conversations."""
+        self._print(Text(f"── {title} " + "─" * 40, style="dim"))
 
     def _redraw(self):
         """Ctrl+L: draw the whole terminal again, keeping the input and the conversation."""
@@ -1308,13 +1313,15 @@ class Chat(Commands):
         self.live, self.unsent, self.since = None, [], None
         self.requests, self.elsewhere, self.put_off, self.answering = [], 0, set(), set()
         self._transcript_records = None
-        self.seen, self.answers, self.interrupted = [], [], False
+        self.seen, self.answers, self.interrupted, self.unread = [], [], False, False
         if isinstance(conversation, life.AgentChat):
             self.skills = []
         self.instruction_files = []  # (label, path) of each instruction file the conversation read
         self.status = getattr(conversation, "status", None)
         self._reset()
         generation, stop = self.generation, self.stop
+        if records is None:
+            records = conversation.records(stop=stop) if isinstance(conversation, life.AgentChat) else _records(conversation, self.host, stop)
 
         def read():
             try:
@@ -1324,15 +1331,10 @@ class Chat(Commands):
                     self._later(self._described, generation, agent)
             except Exception:
                 pass
-            try:
-                for record in records if records is not None else conversation.records(stop=stop):
-                    if generation != self.generation:
-                        return
-                    self._later(self.show, record, generation)
-            except HostGone as error:
-                self._later(self._lost, generation, error)
-            except Exception as error:
-                self._later(self._lost, generation, error, "the conversation cannot be read any more: ")
+            for record in records:
+                if generation != self.generation:
+                    return
+                self._later(self._came, record, generation)
 
         threading.Thread(target=read, daemon=True).start()
 
@@ -1340,19 +1342,41 @@ class Chat(Commands):
         if generation == self.generation:
             self.model, self.workspace = agent.get("model") or self.model, agent.get("workspace")
 
-    def _lost(self, generation, error, lead=""):
-        """The conversation shown can no longer be followed: say why, and stop showing it as working."""
+    def _came(self, record: dict, generation):
+        """What the conversation shown gave: a record, that its host does not answer or does again, or that something in it cannot be read, which is said once and left."""
         if generation != self.generation:
             return
-        self.host = None
-        self.problem(error, lead)
-        if self.status not in ENDED:
-            self.status, self.interrupted, self.live = LOST, False, None
-            self._asked(None)
+        if record.get("event") == "connection":
+            return self._connection(record["error"], record.get("host"))
+        error = record.get("error") if record.get("event") == "unread" else None
+        if error is None:
+            try:
+                self.show(record)
+            except Exception as unread:  # noqa: BLE001 - the next one is shown
+                error = unread
+        if error is None:
+            self.unread = False
+        elif not self.unread:
+            self.unread = True
+            said = t("conversation", "unreadable")
+            if isinstance(error, Problem):
+                self.problem(error, t("line", "about", what=said, said=""))
+            else:
+                self.note(said, "red")
 
-    def show(self, record: dict, generation=None):
-        if generation is not None and generation != self.generation:
-            return
+    def _connection(self, error, host=None):
+        """The host does not answer (`error`): nothing is shown as working until it does again."""
+        self.host = host
+        if error is not None:
+            self.note(t("conversation", "lost"), "yellow")
+            if self.status not in ENDED:
+                self.status, self.interrupted = LOST, False
+        else:
+            self.note(t("conversation", "found again"))
+            self.status = self.conversation.status
+        self.app.invalidate()
+
+    def show(self, record: dict):
         if record.get("agent_chat") is not None:
             self._agent_show(record)
             return
@@ -1399,7 +1423,7 @@ class Chat(Commands):
         keys_ = asked.get("keys") or {}
         what = asked["text"] if asked["kind"] == "physical_request" else asked["text"].capitalize()
         why = keys_.get("why") if not keys_.get("sensitive") else None
-        self._asked({"what": what, "why": f"Why it asks: {why}" if why else "It waits for you before it does this.",
+        self._asked({"what": what, "why": t("approval", "why it asks", why=why) if why else t("approval", "waits"),
                      "options": transcript.approval_options(asked), "request_id": record.get("id")})
 
     def _asked(self, ask):
@@ -1426,7 +1450,7 @@ class Chat(Commands):
 
     def _requests_now(self, waits: list, elsewhere: int):
         if elsewhere > self.elsewhere:
-            self.note(f"— {elsewhere} request{'s' if elsewhere > 1 else ''} elsewhere · /requests")
+            self.note(t("approval", "elsewhere now", count=elsewhere))
         self.requests, self.elsewhere = waits, elsewhere
         now = {requests.key(one) for one in waits}
         self.put_off &= now
@@ -1458,13 +1482,13 @@ class Chat(Commands):
         shown, room = editing.rows(text, max(10, size.columns - 2)), max(3, size.rows - 16)
         if len(shown) > room:  # the whole of it is above the box
             self._print(Text(text))
-            text = f"{text[:shown[room - 2][1]]}\n… {len(shown) - room + 1} more lines above"
+            text = t("approval", "more above", text=text[:shown[room - 2][1]], count=len(shown) - room + 1)
         options = [(requests.ONCE, called("answer", requests.ONCE)), *([(requests.ALWAYS, called("answer", requests.ALLOW))] if rule == "nobody" else []),
-                   (requests.REFUSE, called("answer", requests.REFUSE)), (requests.LATER, "Later")]
+                   (requests.REFUSE, called("answer", requests.REFUSE)), (requests.LATER, t("approval", "later"))]
         about = requests.about(one, self.identity["name"], getattr(self.conversation, "consent", None))
         why = "\n  ".join(filter(None, (about, requests.cost(one))))
         if "options" in one:
-            options = [*(((requests.CHOOSE, row["optionId"]), requests.exact(row["name"])) for row in one["options"]), (requests.LATER, "Later")]
+            options = [*(((requests.CHOOSE, row["optionId"]), requests.exact(row["name"])) for row in one["options"]), (requests.LATER, t("approval", "later"))]
             why = about
         later, refuse = len(options) - 1, requests.plain(one, False)
         self._asked({"what": text, "why": why, "options": options, "request": one, "at": later,
@@ -1473,7 +1497,7 @@ class Chat(Commands):
     def _ask_always(self, one: dict):
         """The box that confirms that something is always allowed; `one` is the request it is from, or only has the `object` and `where`."""
         self._asked({"what": f"{requests.always_text(one)} · {requests.name_of(one['object'], getattr(self.conversation, 'consent', None))}", "why": requests.cost(one, True),
-                     "options": [(requests.ALLOW, called("answer", requests.ALLOW)), (requests.BACK, "Back")], "request": one, "at": 1, "no": 1})
+                     "options": [(requests.ALLOW, called("answer", requests.ALLOW)), (requests.BACK, t("approval", "back"))], "request": one, "at": 1, "no": 1})
 
     def _answer_request(self, one: dict, kind):
         """Answer what is requested with one of the options of its box."""
@@ -1498,7 +1522,7 @@ class Chat(Commands):
         """/approve and /deny in the conversation with an identity: for what waits here, the one that is picked when there are several. What was not
         shown in its box yet is shown there first."""
         if words and not (allow and words.lower() == "always"):
-            self.note("Usage: /approve [always]" if allow else "A refusal takes no reason: /deny", "red")
+            self.note(t("approval", "usage") if allow else t("approval", "no reason"), "red")
             return
         waits = [one for one in self.requests if requests.key(one) not in self.answering]
         found = getattr(self.conversation, "consent", None) or {}
@@ -1514,12 +1538,12 @@ class Chat(Commands):
 
         async def pick():
             title = called("answer", requests.ONCE if allow and not words else requests.ALLOW if allow else requests.REFUSE)
-            picked = await self._view(views.choose(title, [requests.line(one, found) for one in waits], hint="↑↓ move · Enter answer · type filter · Esc back"))
+            picked = await self._view(views.choose(title, [requests.line(one, found) for one in waits], hint=t("approval", "pick")))
             if picked is not None and waits[picked] in self.requests:
                 answer(waits[picked])
 
         if not waits:
-            self.note("Nothing waits here" + (f" · {self.elsewhere} elsewhere: /requests" if self.elsewhere else ""))
+            self.note(t("approval", "nothing") + (t("approval", "elsewhere", elsewhere=self.elsewhere) if self.elsewhere else ""))
         elif len(waits) == 1:
             answer(waits[0])
         else:
@@ -1545,11 +1569,12 @@ class Chat(Commands):
             self.conversation.consent = answer
             self.requests = [row for row in requests.unanswered(answer) if not self.conversation.about or row["object"] == self.conversation.about]
             if answer["waits"]:
-                self.note(f"— {called('answer', kind)}: {called('consent', 'held')}")
+                self.note("— " + t("line", "about", what=called("answer", kind), said=called("consent", "held")))
             elif not answer["entered"]:
                 self.note(requests.reason(answer.get("reason")), "red")
             elif kind in (requests.ALLOW, requests.WITHDRAW):
-                self.note(f"— {requests.program_text(one.get('program', requests.EXECUTE))} · {requests.name_of(one['object'], answer)}: {called('rule', 'agent' if kind == requests.ALLOW else 'nobody')}")
+                self.note("— " + t("line", "about", what=f"{requests.program_text(one.get('program', requests.EXECUTE))} · {requests.name_of(one['object'], answer)}",
+                                         said=called("rule", "agent" if kind == requests.ALLOW else "nobody")))
         if "number" in one:
             self.answering.discard(requests.key(one))
         self._next_request()
@@ -1610,8 +1635,8 @@ class Chat(Commands):
                 sec = record.get("thinking_seconds") if isinstance(record, dict) else None
                 if sec is None and isinstance(record, dict):
                     sec = record.get("seconds")
-                dur_str = f" ({float(sec):.1f}s)" if isinstance(sec, (int, float)) and sec >= 0 else ""
-                return [Text(f"  · Thought{dur_str}", style="dim")]
+                timed = isinstance(sec, (int, float)) and sec >= 0
+                return [Text(t("conversation", "thought", time=took_text(sec)) if timed else t("conversation", "thought a while"), style="dim")]
             return []
         if kind == "program":
             self.programs += 1
@@ -1621,8 +1646,8 @@ class Chat(Commands):
         if kind in DETAILS and self.program is not None:
             return []  # in the transcript
         if kind == "state":
-            return [] if text == "your turn" else [Text(f"— {text}" + (": a message goes on with it"
-                                                                       if text == "paused" else ""), style="dim")]
+            status = item["keys"].get("status")
+            return [] if status == "IDLE" else [Text(f"— {text}" + (t("conversation", "goes on with a message") if status == "PAUSED" else ""), style="dim")]
         if kind == "approval_request" or kind == "outcome" and (record.get("outcome") or {}).get("success") is None:
             return []  # the approval box asks; an outcome nothing scored says nothing
         if kind == "physical_request":  # asked in the approval box; its answer is a line of its own
@@ -1646,13 +1671,14 @@ class Chat(Commands):
         status = program.get("status") or "?"
         style = "green" if status in ("ok", "finished") else "red" if status in ("error", "failed", "timeout") else "yellow"
         key = self.keymap.key("app:toggleTranscript")
-        return Text.assemble((f"▸ Program {program['number']}", "#5f87ff"), " · ", (status, style),
+        return Text.assemble((t("program", "ran", number=program['number']), "#5f87ff"), " · ",
+                             (t("program state", status) if status in TEXTS["program state"] else status, style),
                              f" · {formats.duration(program.get('seconds'))}" if program.get("seconds") is not None else "",
-                             (f"   ({key} to expand)" if key else "", "dim"))
+                             (t("program", "expand", key=key) if key else "", "dim"))
 
     def _program_lines(self, program) -> list:
         """A program it asks to run: its number and its code."""
-        return [Text(f"▾ Program {program['number']}", style="#5f87ff"),
+        return [Text(t("program", "begins", number=program['number']), style="#5f87ff"),
                 Syntax(program["code"], program["lexer"], word_wrap=True)]
 
     def transcript_text(self, everything=False) -> str:
@@ -1661,7 +1687,7 @@ class Chat(Commands):
         unless `everything`."""
         if isinstance(self.conversation, life.AgentChat):
             before = self.__dict__.get("_transcript_records") or []
-            rows = life.details([*before, *life.since(before, self.seen)], live=self.live, language=self.lang)
+            rows = life.details([*before, *life.since(before, self.seen)], live=self.live)
         else:
             rows, names, programs = [], {}, 0
             for record in self.seen:
@@ -1671,7 +1697,7 @@ class Chat(Commands):
                     turn = turn or item["kind"] in ("task", "user")
                     if item["kind"] == "program":
                         programs += 1
-                        lines.append(f"{when}  ▾ Program {programs}")
+                        lines.append(f"{when}  {t('program', 'begins', number=programs)}")
                         lines += ["    " + line for line in item["text"].splitlines()]
                     elif item["kind"] in ("output", "cell_error", "unhandled"):
                         lines += ["    " + line for line in item["text"].splitlines()]
@@ -1680,7 +1706,7 @@ class Chat(Commands):
                 if lines:
                     rows.append((turn, lines))
         if not rows:
-            return "Nothing happened in this conversation yet."
+            return t("conversation", "empty")
         turns = [index for index, (turn, _) in enumerate(rows) if turn]
         if not everything and len(turns) > LAST_TURNS:
             rows = rows[turns[-LAST_TURNS]:]
@@ -1716,17 +1742,17 @@ class Chat(Commands):
             skill = next((row for row in self.skills if row[0] == name), None)
             if skill is None:
                 return False
-            self.send(f"Use your skill {skill[0]}." + (f" {rest}" if rest else ""))
+            self.send(t("conversation", "use skill", skill=skill[0]) + (f" {rest}" if rest else ""))
             return True
         name, found = found
         why = self.available(name)
         if why is not None:
             self.note(why, "yellow")
-        elif found.identity and self._identity_chat():
+        elif found.identity is not None and self._identity_chat():
             self._answer_by_command(name == "approve", rest)
         elif found.method:
             if self.conversation is None:
-                self.note("No conversation yet: send a message first", "red")
+                self.note(t("command", "no conversation"), "red")
             else:
                 if name == "approve" and rest:
                     first_word, _, reason_rest = rest.strip().partition(" ")
@@ -1765,21 +1791,21 @@ class Chat(Commands):
         with the eval package."""
         identity = self._identity_chat()
         if name in SESSION and (self.conversation is None or identity):
-            return f"/{name} is for a session with another agent, and none is open here"
+            return t("command", "for a session with another", name=name)
         if name == "clear" and identity:
-            return "An agent has one main conversation: /branch begins another from one of its messages, /workspaces opens a workspace"
+            return t("command", "one main conversation")
         if name in OWN and identity:
-            return f"/{name} is for a session, and none is open here"
+            return t("command", "for a session", name=name)
         if name == "tree" and not getattr(self, "identity", None):
-            return f"/{name} is for an agent: the-harness --identity ID"
+            return t("command", "for an agent", name=name)
         if name in IDENTITY and not identity:
-            return f"/{name} is for the conversation with an agent identity"
+            return t("command", "for its conversation", name=name)
         if name == "experiment":
             if "_eval" not in self.__dict__:
                 from ..extensions import first
 
                 self._eval = first("doctor_experiment") is not None
-            return None if self._eval else f"/{name} comes with the eval package: the-harness install eval"
+            return None if self._eval else t("command", "needs eval", name=name)
         return None
 
     def offered(self) -> dict:
@@ -1787,14 +1813,14 @@ class Chat(Commands):
         here = {name: found for name, found in all_commands().items() if not found.hidden and self.available(name) is None}
         if not self._identity_chat():
             return here
-        return {name: found._replace(words=found.identity[0], note=found.identity[1]) if found.identity else found for name, found in here.items()}
+        return {name: found._replace(words=found.identity, note=t("commands", f"{name} here")) if found.identity is not None else found for name, found in here.items()}
 
     def _unknown(self, name: str) -> str:
         """Claude Code's answer to a command that is none, with the nearest one when there is one."""
         here = self.offered()
         names = [*here, *[alias for row in here.values() for alias in row.aliases], *[row[0] for row in self.skills]]
         near = difflib.get_close_matches(name, names, n=1, cutoff=0.6)
-        return f"Unknown command: /{name}" + (f". Did you mean /{near[0]}?" if near else "")
+        return t("command", "unknown", name=name) + (t("command", "did you mean", near=near[0]) if near else "")
 
     def _learning_now(self, conversation, generation=None):
         """Where the conversation stands, if it learns its environment (the status line's)."""
@@ -1820,7 +1846,7 @@ class Chat(Commands):
             generation = self.generation
             kept = self.attachments.kept(shown)
             if conversation.read_only:
-                self.note("This conversation is read only: /sessions opens the main one", "yellow")
+                self.note(t("conversation", "read only"), "yellow")
                 self._put(shown, kept)
                 return
             if not self.unsent:
@@ -1849,7 +1875,7 @@ class Chat(Commands):
             # The host parked it for its workspace: the message continues it.
             self._background(self._continue, self.conversation.run, text, files, self.generation)
         elif self.start is None:
-            self.note("The conversation has ended", "red")
+            self.note(t("conversation", "ended"), "red")
         else:
             if self.model_entry is not None and not self._refresh_next_model():
                 self.note(self.next_model_problem, "red")
@@ -1927,7 +1953,7 @@ class Chat(Commands):
         elif self.status == "RUNNING":
             self.interrupted = True
             self._background(conversation.pause)
-            self.note("⎿  Interrupted: it stops at its next step. What should it do instead?")
+            self.note(t("conversation", "interrupted"))
 
     def _shell(self, line: str, send: bool):
         """!command: run it here (in this directory), show its output, and give it to the agent
@@ -1938,7 +1964,7 @@ class Chat(Commands):
         origin, generation = self.conversation, self.generation
 
         def deliver(output):
-            message = f"I ran `{line}` here:\n```\n{formats.clip(output, 20000)}\n```"
+            message = t("conversation", "ran here", line=line, output=formats.clip(output, 20000))
             if origin is not None and origin is self.conversation:
                 self.send(message)
             elif origin is not None:
@@ -1946,7 +1972,7 @@ class Chat(Commands):
             elif generation == self.generation:
                 self.send(message)
             else:
-                self.note("Shell output was not sent: its original conversation was left.")
+                self.note(t("conversation", "output not sent"))
 
         def run():
             try:
@@ -1958,9 +1984,9 @@ class Chat(Commands):
                 done = subprocess.run(line, shell=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                       encoding=locale.getpreferredencoding(False),
                                       errors="replace", timeout=600, **hidden_window_kwargs())
-                output = (done.stdout + done.stderr).rstrip() + ("" if done.returncode == 0 else f"\n(exit {done.returncode})")
+                output = (done.stdout + done.stderr).rstrip() + ("" if done.returncode == 0 else t("conversation", "exit", returncode=done.returncode))
             except subprocess.TimeoutExpired:
-                output = "(stopped after 600 s)"
+                output = t("conversation", "too long")
             self._later(self._print, Text(f"! {line}", style="bold"), Text("\n".join(formats.clip_lines(output, 40)),
                                                                               style="dim"))
             if send:
@@ -1979,8 +2005,8 @@ class Chat(Commands):
             if generation is not None and generation != self.generation:
                 return False
             picked = await self._view(views.choose(choice["title"],
-                ["Choose an option below (nothing selected)", *[row["label"] for row in options]],
-                hint="↑↓ choose · Enter confirm · Esc cancel task · Saved for future tasks; change in /settings"))
+                [t("start", "choose"), *[row["label"] for row in options]],
+                hint=t("start", "once hint")))
             if generation is not None and generation != self.generation:
                 return False
             if picked is None:
@@ -2011,13 +2037,12 @@ class Chat(Commands):
             if offered.get("setting") != "ask" or self.conversation is not None or self.status is not None:
                 return
             place = await self._choose_environment({
-                "title": "Where should Harness work?", "selected": offered.get("selected"),
+                "title": t("start", "where"), "selected": offered.get("selected"),
                 "folder": offered.get("folder"),
                 "options": [{**row, "name": row["label"]} for row in offered["options"]]})
             if place is not None and self.conversation is None:
                 self.environment = place
-                self.note(f"This conversation works in {place[0]}" + (f" ({place[1]})" if place[1] else "")
-                          + " · /environment changes it")
+                self.note(t("start", "works in", place=environment_name(place)) + t("start", "change it"))
                 self.app.invalidate()
 
         self.app.create_background_task(self._guarded(ask))
@@ -2037,10 +2062,9 @@ class Chat(Commands):
             if generation is not None and generation != self.generation:
                 return None
             picked = await self._view(views.choose(
-                choice["title"], rows if chosen else ["Choose an option below (nothing selected)", *rows],
+                choice["title"], rows if chosen else [t("start", "choose"), *rows],
                 current=values.index(choice["selected"]) if chosen else 0, settle=settle,
-                hint="↑↓ choose · Enter confirm · Esc cancel task · Asked for each new conversation "
-                     "(session.environment in /settings)"))
+                hint=t("start", "each hint")))
             if generation is not None and generation != self.generation:
                 return None
             if picked is None:
@@ -2052,9 +2076,9 @@ class Chat(Commands):
             row = options[picked]
             if not row.get("folder"):
                 return row["value"], None
-            folder = await self._view(views.ask(f"{row.get('name') or row['value']}: the folder to work in",
+            folder = await self._view(views.ask(t("start", "folder", name=row.get('name') or row['value']),
                                                 default_folder(choice.get("folder")),
-                                                hint="Enter confirm · Esc back"))
+                                                hint=t("start", "folder hint")))
             if generation is not None and generation != self.generation:
                 return None
             if folder and folder.strip():
@@ -2067,14 +2091,13 @@ class Chat(Commands):
             return
         discarded, self.pending = len(self.pending), []
         self.status, self.starting = self.before_start, None
-        self.problem(error, "could not start: ")
+        self.problem(error, t("start", "failed"))
         if text and not self.buffer.text:
             self._put(text)
-            self.note("  Your message is kept in the input box." +
-                      (f" {discarded} typed after it {'was' if discarded == 1 else 'were'} not sent." if discarded else ""))
+            self.note(t("start", "kept") +
+                      (t("start", "typed after", discarded=discarded) if discarded else ""))
         elif discarded:
-            self.note(f"  {discarded} message{'' if discarded == 1 else 's'} typed meanwhile "
-                      f"{'was' if discarded == 1 else 'were'} not sent.")
+            self.note(t("start", "typed meanwhile", discarded=discarded))
 
     def _cancel_start(self, text, generation=None):
         if generation is not None and generation != self.generation:
@@ -2082,7 +2105,7 @@ class Chat(Commands):
         self.status, self.starting = self.before_start, None
         self.pending = []
         self._put(text)  # typing goes on from its end, as before it was sent
-        self.note("Task not started. Your message is kept in the input box.")
+        self.note(t("start", "cancelled"))
 
     def _starting(self, message, generation=None):
         """What starting the conversation says (the session host starting): the working line's."""
@@ -2145,14 +2168,14 @@ class Chat(Commands):
                     else:
                         row = next((row for row in rows if row["enabled"] and row["id"] == self.model_entry), None)
                     if row is None:
-                        raise ValueError("selected model is unavailable")
+                        raise ValueError(t("model", "unavailable"))
                     from ..onboarding import model_name
 
                     label = model_name(row)
                 except (OSError, ValueError):
                     self.model_effort = None
-                    label = "model unavailable · choose with /model"
-                    problem = "The selected model is unavailable. Choose with /model before starting a new conversation."
+                    label = t("model", "unavailable")
+                    problem = t("model", "choose first")
         else:
             try:
                 from ..model_list import select
@@ -2198,7 +2221,7 @@ class Chat(Commands):
 
     def _switch(self, host, chat, title, about=None, files=()):
         self.echoed = []
-        self._print(Text(f"── {title} " + "─" * 40, style="dim"))
+        self._between(title)
         self._follow(life.AgentChat(host, self.identity, chat, title, about, files))
 
     async def _edit(self, path, say=True):
@@ -2206,8 +2229,7 @@ class Chat(Commands):
         from shlex import split
 
         if say:
-            self.note(f"Editing {path}. Save and close your editor to return. vi: Esc, :wq, Enter saves; :q! "
-                      "discards. Set EDITOR to choose another editor.")
+            self.note(t("editor", "editing", path=path))
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("notepad.exe" if os.name == "nt" else "vi")
         words = [editor] if os.path.isfile(editor) else split(editor, posix=os.name != "nt")
         self._report_keys(False)
@@ -2217,7 +2239,7 @@ class Chat(Commands):
         finally:
             self._report_keys(True)
         if result.returncode:
-            raise ValueError(f"the editor exited with code {result.returncode}")
+            raise ValueError(t("editor", "failed", returncode=result.returncode))
 
     async def _request(self, function, *args, **kwargs):
         """A host read may finish after cancellation, but never applies its abandoned result."""
@@ -2238,11 +2260,58 @@ class Chat(Commands):
         try:
             await function()
         except asyncio.CancelledError:
-            self.note("Stopped waiting for the host.")
+            self.note(t("conversation", "stopped waiting"))
         except Exception as error:
             if isinstance(error, (HostGone, OSError)):
                 self.host = None
             self.problem(error)
+
+
+def _records(conversation, host, stop):
+    """The records of a session as they come, with what an identity's conversation says of its own: that the host does not
+    answer or does again ("connection"), and that something cannot be read ("unread")."""
+    after = -1
+    while not stop.is_set():
+        try:
+            for record in conversation.records(after=after, stop=stop):
+                after = record.get("seq", after)
+                yield record
+            return
+        except HostGone as error:
+            yield {"event": "connection", "error": error}
+            while not _reached(conversation, host):
+                if stop.wait(RECONNECT):
+                    return
+            yield {"event": "connection", "error": None, "host": host}
+        except Problem as error:  # refused: nothing of it can be read
+            yield {"event": "unread", "error": error}
+            return
+        except Exception as error:  # noqa: BLE001 - on with the record after it
+            yield {"event": "unread", "error": error}
+            after += 1
+            stop.wait(RECONNECT)
+
+
+def _reached(conversation, host) -> bool:
+    """Whether the host answers for a session, where it runs now."""
+    if host is not None:
+        host.find_again()
+        conversation.url, conversation.token = host.url, host.token
+    try:
+        conversation.describe()
+    except Problem:  # it answers
+        return True
+    except (OSError, HTTPException):
+        return False
+    return True
+
+
+class Offered(CompletionsMenuControl):
+    """The list under the input. A long name leaves room for what is said of it: beside that it takes two fifths of the width at most."""
+
+    def _get_menu_width(self, max_width, complete_state):
+        wide, said = super()._get_menu_width(max_width, complete_state), self._get_menu_meta_width(max_width, complete_state)
+        return min(wide, max(max_width * 2 // 5, max_width - said))
 
 
 class Completions(Completer):
@@ -2278,7 +2347,7 @@ class Completions(Completer):
             for name, words, note in found:
                 yield Completion(f"/{name}", -len(text), display=f"/{name} {words}".strip(), display_meta=note)
             if not found:
-                yield Completion(text, -len(text), display=f'{NOTHING} "{text}"')
+                yield Completion(text, -len(text), display=f'{t("command", "none")} "{text}"')
             return
         if text.startswith("/") and text.count(" ") == 1:
             name, _, started = text[1:].partition(" ")
@@ -2302,7 +2371,7 @@ class Completions(Completer):
                 path = raw[:len(raw) + completion.start_position] + completion.text
                 quoted = f'"{path}"' if " " in path else path
                 yield Completion(quoted, -replace_len, display=completion.display,
-                                 display_meta="folder" if Path(path).is_dir() else "")
+                                 display_meta=t("conversation", "folder") if Path(path).is_dir() else "")
 
     def words(self, name: str) -> list:
         """The words the command /name takes that can be listed."""
@@ -2352,26 +2421,24 @@ class Placeholder(Processor):
         chat = self.chat
         ask = chat.ask
         words = (f"{say('answer.why')}" if ask and ask.get("note") else "" if ask or chat.search is not None else
-                 'Try "what can you do on this computer?"' if chat.conversation is None or not chat.seen else "")
+                 t("conversation", "try") if chat.conversation is None or not chat.seen else "")
         return Transformation(given.fragments + [("class:placeholder", words)])
 
 
 # Seconds a choice opened by sending a message does not take Enter (views.choose settle).
 SETTLE = 0.6
-# What the command list says when the letters typed name no command (Claude Code's words).
-NOTHING = "No commands match"
 
 
 def _nothing(completion) -> bool:
-    """Whether the completion is the list's "No commands match" line, which is no suggestion."""
-    return completion.display_text.startswith(NOTHING)
+    """Whether the completion is the line of the list that says that no command matches, which is no suggestion."""
+    return completion.display_text.startswith(t("command", "none"))
 
 
 def environment_row(row) -> str:
     """One environment of the opening choice as its line: the label, what it is, a note."""
     text = row.get("name") or row.get("label") or row["value"]
-    about = row.get("about")
-    return text + (f" — {about}" if about else "") + (f"  ({row['note']})" if row.get("note") else "")
+    text += f" — {row['about']}" if row.get("about") else ""
+    return t("line", "aside", what=text, said=row["note"]) if row.get("note") else text
 
 
 def default_folder(last=None) -> str:
@@ -2397,12 +2464,3 @@ def _stamp(path):
         return None
     return found.st_mtime_ns, found.st_size
 
-
-def _elapsed(seconds: float) -> str:
-    """12s, 2m 05s, 1h 03m: how long a turn has run."""
-    seconds = max(int(seconds), 0)
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        return f"{seconds // 60}m {seconds % 60:02d}s"
-    return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"

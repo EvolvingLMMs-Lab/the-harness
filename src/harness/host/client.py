@@ -196,7 +196,7 @@ class RemoteConversation:
             if now - failing >= GONE_SECONDS:
                 raise HostGone(f"the session host at {self.url} does not answer ({reason})",
                                "the-harness host shows whether it runs; the-harness --continue goes on with this "
-                               "conversation", code="host_gone") from None
+                               "conversation", code="host_gone", zh="后台服务没有应答", fix_zh="the-harness host 看它是否在运行") from None
             if stop is not None:
                 if stop.wait(delay):
                     return

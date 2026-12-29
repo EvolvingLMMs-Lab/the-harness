@@ -84,7 +84,7 @@ class CostHiddenTests(unittest.TestCase):
                 self.assertIn("Enter 1–1000, or leave empty for no limit", usage(wrong))
             self.assertEqual(posted, [("usage", {"limit": 3.0}), ("usage", {"fill": True}), ("usage", {"limit": None})])
             chat.identity = None
-            self.assertIn("per agent identity", usage(""))
+            self.assertIn("kept per agent", usage(""))
 
     def chat(self):
         chat = bare_chat(status="IDLE", model="deepseek/deepseek-v4.1-flash")

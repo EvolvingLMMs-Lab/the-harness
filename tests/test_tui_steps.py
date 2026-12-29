@@ -4,7 +4,7 @@ import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-import helpers  # noqa: F401
+from helpers import in_language
 from test_tui_recovery import chat as bare_chat
 
 from harness.tui import agent as life_view, steps as view
@@ -56,8 +56,8 @@ class Host:
         return {"ok": True}
 
 
-def printed(records, language="en"):
-    return [line for record in records for line, _ in life_view.lines(record, language)]
+def printed(records):
+    return [line for record in records for line, _ in life_view.lines(record)]
 
 
 class StepsTests(unittest.TestCase):
@@ -73,7 +73,7 @@ class StepsTests(unittest.TestCase):
         self.assertEqual(printed(given), ["● Read 2", "● Run npm test", "  ⎿  Exit 1 · 1 failed", "● Read 3.md", "  ⎿  12 lines", "● Read 4.md", "  ⎿  there is no such file",
                                           "● Run npm test", "  ⎿  3 lines"])
         self.assertEqual({style for record in given for line, style in life_view.lines(record) if "4.md" in line or "Exit 1" in line}, {"red"})
-        self.assertEqual(printed(given, "zh")[:3], ["● 读取 2", "● 执行 npm test", "  ⎿  退出码 1 · 1 failed"])
+        self.assertEqual(in_language("zh", printed, given)[:3], ["● 读取 2", "● 执行 npm test", "  ⎿  退出码 1 · 1 failed"])
         self.assertEqual(steps.next(), [])
 
     def test_what_is_not_over_is_given_once_it_is(self):
@@ -122,14 +122,14 @@ class ConversationTests(unittest.TestCase):
         rows = list(conversation._apply({"records": [{"seq": 2, "event": "reply", "text": "half", "time": 101.1}], "busy": True,
                                          "live": {"job": "wake", "since": 100.0, "work": 4, "made": 3}}, cursor))
         self.assertEqual([row["event"] if row["event"] != "steps" else row["steps"][0]["step"] for row in rows], ["4.0", "reply", "4.3", "live_now"])
-        self.assertEqual(view.doing(conversation.live, "zh"), "执行 b")
+        self.assertEqual(in_language("zh", view.doing, conversation.live), "执行 b")
 
     def test_a_command_goes_on_after_the_model_and_is_told_when_it_is_over(self):
         host = Host(work([run(0, "make", state="in progress", exit_code=None)]), life={"state": "running"}, chats={"chats": []})
         conversation = self.conversation(host)
         list(conversation._apply({"busy": False, "live": None}, [0]))
         self.assertEqual((conversation.status, conversation.live["step"]["step"]), ("IDLE", "4.0"))
-        chat = bare_chat(conversation=conversation, status="IDLE", identity={"id": "ada"}, live=conversation.live, lang="en")
+        chat = bare_chat(conversation=conversation, status="IDLE", identity={"id": "ada"}, live=conversation.live)
         self.assertTrue(chat._busy())
         text = "".join(text for _, text in chat._working())
         self.assertIn("Run make", text)
@@ -162,7 +162,7 @@ class ConversationTests(unittest.TestCase):
         steps = [read(3, state="failed", lines=None, reason="no object '/3.md'", why="no file"), read(0, output="one\ntwo", lines=2), run(1, "npm test", output="ok\n1 failed", state="failed", exit_code=1, reason="1 failed", seconds=2.5)]
         host = Host(work(steps), records=[{"seq": 1, "event": "user", "text": "go", "time": 99.0, "from_owner": True}])
         conversation = self.conversation(host)
-        chat = bare_chat(conversation=conversation, lang="en", seen=[])
+        chat = bare_chat(conversation=conversation, seen=[])
         conversation.steps.whole = True
         chat._transcript_records = conversation.transcript_records()
         clock = time.strftime("%H:%M:%S", time.localtime(101.0))
@@ -183,7 +183,7 @@ class ConversationTests(unittest.TestCase):
                                                                               {"seq": 2, "event": "user", "text": "go on", "time": 130.0, "from_owner": True}])
         conversation = self.conversation(host)
         seen = [*host.records, *conversation._apply({}, [2])]
-        chat = bare_chat(conversation=conversation, lang="en", seen=seen)
+        chat = bare_chat(conversation=conversation, seen=seen)
         chat._transcript_records = conversation.transcript_records()
         text = chat.transcript_text()
         self.assertEqual((text.count("Stopped"), text.index("Stopped") < text.index("go on")), (1, True))

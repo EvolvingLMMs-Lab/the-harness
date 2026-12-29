@@ -17,7 +17,7 @@ def place_of(text: str) -> dict:
     """The place that is typed, as `connect` takes it: a folder here, or a machine and a folder there."""
     typed = text.strip()
     if not typed:
-        raise Problem("no folder was given", "give the path of a folder, or HOST:FOLDER", code="no_folder")
+        raise Problem("no folder was given", "give the path of a folder, or HOST:FOLDER", code="no_folder", zh="没有写文件夹", fix_zh="写一个文件夹的路径，或 HOST:FOLDER")
     if (found := SSH.fullmatch(typed)) is None:
         return {"folder": str(Path(typed).expanduser().resolve())}
     port = found["port"]
@@ -71,5 +71,9 @@ def find(rows: list, name: str) -> dict:
     if len(found) == 1:
         return found[0]
     if found:
-        raise Problem(f"{len(found)} workspaces are called {wanted!r}", "give the path: " + ", ".join(address(row) for row in found), code="no_workspace")
-    raise Problem(f"no workspace {wanted!r}", ("there are " + ", ".join(row["title"] for row in rows)) if rows else "none is connected", code="no_workspace")
+        places = ", ".join(address(row) for row in found)
+        raise Problem(f"{len(found)} workspaces are called {wanted!r}", f"give the path: {places}", code="no_workspace",
+                      zh=f"有 {len(found)} 个工作区叫“{wanted}”", fix_zh=f"写路径：{places}")
+    names = ", ".join(row["title"] for row in rows)
+    raise Problem(f"no workspace {wanted!r}", f"there are {names}" if rows else "none is connected", code="no_workspace",
+                  zh=f"没有叫“{wanted}”的工作区", fix_zh=f"现有：{names}" if rows else "还没有连接工作区")

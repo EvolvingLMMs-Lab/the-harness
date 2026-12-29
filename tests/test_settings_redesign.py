@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-import helpers  # noqa: F401
+from helpers import in_language
 from harness import settings as core_settings, spending
 from harness.problems import explain
 from harness.runtime.decision.model import ChatReply
@@ -53,7 +53,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
                             self.assertLessEqual(len(line), 80)
                             self.assertNotRegex(line, r"[\r\n]|the-harness\b|--[a-z]|[A-Z]+_[A-Z_]+|[a-z_]\.[a-z_]")
         for lang in ("en", "zh"):
-            rows = {row["name"]: row for row in tui_settings.settings_rows(desc, {}, lang=lang)}
+            rows = {row["name"]: row for row in in_language(lang, tui_settings.settings_rows, desc, {})}
             for section, key in (("approvals", "programs"),):
                 self.assertEqual(rows[f"{section}.{key}"]["hint"], desc[section][key]["hint"][lang])
             for section, key in (("instructions", "root_markers"), ("computer", "browser_area"), ("limits", "max_steps")):
@@ -91,15 +91,15 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
         self.assertEqual(tui_settings.ORDER, tuple(p["id"] for p in core_settings.CATALOG_PAGES))
         desc = core_settings.described()
         vals = core_settings.defaults()
-        zh_rows = tui_settings.settings_rows(desc, vals, lang="zh")
-        en_rows = tui_settings.settings_rows(desc, vals, lang="en")
+        zh_rows = in_language("zh", tui_settings.settings_rows, desc, vals)
+        en_rows = tui_settings.settings_rows(desc, vals)
         self.assertTrue(zh_rows and len(zh_rows) == len(en_rows))
         zh_lang_row = next(r for r in zh_rows if r["name"] == "general.language")
         en_lang_row = next(r for r in en_rows if r["name"] == "general.language")
         self.assertEqual(zh_lang_row["page"], "通用")
         self.assertEqual(en_lang_row["page"], "General")
         # Legacy page name alias keeps /permissions working
-        perm_rows = tui_settings.settings_rows(desc, vals, pages=("Permissions and limits",), lang="en")
+        perm_rows = tui_settings.settings_rows(desc, vals, pages=("Permissions and limits",))
         self.assertTrue(any(r["name"] == "approvals.mode" for r in perm_rows))
         self.assertTrue(all(r["page_id"] == "safety" for r in perm_rows))
 
@@ -134,7 +134,7 @@ class TuiUsageParityTests(unittest.TestCase):
             "today": {"cost_usd": 0.0, "own_usd": 0.0},
             "quota": {"limit": 10.0, "left": 62, "next": None},
         }
-        lines = tui_usage.rows(answer, "近 7 天", lang="zh", tab="by_chat", hide_deleted=True, limit=10)
+        lines = in_language("zh", tui_usage.rows, answer, "近 7 天", tab="by_chat", hide_deleted=True, limit=10)
         text = "\n".join(lines)
         self.assertEqual([line.split() for line in lines[:2]], [["24", "小时上限", "$10"], ["剩余", "62%"]])
         self.assertIn("按对话 (12)", text)
@@ -227,18 +227,18 @@ class AtomicIdentityCreationTests(unittest.TestCase):
             return next(picks)
 
         with mock.patch.object(tui_settings.views, "choose", side_effect=fake_choose):
-            chosen = asyncio.run(tui_settings._pick_model(host, "Model", "", "zh", allow_default=True))
+            chosen = asyncio.run(tui_settings._pick_model(host, "Model", "", allow_default=True))
         self.assertEqual(chosen, "cur-sonnet")
         self.assertEqual(host.posted[0][0], "/api/app/models")
         self.assertEqual(host.posted[0][1]["action"], "use")
         self.assertEqual(host.posted[0][1]["provider"], "acp:cursor")
         self.assertEqual(host.posted[0][1]["model"], "sonnet-4.5")
 
-        zh_summary = tui_settings._goes_with(host, "alpha", lang="zh")
-        en_summary = tui_settings._goes_with(host, "alpha", lang="en")
-        self.assertIn("以下内容将一并删除", zh_summary)
-        self.assertIn("共 7 次调用", zh_summary)
-        self.assertIn("With it go:", en_summary)
+        zh_summary = in_language("zh", tui_settings._goes_with, host, "alpha")
+        en_summary = tui_settings._goes_with(host, "alpha")
+        self.assertIn("一并删除", zh_summary)
+        self.assertIn("7 次调用", zh_summary)
+        self.assertIn("Deleted with it:", en_summary)
         self.assertIn("7 calls", en_summary)
 
 
@@ -363,10 +363,10 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
             "today": {"date": "2026-11-30", "cost_usd": 0.0, "budget_available": False},
             "quota": {"limit": None, "left": 100, "next": None},
         }
-        zh_lines = "\n".join(tui_usage.rows(acp_usage, "今天", lang="zh"))
-        en_lines = "\n".join(tui_usage.rows(acp_usage, "Today", lang="en"))
+        zh_lines = "\n".join(in_language("zh", tui_usage.rows, acp_usage, "今天"))
+        en_lines = "\n".join(tui_usage.rows(acp_usage, "Today"))
         self.assertIn("不限", zh_lines)
-        self.assertIn("费用不可用", zh_lines)
+        self.assertIn("费用未知", zh_lines)
         self.assertNotIn("$0.00", zh_lines)
         self.assertIn("No limit", en_lines)
         self.assertIn("Cost unavailable", en_lines)
@@ -389,20 +389,20 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
             "model_name": "",
             "today_cost_usd": 0.0025,
         }
-        self.assertEqual(tui_settings.identity_summary(row, "zh"), "$0.0025 今天")
-        self.assertEqual(tui_settings.identity_summary(row, "en"), "$0.0025 today")
-        self.assertEqual(tui_settings.identity_model_label(row, "zh"), "全局默认")
-        self.assertEqual(tui_settings.identity_model_label(row, "en"), "default")
-        self.assertNotIn("f543bed", tui_settings.identity_model_label(row, "en"))
+        self.assertEqual(in_language("zh", tui_settings.identity_summary, row), "今天 $0.0025")
+        self.assertEqual(tui_settings.identity_summary(row), "$0.0025 today")
+        self.assertEqual(in_language("zh", tui_settings.identity_model_label, row), "全局默认")
+        self.assertEqual(tui_settings.identity_model_label(row), "Global default")
+        self.assertNotIn("f543bed", tui_settings.identity_model_label(row))
 
         named = {**row, "model_name": "Claude Opus 4.6", "today_cost_usd": 0.0}
-        self.assertEqual(tui_settings.identity_summary(named, "zh"), "$0.00 今天")
-        self.assertEqual(tui_settings.identity_summary(named, "en"), "$0.00 today")
-        self.assertEqual(tui_settings.identity_model_label(named, "en"), "Claude Opus 4.6")
+        self.assertEqual(in_language("zh", tui_settings.identity_summary, named), "今天 $0.00")
+        self.assertEqual(tui_settings.identity_summary(named), "$0.00 today")
+        self.assertEqual(tui_settings.identity_model_label(named), "Claude Opus 4.6")
 
         acp = {**named, "budget_available": False, "today_cost_usd": None}
-        self.assertEqual(tui_settings.identity_summary(acp, "zh"), "")
-        self.assertEqual(tui_settings.identity_summary(acp, "en"), "")
+        self.assertEqual(in_language("zh", tui_settings.identity_summary, acp), "")
+        self.assertEqual(tui_settings.identity_summary(acp), "")
 
 
 if __name__ == "__main__":

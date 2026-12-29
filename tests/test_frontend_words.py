@@ -9,7 +9,7 @@ import subprocess
 import sys
 import unittest
 
-import helpers  # noqa: F401
+from helpers import in_language
 
 from harness import agent_text, requests, spending, words, workspaces
 
@@ -18,8 +18,8 @@ CASES = json.loads(Path(__file__).with_name("frontend_cases.json").read_text(enc
 IDENTITIES = [{"id": "ada", "name": "Ada"}, {"id": "bo", "name": "Bo"}]
 
 
-def quota(row, zh=False):
-    (_, limit), (_, left) = spending.quota_rows(row, zh)
+def quota(row):
+    (_, limit), (_, left) = spending.quota_rows(row)
     return {"limit": limit, "left": left}
 
 
@@ -40,11 +40,8 @@ SAID = {
     "workspace": workspaces.state_of, "command": workspaces.became, "task": lambda state: words.word("task", state),
     "quota": quota, "typed quota": typed, "content": agent_text.content_of,
     "step": agent_text.step_text, "step words": agent_text.step_words, "work": agent_text.work_text, "took": agent_text.took_text,
-    "does": lambda path, program, language="en": agent_text.step_text({"path": path, "program": program, "arguments": {}}, language)["verb"],
+    "does": lambda path, program: agent_text.step_text({"path": path, "program": program, "arguments": {}})["verb"],
 }
-# Those that are said in both languages outside the app: what a page of settings shows, the state in the status line, and what it did.
-IN_CHINESE = {"life": lambda *given: agent_text.life_text(*given, language="zh"), "quota": lambda row: quota(row, True),
-              **{name: lambda *given, say=SAID[name]: say(*given, language="zh") for name in ("step", "work", "took", "does")}}
 
 
 class FrontendWordsTests(unittest.TestCase):
@@ -54,8 +51,7 @@ class FrontendWordsTests(unittest.TestCase):
             for row in rows:
                 with self.subTest(kind, given=row["given"]):
                     self.assertEqual(SAID[kind](*row["given"]), row["en"])
-                    if kind in IN_CHINESE:
-                        self.assertEqual(IN_CHINESE[kind](*row["given"]), row["zh"])
+                    self.assertEqual(in_language("zh", SAID[kind], *row["given"]), row.get("zh", row["en"]))
 
     def test_a_node_does_a_call_a_wake_with_the_calls_before_it_or_nothing(self):
         call = {"path": "/App/chat", "program": "send", "arguments": {"text": "hi", "n": 2, "to": {"a": [1]}}}

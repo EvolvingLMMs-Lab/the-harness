@@ -18,69 +18,61 @@ from pathlib import Path
 import sys
 
 from . import keys
+from ..texts import t
 
 FILE = "keybindings.json"
 DOCS = "https://harness.lmms-lab.com/docs/use/terminal/#customize-the-keys"
 # The contexts the chat has, in the order their bindings are added: a later one wins a key
 # that an earlier one binds too while both apply.
-CONTEXTS = {
-    "Global": "everywhere in the chat",
-    "Chat": "the input box",
-    "Help": "the ? panel is open",
-    "Autocomplete": "the list of commands or files is open",
-    "Confirmation": "an approval waits for an answer",
-    "HistorySearch": "searching the history (Ctrl+R)",
-    "Transcript": "the transcript viewer (Ctrl+O)",
-    "Select": "a full-screen list",
-}
+CONTEXTS = ("Global", "Chat", "Help", "Autocomplete", "Confirmation", "HistorySearch", "Transcript", "Select")
 # Contexts of Claude Code that are no part of this chat: a block naming one is not a mistake.
 ELSEWHERE = ("Settings", "Tabs", "Task", "ThemePicker", "Attachments", "Footer", "MessageSelector", "DiffDialog",
              "DiffPanel", "ModelPicker", "EffortSlider", "Plugin", "AbovePrompt", "AbovePromptInput",
              "AbovePromptSelect", "Pane", "PaneField", "Agents", "Scroll")
-# action: (its context, what it does).
+# action: its context (what it does: does()).
 ACTIONS = {
-    "app:interrupt": ("Global", "stop what runs; clear the input; twice: leave"),
-    "app:exit": ("Global", "leave (twice); with text, delete the character after the cursor"),
-    "app:redraw": ("Global", "draw the terminal again"),
-    "app:toggleTranscript": ("Global", "the transcript viewer"),
-    "app:toggleTimeline": ("Global", "the timeline"),
-    "chat:cancel": ("Chat", "stop the turn; twice: clear the input"),
-    "chat:clearInput": ("Chat", "draw the terminal again, keeping the input and the conversation"),
-    "chat:cycleMode": ("Chat", "the next approval level"),
-    "chat:modelPicker": ("Chat", "switch the model"),
-    "chat:submit": ("Chat", "send the message"),
-    "chat:newline": ("Chat", "a new line"),
-    "chat:undo": ("Chat", "undo the last edit"),
-    "chat:externalEditor": ("Chat", "edit the input in your editor"),
-    "chat:stash": ("Chat", "put the input aside; on an empty input, bring it back"),
-    "chat:imagePaste": ("Chat", "attach the image on the clipboard"),
-    "history:search": ("Chat", "search the history"),
-    "history:previous": ("Chat", "the line above, then the message before"),
-    "history:next": ("Chat", "the line below, then the message after"),
-    "help:dismiss": ("Help", "close the panel"),
-    "autocomplete:accept": ("Autocomplete", "take the suggestion"),
-    "autocomplete:dismiss": ("Autocomplete", "close the list"),
-    "autocomplete:previous": ("Autocomplete", "the suggestion above"),
-    "autocomplete:next": ("Autocomplete", "the suggestion below"),
-    "confirm:yes": ("Confirmation", "answer with the option chosen"),
-    "confirm:no": ("Confirmation", "decline"),
-    "confirm:previous": ("Confirmation", "the option above"),
-    "confirm:next": ("Confirmation", "the option below"),
-    "confirm:addNote": ("Confirmation", "open or close a line for a note to go with the answer"),
-    "historySearch:next": ("HistorySearch", "the match before"),
-    "historySearch:accept": ("HistorySearch", "take the match and go on editing"),
-    "historySearch:cancel": ("HistorySearch", "back to what was typed"),
-    "historySearch:execute": ("HistorySearch", "take the match and send it"),
-    "transcript:exit": ("Transcript", "close the viewer"),
-    "transcript:toggleShowAll": ("Transcript", "everything, or the last turns"),
-    "select:next": ("Select", "the row below"),
-    "select:previous": ("Select", "the row above"),
-    "select:pageUp": ("Select", "a page up"),
-    "select:pageDown": ("Select", "a page down"),
-    "select:first": ("Select", "the first row"),
-    "select:last": ("Select", "the last row"),
-    "select:accept": ("Select", "take the row"),
-    "select:cancel": ("Select", "close"),
+    "app:interrupt": "Global",
+    "app:exit": "Global",
+    "app:redraw": "Global",
+    "app:toggleTranscript": "Global",
+    "app:toggleTimeline": "Global",
+    "chat:cancel": "Chat",
+    "chat:clearInput": "Chat",
+    "chat:cycleMode": "Chat",
+    "chat:modelPicker": "Chat",
+    "chat:submit": "Chat",
+    "chat:newline": "Chat",
+    "chat:undo": "Chat",
+    "chat:externalEditor": "Chat",
+    "chat:stash": "Chat",
+    "chat:imagePaste": "Chat",
+    "history:search": "Chat",
+    "history:previous": "Chat",
+    "history:next": "Chat",
+    "help:dismiss": "Help",
+    "autocomplete:accept": "Autocomplete",
+    "autocomplete:dismiss": "Autocomplete",
+    "autocomplete:previous": "Autocomplete",
+    "autocomplete:next": "Autocomplete",
+    "confirm:yes": "Confirmation",
+    "confirm:no": "Confirmation",
+    "confirm:previous": "Confirmation",
+    "confirm:next": "Confirmation",
+    "confirm:addNote": "Confirmation",
+    "historySearch:next": "HistorySearch",
+    "historySearch:accept": "HistorySearch",
+    "historySearch:cancel": "HistorySearch",
+    "historySearch:execute": "HistorySearch",
+    "transcript:exit": "Transcript",
+    "transcript:toggleShowAll": "Transcript",
+    "select:next": "Select",
+    "select:previous": "Select",
+    "select:pageUp": "Select",
+    "select:pageDown": "Select",
+    "select:first": "Select",
+    "select:last": "Select",
+    "select:accept": "Select",
+    "select:cancel": "Select",
 }
 # Claude Code's defaults for what the chat has; Ctrl+T is the timeline here (our own view).
 DEFAULTS = {
@@ -109,6 +101,11 @@ DEFAULTS = {
 }
 
 
+def does(action: str) -> str:
+    """What `action` does, as ? shows it."""
+    return t("action", action)
+
+
 class Keymap:
     """What each key does in each context: {context: {chord: action}}, a chord being a tuple
     of keystrokes in their one spelling."""
@@ -118,7 +115,7 @@ class Keymap:
 
     def of(self, action: str) -> list[str]:
         """The keys of `action` as hints write them, in the order they were bound."""
-        context = ACTIONS[action][0] if action in ACTIONS else "Chat"
+        context = ACTIONS.get(action, "Chat")
         return [" ".join(keys.shown(stroke) for stroke in chord) for chord, bound in self.bindings[context].items()
                 if bound == action]
 
@@ -192,46 +189,45 @@ def read(text: str) -> Keymap:
     try:
         data = json.loads(text, object_pairs_hook=_pairs)
     except ValueError as error:
-        return Keymap(bindings, [f"it is not valid JSON ({error}); the default keys are in use"])
+        return Keymap(bindings, [t("keybindings", "no json", error=error)])
     blocks = data.get("bindings") if isinstance(data, dict) else None
     if not isinstance(blocks, list):
-        return Keymap(bindings, ['it needs a "bindings" array of blocks; the default keys are in use'])
+        return Keymap(bindings, [t("keybindings", "no blocks")])
     for number, block in enumerate(blocks, 1):
         context = block.get("context") if isinstance(block, dict) else None
         given = block.get("bindings") if isinstance(block, dict) else None
         if context in ELSEWHERE:
             continue
         if context not in CONTEXTS:
-            problems.append(f"block {number}: {context!r} is not a context ({', '.join(CONTEXTS)})")
+            problems.append(t("keybindings", "no context", number=number, context=repr(context), contexts=", ".join(CONTEXTS)))
             continue
         if not isinstance(given, dict):
-            problems.append(f"{context}: \"bindings\" is a map of keystrokes to actions")
+            problems.append(t("keybindings", "no map", context=context))
             continue
         for name in getattr(given, "repeated", ()):
-            problems.append(f"{context}: {name} is bound twice; the last one applies")
+            problems.append(t("keybindings", "twice", context=context, stroke=name))
         for stroke, action in given.items():
             try:
                 chord = keys.chord(stroke)
                 [keys.keys(part) for part in chord]
             except keys.KeystrokeError as error:
-                problems.append(f"{context}: {error}; the binding is ignored")
+                problems.append(t("keybindings", "ignored", context=context, error=error))
                 continue
             reserved = _reserved(chord)
             if reserved:
                 if bindings[context].get(chord) != action:
-                    problems.append(f"{context}: {keys.shown(reserved)} cannot be rebound "
-                                    f"({keys.RESERVED[reserved]})")
+                    problems.append(t("keybindings", "fixed", context=context, stroke=keys.shown(reserved), why=t("reserved", reserved)))
                 continue
             if action is None:
                 bindings[context].pop(chord, None)
                 continue
             known = action in ACTIONS or isinstance(action, str) and action.startswith("command:") and action[8:]
             if not known:
-                problems.append(f"{context}: {action!r} is not an action; {stroke} keeps what it did")
+                problems.append(t("keybindings", "no action", context=context, action=repr(action), stroke=stroke))
                 continue
-            home = ACTIONS[action][0] if action in ACTIONS else "Chat"
+            home = ACTIONS.get(action, "Chat")
             if home != context:
-                problems.append(f"{context}: {action} is an action of the {home} context; {stroke} keeps what it did")
+                problems.append(t("keybindings", "elsewhere", context=context, action=action, home=home, stroke=stroke))
                 continue
             bindings[context][chord] = action
     return Keymap(bindings, problems)
@@ -257,5 +253,5 @@ def load(directory) -> Keymap:
     except FileNotFoundError:
         return Keymap(defaults())
     except (OSError, UnicodeError) as error:
-        return Keymap(defaults(), [f"it cannot be read ({error}); the default keys are in use"])
+        return Keymap(defaults(), [t("keybindings", "unreadable", error=error)])
     return read(text)

@@ -74,7 +74,7 @@ In a session, when a step waits for you, the chat asks above the input box: what
   git push origin main
   It waits for you because it is a step of the kind "send" · A7 · cancelled in 30 min if nobody answers
 
-  Do you want to proceed?
+  Proceed?
   ❯ 1. Allow once
     2. Allow for this session
     3. Deny

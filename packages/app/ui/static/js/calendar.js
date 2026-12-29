@@ -344,7 +344,7 @@ function schedule(body) {
     }
     body.innerHTML = `<div class="pc-sched">${planned.map((e) => `<div class="sched-row" data-key="${esc(keyOf(e))}">
         <i class="sw ${cls(e)}"></i>
-        <div class="sched-main"><b>${esc(nameOf(e))}</b><small>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'Daily') : tt('每周', 'Weekly')}` : ''}${e.note ? ` · ${esc(e.note)}` : ''}</small></div>
+        <div class="sched-main"><b>${esc(nameOf(e))}</b><small>${esc(span(e))}${e.repeat ? ` · ${word('calendar', e.repeat)}` : ''}${e.note ? ` · ${esc(e.note)}` : ''}</small></div>
         <span class="sched-kind">${esc(word('calendar', e.kind))}</span>
         <div class="sched-acts">
             <button type="button" class="b quiet" data-sched="edit">${tt('编辑', 'Edit')}</button>
@@ -597,7 +597,7 @@ function card(e, target, container = null) {
     box.innerHTML = (container ? `<button type="button" class="pc-group-back" data-back>← ${esc(groupTime(groups[+target.dataset.group]))}</button>` : '')
         + `<div class="ph"><i class="sw ${c}"></i><b>${esc(nameOf(e))}</b><span class="pt">`
         + (scheduled(e) ? ic('edit', tt('编辑', 'Edit'), { keys: 'E', attrs: 'data-edit' }) + ic('trash', tt('删除', 'Delete'), { keys: 'Delete', attrs: 'data-delete' }) : '')
-        + ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' }) + `</span></div><p>${esc(span(e))}${e.repeat ? ` · ${e.repeat === 'daily' ? tt('每天', 'every day') : tt('每周', 'every week')}` : ''}</p>`
+        + ic('close', tt('关闭', 'Close'), { keys: 'Esc', attrs: 'data-close' }) + `</span></div><p>${esc(span(e))}${e.repeat ? ` · ${word('calendar', e.repeat)}` : ''}</p>`
         + `<dl><dt>${tt('谁', 'Who')}</dt><dd>${esc(what)}</dd>`
         + (e.planned ? `<dt>${tt('种类', 'Kind')}</dt><dd>${esc(word('calendar', e.kind))}</dd>` : '')
         + (oc ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(statusText(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('尚未到期', 'Not due yet')}</dd>` : '')
@@ -674,9 +674,9 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
     const allDay = end - start >= DAY && a.getHours() === 0 && a.getMinutes() === 0
     const kinds = kindOptions(kind)
     const repeats = [
-        { value: '', label: tt('不重复', 'Does not repeat') },
-        { value: 'daily', label: tt('每天', 'Every day') },
-        { value: 'weekly', label: tt('每周', 'Every week') },
+        { value: '', label: word('calendar', 'no repeat') },
+        { value: 'daily', label: word('calendar', 'daily') },
+        { value: 'weekly', label: word('calendar', 'weekly') },
     ]
     const repeated = repeats.find((o) => o.value === repeat) || repeats[0]
     const d = dialog(`<h5>${was ? tt('编辑', 'Edit') : tt('新建日程', 'New event')}</h5>
