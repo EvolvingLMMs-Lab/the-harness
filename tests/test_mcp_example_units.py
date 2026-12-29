@@ -47,6 +47,20 @@ class UnitsServerTests(unittest.TestCase):
         self.assertTrue(reply["result"]["isError"])
         json.dumps(reply, allow_nan=False)
 
+    def test_an_integer_too_large_to_be_a_number_is_a_tool_error(self):
+        for value in (10**400, -10**400, 10**5000):
+            with self.subTest(digits=len(str(abs(value))) if value.bit_length() < 10000 else "many"):
+                result = call("convert", value=value, from_unit="m", to_unit="mm")["result"]
+                self.assertTrue(result["isError"])
+                self.assertLess(len(result["content"][0]["text"]), 200)
+
+    def test_arguments_or_params_that_are_no_object_are_an_error_of_the_request(self):
+        for params in ({"name": "convert", "arguments": ["1", "m", "cm"]}, {"name": "convert", "arguments": "1 m cm"},
+                       ["convert", {"value": 1}]):
+            with self.subTest(params=params):
+                reply = units.answer({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params})
+                self.assertEqual((reply["id"], reply["error"]["code"]), (7, -32602))
+
     def test_over_http_a_null_value_is_answered(self):
         httpd = units.server(0)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)

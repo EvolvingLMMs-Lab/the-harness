@@ -28,12 +28,18 @@ def convert(value, from_unit, to_unit):
     """`value` in `to_unit`. ValueError says what is wrong with an argument: a value that is
     not a JSON number (true and false are not), units that do not go together, a result
     too large to be a number."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"value is a number, not {json.dumps(value)}")
+    try:
+        number = float(value)
+    except OverflowError:  # an integer too large to be one
+        raise ValueError(f"value is too large to be a number in {from_unit}") from None
+    if not math.isfinite(number):
         raise ValueError(f"value is a number, not {json.dumps(value)}")
     units = [UNITS.get(unit) if isinstance(unit, str) else None for unit in (from_unit, to_unit)]
     if None in units or units[0][0] != units[1][0]:
         raise ValueError(f"cannot convert {from_unit} to {to_unit}")
-    result = float(value) * units[0][1] / units[1][1]
+    result = number * units[0][1] / units[1][1]
     if not math.isfinite(result):
         raise ValueError(f"{value:g} {from_unit} is out of range in {to_unit}")
     return result
@@ -44,6 +50,8 @@ def answer(message):
     method, params, request_id = message.get("method"), message.get("params") or {}, message.get("id")
     if request_id is None:
         return None
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "params is an object"}}
     if method == "initialize":
         result = {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
                   "serverInfo": {"name": "units", "version": "1"}}
@@ -54,6 +62,9 @@ def answer(message):
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"}}
         arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return {"jsonrpc": "2.0", "id": request_id,
+                    "error": {"code": -32602, "message": "arguments is an object of value, from_unit and to_unit"}}
         try:
             value = convert(arguments["value"], arguments["from_unit"], arguments["to_unit"])
             result = {"content": [{"type": "text", "text": f"{value:g}"}],
