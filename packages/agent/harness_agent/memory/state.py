@@ -114,6 +114,25 @@ def is_identifier(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value) is not None
 
 
+def check_avatar_png(data) -> bytes:
+    """`data` if it can be an avatar: a whole PNG of at most 2 MB (each chunk as long as it says, up to IEND), else
+    IdentityError. A picture cut short (a download that stopped) is refused here, not when its card is read."""
+    if not isinstance(data, (bytes, bytearray)) or not bytes(data).startswith(b"\x89PNG\r\n\x1a\n"):
+        raise IdentityError("avatar image must be a PNG file")
+    data = bytes(data)
+    if len(data) > 2 * 1024 * 1024:
+        raise IdentityError("avatar image exceeds 2 MB limit")
+    at, first = 8, True
+    while at + 12 <= len(data):
+        length, kind = int.from_bytes(data[at:at + 4], "big"), data[at + 4:at + 8]
+        if first and kind != b"IHDR" or at + 12 + length > len(data):
+            break
+        if kind == b"IEND":
+            return data
+        at, first = at + 12 + length, False
+    raise IdentityError("avatar image is not a whole PNG: it ends before its IEND chunk")
+
+
 def identifier(value):
     if not is_identifier(value):
         raise ValueError("identity/session IDs use 1-64 letters, digits, underscores or hyphens")
@@ -704,11 +723,7 @@ class Identity:
         """Persist a validated PNG avatar at `agents/<id>/avatar.png` (<= 2 MB). It is what the world begins with, and the picture of a card. What the Agent of a world wears does not change by it."""
         if not isinstance(png_bytes, (bytes, bytearray)) or len(png_bytes) < 24:
             raise IdentityError("avatar image must be a valid PNG")
-        if len(png_bytes) > 2 * 1024 * 1024:
-            raise IdentityError("avatar image exceeds 2 MB limit")
-        raw_png = bytes(png_bytes)
-        if not raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise IdentityError("avatar image must be a PNG file")
+        raw_png = check_avatar_png(png_bytes)
         eff_source = (
             self._normalize_avatar_source(avatar_source)
             if avatar_source is not None
@@ -1162,10 +1177,7 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
         if not norm_avatar:
             raise IdentityError(f"unknown avatar preset or hex color {avatar_preset!r}")
     if avatar_bytes is not None:
-        if not isinstance(avatar_bytes, (bytes, bytearray)) or not bytes(avatar_bytes).startswith(b"\x89PNG\r\n\x1a\n"):
-            raise IdentityError("avatar image must be a PNG file")
-        if len(avatar_bytes) > 2 * 1024 * 1024:
-            raise IdentityError("avatar image exceeds 2 MB limit")
+        check_avatar_png(avatar_bytes)
     # Validate all initial settings upfront before touching disk so failures leave no partial state.
     checked_settings = []
     if isinstance(settings, dict):

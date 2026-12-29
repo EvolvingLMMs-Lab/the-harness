@@ -114,24 +114,30 @@ def write(path, *, name: str, soul_text: str = "", avatar=None) -> Path:
     if avatar is None or not isinstance(avatar, bytes) and not Path(avatar).is_file():
         raise ValueError("a PNG card is the avatar with the card inside, and this identity has no avatar.png: "
                          "export a .json card instead")
-    data = avatar if isinstance(avatar, bytes) else Path(avatar).read_bytes()
+    data = without_card(avatar if isinstance(avatar, bytes) else Path(avatar).read_bytes())
+    value = base64.b64encode(encoded.encode("utf-8"))
+    path.write_bytes(data[:-12] + _chunk(b"tEXt", b"ccv3\0" + value) + _chunk(b"tEXt", b"chara\0" + value) + data[-12:])
+    return path
+
+
+def without_card(data: bytes) -> bytes:
+    """The PNG `data` without a card it carries: the picture that adopting a card keeps, and that write() puts a card
+    into. ValueError for what is no whole PNG (a chunk longer than what is left, or no IEND)."""
     if not data.startswith(PNG):
         raise ValueError("the avatar is not a PNG")
-    # The avatar's chunks without a card it carried; the card's before IEND.
     chunks, at = [], len(PNG)
-    while at + 8 <= len(data):
+    while at + 12 <= len(data):
         length, kind = struct.unpack(">I4s", data[at:at + 8])
         raw = data[at:at + 12 + length]
+        if len(raw) < 12 + length:
+            break
         at += 12 + length
         if kind == b"IEND":
-            break
+            return PNG + b"".join(chunks) + raw
         if kind in (b"tEXt", b"zTXt", b"iTXt") and raw[8:].split(b"\0", 1)[0].decode("latin-1") in KEYWORDS:
             continue
         chunks.append(raw)
-    value = base64.b64encode(encoded.encode("utf-8"))
-    chunks += [_chunk(b"tEXt", b"ccv3\0" + value), _chunk(b"tEXt", b"chara\0" + value), _chunk(b"IEND", b"")]
-    path.write_bytes(PNG + b"".join(chunks))
-    return path
+    raise ValueError("the avatar is not a whole PNG: it ends before its IEND chunk")
 
 
 def soul(card: dict) -> str:

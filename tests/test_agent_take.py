@@ -159,6 +159,20 @@ class Take(TestCase):
             take.adopt(str(card), id="lab_", log=lambda text: None)
         self.assertEqual(take.adopt(str(card), log=lambda text: None)["identity"], "Alba")
 
+    def test_a_picture_cut_short_is_no_avatar_and_no_card(self):
+        from harness_agent.identity import cards
+        from harness_agent.memory import state
+
+        whole = png()
+        for cut in (whole[:40], whole[:-12]):  # inside a chunk; every chunk but IEND
+            with self.subTest(len(cut)):
+                with self.assertRaisesRegex(state.IdentityError, "not a whole PNG"):
+                    state.create("cut", avatar_bytes=cut)
+                self.assertNotIn("cut", state.identities())
+                with self.assertRaisesRegex(ValueError, "not a whole PNG"):
+                    cards.write(self.root / "cut.png", name="Cut", avatar=cut)
+        state.create("whole", avatar_bytes=whole)
+
     def test_backup_restored_elsewhere_carries_on_and_wrong_passphrase_fails(self):
         from harness_agent.identity import take
         from harness_agent.sdk import Agent
