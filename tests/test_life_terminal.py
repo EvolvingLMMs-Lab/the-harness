@@ -20,7 +20,7 @@ from test_life_chat import PERSON, TalkCase, on_host
 from test_life_world import LifeWorldCase, until
 from test_ssh_transport_and_workspace import _local_bridge_spawn
 
-from earlier_agent import earlier_world
+from earlier_worlds import before_ticks
 from harness.core import ssh
 from harness.sdk import Problem
 from harness_agent import host
@@ -522,7 +522,7 @@ class BroughtTests(WorkspaceCase):
 
     def test_in_a_world_that_was_there(self):
         """One that began with an earlier Agent, and is opened, closed and opened again."""
-        with earlier_world(Identity("cy"), time.time):
+        with before_ticks(Identity("cy"), time.time):
             pass
         path = None
         for number in (1, 2):

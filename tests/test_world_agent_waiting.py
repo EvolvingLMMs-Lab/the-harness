@@ -163,31 +163,12 @@ class ClockTests(WaitingCase):
         self.assertEqual(len(self.stand_in.asked), 3)
 
 
-class EarlierTests(WaitingCase):
-    """In an earlier version the clock event was an item on the blackboard."""
+class NoItemTests(WaitingCase):
+    """The clock event is no item on the blackboard."""
 
-    CLOCKED = [{"item": {"what": "clock event", "object": None}, "direction": "not below", "threshold": 5}]
-
-    def test_a_node_and_a_record_that_name_the_clock_event_are_read_and_hold_no_more(self):
-        node = self.add(leaf("ok", 1, happens("a")))
-        self.happen("a")
-        [record] = self.do("/Agent/memory", "find", node=node)["records"]
-        with self.w._changing():
-            for path, more in ((node, {"condition": self.CLOCKED}), (record["record"], {"situation": {"items": [situation.item("clock event", 100), situation.item("clock", 5.0)]}})):
-                self.w._change(self.w.resolve(path), self.content(path) | more)
-        self.open()
-        self.w.begin()
-        self.assertEqual((self.later(SECOND, 3), self.log()), ([], [1]))
-        self.assertEqual(self.do("/Agent/behavior_tree", "read", node=node)[0]["condition"][0]["item"], self.CLOCKED[0]["item"])
-        [found] = self.do("/Agent/memory", "find", node=node)["records"]
-        self.assertEqual(found["cause"], situation.item("clock event", 100))
-        self.happen("b")
-        self.settled()
-        self.assertEqual(self.log(), [1])
-
-    def test_no_new_condition_names_it(self):
+    def test_no_condition_names_it(self):
         with self.assertRaisesRegex(WorldError, "nothing on the blackboard is 'clock event'"):
-            self.add(leaf("ok", 1, self.CLOCKED))
+            self.add(leaf("ok", 1, [{"item": {"what": "clock event", "object": None}, "direction": "not below", "threshold": 5}]))
 
 
 class FileTests(WaitingCase):

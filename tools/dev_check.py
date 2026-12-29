@@ -103,6 +103,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_life_agent",
     "test_life_pages",
     "test_life_chat",
+    "test_life_steps",
     "test_life_world",
     "test_agent_self_healing",
     "test_commons_reaction_state",
@@ -211,6 +212,11 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_maintainer_digest",
 )
 
+# The app in a real browser, which HARNESS_TEST_CHROME names. Not among the default groups, as not every computer has one.
+BROWSER_TESTS: tuple[str, ...] = (
+    "tests/partner_switch_browser.test.mjs",
+)
+
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (
     "src",
     "packages/agent",
@@ -223,7 +229,7 @@ AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (
 )
 
 DEFAULT_GROUPS: tuple[str, ...] = ("lint", "core", "js", "agent", "packages", "pr")
-ALL_GROUPS: tuple[str, ...] = ("lint", "core", "js", "agent", "packages", "windows-core", "pr")
+ALL_GROUPS: tuple[str, ...] = ("lint", "core", "js", "agent", "packages", "windows-core", "browser", "pr")
 
 
 def build_pythonpath(root: Path = ROOT, existing: str | None = None, sep: str = os.pathsep) -> str:
@@ -293,6 +299,12 @@ def run_group(group: str, *, base: str = "origin/main", root: Path = ROOT, verbo
         env = {**base_env, "HARNESS_TEST_PYTHON": base_env.get("HARNESS_TEST_PYTHON") or py}
         return _run([node, "--test", *files], env=env, cwd=root)
 
+    if group == "browser":
+        if not base_env.get("HARNESS_TEST_CHROME"):
+            print("Set HARNESS_TEST_CHROME to an installed Chromium executable.", file=sys.stderr)
+            return 1
+        return _run([os.environ.get("HARNESS_TEST_NODE") or "node", "--test", *BROWSER_TESTS], env=base_env, cwd=root)
+
     if group == "packages":
         env = {**base_env, "PYTHONPATH": build_pythonpath(root, base_env.get("PYTHONPATH"))}
         return _run([py, "tools/check.py", *CLEAN_PACKAGES], env=env, cwd=root)
@@ -313,6 +325,7 @@ def describe_groups(root: Path = ROOT) -> dict[str, object]:
         "agent_contract_tests": list(AGENT_CONTRACT_TESTS),
         "windows_core_tests": list(WINDOWS_CORE_TESTS),
         "js_tests": js_test_files(root),
+        "browser_tests": list(BROWSER_TESTS),
     }
 
 
@@ -343,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  agent:        {len(AGENT_CONTRACT_TESTS)} Ghost Bot/agent contract test modules")
             print(f"  packages:     {len(CLEAN_PACKAGES)} clean packages via tools/check.py")
             print(f"  windows-core: {len(WINDOWS_CORE_TESTS)} Windows-safe core & isolation test modules")
+            print(f"  browser:      {len(BROWSER_TESTS)} test files of the app in a real browser (HARNESS_TEST_CHROME)")
             print(f"  pr:           tools/release.py check-pr --base {args.base}")
         return 0
 

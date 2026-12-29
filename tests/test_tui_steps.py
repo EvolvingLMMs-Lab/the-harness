@@ -1,0 +1,183 @@
+"""What an agent did, in the terminal chat: a line for each step once it is over, several reads in one, in its place among the messages; what goes on
+turns above the input; and all that is known of each step is in the transcript. The host here gives what it is told to."""
+import time
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+import helpers  # noqa: F401
+from test_tui_recovery import chat as bare_chat
+
+from harness.tui import agent as life_view, steps as view
+
+T = "/App/terminal"
+
+
+def read(at, **more):
+    return {"step": f"4.{at}", "path": f"/{at}.md", "program": "read", "files": [{"path": f"C:/w/{at}.md", "name": f"{at}.md"}], "state": "done", "time": 100.0 + at, "lines": 12, **more}
+
+
+def run(at, command, **more):
+    return {"step": f"4.{at}", "path": T, "program": "execute", "arguments": {"command": command}, "state": "done", "time": 100.0 + at, "exit_code": 0, **more}
+
+
+def said(at, number):
+    return {"step": f"4.{at}", "path": "/App/chat", "program": "send", "arguments": {}, "state": "done", "time": 100.0 + at, "seconds": 0.25, "said": f"/App/chat/harness:@user/{number}"}
+
+
+def work(steps, state="in progress", **more):
+    return {"work": 4, "time": 100.0, "ended": None if state == "in progress" else 120.0, "state": state, "steps": steps, **more}
+
+
+class Host:
+    """The routes of an agent that did these `works`."""
+
+    def __init__(self, *works, records=(), **answers):
+        self.works, self.records, self.answers, self.asked = list(works), list(records), answers, []
+
+    def get(self, path):
+        parts, query = urlsplit(path), {}
+        name = parts.path.rsplit("/", 1)[1]
+        query = {key: value[0] for key, value in parse_qs(parts.query).items()}
+        if name == "chat":
+            return {"records": [row for row in self.records if row["seq"] > int(query.get("after", 0))], "newest_seq": max((row["seq"] for row in self.records), default=0), "meta": {}}
+        if name != "steps":
+            return self.answers.get(name, {})
+        self.asked.append(query)
+        given = []
+        for one in self.works:
+            steps = [{field: value for field, value in step.items() if field != "output" or "whole" in query} for step in one["steps"]]
+            if query.get("work") == str(one["work"]) and "after" in query:
+                steps = steps[[step["step"] for step in steps].index(query["after"]) + 1:]
+                one = {**one, "after": query["after"]}
+            given.append({**one, "steps": steps} | ({"models": ["opus-5"]} if "whole" in query else {}))
+        return {"works": given, "before": None}
+
+    def post(self, path, body):
+        return {"ok": True}
+
+
+def printed(records, language="en"):
+    return [line for record in records for line, _ in life_view.lines(record, language)]
+
+
+class StepsTests(unittest.TestCase):
+    def reader(self, *works):
+        host = Host(*works)
+        return host, view.Steps(life_view.Client(host, "ada"))
+
+    def test_a_step_is_a_line_with_what_became_of_it_and_reads_one_after_the_other_are_one(self):
+        _, steps = self.reader(work([read(0), read(1), run(2, "npm test", state="failed", exit_code=1, reason="1 failed"), read(3),
+                                     read(4, state="failed", lines=None, reason="there is no such file"), run(5, "npm test", lines=3)], "done"))
+        steps.read({"chat": "main"})
+        given = steps.next()
+        self.assertEqual(printed(given), ["● Read 2", "● Run npm test", "  ⎿  Exit 1 · 1 failed", "● Read 3.md", "  ⎿  12 lines", "● Read 4.md", "  ⎿  there is no such file",
+                                          "● Run npm test", "  ⎿  3 lines"])
+        self.assertEqual({style for record in given for line, style in life_view.lines(record) if "4.md" in line or "Exit 1" in line}, {"red"})
+        self.assertEqual(printed(given, "zh")[:3], ["● 读取 2", "● 执行 npm test", "  ⎿  退出码 1 · 1 failed"])
+        self.assertEqual(steps.next(), [])
+
+    def test_what_is_not_over_is_given_once_it_is(self):
+        host, steps = self.reader(work([read(0), read(1)]))
+        steps.read({"chat": "main"})
+        self.assertEqual((steps.next(), view.doing({"step": None, "held": steps.held})), ([], "Read 2"))  # a third can follow
+        host.works = [work([read(0), read(1), read(2), run(3, "make", state="in progress")])]
+        steps.read({"chat": "main"})
+        self.assertEqual((printed(steps.next()), view.doing({"step": steps.going_on()})), (["● Read 3"], "Run make"))
+        host.works = [work([read(0), read(1), read(2), run(3, "make"), run(4, "ls", asked=f"{T}#7", state="refused")], "stopped")]
+        steps.read({"chat": "main"})
+        self.assertEqual({name: host.asked[-1].get(name) for name in ("record", "work", "after")}, {"record": "4", "work": "4", "after": "4.2"})
+        self.assertEqual(printed(steps.next()), ["● Run make", "  ⎿  Exit 0", "● Run ls", "  ⎿  Refused", "  ⎿  Stopped"])
+        self.assertEqual((steps.going_on(), steps.asked()), (None, {(T, 7)}))
+        steps.read({"chat": "main"})
+        self.assertEqual((host.asked[-1].get("record"), steps.next()), ("5", []))
+
+    def test_of_what_was_before_the_last_steps_are_given(self):
+        _, steps = self.reader(work([run(at, f"c{at}") for at in range(250)], "failed", reason="no connection"))
+        steps.read({"chat": "main"})
+        shown = printed(steps.next(view.SHOWN))
+        self.assertEqual((shown[0], shown[1], shown[-1], len(shown)), ("  150 earlier steps", "● Run c150", "  ⎿  Failed · no connection", 202))
+        self.assertEqual(steps.next(), [])
+
+
+class ConversationTests(unittest.TestCase):
+    def conversation(self, host):
+        return life_view.AgentChat(host, {"id": "ada", "name": "Ada"})
+
+    def test_steps_and_messages_are_in_the_order_in_which_they_were(self):
+        host = Host(work([]), records=[{"seq": 1, "event": "user", "text": "go", "time": 99.0, "from_owner": True}])
+        conversation, cursor = self.conversation(host), [1]
+        list(conversation._apply({"busy": True, "live": {"job": "wake", "since": 100.0, "work": 4, "made": 0}}, cursor))
+        own = {"step": "4.3", "own_tool": "execute", "title": "ls", "input": {"command": "ls"}, "state": "done"}  # nothing says when
+        host.works = [work([run(0, "a"), said(1, 2), own, run(4, "b", state="in progress")])]
+        rows = list(conversation._apply({"records": [{"seq": 2, "event": "reply", "text": "half", "time": 101.1}], "busy": True,
+                                         "live": {"job": "wake", "since": 100.0, "work": 4, "made": 3}}, cursor))
+        self.assertEqual([row["event"] if row["event"] != "steps" else row["steps"][0]["step"] for row in rows], ["4.0", "reply", "4.3", "live_now"])
+        self.assertEqual(view.doing(conversation.live, "zh"), "执行 b")
+
+    def test_a_command_goes_on_after_the_model_and_is_told_when_it_is_over(self):
+        host = Host(work([run(0, "make", state="in progress", exit_code=None)]), life={"state": "running"}, chats={"chats": []})
+        conversation = self.conversation(host)
+        list(conversation._apply({"busy": False, "live": None}, [0]))
+        self.assertEqual((conversation.status, conversation.live["step"]["step"]), ("IDLE", "4.0"))
+        chat = bare_chat(conversation=conversation, status="IDLE", identity={"id": "ada"}, live=conversation.live, lang="en")
+        self.assertTrue(chat._busy())
+        text = "".join(text for _, text in chat._working())
+        self.assertIn("Run make", text)
+        self.assertNotIn("interrupt", text)
+        host.works = [work([run(0, "make")], "done")]
+        rows = list(conversation._look({}))
+        self.assertEqual((printed([row for row in rows if row["event"] == "steps"]), conversation.live), (["● Run make", "  ⎿  Exit 0"], None))
+
+    def test_a_command_that_is_allowed_after_the_model_is_told(self):
+        """The work is over while the request waits, and nothing new is in the conversation once that is answered."""
+        waiting = run(0, "make", program="request", asked=f"{T}#7", state="waiting", exit_code=None)
+        host = Host(work([waiting], "done"), life={"state": "running"}, chats={"chats": []})
+        conversation = self.conversation(host)
+        list(conversation._apply({"busy": False, "live": None}, [0]))
+        host.works = [work([{**waiting, "state": "in progress"}])]
+        self.assertEqual([row["live"]["step"]["step"] for row in conversation._look({}) if row["event"] == "live_now"], ["4.0"])
+        host.works = [work([{**waiting, "state": "done", "exit_code": 0}], "done")]
+        self.assertEqual(printed([row for row in conversation._look({}) if row["event"] == "steps"]), ["● Run make", "  ⎿  Exit 0"])
+
+    def test_a_request_that_is_a_step_is_not_told_beside_it(self):
+        request = {"object": T, "number": 7, "program": "execute", "arguments": {"command": "make"}, "state": "allowed", "time": 100.0, "answered": 101.0}
+        other = {**request, "number": 8, "state": "refused", "arguments": {"command": "other"}}
+        host = Host(work([run(0, "make", program="request", asked=f"{T}#7", state="in progress", exit_code=None)]), consent={"requests": [], "answered": []})
+        conversation = self.conversation(host)
+        list(conversation._apply({}, [0]))
+        host.answers["consent"] = {"requests": [], "answered": [request, other]}
+        self.assertEqual([row["number"] for row in conversation._apply({}, [0]) if row["event"] == "request"], [8])
+
+    def test_the_transcript_has_all_of_each_step(self):
+        steps = [read(3, state="failed", lines=None, reason="no object '/3.md'", why="no file"), read(0, output="one\ntwo", lines=2), run(1, "npm test", output="ok\n1 failed", state="failed", exit_code=1, reason="1 failed", seconds=2.5)]
+        host = Host(work(steps), records=[{"seq": 1, "event": "user", "text": "go", "time": 99.0, "from_owner": True}])
+        conversation = self.conversation(host)
+        chat = bare_chat(conversation=conversation, lang="en", seen=[])
+        conversation.steps.whole = True
+        chat._transcript_records = conversation.transcript_records()
+        clock = time.strftime("%H:%M:%S", time.localtime(101.0))
+        text = chat.transcript_text()
+        for line in ("● Read 0.md", "/0.md read", "one", f"{clock}  ● Run npm test", f"{T} execute", "command: npm test", "2.5s · opus-5", "⎿  Exit 1 · 1 failed", "ok", "⎿  File does not exist", "no object '/3.md'"):
+            self.assertIn(line, text)
+        self.assertEqual(printed([row for row in chat._transcript_records if "steps" in row][:1]), ["● Read 3.md", "  ⎿  File does not exist"])  # on the screen it is said once, for a person
+        conversation.steps.read(conversation.at)
+        chat.seen += conversation.steps.next()
+        host.works[0]["steps"].append(run(2, "npm run build", output="built"))
+        conversation.steps.read(conversation.at)
+        chat.seen += conversation.steps.next()  # one that was over while the transcript is open
+        text = chat.transcript_text()
+        self.assertEqual((text.count("npm run build"), text.count("command: npm test"), "built" in text), (2, 1, True))
+
+    def test_in_the_transcript_what_is_on_the_screen_too_is_there_once_in_its_place(self):
+        host = Host(work([run(0, "make", output="ok")], "stopped"), records=[{"seq": 1, "event": "user", "text": "go", "time": 99.0, "from_owner": True},
+                                                                              {"seq": 2, "event": "user", "text": "go on", "time": 130.0, "from_owner": True}])
+        conversation = self.conversation(host)
+        seen = [*host.records, *conversation._apply({}, [2])]
+        chat = bare_chat(conversation=conversation, lang="en", seen=seen)
+        chat._transcript_records = conversation.transcript_records()
+        text = chat.transcript_text()
+        self.assertEqual((text.count("Stopped"), text.index("Stopped") < text.index("go on")), (1, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

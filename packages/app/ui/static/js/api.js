@@ -126,8 +126,10 @@ export const sessionKey = () => token
 // or the path of a workspace, for the messages of the main conversation about it (workspaces.js).
 export const agent = {
     // The messages after number `after`, and what goes on for the conversation:
-    // {chat, meta, records, has_more, oldest_seq, busy, stopping, state, problem, live: null | {step, since}, waiting: [{id, text, queued, files, about?}]}.
+    // {chat, meta, records, has_more, oldest_seq, busy, stopping, state, problem, live: null | {since, work, made, step?}, waiting: [{id, text, queued, files, about?}]}.
     chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, ...at(chat), after, ...extra }, { low: true, ...opts }),
+    // What it did for the conversation: {works, before}; `asked`: {since, record, before, work, after}. With {step}: {step}, all that is known of that.
+    steps: (identity, chat, asked = {}, opts = {}) => get('/api/agent/steps', { identity, ...at(chat), ...asked }, opts),
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => ask('/api/agent/pulse', { identity, seen }, opts),
     chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),

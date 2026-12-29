@@ -9,9 +9,9 @@ from test_agent_app import OWNER, AppCase  # first: it finds the packages
 
 from harness_agent.agent.initial import _create as CREATE
 from harness_agent.app import AGENT_STORAGE, COMPONENTS, STORAGE, InitialAgent, ObjectStore, create_initial_objects, exchanged, natives
-from harness_agent.app.consent import (ALLOW, ALLOW_ONCE, ANSWERED, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, REQUEST, WITHDRAW)
+from harness_agent.app.consent import (ALLOW, ALLOW_ONCE, ANSWERED, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, REQUEST, WITHDRAW)
 from harness_agent.app.terminal import CONNECT, ENDED, KEPT, workspace_name
-from harness_agent.world import EXTERNAL_EVENT, NoSuchProgram, Refused, WorldError
+from harness_agent.world import EXTERNAL_EVENT, Refused, WorldError
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -385,33 +385,6 @@ class DecidedTests(ConsentCase):
         requested = {"number": 4, "program": "execute", "arguments": {"command": "x"}, "state": "waiting"}
         self.external("terminal", DECIDED, object=T, content={CONSENTING: [BO], "programs": {}, "requests": [asked, requested], "last_request": 4})
         self.assertEqual([(one["number"], one["state"]) for one in self.content(T)["requests"]], [(3, "cancelled"), (4, "waiting")])
-
-
-class RenewedTests(ConsentCase):
-    def test_a_terminal_that_lacks_only_what_is_for_the_tools_of_a_model(self):
-        lacks = {"model_did", "model_asks", "model_asks_no_more"}
-        self.consent(ALLOW, program="execute")
-        for path in (T, P):
-            own = self.content(path)
-            with self.w._changing():
-                self.w._change(self.w.resolve(path), own | {part: {name: value for name, value in own[part].items() if name not in lacks} for part in ("programs", "permissions")})
-        before = {path: self.content(path) for path in (T, P)}
-        self.external("terminal", RENEWED, content={"consenting": [BO], "here": []})
-        for path, own in before.items():
-            now = self.content(path)
-            self.assertEqual(set(now["programs"]) - set(own["programs"]), lacks)
-            self.assertEqual({name: now["permissions"][name] for name in own["permissions"]}, own["permissions"])  # what was decided stays
-            self.assertEqual({name: value for name, value in now.items() if name not in ("programs", "permissions")},
-                             {name: value for name, value in own.items() if name not in ("programs", "permissions")})
-
-    def test_no_participant_renews_and_a_new_object_has_all_already(self):
-        self.refused(exchanged("terminal", RENEWED, participant=self.OWNER, content={"consenting": [BO]}))
-        still = {component.name: self.content(f"/App/{component.name}") for component in COMPONENTS}
-        for name, own in still.items():
-            self.external(name, RENEWED, content={"consenting": [BO]})
-            self.assertEqual(self.content(f"/App/{name}"), own)
-        with self.assertRaises(NoSuchProgram):
-            self.call("/Agent", RENEWED)
 
 
 del AppCase  # no tests

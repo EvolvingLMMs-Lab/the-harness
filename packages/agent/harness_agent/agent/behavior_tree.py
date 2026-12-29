@@ -14,14 +14,13 @@ CHOICE, REPLACEABLE: a node that comes to be in another Selector, Sequence or Pa
 another place among the same, or becomes what contains it as it was, stays the same.
 
 By `plant` the Agent gives a tree its first nodes, and by `grow` nodes are
-added at the end of a wake, or where one was split (`growth`). That is not to rewrite it. What a node contained that was split, or what was taken out of a node in a world of an earlier version, stays in it, as the records name it,
-but is not among its `children` and is not walked any more. A node has programs that change its own thresholds, one by which its condition is determined anew and one by which it splits, all steps of the
+added at the end of a wake, or where one was split (`growth`). That is not to rewrite it. A node has programs that change its own thresholds, one by which its condition is determined anew and one by which it splits, all steps of the
 Agent. How the tree is walked is in `tick`."""
 
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from itertools import count
 from typing import Any
 
@@ -34,6 +33,7 @@ from harness_agent.world import signals
 NAME = "behavior_tree"
 REWRITES = "rewrites"  # how often the tree was rewritten
 BY_PERMISSION = ("add", "change", "remove")
+STEPS = ("write_programs", "write_container", "write_records", "write_wakes")  # what the first node calls between what is so all the time and what came
 
 _NODE = {
     "condition": 'a list of judgments that all have to hold, each {"item", "direction", "threshold"}: the item is "cause", whatever came, '
@@ -60,7 +60,7 @@ def content(agent: str) -> dict[str, Any]:
 def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
     """The Selector at the beginning, with whole nodes as its children: one that does nothing for what the Agent itself does in a wake in progress (`of_own_doings`), and one which wakes
     the model for whatever came and no other node handles, and writes all there is to the context. `drawn` gives the number of the world for a name."""
-    writes = with_every_step([_call("write_facts"), _call("write_cause")])
+    writes = [_call(name) for name in ("write_facts", *STEPS, "write_cause")]
     return {"kind": nodes.SELECTOR, "condition": [], "children": [of_own_doings(drawn),
         {"kind": nodes.LEAF, "condition": [_whatever_came(drawn(f"{NAME}/1/1"))], "action": {"kind": nodes.WAKE_MODEL, "before": writes}}]}
 
@@ -90,74 +90,21 @@ def _call(program: str, **arguments: Any) -> dict[str, Any]:
     return {"path": nodes.AGENT, "program": program, "arguments": arguments}
 
 
-STEPS = ("write_programs", "write_container", "write_records", "write_wakes")  # what the first node calls just before `write_cause`
-
-
-def with_every_step(before: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """What a node calls before it wakes the model, with all the `STEPS` there are now. None if it has them, or does not write to the context as the
-    first node does."""
-    programs = [call["program"] for call in before]
-    if set(STEPS) <= set(programs) or "write_cause" not in programs:
-        return None
-    others = [call for call in before if call["program"] not in STEPS]
-    place = [call["program"] for call in others].index("write_cause")
-    return [*others[:place], *map(_call, STEPS), *others[place:]]
-
-
-def condition_as_now(condition: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """The condition of a node of an earlier version as it is now, None if it is so already. There a judgment could say of an item that it had to be the only one
-    that caused the tick. Now all that came did."""
-    if not any("cause" in judgment["item"] for judgment in condition if judgment["item"] != nodes.CAUSE):
-        return None
-    return [judgment if judgment["item"] == nodes.CAUSE else judgment | {"item": {name: value for name, value in judgment["item"].items() if name != "cause"}}
-            for judgment in condition]
-
-
-def before_as_now(before: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """What the first node calls before it wakes the model, as it is now: with every step, and without the record that now a node of its
-    own writes. None if it is so already."""
-    now = [call for call in with_every_step(before) or before if call["program"] != "write_record"]
-    return None if now == before else now
-
-
-def begun_anew(condition: list[dict[str, Any]], drawn: Callable[[int], float]) -> list[dict[str, Any]] | None:
-    """A condition with the judgments of whatever came as they would begin now. None if each of them holds for the weakest there can be, which
-    is what a node that the tree began with is there for. `drawn` gives the number of the world for the place of a judgment."""
-    def is_low(judgment: dict[str, Any]) -> bool:
-        return judgment["item"] != nodes.CAUSE or thresholds.holds(judgment["threshold"], *nodes.kind_of(judgment), signals.LEAST_RECEIVED)
-
-    if all(map(is_low, condition)):
-        return None
-    return [judgment if is_low(judgment) else judgment | {"threshold": thresholds.initial(*nodes.kind_of(judgment), drawn(place))}
-            for place, judgment in enumerate(condition)]
-
-
 # Programs of the tree.
 
 
 def _plant(me: Any, arguments: dict[str, Any]) -> None:
-    """Create the nodes there are at the beginning: the Selector (`initial`), and if there is a `record` the node that writes it (`writer_of`), also in a tree of an
-    earlier version, in which that was a step of others. A tree of an earlier version also gets the `programs` that it has now."""
+    """Create the nodes there are at the beginning: the Selector (`initial`), and if there is a `record` the node that writes it (`writer_of`)."""
     own, record = me.content(), arguments.get("record")
-    if arguments.get("programs"):
-        me.change(own := with_all(own, content(me.id(mine(me, "..")))))
-        if record is None:
-            return
-    if "children" in own or me.components() and record is None:
+    if me.components():
         raise ValueError("the behavior tree has these nodes")
-    if not me.components():
-        first = initial(me.drawn)
-        me.create(nodes.FIRST, nodes.content(first | {"children": []}, me.id(), me.id(mine(me, "..")), me.time()))
-        for child in reversed(first["children"]):  # the last one is named first, as it was the only one in earlier versions
-            _put_in(me, f"{me.path()}/{nodes.FIRST}", child, 0)
+    first = initial(me.drawn)
+    me.create(nodes.FIRST, nodes.content(first | {"children": []}, me.id(), me.id(mine(me, "..")), me.time()))
+    for child in reversed(first["children"]):  # the one that every tree has is named first
+        _put_in(me, f"{me.path()}/{nodes.FIRST}", child, 0)
     if record is not None:
         me.change(own | {"kind": nodes.PARALLEL, "condition": [], "children": [nodes.FIRST]})
         _put_in(me, me.path(), writer_of(record, me.drawn), 0)
-
-
-def with_all(own: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
-    """The content of an object of an earlier version with the programs that one has `now`, and who may call those that are new."""
-    return own | {name: now[name] | own[name] for name in ("programs", "permissions")}
 
 
 # To rewrite the tree.
@@ -393,15 +340,12 @@ def _insert_in(me: Any, under: str, node: dict[str, Any], position: int) -> str:
 
 
 def _grow(me: Any, arguments: dict[str, Any]) -> list[str] | None:
-    """Add `nodes`, each {"node", "position"}, `under` the Selector that they grow in, or the node that was split into them, after what is `taken` out of others:
-    by the path of a node the names of those that are not among its children any more. Gives their paths; or None, and adds none, if the
+    """Add `nodes`, each {"node", "position"}, `under` the Selector that they grow in, or the node that was split into them. Gives their paths; or None, and adds none, if the
     tree was rewritten since it was read, when that had been done as many times as `rewrites` says."""
     only_in(me, me.id(mine(me, "..")), nodes.CONCLUDE, nodes.DETERMINE, nodes.SPLIT)
     if arguments.get(REWRITES) not in (None, me.content().get(REWRITES, 0)):
         return None
     under = arguments.get("under")
-    for path, names in arguments.get("taken", {}).items():
-        _change_node(me, {"without": names}) if path == me.path() else me.call(path, "change", {"without": names})
     return [_put_in(me, under, one["node"], one["position"]) for one in arguments["nodes"]]
 
 
@@ -430,7 +374,7 @@ def _insert(me: Any, arguments: dict[str, Any]) -> str:
     own = me.content()
     if own["kind"] == nodes.LEAF:
         raise ValueError("a leaf contains no nodes")
-    name = str(_last_name(me, own) + 1)
+    name = str(last_name(own, me.components()) + 1)
     children = list(own["children"])
     children.insert(arguments["position"], name)
     me.change(own | {"children": children})
@@ -438,21 +382,18 @@ def _insert(me: Any, arguments: dict[str, Any]) -> str:
     return name
 
 
-def _last_name(me: Any, own: dict[str, Any]) -> int:
-    """The greatest number that ever named a node in this one."""
-    return max(own.get(nodes.LAST_NAME, 0), *map(int, me.components()), 0)
+def last_name(own: dict[str, Any], inside: Iterable[str]) -> int:
+    """The greatest number that ever named a node in one, from its content and the names of those that are in it."""
+    return max(own.get(nodes.LAST_NAME, 0), *map(int, inside), 0)
 
 
 def _change_node(me: Any, arguments: dict[str, Any]) -> None:
-    """Have these `fields` in place of all there were, with the thresholds as they are at a `time`. Or have it written what was so when the tree was rewritten (`nodes.REWRITTEN`).
-    Or be `without` some of the nodes among its children, which stay in it, as the records name them."""
+    """Have these `fields` in place of all there were, with the thresholds as they are at a `time`. Or have it written what was so when the tree was rewritten (`nodes.REWRITTEN`)."""
     own = me.content()
     if "fields" in arguments:
         own = {name: value for name, value in own.items() if name not in nodes.FIELDS} | arguments["fields"]
         if "computed_until" in own:
             own["computed_until"] = max(arguments["time"], own["computed_until"])
-    if "without" in arguments:
-        own = own | {"children": [name for name in own["children"] if name not in arguments["without"]]}
     me.change(own | {name: arguments[name] for name in (nodes.REWRITTEN,) if name in arguments})
 
 
@@ -460,7 +401,7 @@ def _remove_node(me: Any, arguments: dict[str, Any]) -> None:
     """Remove the node with a `name` from this one."""
     own, name = me.content(), arguments["name"]
     others = {"children": [one for one in own["children"] if one != name]} if "children" in own else {}
-    me.change(own | others | {nodes.LAST_NAME: _last_name(me, own)})
+    me.change(own | others | {nodes.LAST_NAME: last_name(own, me.components())})
     me.remove(name)
 
 
@@ -509,13 +450,6 @@ def _determine(me: Any, arguments: dict[str, Any]) -> None:
     """The `condition` of this node is determined anew, as it no longer held for what is recorded, or for the situation of a wake that ends."""
     only_in(me, _agent(me), nodes.DETERMINE, nodes.CONCLUDE)
     own = me.content()
-    if "programs" in arguments:  # those that a node has now, in a world that began with an earlier version
-        me.change(with_all(own, nodes.programs(me.id("/".join(me.path().split("/")[:3])), _agent(me))))
-        return
-    if "before" in arguments:  # what it calls before it wakes the model, in a world that began with an earlier version
-        if nodes.wakes(own):
-            me.change(own | {"action": own["action"] | {"before": arguments["before"]}})
-        return
     me.change(own | {"condition": arguments["condition"], "computed_until": max(me.time(), own["computed_until"])})
 
 

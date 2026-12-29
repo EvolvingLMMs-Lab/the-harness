@@ -2,7 +2,7 @@
 // the MCP servers and channels it is connected to. Each is the same setting as at the other places that show it: what is asked first is
 // kept in consent.js, which the button under the composer reads too.
 import { esc, tt, word } from '../i18n.js'
-import { get, agent, failed } from '../api.js'
+import { agent, failed } from '../api.js'
 import { $, on, row, mark, act, empty, menu, problem } from '../ui.js'
 import { icon } from '../icons.js'
 import { choiceLabel } from '../names.js'

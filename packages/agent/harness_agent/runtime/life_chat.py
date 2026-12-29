@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING, Any
 from harness.sdk import Problem
 from harness_agent.world import blocks
 from harness_agent.agent.nodes import TICK
-from harness_agent.agent.situation import came
 from harness_agent.agent.wake import FAILED, NOT_BEGUN, STOPPED, Wake
 from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
 from harness_agent.app.chat import BRANCHED_FROM, NAME as CHAT, NAMED, NOW_IN, goes_with, said_in
@@ -598,14 +597,15 @@ class LifeChat:
         self._life.chats.notify()
 
     def listing(self, q: str | None = None, about: str | None = None) -> list[dict[str, Any]]:
-        """The conversations: the main one first, then by the last message, the latest first. One that the person does not have shown is `hidden`. `q`: only those whose title or messages hold
+        """The conversations: the main one first, then by the last message, the latest first. The chat has one with each participant from the start: one with
+        another than the person in which nothing was said is not among these. One that the person does not have shown is `hidden`. `q`: only those whose title or messages hold
         that text, each with the place it was found (`match`). `about`: only those that have a message about it."""
         wanted, rows = _on_one_line(q).casefold(), []
         with self._reading():
             for chat, path in self._all().items():
-                if not (page := self.page(chat, limit=1, about=about))["records"] and about is not None:
+                page, meta = self.page(chat, limit=1, about=about), self.meta(chat, about)
+                if not page["records"] and (about is not None or meta["kind"] == "place"):
                     continue
-                meta = self.meta(chat, about)
                 title = meta.get("title") or chat
                 match = None
                 if wanted:
@@ -655,7 +655,7 @@ class LifeChat:
         """The conversations to which wakes that go on belong, with these: something that caused one is the conversation, or is in it."""
         executions, found = self._life._executions, {}
         for wake in [] if executions is None else executions.wakes:
-            chats = {conversation for path in self._caused_by(wake) if (conversation := self._conversation_of(path)) is not None}
+            chats = {conversation for path in self._life.steps.caused_by(wake) if (conversation := self._conversation_of(path)) is not None}
             for chat in dict.fromkeys(map(self.chat_of, sorted(chats))):
                 found.setdefault(chat, []).append(wake)
         return found
@@ -668,11 +668,6 @@ class LifeChat:
         last = max((place for place, step in enumerate(steps) if place > 2 and ":" in step), default=0)
         return "/".join(steps[:last + 1]) if last else None
 
-    @staticmethod
-    def _caused_by(wake: Wake) -> list[str]:
-        """The paths of the objects that what caused a wake is about."""
-        return [one["object"] for one in came(wake.tick.situation) if one["object"]] if wake.tick.situation else []
-
     def _wakes(self, chat: str, about: str | None = None) -> list[Wake]:
         """The wakes that go on for a conversation; with `about`, those that one of its messages about that object caused, or the object itself, as a
         workspace does when a command is over."""
@@ -680,7 +675,7 @@ class LifeChat:
             return self.replying().get(chat, [])
         executions, path, found = self._life._executions, self.path(chat), []
         for wake in [] if executions is None else executions.wakes:
-            objects = self._caused_by(wake)
+            objects = self._life.steps.caused_by(wake)
             if any(f"{of}/".startswith(f"{about}/") for of in objects):
                 found.append(wake)
             elif numbers := {int(of[len(path) + 1:].split("/")[0]) for of in objects if of.startswith(f"{path}/")}:
@@ -698,13 +693,11 @@ class LifeChat:
         return bool(self._wakes(chat, about))
 
     def live(self, chat: str, about: str | None = None) -> dict[str, Any] | None:
-        """The wake that goes on for a conversation as a frontend draws it, with the last call it made; None if there is none."""
+        """The wake that goes on for a conversation as a frontend draws it, with where it is now (`LifeSteps.now`); None if there is none."""
         wake = next((one for one in self._wakes(chat, about) if one.execution is not None), None)
         if wake is None:
             return None
-        call = wake.made[-1] if wake.made else None
-        return {"job": f"wake {wake.execution.number}", "text": "", "reasoning": "", "since": wake.execution.record.time,
-                **({"step": {"skill": call["program"], "label": f"{call['path']} {call['program']}"}} if call else {})}
+        return {"job": f"wake {wake.execution.number}", "text": "", "reasoning": "", "since": wake.execution.record.time} | self._life.steps.now(wake)
 
     def waiting(self, chat: str, about: str | None = None) -> list[dict[str, Any]]:
         """The messages of a conversation that enter when the world goes on."""

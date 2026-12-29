@@ -38,13 +38,13 @@ CTRL_C, CTRL_D, CTRL_J, CTRL_R, CTRL_S, CTRL_UNDERSCORE = "\x03", "\x04", "\n", 
 
 class Host:
     """A session host's /api/agent routes for one identity, in memory: the messages of its main
-    conversation, what it does now, and what waits while it is stopped."""
+    conversation, what it did and does now, and what waits while it is stopped."""
 
     url = "http://127.0.0.1:0"
 
     def __init__(self):
         self.records, self.waiting, self.live, self.busy = [], [], None, False
-        self.calls, self.state = [], "running"
+        self.calls, self.state, self.works, self.quota, self.titles = [], "running", [], None, {}
 
     def record(self, event, **data):
         self.records.append({"seq": len(self.records) + 1, "event": event, "time": time.time(), **data})
@@ -65,12 +65,14 @@ class Host:
         name, query = parts.path.rsplit("/", 1)[1], {key: value[0] for key, value in parse_qs(parts.query).items()}
         self.calls.append(("GET", name, query))
         if name == "life":
-            return {"busy": ["main"] if self.busy else [], "state": self.state, "problem": None, "spent_today": 0.12}
+            return {"busy": ["main"] if self.busy else [], "state": self.state, "problem": None, "spent_today": 0.12, "quota": self.quota}
         if name == "chats":
             return {"chats": [{"chat": "main", "title": "Main conversation", "updated": 1.0}]}
         if name == "chat":
             return {"records": [row for row in self.records if row["seq"] > int(query.get("after") or 0)], "live": self.live,
                     "busy": self.busy, "stopping": False, "state": self.state, "problem": None, "waiting": list(self.waiting)}
+        if name == "steps":
+            return {"works": self.works, "before": None}
         raise RemoteError("no such route")
 
     def post(self, path, body, timeout=None):
@@ -90,6 +92,7 @@ class Host:
             return {"ok": True}
         if name == "stop":
             stopped, self.busy, self.live = self.busy, False, None
+            self.works = [{"work": 1, "time": time.time(), "ended": time.time(), "state": "stopped", "steps": []}] if stopped else []
             return {"chat": "main", "stopped": stopped, "stopping": False}
         raise RemoteError("no such route")
 
@@ -251,10 +254,9 @@ class InputTests(Driven):
         self.assertEqual(chat.buffer.text, "")
         panel = self.text(chat._keys())
         for expected in ("! for shell mode", "/ for commands", "@ for file paths", "ctrl+o to see the transcript", "ctrl+_ to undo",
-                         "alt+p to switch model", "ctrl+s to stash prompt", "ctrl+g to edit in $EDITOR",
+                         "alt+p to switch model", "shift+tab to cycle approval level", "ctrl+s to stash prompt", "ctrl+g to edit in $EDITOR",
                          "/keybindings to customize"):
             self.assertIn(expected, panel)
-        self.assertNotIn("shift+tab", panel)               # an identity's conversation has no approval level
         await self.press(ESC)
         await self.until(lambda: not chat.help)
         self.assertFalse(chat.help)
@@ -353,7 +355,7 @@ class WorkingTests(Driven):
         await self.press("a long task", ENTER)
         await self.until(lambda: chat.status == "RUNNING")
         await self.press(ESC)
-        await self.until(lambda: any("Interrupted" in line for line in self.printed), 4)
+        await self.until(lambda: "  ⎿  Stopped" in self.printed, 4)
         self.assertEqual(host.posted("stop"), [{"identity": "default", "chat": "main"}])
         self.assertEqual((chat.status, chat.interrupted), ("IDLE", False))
 
@@ -366,9 +368,9 @@ class WorkingTests(Driven):
         host.live = {"job": "wake 7", "text": "", "reasoning": "", "since": time.time() - 75}
         await self.until(lambda: chat.live is not None)
         self.assertRegex(self.text(chat._working()), r"Thinking… \(1m 1\ds · esc to interrupt\)")
-        host.live = {**host.live, "step": {"skill": "send", "label": "/App/chat send"}}
+        host.live = {**host.live, "step": {"step": "7.0", "path": "/notes.md", "program": "read", "files": [{"path": "C:/w/notes.md", "name": "notes.md"}], "state": "in progress"}}
         await self.until(lambda: bool(chat.live.get("step")))
-        self.assertRegex(self.text(chat._working()), r"/App/chat send \(1m 1\ds · esc to interrupt\)")
+        self.assertRegex(self.text(chat._working()), r"Read notes\.md \(1m 1\ds · esc to interrupt\)")
         host.live = {**host.live, "text": "A **bold** start"}
         await self.until(lambda: chat.live["text"])
         self.assertIn("A bold start", "".join(part[1] for part in chat._writing().__pt_formatted_text__()))
@@ -413,15 +415,31 @@ class WorkingTests(Driven):
         await self.press(TAB, " the inbox", ENTER)
         self.assertEqual(self.sent, [("Use your skill tidy-notes. the inbox", [])])
 
+    async def test_a_command_that_is_not_here_is_not_taken_for_one_that_begins_so(self):
+        chat = await self.open(Host())
+        opened, chat.do_model = [], lambda words: opened.append(words)
+        await self.press("/mode")
+        await self.until(lambda: chat.buffer.complete_state is not None)
+        await self.press(ENTER)
+        self.assertEqual((opened, self.printed[-1]), ([], "/mode is for a session, and none is open here"))
+        await self.press("/mod")
+        await self.until(lambda: chat.buffer.complete_state is not None)
+        await self.press(ENTER)
+        self.assertEqual(opened, [""])
+
     async def test_the_status_names_what_it_must(self):
         host = Host()
         chat = await self.open(host)
         await self.until(lambda: chat.conversation.life)
         chat.model = "provider/some-model-name-v4"
         self.assertEqual(self.text(chat._status()).strip(),
-                         "default · $0.12 today · provider/some-model-name-v4")   # in 80 columns
+                         "default · provider/some-model-name-v4 · $0.12 today")   # in 80 columns
         chat.app.output.get_size = lambda: SimpleNamespace(rows=40, columns=64)   # narrower: the model by its short name
-        self.assertEqual(self.text(chat._status()).strip(), "default · $0.12 today · some-model-name-v4")
+        self.assertEqual(self.text(chat._status()).strip(), "default · some-model-name-v4 · $0.12 today")
+        host.quota = {"limit": 5.0, "left": 97, "next": None}
+        chat.app.output.get_size = lambda: SimpleNamespace(rows=40, columns=110)
+        await self.until(lambda: chat.conversation.life.get("quota"))
+        self.assertEqual(self.text(chat._status()).strip(), "default · provider/some-model-name-v4 · $0.12 today · 24-hour limit $5")
 
     async def test_a_conversation_on_a_platform_is_read_only(self):
         host = Host()

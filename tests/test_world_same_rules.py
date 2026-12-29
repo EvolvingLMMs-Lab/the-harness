@@ -444,6 +444,7 @@ class PermissionsOfFilesTests(SameRulesCase):
                 for field in ("programs", "permissions"):
                     content[field].pop(self.CHANGES, None)
                 db.execute("UPDATE kept SET content = ? WHERE number = ?", (json.dumps(content), number))
+            db.execute("CREATE TABLE earlier AS SELECT 0 AS last")
             db.execute("PRAGMA user_version=12")
         for _ in range(2):
             self.reopen()
@@ -535,6 +536,7 @@ class FileTests(SameRulesCase):
         with contextlib.closing(sqlite3.connect(self.at / "world.db")) as db:
             for table in ("kept", "places", "noted_there", "numbered"):
                 db.execute(f"DROP TABLE {table}")
+            db.execute("CREATE TABLE earlier AS SELECT 0 AS last")
             db.execute("PRAGMA user_version=11")
         self.reopen()
         self.assertEqual((self.w._own.format(), self.w.resolve("/made"), self.w.strength(obj), self.w._backend("work")._kept.keys()), (WorldStore.FORMAT, obj, there, []))

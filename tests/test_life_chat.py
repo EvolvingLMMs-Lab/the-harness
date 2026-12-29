@@ -240,8 +240,8 @@ class MainConversationTests(TalkCase):
         self.comes(self.ada, "echo/private:u1", ({"platform": "echo", "account": "u1"}, "a green umbrella", "received"))
         self.call(self.ada, "/App/chat", "send", participant=on_host(USER), content={"text": "in the hall"})
         self.settled(self.ada)
-        main, echo, bo = self.ask("chats")["chats"]
-        self.assertEqual((bo["thing"], bo["preview"], bo["unread"]), ("private:bo", "", 0))  # nothing was said there
+        self.assertIn("harness:bo", self.names(self.ada, "/App/chat"))
+        main, echo = self.ask("chats")["chats"]  # and not the one with bo, in which nothing was said
         self.assertEqual((main["chat"], main["preview"], main["unread"], main["busy"]), (MAIN, "in the hall", 1, False))
         self.assertEqual((echo["title"], echo["place"], echo["thing"], echo["unread"]), ("Echo · Lin", "echo", "private:u1", 1))
         self.assertEqual([row["chat"] for row in self.ask("chats", q="green")["chats"]], [echo["chat"]])
@@ -251,7 +251,7 @@ class MainConversationTests(TalkCase):
         self.assertEqual([(hit["chat"], hit["seq"], hit["mine"]) for hit in found["messages"]], [(echo["chat"], 1, False), (MAIN, 1, True)])
         self.ask("opened", through=2)
         self.ask("opened", chat=echo["chat"])
-        self.assertEqual([row["unread"] for row in self.ask("chats")["chats"]], [0, 0, 0])
+        self.assertEqual([row["unread"] for row in self.ask("chats")["chats"]], [0, 0])
         with self.assertRaises(Problem):
             self.ask("chat", chat="c-none")
 
@@ -269,7 +269,7 @@ class PlatformTests(TalkCase):
         self.call(self.ada, f"/App/{name}", "send", content={"text": "hey"})
         self.comes(self.ada, name, (self.STRANGER, "hello", "received"), (AGENT, "hey", "sent"))
         self.assertEqual(echo.did, [("echo.send", {"text": "hey"}, "group:g")])
-        self.assertEqual([row["title"] for row in self.ask("chats")["chats"]], ["Main conversation", "Echo · Gophers", "bo"])
+        self.assertEqual([row["title"] for row in self.ask("chats")["chats"]], ["Main conversation", "Echo · Gophers"])
 
     def test_a_reply_to_a_message(self):
         echo = self.connected(self.ada)
@@ -358,7 +358,7 @@ class SlackShapeTests(TalkCase):
         self.call(self.ada, "/App/echo", "send", account="U2", content={"text": "yes"})
         self.comes(self.ada, self.NAME, (self.WHO, "hi", "received"), (AGENT, "yes", "sent"))
         self.assertEqual(echo.did, [("echo.send", {"text": "yes"}, "dm:U2")])
-        self.assertEqual({(row["title"], row["thing"]) for row in self.ask("chats")["chats"][1:]}, {("Echo · Lin", "dm:U2"), ("Echo · group:C1", "group:C1"), ("bo", "private:bo")})
+        self.assertEqual({(row["title"], row["thing"]) for row in self.ask("chats")["chats"][1:]}, {("Echo · Lin", "dm:U2"), ("Echo · group:C1", "group:C1")})
 
 
 class ChangesTests(SlackShapeTests):

@@ -373,8 +373,8 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
         self.assertNotIn("$0.00", en_lines)
 
         # TUI chat status spend() omits spend for ACP
-        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": None}), "")
-        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": 0.0}), "")
+        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": None}), [])
+        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": 0.0}), [])
 
         # CLI calendar_lines omits budget header for ACP
         cal_text = "\n".join(frontends.calendar_lines({"entries": [], "paused_own": False}, usage=acp_usage, name="gemini"))

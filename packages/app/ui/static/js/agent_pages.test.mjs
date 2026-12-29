@@ -21,7 +21,7 @@ test('what it went through is a line in plain words, and the node is inside it',
         assert.doesNotMatch(words(closed), /\/(App|Agent)\//)
         assert.ok(experienceHtml(record, { open: true }).includes(`<code>${record.node}</code>`))
     }
-    assert.match(line(experienceHtml(samples.own.memory.records[1])), /Message arrived You Create a task Done$/)
+    assert.match(line(experienceHtml(samples.own.memory.records[1])), /Message arrived You Create task Done$/)
     const other = (what, object) => line(experienceHtml({ record: '/Agent/memory/9', node: '/Agent/behavior_tree/1/1', time: 1, cause: { what, object }, result: null }))
     assert.match(other('external event terminal/withdraw', '/App/terminal'), /\d Terminal changed In progress$/)
     assert.match(other('external event far/message', '/App/far/private:lin/3'), /Message arrived far · private:lin In progress$/)
@@ -46,14 +46,16 @@ test('opened, it says each thing that came', () => {
     assert.match(words(experienceHtml(record, { open: true })), /Done in a wake that goes on Tasks · 9 Done/) // it is gone
 })
 
-test('what an earlier version recorded with one cause is shown with that one', () => {
-    const { records } = samples.earlier.memory
-    assert.match(words(experienceHtml(records[0], { open: true })), /Came Messages 60\.25/)
+test('a record of a node that is gone names it', () => {
+    const there = new Set(samples.rewritten.behavior_tree.nodes.map((one) => one.node)), { records } = samples.rewritten.memory
+    const gone = records.filter((one) => one.node && !there.has(one.node)), html = recordsHtml(records, { open: new Set(gone.map((one) => one.record)) })
+    assert.ok(gone.length)
+    for (const { node } of gone) assert.ok(html.includes(`<code>${node}</code>`))
 })
 
 test('what an external agent did by its own tools is in the record, with what came of it', () => {
     const record = samples.external.memory.records.find((one) => one.result && one.result.calls.some((call) => call.own_tool))
-    assert.match(line(experienceHtml(record)), /Own tool, Remember/)
+    assert.match(line(experienceHtml(record)), /Read, Write memory, Edit, Run command Done/ )
     const html = experienceHtml(record, { open: true }), calls = html.match(/<ol class="ag-calls">([\s\S]*)<\/ol>/)[1].split('</li>').slice(0, -1).map(words)
     assert.equal(calls.length, record.result.calls.length)
     const [read, called, edited, executed, failed, unanswered, none] = calls
@@ -70,7 +72,7 @@ test('what it remembered is its words; opened, what it is about and when it was 
     const { records, objects } = samples.external.memory, one = records.find((record) => record.text), made = records.find((record) => record.result?.calls.some((call) => call.result === one.record))
     assert.equal(line(rememberedHtml(one)).replace(/^\S+ /, ''), one.text)
     const html = rememberedHtml(one, { open: true, made, objects }), text = words(html)
-    assert.match(text, /About You: test it Terminal plan\.md notes\.md Written during Message arrived You: test it /)
+    assert.match(text, /About You: test it Terminal plan\.md notes\.md Written during Message arrived You: test it Read, Write memory, Edit, Run command Done /)
     assert.doesNotMatch(text, /There are notes.*There are notes|\/App\/|\/Agent\//) // neither that it is itself nor where anything is kept
     assert.match(text, /Written during .* Done /)
     assert.match(words(rememberedHtml(one, { open: true, made: null })), /Written during —$/)

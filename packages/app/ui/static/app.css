@@ -1732,7 +1732,7 @@ button.ob:hover { text-decoration: underline; text-underline-offset: 2px; }
 .branch-line button:hover { color: var(--ar-fg); background: var(--ar-raise); }
 .branch-line button svg { flex: none; }
 .branch-line button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* which workspace a message is about, and the commands in the window of one */
+/* which workspace a message is about, and what was answered of a request */
 .msg-about { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 20px; padding: 0 6px 0 5px; border-radius: var(--r-sm); font: 400 var(--fs-12) var(--ar-body); color: var(--ar-muted); background: color-mix(in srgb, var(--ar-dim) 14%, transparent); }
 .msg-about:hover { color: var(--ar-fg); }
 .msg-about svg { flex: none; }
@@ -1753,6 +1753,48 @@ button.ob:hover { text-decoration: underline; text-underline-offset: 2px; }
 .cmdline p { margin: 0; padding: 0 10px 8px 30px; font-size: var(--fs-12); color: var(--ar-muted); overflow-wrap: anywhere; }
 .cmdline p.c-failed { color: var(--ar-outcome-failed); }
 .cmdline pre { margin: 0; max-height: 360px; overflow: auto; padding: 8px 12px 10px 30px; border-top: 1px solid var(--line-card); font: 400 var(--fs-12)/1.55 var(--ar-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* what the agent did, a row for each time and in it one for each step */
+.pe.work { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.work-head, .did > button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 26px; padding: 3px 6px; border-radius: var(--r-sm); text-align: left; font: 400 var(--fs-13)/1.4 var(--ar-body); color: var(--ar-muted); }
+.work-head { margin-left: -6px; width: calc(100% + 12px); }
+.work-head:hover, .did > button:hover { background: var(--ar-raise); }
+.work-head > svg { flex: none; align-self: flex-start; margin-top: 3px; color: var(--ar-dim); transition: transform var(--t-fast) var(--ease); }
+.work.open > .work-head > svg { transform: rotate(90deg); }
+.work-head > span { min-width: 0; font-variant-numeric: tabular-nums; }
+.work-head > b { flex: none; font-weight: 500; color: var(--ar-fg); }
+.work.failed > .work-head > b { color: var(--ar-outcome-failed); }
+.work-head > small { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-12); color: var(--ar-muted); }
+.work-steps { display: flex; flex-direction: column; margin-left: 5px; padding-left: 8px; border-left: 1px solid var(--line-card); }
+.did { min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 26px; }
+.did > button { font-size: var(--fs-12); line-height: 18px; }
+.did-i { display: inline-flex; flex: none; width: 14px; justify-content: center; color: var(--ar-dim); }
+.did-i .spin { margin: 0; }
+.did-v { flex: none; }
+.did code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--fs-12)/1.5 var(--ar-mono); color: var(--ar-fg); }
+.did.open > button { align-items: flex-start; }
+.did.open > button > .did-i { height: 18px; align-items: center; }
+.did.open > button code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.did-o { flex: 1 1 0; min-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ar-dim); font-variant-numeric: tabular-nums; }
+.did-o:empty { min-width: 0; }
+.did.failed .did-i, .did.failed .did-v, .did.failed .did-o { color: var(--ar-outcome-failed); }
+.did .tk { flex: none; font-variant-numeric: tabular-nums; }
+.did.think { min-height: 26px; padding: 3px 6px; font-size: var(--fs-12); }
+.did.think .spin { margin: 0 1px; }
+.did-earlier { align-self: flex-start; padding: 3px 6px; border-radius: var(--r-sm); font: 400 var(--fs-12) var(--ar-body); color: var(--ar-muted); }
+.did-earlier:hover { color: var(--ar-fg); background: var(--ar-raise); }
+.did-more { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 2px 0 8px 28px; }
+.did-more p { margin: 0; font-size: var(--fs-12); color: var(--ar-muted); overflow-wrap: anywhere; }
+.did-more p.c-failed { color: var(--ar-outcome-failed); }
+.did-more pre { align-self: stretch; margin: 0; max-height: 420px; overflow: auto; padding: 8px 10px; border: 1px solid var(--line-card); border-radius: var(--r-md); background: var(--ar-surface); font: 400 var(--fs-12)/1.55 var(--ar-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.did-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 24px; padding: 2px 8px 2px 6px; border: 1px solid var(--line-card); border-radius: var(--r-sm); font: 400 var(--fs-12) var(--ar-mono); color: var(--ar-fg); }
+.did-file:hover { background: var(--ar-raise); }
+.did-file svg { flex: none; color: var(--ar-dim); }
+.did-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.did-file small { flex: none; font: 400 var(--fs-11) var(--ar-body); color: var(--ar-muted); }
+.did-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font: 400 var(--fs-11) var(--ar-body); color: var(--ar-dim); }
+.did-foot > span:empty { display: none; }
+.did-foot button { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 0 5px; margin-left: -5px; border-radius: var(--r-sm); font: inherit; color: var(--ar-muted); }
+.did-foot button:hover { color: var(--ar-fg); background: var(--ar-raise); }
 /* a command that waits for consent */
 .pe.card.ask { border-color: color-mix(in srgb, var(--ar-accent) 50%, var(--ar-line)); }
 .pe.card.ask .ah { justify-content: space-between; }

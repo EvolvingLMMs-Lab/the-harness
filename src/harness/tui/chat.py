@@ -9,7 +9,7 @@ Alt+Enter and \\ then Enter start a new line; a paste never sends; the readline 
 Up and Down move in a draft of several rows, then walk this directory's history; Ctrl+R
 searches it; / lists the commands, @ completes files, ! runs a command here, ? on an empty
 input shows the keys. Esc stops what runs and keeps what it did, Ctrl+C interrupts, then clears, then leaves,
-Ctrl+O is the transcript, Ctrl+T the timeline, Shift+Tab the next approval level and Alt+P
+Ctrl+O is the transcript, Ctrl+T the timeline, Shift+Tab the approval level and Alt+P
 another model. The keys are actions of a keymap the user can change (keymap.py), read by
 keys.py; the editing itself is editing.py, the history history.py, the commands commands.py.
 
@@ -24,6 +24,7 @@ what comes in them is told in lines starting with "—"."""
 import asyncio
 import difflib
 import io
+from itertools import zip_longest
 import locale
 import os
 from pathlib import Path
@@ -68,7 +69,7 @@ from harness.runtime.learning.active import progress_line
 from ..terminal import APPROVE_WORDS, all_commands, command, find, item_lines
 from ..words import word as called
 from . import agent as life
-from . import editing, keymap as keymaps, keys, terminal_setup, views
+from . import editing, keymap as keymaps, keys, steps, terminal_setup, views
 from .answer import Answer
 from .commands import Commands
 from .history import History
@@ -115,8 +116,9 @@ LAST_TURNS = 3
 # Commands of a session with another agent (a coding agent, a terminal agent).
 SESSION = ("terminal", "answer", "handoff", "steer")
 # Commands of a session of the app's agent, which the conversation with an identity has not.
-OWN = ("clear", "learn", "init", "agents", "environment", "diff", "merge", "mode", "plan", "ask", "auto", "full", "approve",
-       "deny", "end", "timeline")
+OWN = ("clear", "learn", "init", "agents", "environment", "diff", "merge", "mode", "plan", "ask", "auto", "full", "end", "timeline")
+# Commands of the conversation with an identity, which a session has not.
+IDENTITY = ("branch", "rename")
 
 
 class Chat(Commands):
@@ -131,6 +133,7 @@ class Chat(Commands):
     elsewhere = 0
     put_off = answering = frozenset()
     level = "ask_once_session"
+    lang = "en"
     exec_mode = "auto"
 
     def __init__(self, conversation=None, records=None, *, host=None, start=None, input=None, output=None):
@@ -144,7 +147,7 @@ class Chat(Commands):
         self.printed = []  # every renderable printed into the scrollback, in order (_resized prints them again)
         self.printed_size = None  # the terminal size the scrollback was last printed for
         self.help = False
-        # What waits for the user's approval: {what, why, options, at, note, request_id, draft}.
+        # What waits for the user's approval: {what, why, options, at, no (the option that Esc is), note, request_id, draft}.
         self.ask = None
         self.requests, self.elsewhere = [], 0  # what the identity requests here and waits for (requests.py), and how many it does elsewhere
         self.put_off, self.answering = set(), set()  # of these, those that were put off, and those whose answer is on its way
@@ -209,7 +212,7 @@ class Chat(Commands):
                        part(self._asking, lambda: self.ask is not None, dont_extend_height=True),
                        rule, field, rule,
                        part(self._searching, lambda: self.search is not None, height=1),
-                       menu, footer, part(self._mode, lambda: not self._identity_chat(), height=1),
+                       menu, footer, part(self._mode, lambda: not self._identity_chat() or self._rule() is not None, height=1),
                        part(self._keys, lambda: self.help, dont_extend_height=True)])
         app = Application(Layout(body, focused_element=field), key_bindings=DynamicKeyBindings(lambda: self.bound),
                           style=STYLE, full_screen=False, refresh_interval=0.25, erase_when_done=True,
@@ -235,7 +238,7 @@ class Chat(Commands):
         return min(12, len(editing.rows(self.buffer.text, max(1, self._columns() - 2))))
 
     def _busy(self) -> bool:
-        return self.status in ("RUNNING", "starting") and self.ask is None
+        return (self.status in ("RUNNING", "starting") or bool((self.live or {}).get("step"))) and self.ask is None
 
     def _working(self):
         """The line over the input while it works: what it does, for how long, how to stop it."""
@@ -246,11 +249,11 @@ class Chat(Commands):
         elif self.interrupted:
             words, stop = "Stopping…", ""
         else:
-            label = str(((self.live or {}).get("step") or {}).get("label") or "").strip()
+            label = steps.doing(self.live, self.lang) if self.live else ""
             words = formats.clip(label, 100) if label else "Thinking…" if self.live and not self.live["text"] else "Working…"
-            key = self.keymap.key("chat:cancel")
+            key = self.keymap.key("chat:cancel") if self.status == "RUNNING" else ""
             stop = f" · {key} to interrupt" if key else ""
-        since = (self.live or {}).get("since") or self.since
+        since = ((self.live or {}).get("step") or {}).get("time") or (self.live or {}).get("since") or self.since
         if since is None:
             since = self.since = now
         return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({_elapsed(now - float(since))}{stop})")]
@@ -308,8 +311,8 @@ class Chat(Commands):
         return ANSI("\n".join(kept[1][-max(3, size.rows - 14):]))
 
     def _status(self):
-        """The right of the line under the input: the conversation's state when it is not
-        simply ready, then the identity with today's spending and the model."""
+        """The right of the line under the input: the conversation's state when it is not simply ready, then the
+        identity, the model, and what the identity spent and may spend."""
         status = self.status
         state = None
         if status == LOST:
@@ -323,7 +326,8 @@ class Chat(Commands):
             effort = getattr(self.conversation, "effort", None) or self.model_effort
             opts = getattr(self.conversation, "model_options", None) or self.model_options
             opts_label = ", ".join(f"{k}={v}" for k, v in opts.items()) if isinstance(opts, dict) and opts else None
-            parts = [self._identity_part(), self.model, effort, opts_label, title]
+            now = self.conversation.life
+            parts = [self._identity_part(), life.state_text(now), title, self.model, effort, opts_label, *life.spend(now), life.presence_text(now)]
         else:
             # Learning the environment first: the line is cut at the terminal's width.
             parts = [progress_line(self.learning, short=True) if self.learning else None, self._identity_part(),
@@ -331,33 +335,28 @@ class Chat(Commands):
                                                     self.conversation is None else None),
                      f"session {self.session}" if self.session else None]
         out = [state] if state else []
-        # What the hint leaves of the line; a part that does not fit is left out, the model
-        # first tried by its short name (without its provider).
+        # What the hint leaves of the line. When not all fits, the model has its short name (without its provider), and then a part that does not fit
+        # is left out.
+        parts = [part for part in parts if part]
         room = self._columns() - get_cwidth("".join(text for _, text in self._hint())) - 3 - (get_cwidth(state[1]) if state else 0)
+        whole = sum(get_cwidth(part) + 3 for part in parts) - (0 if out else 3) <= room
         for part in parts:
             between = 3 if out else 0
-            if part and part == self.model and get_cwidth(part) + between > room:
+            if part == self.model and not whole:
                 part = part.rsplit("/", 1)[-1]
-            if part and get_cwidth(part) + between <= room:
+            if get_cwidth(part) + between <= room:
                 out.append(("class:status", (" · " if out else "") + part))
                 room -= get_cwidth(part) + between
         return out + [("", " ")]
 
     def _identity_part(self):
-        """The identity the chat runs as, in the status line, with what it spent today."""
+        """The identity the chat runs as, in the status line; in a session with what it spent today."""
         identity = getattr(self, "identity", None)
         if not identity:
             return None
         name = identity["name"] if identity["name"] == identity["id"] else f"{identity['name']} ({identity['id']})"
         if isinstance(getattr(self, "conversation", None), life.AgentChat):
-            parts = [name]
-            for shown in (life.state_text(self.conversation.life), life.presence_text(self.conversation.life)):
-                if shown:
-                    parts.append(shown)
-            spent = life.spend(self.conversation.life)
-            if spent:
-                parts.append(spent)
-            return " · ".join(parts)
+            return name
         spent = self._spent()
         return f"{name} · {spending.line(spent)}" if spent else name
 
@@ -395,9 +394,11 @@ class Chat(Commands):
         return [("class:status.hint", "" if self.buffer.text else "  ? for shortcuts")]
 
     def _mode(self):
-        """The approval level, and the key that changes it."""
+        """The approval level, and the key that changes it: in the conversation with an identity whether it executes commands without asking."""
         key = self.keymap.key("chat:cycleMode")
-        return [("class:mode", f"  ⏵⏵ approvals: {dict(LEVELS).get(self.level, self.level)}"),
+        level = f"approvals: {dict(LEVELS).get(self.level, self.level)}" if not self._identity_chat() else \
+            f"{requests.program_text(requests.EXECUTE)}: {requests.rule_text(self._rule())}"
+        return [("class:mode", f"  ⏵⏵ {level}"),
                 ("class:status.hint", f" ({key} to cycle)" if key else "")]
 
     def _searching(self):
@@ -419,7 +420,7 @@ class Chat(Commands):
                     ("", "\n")]
         tab, no = self.keymap.key("confirm:addNote"), self.keymap.key("confirm:no")
         if ask.get("request"):
-            out.append(("class:status.hint", "  " + " · ".join(part for part in ("Enter to answer", f"{no} for {ask['options'][-1][1].lower()}" if no else "") if part)))
+            out.append(("class:status.hint", "  Enter to answer" + (f" · {no}: {ask['options'][ask['no']][1]}" if no else "")))
         elif ask["note"]:
             out.append(("class:status.hint", f"  Type the note below · Enter to answer with it · {tab} to close it"))
         else:
@@ -439,30 +440,35 @@ class Chat(Commands):
         reported = terminal_setup.shift_enter()
         if reported != "native":
             newline = [key for key in newline if key != "shift+enter"]
-        first = ["! for shell mode", "!! to run without sending", "/ for commands", "@ for file paths",
-                 "\\⏎ for newline"]
-        second = ["esc esc to clear input" if self.keymap.key("chat:cancel") == "esc" else None,
-                  row("chat:cycleMode", "cycle approval level") if session else None,
+        first = [row("chat:submit", "send"), "! for shell mode", "!! to run without sending", "/ for commands", "@ for file paths",
+                 row("autocomplete:accept", "complete"), "\\⏎ for newline", row("chat:cancel", "stop"),
+                 "esc esc to clear input" if self.keymap.key("chat:cancel") == "esc" else None, row("app:interrupt", "stop, twice to leave")]
+        second = [row("chat:cycleMode", "cycle approval level"),
                   row("app:toggleTranscript", "see the transcript"),
                   row("app:toggleTimeline", "see the timeline") if session else None,
                   (" or ".join(newline[:2]) + " for newline") if newline else None,
                   "shift+enter: /terminal-setup" if reported == "setup" else None,
-                  row("history:search", "search history")]
+                  " ".join(filter(None, (self.keymap.key("history:previous"), self.keymap.key("history:next")))) + " for history",
+                  row("history:search", "search history"), row("chat:clearInput", "redraw")]
         third = [row("chat:undo", "undo"), "ctrl+z to suspend" if sys.platform != "win32" else None,
                  row("chat:imagePaste", "paste images"), row("chat:modelPicker", "switch model"),
                  row("chat:stash", "stash prompt"), row("chat:externalEditor", "edit in $EDITOR"),
-                 "/keybindings to customize"]
+                 row("app:exit", "delete, twice to leave"), "readline keys to edit", "/keybindings to customize"]
         return [[text for text in column if text] for column in (first, second, third)]
 
-    def _keys(self):
+    def shortcut_rows(self, room: int) -> list:
+        """The rows of the keys, in fewer columns where three have no room."""
         columns = self.shortcuts()
-        widths = [max(len(text) for text in column) + 3 for column in columns]
-        out = []
-        for index in range(max(len(column) for column in columns)):
-            for column, width in zip(columns, widths):
-                out.append(("class:help", "  " + (column[index] if index < len(column) else "").ljust(width)))
-            out.append(("", "\n"))
-        return out[:-1]
+        every = [text for column in columns for text in column]
+        for count in range(len(columns), 0, -1):
+            widths = [max(map(len, column)) + 3 for column in columns]
+            if sum(widths) - 3 <= room or count == 1:
+                return ["".join(map(str.ljust, row, widths)).rstrip() for row in zip_longest(*columns, fillvalue="")]
+            size = -(-len(every) // (count - 1))
+            columns = [every[at:at + size] for at in range(0, len(every), size)]
+
+    def _keys(self):
+        return [("class:help", "\n".join(f"  {row}" for row in self.shortcut_rows(self._columns() - 3)))]
 
     @property
     def session(self):
@@ -685,6 +691,9 @@ class Chat(Commands):
         buffer = self.buffer
         state = buffer.complete_state
         slash = buffer.text.startswith("/") and " " not in buffer.text
+        typed = find(buffer.text[1:]) if slash else None
+        if typed is not None and self.available(typed[0]) is not None:
+            slash = False  # a command that this conversation has not is answered so: /mode is not taken for /model
         if state and state.completions and (state.current_completion or slash):
             # A completion picked (or the command the letters name): taken; Enter sends once nothing changes.
             picked = state.current_completion or state.completions[0]
@@ -841,7 +850,10 @@ class Chat(Commands):
 
     def _read_settings(self):
         """What settings say of the chat (via /api/app/settings when host is connected, else config.toml)."""
+        from . import settings as tui_settings
+
         values = self.settings_values()
+        self.lang = tui_settings.lang_of(values)
         if not values:
             return
         approvals = values.get("approvals") or {}
@@ -855,8 +867,16 @@ class Chat(Commands):
             app.editing_mode = EditingMode.VI if self.vim else EditingMode.EMACS
 
     def _cycle_level(self):
-        """Shift+Tab: the next approval level (approvals.programs)."""
+        """Shift+Tab: the next approval level (approvals.programs); in the conversation with an identity, whether it executes commands without asking:
+        that it asks holds at once, and that it does not is confirmed."""
         if self._identity_chat():
+            rule = self._rule()
+            if rule is None:
+                return
+            if requests.allowed(rule):
+                self._decide(rule, requests.WITHDRAW, {"program": requests.EXECUTE})
+            else:
+                self._ask_always(rule)
             return
         names = [name for name, _ in LEVELS]
         level = names[(names.index(self.level) + 1) % len(names)] if self.level in names else names[0]
@@ -1077,8 +1097,6 @@ class Chat(Commands):
             self._sync_agent_meta(record["meta"])
         elif kind == "agent_state":
             running = record["status"] == "RUNNING"
-            if self.interrupted and not running:
-                self._print(Text("⎿  Interrupted", style="dim"))
             self.interrupted = running and (self.interrupted or bool(record.get("stopping")))
             self._state(record["status"])
         else:
@@ -1087,7 +1105,7 @@ class Chat(Commands):
             if kind == "reply":
                 self.answers.append(str(record.get("text") or ""))
             if kind != "user" or record.get("history") or not self._pop_echo(record.get("text")):
-                self._print(*[part for text, style in life.lines(record)
+                self._print(*[part for text, style in life.lines(record, self.lang)
                               for part in ((Answer(style), Text("")) if text == "answer" else (Text(text, style=style),))])
         self.app.invalidate()
 
@@ -1405,7 +1423,8 @@ class Chat(Commands):
         if before is None and buffer is not None and buffer.text:
             draft = (buffer.text, buffer.cursor_position)
             buffer.set_document(Document(""))
-        self.ask = {"why": "", "at": 0, **ask, "note": False, "draft": draft}
+        no = next((at for at, (value, _) in enumerate(ask["options"]) if value is None), None)
+        self.ask = {"why": "", "at": 0, "no": no, **ask, "note": False, "draft": draft}
 
     # What the identity requests: a command waits for the person's consent.
 
@@ -1421,8 +1440,12 @@ class Chat(Commands):
             self._asked(None)  # it was answered somewhere else
         self._next_request()
 
-    def _rules(self) -> list:
-        return requests.rules(getattr(self.conversation, "consent", None) or {})
+    def _rule(self) -> dict | None:
+        """Whether the identity executes commands without asking where this conversation is: in its work directory, or in the workspace whose window it is."""
+        conversation = self.conversation
+        if not isinstance(conversation, life.AgentChat) or conversation.read_only:
+            return None
+        return next((one for one in requests.rules(conversation.consent) if one["object"] == (conversation.about or requests.TERMINAL)), None)
 
     def _next_request(self):
         """Ask for the earliest that waits. Not while something is typed: the keys that write a message must not answer a request."""
@@ -1433,7 +1456,7 @@ class Chat(Commands):
             self._ask_request(one)
 
     def _ask_request(self, one: dict):
-        """The box for a request. It begins on Later, so that a key pressed for something else answers nothing."""
+        """The box for a request. It begins on Later, so that an Enter pressed for something else allows nothing; Esc refuses."""
         rule = requests.rule_of(getattr(self.conversation, "consent", None) or {}, one)
         text, size = requests.command_text(one), self.app.output.get_size()
         shown, room = editing.rows(text, max(10, size.columns - 2)), max(3, size.rows - 16)
@@ -1447,16 +1470,17 @@ class Chat(Commands):
         if "options" in one:
             options = [*(((requests.CHOOSE, row["optionId"]), requests.exact(row["name"])) for row in one["options"]), (requests.LATER, "Later")]
             why = about
-        self._asked({"what": text, "why": why, "options": options,
-                     "request": one, "at": len(options) - 1})
+        later, refuse = len(options) - 1, requests.plain(one, False)
+        self._asked({"what": text, "why": why, "options": options, "request": one, "at": later,
+                     "no": next((at for at, (kind, _) in enumerate(options) if kind == refuse), later)})
 
     def _ask_always(self, one: dict):
         """The box that confirms that something is always allowed; `one` is the request it is from, or only has the `object` and `where`."""
         self._asked({"what": f"{requests.always_text(one)} · {requests.name_of(one['object'], getattr(self.conversation, 'consent', None))}", "why": requests.cost(one, True),
-                     "options": [(requests.ALLOW, called("answer", requests.ALLOW)), (requests.BACK, "Back")], "request": one, "at": 1})
+                     "options": [(requests.ALLOW, called("answer", requests.ALLOW)), (requests.BACK, "Back")], "request": one, "at": 1, "no": 1})
 
-    def _answer_request(self, index: int):
-        one, kind = self.ask["request"], self.ask["options"][index][0]
+    def _answer_request(self, one: dict, kind):
+        """Answer what is requested with one of the options of its box."""
         if kind == requests.ALWAYS:
             return self._ask_always(one)
         if kind == requests.BACK and "number" in one:
@@ -1473,6 +1497,37 @@ class Chat(Commands):
             kind, content = (kind[0], {"option": kind[1]}) if isinstance(kind, tuple) else (kind, {})
             self._decide(one, kind, {"request": one["number"]} | content)
         self._next_request()
+
+    def _answer_by_command(self, allow: bool, words: str):
+        """/approve and /deny in the conversation with an identity: for what waits here, the one that is picked when there are several. What was not
+        shown in its box yet is shown there first."""
+        if words and not (allow and words.lower() == "always"):
+            self.note("Usage: /approve [always]" if allow else "A refusal takes no reason: /deny", "red")
+            return
+        waits = [one for one in self.requests if requests.key(one) not in self.answering]
+        found = getattr(self.conversation, "consent", None) or {}
+
+        def answer(one):
+            kind = requests.plain(one, allow)
+            if words and kind == requests.ONCE and requests.rule_of(found, one) == "nobody":
+                kind = requests.ALWAYS
+            if kind is None or requests.key(one) not in self.put_off:
+                self._ask_request(one)
+            else:
+                self._answer_request(one, kind)
+
+        async def pick():
+            title = called("answer", requests.ONCE if allow and not words else requests.ALLOW if allow else requests.REFUSE)
+            picked = await self._view(views.choose(title, [requests.line(one, found) for one in waits], hint="↑↓ move · Enter answer · type filter · Esc back"))
+            if picked is not None and waits[picked] in self.requests:
+                answer(waits[picked])
+
+        if not waits:
+            self.note("Nothing waits here" + (f" · {self.elsewhere} elsewhere: /requests" if self.elsewhere else ""))
+        elif len(waits) == 1:
+            answer(waits[0])
+        else:
+            self.app.create_background_task(self._guarded(pick))
 
     def _decide(self, one: dict, kind: str, content: dict):
         conversation, generation = self.conversation, self.generation
@@ -1517,7 +1572,7 @@ class Chat(Commands):
         """Answer the approval with its option `index`; a note typed goes with it."""
         ask = self.ask
         if ask.get("request"):
-            return self._answer_request(index)
+            return self._answer_request(ask["request"], ask["options"][index][0])
         remember = ask["options"][index][0]
         if note is None:
             note = self.buffer.text.strip() if ask["note"] else ""
@@ -1530,11 +1585,8 @@ class Chat(Commands):
                              {"remember": remember, "reason": note, "request_id": ask["request_id"]})
 
     def _decline(self):
-        """Esc on an approval: declined, as "no" without a note; on a request what changes nothing, the last of its answers."""
-        ask = self.ask
-        if ask.get("request"):
-            return self._answer_request(len(ask["options"]) - 1)
-        self._answer(next(index for index, (value, _) in enumerate(ask["options"]) if value is None), note="")
+        """Esc on an approval: declined, as "no" without a note."""
+        self._answer(self.ask["no"], note="")
 
     def _item(self, item, record) -> list:
         """Chat scrollback stays compact; program details belong to the transcript."""
@@ -1613,8 +1665,7 @@ class Chat(Commands):
         unless `everything`."""
         if isinstance(self.conversation, life.AgentChat):
             before = self.__dict__.get("_transcript_records") or []
-            last = max((int(row.get("seq") or 0) for row in before), default=0)
-            rows = life.details([*before, *(row for row in self.seen if int(row.get("seq") or 0) > last)], live=self.live)
+            rows = life.details([*before, *life.since(before, self.seen)], live=self.live, language=self.lang)
         else:
             rows, names, programs = [], {}, 0
             for record in self.seen:
@@ -1674,7 +1725,9 @@ class Chat(Commands):
         name, found = found
         why = self.available(name)
         if why is not None:
-            self.note(f"/{name} is not for this conversation: {why}", "yellow")
+            self.note(why, "yellow")
+        elif found.identity and self._identity_chat():
+            self._answer_by_command(name == "approve", rest)
         elif found.method:
             if self.conversation is None:
                 self.note("No conversation yet: send a message first", "red")
@@ -1711,30 +1764,38 @@ class Chat(Commands):
         return True
 
     def available(self, name: str):
-        """Why the command /name is not offered in this conversation (None: it is). The
+        """Why the command /name is not offered in this conversation, and what is instead (None: it is). The
         commands of a session are for a session, /tree for an identity, and /experiment comes
         with the eval package."""
         identity = self._identity_chat()
         if name in SESSION and (self.conversation is None or identity):
-            return "it is a command of a session with another agent, and none is open here"
+            return f"/{name} is for a session with another agent, and none is open here"
+        if name == "clear" and identity:
+            return "An identity has one main conversation: /branch begins another from one of its messages, /workspaces opens a workspace"
         if name in OWN and identity:
-            return "it is a command of a session, and none is open here"
+            return f"/{name} is for a session, and none is open here"
         if name == "tree" and not getattr(self, "identity", None):
-            return "it is a command of an agent identity (the-harness --identity ID)"
-        if name == "branch" and not identity:
-            return "it is a command of the conversation with an agent identity"
+            return f"/{name} is for an agent identity: the-harness --identity ID"
+        if name in IDENTITY and not identity:
+            return f"/{name} is for the conversation with an agent identity"
         if name == "experiment":
             if "_eval" not in self.__dict__:
                 from ..extensions import first
 
                 self._eval = first("doctor_experiment") is not None
-            return None if self._eval else "it comes with the eval package (the-harness install eval)"
+            return None if self._eval else f"/{name} comes with the eval package: the-harness install eval"
         return None
+
+    def offered(self) -> dict:
+        """The commands of this conversation, by their names, with what each takes and is here."""
+        here = {name: found for name, found in all_commands().items() if not found.hidden and self.available(name) is None}
+        if not self._identity_chat():
+            return here
+        return {name: found._replace(words=found.identity[0], note=found.identity[1]) if found.identity else found for name, found in here.items()}
 
     def _unknown(self, name: str) -> str:
         """Claude Code's answer to a command that is none, with the nearest one when there is one."""
-        catalog = all_commands()
-        here = {known: row for known, row in catalog.items() if not row.hidden and self.available(known) is None}
+        here = self.offered()
         names = [*here, *[alias for row in here.values() for alias in row.aliases], *[row[0] for row in self.skills]]
         near = difflib.get_close_matches(name, names, n=1, cutoff=0.6)
         return f"Unknown command: /{name}" + (f". Did you mean /{near[0]}?" if near else "")
@@ -2202,12 +2263,9 @@ class Completions(Completer):
         """(name, words, note) of each command or skill that `typed` names, best first."""
         wanted = re.sub(r"[-_:]", "", typed.lower())
         first, later = [], []
-        offered = getattr(self.chat, "available", lambda name: None)
-        catalog = all_commands()
-        rows = [(name, found.words, found.note, (name, *found.aliases)) for name, found in catalog.items()
-                if not found.hidden and offered(name) is None]
-        rows += [(name, "", about, (name,)) for name, about in getattr(self.chat, "skills", ())
-                 if name not in catalog]
+        offered = self.chat.offered() if self.chat is not None else {name: found for name, found in all_commands().items() if not found.hidden}
+        rows = [(name, found.words, found.note, (name, *found.aliases)) for name, found in offered.items()]
+        rows += [(name, "", about, (name,)) for name, about in getattr(self.chat, "skills", ()) if name not in all_commands()]
         for name, words, note, names in rows:
             plain = [re.sub(r"[-_:]", "", known) for known in names]
             if any(known.startswith(wanted) for known in plain):
@@ -2254,7 +2312,7 @@ class Completions(Completer):
     def words(self, name: str) -> list:
         """The words the command /name takes that can be listed."""
         if name == "approve":
-            return list(APPROVE_WORDS)
+            return ["always"] if self.chat is not None and self.chat._identity_chat() else list(APPROVE_WORDS)
         if name == "mode":
             return ["plan", "ask", "auto", "full"]
         if name == "effort":

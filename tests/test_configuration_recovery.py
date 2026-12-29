@@ -220,8 +220,8 @@ class ConfigurationRecoveryTests(unittest.TestCase):
                         patch("harness.cli._ready_model"), patch("harness.tui.chat") as chat, \
                         redirect_stderr(io.StringIO()) as error:
                     self.assertEqual(cli.main([*mode, *choice]), 2)
-                    self.assertIn("--model", error.getvalue())
-                    self.assertIn("--effort", error.getvalue())
+                    self.assertIn(choice[0], error.getvalue())
+                    self.assertIn(mode[0], error.getvalue())
                     continued.assert_not_called()
                     chat.assert_not_called()
 
@@ -229,15 +229,24 @@ class ConfigurationRecoveryTests(unittest.TestCase):
         for mode in (["--continue"], ["--session", "existing"]):
             for option in (["--model", "chosen"], ["--effort", "high"], ["--agent", "acp:tool"],
                            ["--folder", str(self.directory)], ["--workspace", "none"], ["--learn"],
-                           ["--library", str(self.directory)], ["--physical", "never"], ["--vm-image", "test-image"]):
+                           ["--library", str(self.directory)], ["--physical", "never"], ["--vm-image", "test-image"],
+                           ["--share-mcp-tool", "project_info"], ["--think-interval", "2"], ["--bare"], ["--learn-while-working"]):
                 args = cli.parser(packages=False).parse_args(["run", "hello", *mode, *option])
                 with self.subTest(mode=mode, option=option), \
                         patch("harness.cli._continued", side_effect=AssertionError("options must be checked before resuming")) as continued, \
                         patch("harness.cli._starter") as start:
-                    with self.assertRaisesRegex(cli.UsageError, "saved.*model"):
+                    with self.assertRaises(cli.UsageError) as refused:
                         cli._run_task(args)
+                    said, _, instead = str(refused.exception).partition(": ")
+                    self.assertEqual([word for word in said.replace(",", "").split() if word.startswith("--")], [option[0], mode[0]])
+                    self.assertIn("/effort" if option[0] == "--effort" else mode[0], instead)
                     continued.assert_not_called()
                     start.assert_not_called()
+
+    def test_every_option_of_a_task_is_known_to_belong_to_a_new_session_or_not(self):
+        options = vars(cli.parser(packages=False).parse_args(["run", "hello"]))
+        self.assertEqual(set(options) - set(cli.NEW_SESSION), {"command", "task", "continue_last", "session", "identity", "print", "json", "thinking"})
+        self.assertLessEqual(set(cli.NEW_SESSION), set(options))
 
     def test_options_before_a_subcommand_are_not_silently_overwritten(self):
         for prefix in (["--model", "chosen"], ["--effort", "high"], ["--continue"]):
