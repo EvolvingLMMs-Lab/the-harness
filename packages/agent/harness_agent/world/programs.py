@@ -92,7 +92,7 @@ def shortened(value: Any) -> Any:
             left -= min(len(item), most)
             if len(item) <= most:
                 return item
-            begun, whole = _begun_of(item)
+            begun, whole = begun_of(item)
             rest = f"... [{whole} {'bytes' if isinstance(item, bytes) else 'characters'}]"
             return begun[:most] + (rest.encode() if isinstance(item, bytes) else rest)
         if isinstance(item, list):
@@ -121,7 +121,7 @@ def shortened(value: Any) -> Any:
 _REST = {str: re.compile(r"\.\.\. \[(\d+) characters\]\Z", re.ASCII), bytes: re.compile(rb"\.\.\. \[(\d+) bytes\]\Z")}
 
 
-def _begun_of(value: str | bytes) -> tuple[Any, int]:
+def begun_of(value: str | bytes) -> tuple[Any, int]:
     """A text or bytes without what `shortened` ended them with, if it did, and how long the whole is."""
     if (cut := _REST[bytes if isinstance(value, bytes) else str].search(value[-40:])) and int(cut[1]) > (kept := len(value) - len(cut[0])):
         return value[:kept], int(cut[1])
@@ -132,7 +132,7 @@ def sizes_for_bytes(value: Any) -> Any:
     """A value, whole or as `shortened` kept it, as JSON for whoever is told of it and does not need the bytes in it: in the place of these there is how many
     they were."""
     if isinstance(value, bytes):
-        return f"[{_begun_of(value)[1]} bytes]"
+        return f"[{begun_of(value)[1]} bytes]"
     if isinstance(value, list):
         return [sizes_for_bytes(item) for item in value]
     if isinstance(value, dict):

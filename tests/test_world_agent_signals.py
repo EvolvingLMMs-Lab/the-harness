@@ -813,7 +813,7 @@ class EarlierTests(SignalCase):
         self.world_clock.now += 60
         self.arrive(CHATTING, BROWSING)
         by = {self.items(path)[0]["object"]: [one["what"] for one in self.items(path)] for path in self.ended[-1].grown}
-        self.assertEqual(by, {CHATTING: [ARRIVED, "clock"], BROWSING: [ARRIVED]})  # that nothing is to be done for the conversation is so only since then
+        self.assertEqual(by, {CHATTING: [ARRIVED, situation.TIME_OF_DAY], BROWSING: [ARRIVED]})  # that nothing is to be done for the conversation is so only since then
         found = self.do("/Agent/memory", "read", record=f"/Agent/memory/{record + 1}")
         self.assertEqual(found["situation"], {"items": items, "cause": 0})
 

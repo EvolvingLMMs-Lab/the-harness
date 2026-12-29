@@ -8,37 +8,45 @@ the world was opened, and each record is added when it has its result."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import sys
+from collections import Counter
 from bisect import bisect_left, insort
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from harness_agent.agent import nodes, situation, thresholds
 from harness_agent.agent.memory import only_wrote
+from harness_agent.agent.tick import FAILURE
 from harness_agent.agent.wake import DONE, NOT_BEGUN
 from harness_agent.world import CLOCK_EVENT, World, WorldObject
+from harness_agent.world.programs import RECORDED_TEXT, begun_of
 
-Outcome = frozenset[tuple[Any, Any]]
+# The calls by which objects changed, each with the path of the object, the program, and what stands for its arguments (`_said`), None if they are not known.
+Outcome = frozenset[tuple[Any, Any, str | None]]
 CHANGED_NOTHING: Outcome = frozenset()
 
 
 class Did(NamedTuple):
     """What the trigger of a leaf came to. `outcome` is that as two are compared (`did`), None if it is not known. `in_vain` is whether it was a wake that was cut short, or in which a call failed: it is not known
-    what the model would have changed. `wrote` is whether all it did was to write to the context. `record` is the number of the record."""
+    what the model would have changed. `wrote` is whether all it did was to write to the context. `record` is the number of the record. `failed` is whether the leaf returned that it failed."""
 
     outcome: Outcome | None = None
     in_vain: bool = False
     wrote: bool = False
     record: int = 0
+    failed: bool = False
 
 
 def did(result: dict[str, Any] | None) -> Did:
     """What is recorded of the trigger of a leaf, as it is compared with others. What was cut short has no outcome, as that is not what would have
     been done.
 
-    CHOICE, REPLACEABLE: two have the same outcome if objects changed by the same programs of the same objects. What was only read, or called in vain, is
+    CHOICE, REPLACEABLE: two have the same outcome if objects changed by the same programs of the same objects with the same arguments. What was only read, or called in vain, is
     no difference. Nothing else knows how it is compared."""
     if result is None:
         return Did()
@@ -48,9 +56,63 @@ def did(result: dict[str, Any] | None) -> Did:
     else:  # an earlier record, which has only what was called; that of a wake says at least when nothing changed
         by = [] if result.get("due") is False else [call for call in calls if isinstance(call, dict) and "failed" not in call]
         failed = sum(not isinstance(call, dict) or "failed" in call for call in calls)
-    ended, outcome = result.get("ended"), frozenset((one.get("path"), one.get("program")) for one in by)
+    ended, outcome = result.get("ended"), _with_arguments(by, calls)
     in_vain = ended not in (None, NOT_BEGUN) and bool(ended != DONE or failed)
-    return Did(outcome if ended in (None, DONE) else None, in_vain)
+    return Did(outcome if ended in (None, DONE) else None, in_vain, failed=result.get("returned") == FAILURE)
+
+
+def outcome_of(calls: Iterable[dict[str, Any]]) -> Outcome:
+    """What comes of these calls if each changes something."""
+    return frozenset((one.get("path"), one.get("program"), _said(one.get("arguments"))) for one in calls)
+
+
+def may_be(outcome: Outcome, own: Outcome) -> bool:
+    """Whether it is not known if two outcomes are the same: they are by the same programs of the same objects, and of a call the arguments are not known."""
+    pairs = lambda one: {call[:2] for call in one}
+    return outcome != own and pairs(outcome) == pairs(own) and any(call[2] is None for call in (*outcome, *own))
+
+
+def _with_arguments(by: list[dict[str, Any]], calls: list[Any]) -> Outcome:
+    """The calls `by` which something changed, which are recorded without their arguments. These are in the `calls`, as far as it is known which of them it was."""
+    made: dict[tuple[Any, Any], list[Any]] = {}
+    for one in calls:
+        if isinstance(one, dict) and "failed" not in one:
+            made.setdefault((one.get("path"), one.get("program")), []).append(one.get("arguments"))
+    counted = Counter((one.get("path"), one.get("program")) for one in by)
+    return frozenset((*name, _said(arguments)) for name, count in counted.items()
+                     for arguments in (made[name] if len(made.get(name, ())) == count else [_NOT_KNOWN]))
+
+
+_NOT_KNOWN = "... [1 more]"
+_MORE, _BYTES = re.compile(r"\.\.\. \[\d+ more\]", re.ASCII), re.compile(r"\[(\d+) bytes\]", re.ASCII)
+
+
+def _said(arguments: Any) -> str | None:
+    """The same for the same arguments, whole or as a record keeps them (`programs.shortened`, `programs.sizes_for_bytes`); None if the record left some of them out. Of a long text it is the beginning and how long it is, of bytes about how many they are."""
+    def short(value: Any) -> Any:
+        if isinstance(value, bytes):
+            return {"bytes": -(-len(value) // 3)}
+        if isinstance(value, str):
+            if _MORE.fullmatch(value):
+                raise LookupError
+            if of := _BYTES.fullmatch(value):
+                return {"bytes": -(-int(of[1]) // 3)}
+            begun, whole = begun_of(value)
+            if len(begun) < min(whole, RECORDED_TEXT):
+                raise LookupError
+            return [begun[:RECORDED_TEXT], whole]
+        if isinstance(value, dict):
+            if set(value) == {"$bytes"}:
+                return {"bytes": begun_of(value["$bytes"])[1] // 4}
+            if "..." in value:
+                raise LookupError
+            return {name: short(one) for name, one in value.items()}
+        return list(map(short, value)) if isinstance(value, list) else value
+
+    try:
+        return hashlib.sha256(json.dumps(short(arguments or {}), sort_keys=True, default=str).encode()).hexdigest()[:32]
+    except LookupError:
+        return None
 
 
 def deciding(by: dict[str, Did]) -> dict[str, Did]:
@@ -66,6 +128,7 @@ class Point:
 
     items: tuple[tuple[str, str | None, float, str | None], ...]  # what, the path of the object, the value, and the id of the object if it is known
     by: dict[str, Did] = field(default_factory=dict)
+    tick: int = 0  # the number of its tick
 
     @property
     def last_record(self) -> int:
@@ -74,13 +137,18 @@ class Point:
 
     @property
     def outcome(self) -> Outcome | None:
-        """All that was done in the tick, None if it is not known of each."""
-        every = [one.outcome for one in deciding(self.by).values()]
-        return None if None in every else CHANGED_NOTHING.union(*every)
+        """All that was done in the tick, None if it is not known of each: one was cut short, or a call failed in a wake that changed nothing. What a leaf that failed did is not what was to be done, and
+        what was done instead is."""
+        return self.outcome_without(lambda _node: False)
 
-    def outcome_for(self, node: str) -> Outcome | None:
-        """What a node did, and if it was not triggered what was done instead."""
-        return self.by[node].outcome if node in self.by else self.outcome
+    def outcome_without(self, beside: Callable[[str], bool]) -> Outcome | None:
+        """The same without what the leaves did that are `beside` one, and None if there is no other."""
+        every = [None if one.in_vain and not one.outcome else one.outcome for node, one in deciding(self.by).items() if not one.failed and not beside(node)]
+        return None if None in every or not every else CHANGED_NOTHING.union(*every)
+
+    def is_done_by(self, node: str) -> bool:
+        """Whether a node was triggered and did what it does."""
+        return node in self.by and self.by[node].outcome is not None and not self.by[node].failed
 
     def situation(self) -> dict[str, Any]:
         return {"items": [situation.item(what, value, object, id) for what, object, value, id in self.items]}
@@ -111,20 +179,20 @@ class Records:
         if point is None:
             point = self._points[found["tick"]] = Point(tuple(
                 (sys.intern(one["what"]), one["object"] and sys.intern(one["object"]), one["value"], one.get("id")) for one in situation.read(found["situation"])["items"]
-                if one["what"] != CLOCK_EVENT))  # that was an item in an earlier version, and no condition holds by it any more
+                if one["what"] != CLOCK_EVENT), tick=found["tick"])  # that was an item in an earlier version, and no condition holds by it any more
         if point.by:
             for rows, row in self._places(found["tick"], self._rows):
                 rows[point.outcome].remove(row)
         node = sys.intern(found["node"])
         point.by[node] = did(found["result"])._replace(wrote=only_wrote(found["result"] or {}, self._agent), record=int(name))
-        if point.by[node].outcome is not None:
+        if point.is_done_by(node):
             self._nodes[node] = self._nodes.get(node, CHANGED_NOTHING) | point.by[node].outcome
         for rows, row in self._places(found["tick"], self._rows):
             insort(rows[point.outcome], row)
         return None if point.outcome is None else point
 
     def of_node(self, node: str) -> Outcome | None:
-        """All that a node did whenever it was triggered, None if it never was."""
+        """All that a node did whenever it was triggered and did not fail, None if it never was."""
         return self._nodes.get(node)
 
     def covered(self, condition: list[dict[str, Any]], but: Outcome | None = None) -> Iterator[Point]:
@@ -136,27 +204,37 @@ class Records:
         for tick in sorted(set().union(*(self._ticks(condition, but) for condition in conditions))):
             yield self._points[tick]
 
+    def done_by(self, node: str) -> list[Point]:
+        """The situations in which a node was triggered and did what it does, in the order they were."""
+        return [point for _, point in sorted(self._points.items()) if point.is_done_by(node)]
+
+    def naming(self, items: Iterable[Any]) -> list[Point]:
+        """The situations in which there is what one of these items names, in the order they were."""
+        return [self._points[tick] for tick in sorted({tick for rows in self.look_up(items) for row in rows.values() for _, tick in row})]
+
+    def look_up(self, items: Iterable[Any]) -> list[Rows]:
+        """The rows of all that these items name. What is not kept yet is found by going through the situations once, so whoever asks for one after another looks all of them up before."""
+        names = [name for item in items for each in _each(item) for name in _names(each)]
+        if new := {name: defaultdict(list) for name in names if name not in self._rows}:
+            for tick, point in self._points.items():
+                for found, row in self._places(tick, new):
+                    found[point.outcome].append(row)
+            for rows in new.values():
+                for found in rows.values():
+                    found.sort()
+            self._rows |= new
+        return [self._rows[name] for name in names]
+
     def _ticks(self, condition: list[dict[str, Any]], but: Outcome | None) -> Iterator[int]:
         least: list[list[tuple[float, int]]] | None = None
         for place, judgment in enumerate(condition):
-            passing = [part for item in _each(judgment["item"]) for name in _names(item) for outcome, rows in self._named(name).items()
+            passing = [part for named in self.look_up([judgment["item"]]) for outcome, rows in named.items()
                        if (but is None or outcome != but) and (part := _passing(rows, judgment))]
             if least is None or sum(map(len, passing)) < sum(map(len, least)):
                 least, others = passing, [*condition[:place], *condition[place + 1:]]
         for tick in {tick for part in least or () for _, tick in part}:
             if not others or nodes.holds(others, self._points[tick].situation()):
                 yield tick
-
-    def _named(self, name: Name) -> Rows:
-        if name not in self._rows:
-            rows = {name: defaultdict(list)}
-            for tick, point in self._points.items():
-                for found, row in self._places(tick, rows):
-                    found[point.outcome].append(row)
-            for found in rows[name].values():
-                found.sort()
-            self._rows |= rows
-        return self._rows[name]
 
     def _places(self, tick: int, among: dict[Name, Rows]) -> Iterator[tuple[Rows, tuple[float, int]]]:
         """Where a situation is entered, among some names."""
