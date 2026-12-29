@@ -1,7 +1,7 @@
 """The App of a world that an earlier version stored, and what it contains, as the present version creates them.
 
 Each object has the programs that one has now, with who may call them, and the fields that go with them. What is in it stays, and so does what participants decided on its `open`
-programs, if they could decide on them there; if they could not, that is as it is at first. The objects whose programs were the same in every version are not named here."""
+programs, if they could decide on them there; if they could not, that is as it is at first. A component that has more to do does it itself next, by its program `renewed` (`Component`). The objects whose programs were the same in every version are not named here."""
 
 from __future__ import annotations
 
@@ -36,6 +36,8 @@ def upgrade(world: World, state: Upgrading, consenting: list[dict[str, str]], is
         obj = world.resolve(f"/{APP}/{component.name}")
         own = world.content(obj)
         state.change(obj, as_now(own, component_content(component, app.id, consenting, agent), _decided(own, component.open)))
+        if component.renewed is not None and world.begun():
+            state.begins(obj, component.renewed)
         for _, inside in list(world.components(obj)):
             own = world.content(inside)
             if component is CHAT and "messages" in own:  # what is there besides is who asks to come in

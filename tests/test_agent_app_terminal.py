@@ -23,7 +23,7 @@ from harness_agent.app.terminal import (COMMAND, CONNECT, DISCONNECT, ENDED, EXE
                                         READ, SECONDS, SECONDS_AT_MOST, TERMINAL, workspace_name)
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError, open_world
-from test_agent_app import OWNER, AppCase
+from test_agent_app import ALONE, OWNER, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -32,6 +32,8 @@ T = "/App/terminal"
 
 
 class TerminalCase(AppCase):
+    COMPONENTS = ALONE
+
     def setUp(self):
         super().setUp()
         self.agent = self.add("caller", {"programs": {  # what the Agent will be able to do, by an object of the test

@@ -63,7 +63,7 @@ def fill(server):
     tasks = lives.exchange.event
     for n in range(40):
         tasks(("@user", "solid", "j")[n % 3], "long", "tasks", "create", content={"text": SAID[n % len(SAID)]})
-    for account, number in (("j", 9), ("@user", 10), ("solid", 11)):
+    for account, number in (("j", 4), ("@user", 5), ("solid", 6)):
         tasks(account, "long", "tasks", "claim", object=f"/App/tasks/{number}")
     connected(lives.life("long"), exchanged)
     remembered(server, agent, lives.life("long"))

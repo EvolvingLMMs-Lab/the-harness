@@ -104,10 +104,10 @@ class SampleTests(AgentCase):
         self.say("look around")
         self.settled(self.ada)
         shown = self.shown()
-        groups = [one for one in shown["behavior_tree"]["nodes"] if len(judged(one).get("any", ())) > 3]
+        groups = [one for one in shown["behavior_tree"]["nodes"] if len(judged(one).get("any", ())) > 2]
         self.assertEqual(len(groups), 2)  # for what came to a new world, and for what is received there
         self.assertEqual([one["action"]["kind"] for one in groups], ["call", "nothing"])  # in one of the two wakes a call failed
-        self.assertEqual(sorted(self.came()), [(situation.ARRIVED, f"/App/tasks/{number}") for number in range(1, 9)])  # the last tick was for these, and one before it for the rest
+        self.assertEqual(sorted(self.came()), [(situation.ARRIVED, f"/App/tasks/{number}") for number in range(1, 4)])  # the last tick was for these, and one before it for the rest
         record = next(one for one in shown["memory"]["records"] if len(one.get("cause", {}).get("each", ())) > 8)
         self.assertEqual((record["cause"]["what"], record["cause"]["object"]), (situation.ARRIVED, None))
         self.kept("together", **shown)

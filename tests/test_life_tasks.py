@@ -13,8 +13,10 @@ from unittest import mock
 from test_life_exchange import ExchangeCase, on_host
 from test_life_world import until
 
+from earlier_worlds import WITH_GROWN, lay
 from harness_agent import host
 from harness_agent.app.tasks import defaults
+from harness_agent.memory.state import Identity
 from harness_agent.runtime import life_tasks
 from harness_agent.runtime.life_tasks import TASKS
 from harness_agent.runtime.world_exchange import USER
@@ -60,9 +62,11 @@ class TasksTests(ExchangeCase):
             made = self.last()
             self.assertEqual((self.content(self.ada, made)["creator"], self.content(self.ada, path)["claim"]["participant"]), (on_host(account),) * 2)
             self.assertGreater(last, before)
+            looks = {one.number for one in self.records(self.ada, after=last) if one.program == "appear"}  # whether the introduction goes on, which has nothing to do with who that is
             return [(one.path.replace(path, "CLAIMED").replace(made, "MADE"), one.program,
                      [(change.how, change.path.replace(path, "CLAIMED").replace(made, "MADE")) for change in one.changed])
-                    for one in not_by_the_agent(self.records(self.ada, after=last)) if one.path.startswith("/App")]
+                    for one in not_by_the_agent(self.records(self.ada, after=last))
+                    if one.path.startswith("/App") and one.number not in looks and getattr(one.cause, "number", None) not in looks]
 
         by_person = programs(USER)
         self.assertGreater(len(by_person), 5)
@@ -132,10 +136,11 @@ class PutAsideTests(ExchangeCase):
 
     def everything(self):
         """The contents of the tasks, what a reader is told of each, where its links lead and what is waited for."""
-        numbers = self.names(self.ada, TASKS)
-        kept = {number: {name: value for name, value in self.content(self.ada, f"{TASKS}/{number}").items() if name not in ("programs", "permissions")}
-                for number in numbers}
         own = self.content(self.ada, TASKS)
+        there, coming = sorted(self.names(self.ada, TASKS), key=int), {number: one["task"] for number, one in own["coming"].items()}  # those are no objects yet
+        numbers = [*there, *coming]
+        kept = {number: {name: value for name, value in self.content(self.ada, f"{TASKS}/{number}").items() if name not in ("programs", "permissions")}
+                for number in there} | coming
         for claim in [one["claim"] for one in kept.values() if one["claim"]]:
             claim.pop("after"), claim.pop("done", None)
         told = {}
@@ -145,8 +150,20 @@ class PutAsideTests(ExchangeCase):
                 told[number]["done"].pop("number", None)
         with self.ada._world_lock:
             links = {number: {name: self.leads_to(f"{TASKS}/{number}/{name}", kept[number][name]) for name in self.names(self.ada, f"{TASKS}/{number}")}
-                     for number in numbers}
-        return {"contents": kept, "told": told, "links": links, "waits": own["waits"], "tasks": own["tasks"], "began": own["began"], "due": own["due"]}
+                     for number in there}
+        return {"coming": sorted(coming, key=int), "contents": kept, "told": told, "links": links, "waits": sorted(own["waits"], key=str), "tasks": own["tasks"], "began": own["began"],
+                "due": own["due"], "appeared": own["introduction"]["appeared"]}
+
+    def test_from_a_world_that_did_not_begin(self):
+        """There were no tasks in it yet, so the new one has those that it begins with."""
+        self.ada.pause()
+        self.again()
+        self.assertEqual(self.names(self.ada, TASKS), [])
+        self.again()
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.ada.resume()
+        self.assertNotIn("tasks are only in", said.getvalue())
+        self.assertEqual((self.names(self.ada, TASKS), len(self.content(self.ada, TASKS)["introduction"]["appeared"])), (["1", "2", "3"], 1))
 
     def test_all_tasks_are_in_the_new_world_as_they_were(self):
         now, me = time.time(), {"object": "/Agent"}
@@ -161,6 +178,7 @@ class PutAsideTests(ExchangeCase):
         prize = self.call(self.ada, TASKS, "create", text="hello", done_when={"object": "/App/chat", "program": "read"},
                           attached={"name": "prize", "content": {}})
         self.call(self.ada, TASKS, "claim", task=prize)
+        later = self.call(self.ada, TASKS, "create", text="later", appears=now + 9000, target=others)
         delivery = self.call(self.ada, TASKS, "create", delivers=others, text="a cat")
         self.settled(self.ada)
         before = self.everything()
@@ -168,9 +186,9 @@ class PutAsideTests(ExchangeCase):
         texts = {name: one[1] for name, one in defaults.COMPONENTS.items()}
         self.assertEqual((states[texts["calendar"]] if texts["calendar"] in states else None, states[texts["tasks"]], states[texts["chat"]]),
                          (None, ("completed", "agent"), ("claimed", "agent")))
-        self.assertEqual(before["told"]["5"]["state"], "not appeared")  # its group is still to come, though it is done
-        self.assertEqual({wait["program"] for wait in before["waits"]}, {"day", "due"})
-        self.assertGreater(min(wait["time"] for wait in before["waits"]), now)
+        self.assertEqual((before["coming"], before["told"][later.rpartition("/")[2]]["state"]), ([later.rpartition("/")[2]], "not appeared"))
+        self.assertEqual({wait["program"] for wait in before["waits"]}, {"day", "due", "appear"})
+        self.assertGreater(min(wait["time"] for wait in before["waits"] if "time" in wait), now)
 
         for _ in range(2):  # and from that one to the next
             self.again()
@@ -182,6 +200,7 @@ class PutAsideTests(ExchangeCase):
                 found["contents"][number].pop("target", None), found["told"][number].pop("target", None), found["links"][number].pop("target", None)
             self.assertEqual(after, before)
             self.assertEqual({row["text"]: (row["state"], row["claimed_by"]) for row in self.shown()}, states)
+            self.assertEqual(set(self.content(self.ada, TASKS)["introduction"]["done"]), {"calendar", "tasks"})  # the group of the calendar is still to come, though that is done
         self.assertEqual(after["links"][linked.rpartition("/")[2]], {"target": others})
         self.assertEqual(self.content(self.ada, others)["claim"]["participant"], me)
 
@@ -197,17 +216,30 @@ class PutAsideTests(ExchangeCase):
     def test_the_introduction_goes_on(self):
         """Completed half before and half after, it is completed, and what follows it comes once."""
         self.settled(self.ada)
-        groups = [[done["object"] for done in group] for group in self.content(self.ada, TASKS)["introduction"]]
-        completed = {number: {"path": TASKS, "program": "create", "number": 1, "time": time.time()} for number in ("1", "2", "3", "4", "5")}
+        call = {"path": TASKS, "program": "create", "number": 1, "time": time.time()}
+        completed = dict.fromkeys(("1", "2", "3", "chat", "browser", "tasks", "terminal", "calendar"), call)
         with mock.patch.object(life_tasks, "read", lambda file, *_, **__: dict(completed) if file.parent.name.startswith(".harness-world-unreadable") else {}):
             self.again()
         states = {row["id"]: row["state"] for row in self.shown()}
         self.assertEqual(states, {f"{TASKS}/{number}": "completed" if number < 6 else "claimed" for number in range(1, 7)})
-        self.assertEqual([[done["object"] for done in group] for group in self.content(self.ada, TASKS)["introduction"]], groups)
         work = self.call(self.ada, "/App/showcase", "publish", title="a poem", kind="markdown", body="x")
         self.assertTrue(until(lambda: self.content(self.ada, work)["state"] == "published"))
         self.assertEqual(self.of(f"{TASKS}/8")["state"], "claimed")  # the last group is there now
         self.assertEqual(len(self.names(self.ada, TASKS)), 8)
+
+    def test_from_a_world_of_an_earlier_version(self):
+        """There each task was an object from the beginning. Here one is when it appears."""
+        lay(identity := Identity("cy"), WITH_GROWN)
+        (identity.world_storage / "world.db").write_bytes(b"not a database" * 999)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            cy = self.service.life("cy")
+        self.assertIn("cannot be read", said.getvalue())
+        self.settled(cy)
+        own = self.content(cy, TASKS)
+        there = {number: self.content(cy, f"{TASKS}/{number}")["group"] for number in self.names(cy, TASKS)}
+        self.assertGreaterEqual(own["tasks"], 8)  # it is the counter of that world
+        self.assertEqual(sorted({group for group in there.values() if group}), list(range(1, len(own["introduction"]["appeared"]) + 1)))
+        self.assertEqual(sum(group is not None for group in there.values()), 8 if len(own["introduction"]["appeared"]) == 3 else 3 * len(own["introduction"]["appeared"]))
 
     def test_nobody_else_brings_that_about(self):
         with self.assertLogs("harness_agent.world", "WARNING"):

@@ -188,7 +188,7 @@ class TaskTests(BoardCase):
         self.assertEqual((self.of_text(self.bo, "for carol"), self.of_text(carol, "for bo")), ([], []))
         for life in (self.bo, carol):  # nor what the App suggests to the other
             boards = [(self.content(life, f"{TASKS}/{number}").get("board") or {}).get("participant") for number in self.names(life, TASKS)]
-            self.assertEqual(boards, [None] * 8 + [on_host("ada")] * 2)
+            self.assertEqual(boards, [None] * 3 + [on_host("ada")] * 2)
         self.assertEqual(len(self.of_text(self.ada, "for all")), 1)
         shown = next(row for row in host.api["tasks"](self.server, {"identity": ["bo"]})["tasks"] if row["id"] == here)
         self.assertEqual((shown["by"], shown["state"], shown["claimable"]), ("harness:ada", "open", False))
