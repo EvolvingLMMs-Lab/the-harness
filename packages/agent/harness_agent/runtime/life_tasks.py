@@ -7,7 +7,8 @@ The tasks of one world concern the agents of others, which are told of them (`wo
 called whenever something was done with the tasks.
 
 That a task was completed by a call follows from the records of the world, which are gone with a world that cannot be read. So
-the call is noted in a file beside the world as soon as it completed the task (`LifeTasks.world_changed`), for the world that comes after it.
+the call is noted in a file beside the world as soon as it completed the task (`LifeTasks.world_changed`), for the world that comes after it. For the introduction it is also noted by the
+component, since a task of it can be done before it appears.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, nati
 from harness_agent.app.component import mine
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.app.showcase import NAME as SHOWCASE
-from harness_agent.app.tasks import KEPT, NAME, RECEIVE, component_of, done_by_call, shown, told_before, told_of, told_to
+from harness_agent.app.tasks import KEPT, NAME, RECEIVE, component_of, done_by_call, introduction, shown, told_before, told_of, told_to
 from harness_agent.app.conversations import SENDING
 from harness_agent.memory.state import read, save
 from harness_agent.runtime.group_platforms import platform_of
@@ -86,7 +87,7 @@ class LifeTasks:
     def __init__(self, life: Life) -> None:
         self._life = life
         self._file: Path | None = None
-        self._done: dict[str, dict[str, Any]] = {}  # by the number of a task: the call that completed it
+        self._done: dict[str, dict[str, Any]] = {}  # by the number of a task, or the component that one of the introduction is about: the call that completed it
         self._after: int | None = None  # the last execution that was looked at; None: none of this world was
         self._last_of_tasks: int | None = None  # the last one of a program of the tasks by then
         self.changed: Callable[[], None] = lambda: None
@@ -112,14 +113,13 @@ class LifeTasks:
             else:
                 calls = {(one.path, one.program) for one in world.executions(before) if one.caller is not None}
                 numbers = {number for name, entries in me.content()["lists"].items() if calls and name.startswith("claimed /") for number in entries}
+            tasks = {number: me.content(mine(me, number)) for number in numbers if number not in self._done and me.id(mine(me, number)) is not None}  # while they are brought here, not all are there
             found = {}
-            for number in numbers:
-                if number in self._done or me.id(mine(me, number)) is None:  # while they are brought here, not all are there
-                    continue
-                when = me.content(mine(me, number))["done_when"]
+            for name, task in (tasks | {name: task for name, task in introduction(me).items() if name not in self._done}).items():
+                when = task["done_when"]
                 if when and (calls is None or any((when["object"], program) in calls for program in when["programs"]) or (component_of(when["object"]), RECEIVE) in calls) \
-                        and (done := done_by_call(me, number)):
-                    found[number] = done
+                        and (done := done_by_call(me, task)):
+                    found[name] = done
             if found:
                 self._done |= found
                 save(self._file, self._done)
@@ -159,30 +159,29 @@ class LifeTasks:
             if tasks is None:
                 return
             whole = store.content(tasks)
-            found = {number: store.content(key) for number, key in sorted(store.components(tasks), key=lambda one: int(one[0]))}
+            if not whole["introduction"]:  # that world did not begin
+                return
+            found = {number: store.content(key) for number, key in store.components(tasks)} | {number: one["task"] for number, one in whole.get("coming", {}).items()}
+            found = {number: found[number] for number in sorted(found, key=int)}
         finally:
             store.close()
         done = {number: call | {"number": None} for number, call in read(aside / "tasks-done.json", {}, recover=True).items()}  # of a record there
         after = life._last_execution()
         kept = {number: self._as_it_was(own, done.get(number), after, moved) for number, own in found.items()}
-        own = _without(whole, "startup", "waits")
+        own = _without(whole, "startup", "waits", "coming")
         for board in own.get("boards", {}).values():
             board["sending"] = []
-        for call in (call for group in own["introduction"] for call in group):
-            of = next((task["content"] for task in kept.values() if task["content"]["group"]
-                       and all(task["content"]["done_when"][name] == call[name] for name in ("object", "programs"))), None)
-            call |= {"after": after} | ({"done": of["claim"]["done"]} if of and of["claim"].get("done") else {})
-        self._kept(own=own, waits=whole.get("waits") or [])
+        introduced = {task["done_when"]["object"].rpartition("/")[2]: done[number] for number, task in found.items() if task["group"] and number in done}
+        first = {"own": own, "waits": whole.get("waits") or [], "introduction": {"after": after, "done": introduced | {name: call for name, call in done.items() if not name.isdigit()}}}
         part: dict[str, Any] = {}
         size = 0
         for number, task in kept.items():
             length = len(outgoing_text(task))
             if part and size + length > AT_ONCE:
-                self._kept(tasks=part)
-                part, size = {}, 0
+                self._kept(**first, tasks=part)
+                first, part, size = {}, {}, 0
             part[number], size = task, size + length
-        if part:
-            self._kept(tasks=part)
+        self._kept(**first, tasks=part)
         self._done, self._after = done, None
         save(self._file, done)
 

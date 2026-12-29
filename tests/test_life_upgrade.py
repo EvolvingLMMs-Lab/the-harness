@@ -10,6 +10,7 @@ from unittest import mock
 from harness_agent.agent import accessories, growth, initial, nodes, situation
 from harness_agent.agent.context import EXECUTED, TICKS
 from harness_agent.app import exchanged
+from harness_agent.app.tasks import programs
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import life_world
 from harness_agent.world import CLOCK_EVENT, World, signals
@@ -171,6 +172,34 @@ class KeptTests(UpgradeCase):
                 self.assertTrue(life.world_event(exchanged("chat", "message", participant=on_host(USER), content={"text": "and now"}), wait=20).entered)
                 self.settled(life)
                 self.assertTrue(any("and now" in text for text in life.given_ask.texts()))
+
+    def test_a_task_that_has_not_appeared_is_no_object_any_more(self):
+        """There each task of the introduction was an object from the beginning. What had appeared stays, and the others are created when they appear, and wake the model by their signals."""
+        def there():
+            return {path: self.content(life, path)["group"] for path in map("/App/tasks/{}".format, self.names(life, "/App/tasks"))}
+
+        for version in STORED:
+            with self.subTest(version):
+                life = self.opened(version, id := f"of-{version}")
+                began, last = self.content(life, "/App/tasks")["began"], max((one.time for one in life.world.executions(limit=1, latest_first=True)), default=None)
+                before = there()
+                life.close()
+                now = max(began or 0, last or 0) + 1
+                life = self.made(Identity(id), clock=lambda: now)
+                life.start()
+                self.settled(life)
+                stays = there()
+                self.assertEqual(stays, {path: group for path, group in before.items() if group in (None, 1)})
+                life.given_ask.asked.clear()
+                began = self.content(life, "/App/tasks")["began"]
+                for group, day in ((2, 1), (3, 3)):
+                    now = programs._morning(began, day)
+                    self.settled(life)
+                    new = [path for path, its in there().items() if its == group]
+                    self.assertEqual(len(new), 3 if group == 2 else 2)
+                    self.assertFalse(set(new) & set(before))
+                    self.assertTrue(any(new[0] in text for text in life.given_ask.texts()))
+                self.assertLessEqual(set(stays), set(there()))
 
     def test_what_it_wears(self):
         for version in STORED:

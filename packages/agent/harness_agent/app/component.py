@@ -70,6 +70,8 @@ class Component:
     `open` are the programs for other objects, of which participants decide who may call them (`consent`). A component that has some also gets the
     program for that, and `receive` hands it the events by which they do. `at_first` are those of the `open` programs that the
     Agent may call and no other object, until a participant decides otherwise.
+    `renewed` is the program of the object that is executed, before anything else happens, in a world that began with an earlier version, after its objects have the programs and the fields they have
+    now (`upgrade`): for what only the component itself can say of what it contains. It is executed after each version, so it does nothing where all is as it is now.
     """
 
     name: str
@@ -79,6 +81,7 @@ class Component:
     open: tuple[str, ...] = ()
     brought_in: tuple[str, ...] = ()
     at_first: tuple[str, ...] = ()
+    renewed: str | None = None
 
 
 @dataclass(frozen=True)

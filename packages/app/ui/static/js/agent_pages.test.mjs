@@ -43,7 +43,7 @@ test('opened, it says each thing that came', () => {
     for (const { object } of one.cause.each) assert.ok(html.includes(`title="${object}"`), object)
     const { records: [record], objects } = samples.own.memory
     assert.match(words(experienceHtml(record, { open: true, objects })), /Done in a wake that goes on Tasks · Water the plants Done Came Tasks · Water the plants [\d.]+/)
-    assert.match(words(experienceHtml(record, { open: true })), /Done in a wake that goes on Tasks · 9 Done/) // it is gone
+    assert.match(words(experienceHtml(record, { open: true })), /Done in a wake that goes on Tasks · 4 Done/) // it is gone
 })
 
 test('a record of a node that is gone names it', () => {

@@ -19,7 +19,7 @@ from harness_agent.app import browser as module
 from harness_agent.app.browser import (BROWSER, ITEMS, KEPT, NEW_ITEM, NOT_OPENED, OPEN, OPENED, READ_AT_MOST, SEARCH, SOURCE, SUBSCRIBE, UNSUBSCRIBE, _page,
                                        subscription_name)
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError
-from test_agent_app import AppCase
+from test_agent_app import ALONE, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -29,6 +29,8 @@ RESULTS = [{"title": f"r{number}", "url": f"https://example.com/{number}", "text
 
 
 class BrowserCase(AppCase):
+    COMPONENTS = ALONE
+
     def setUp(self):
         super().setUp()
         self.agent = self.add("caller", {"programs": {"call": CALL}})  # what the Agent will be able to do, by an object of the test

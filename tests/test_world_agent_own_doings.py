@@ -19,7 +19,8 @@ import test_world_agent_tick
 from harness_agent.agent import Reply, initial, situation, thresholds
 from harness_agent.app import COMPONENTS, create_initial_objects, exchanged
 from harness_agent.app.consent import ALLOW
-from harness_agent.world import EXTERNAL_EVENT, signals
+from harness_agent.app.tasks import programs
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, signals
 from harness_agent.world.backends import WorkDirectory
 from test_world_agent_growth import LAST, NOTHING, GrowthCase
 from test_world_agent_tick import ADA, FIRST, PROBE, of_most
@@ -122,6 +123,117 @@ class KindTests(OwnCase):
         came, _ = self.in_a_wake(call("/App/chat", "send", participant=ADA, content={"text": "hello"}), call("/Agent", "move", step="App"))
         path = self.returned[0]
         self.assertEqual([one for one in came if one[1] == path], [(OWN, path), (ARRIVED, path)])
+
+
+class AppearingTests(OwnCase):
+    """A task appears as an object that the App creates of its own accord. It is not what a call of the model created, though a call can have led to it: the model does not know of it, and is woken by its signal."""
+
+    BROWSE = call("/App/browser", "open", url="https://a.example/")
+    SAY = call("/App/chat", "send", participant=ADA, content={"text": "hello"})
+    ASK = call("/App/tasks", "create", text="buy tea")
+
+    def tasks(self):
+        """The paths of the tasks of the introduction that are there."""
+        return [path for path in map("/App/tasks/{}".format, self.names("/App/tasks")) if self.content(path)["group"]]
+
+    def became(self, component, done, made):
+        self.event(component, done, made, content={"title": "A", "text": "snow"} if done == "opened" else {})
+
+    def last_thing(self, *calls, then=lambda: None, wakes=2):
+        """The model does the last thing of a group in a wake. The next group is created then, comes as something new, and wakes the model. Gives the paths of its tasks."""
+        there = self.tasks()
+        came, woken = self.in_a_wake(*calls, then=then)
+        new = [path for path in self.tasks() if path not in there]
+        self.woken_by(came, new)
+        self.assertEqual(woken, wakes)
+        return new
+
+    def woken_by(self, came, paths):
+        """Each came once, as the signal of something new, and the model was woken for them."""
+        self.assertTrue(paths)
+        self.assertEqual(sorted(one for one in came if one[1] in paths), sorted((ARRIVED, path) for path in paths))
+        for tick in self.ticks():
+            if set(paths) & {one["object"] for one in situation.came(tick.result["situation"])}:
+                [node] = self.triggered(tick)
+                self.assertNotEqual(node, OF_OWN)
+                self.assertIn(node, [wake.node for wake in self.ended])
+        self.assertTrue([given for given in self.stand_in.asked if paths[0] in cause_in(given)])  # also while the wake goes on that led to it
+
+    def at(self, time):
+        """The clock shows a time. Gives what came, and how often the model was woken."""
+        before, ended = self.last(), len(self.ended)
+        self.world_clock.now = time
+        self.w.event_occurred(CLOCK_EVENT)
+        self.settled()
+        return self.came_since(before), len(self.ended) - ended
+
+    def test_only_what_is_there_at_the_beginning_gives_a_signal(self):
+        self.assertEqual(self.names("/App/tasks"), ["1", "2", "3"])
+        self.assertEqual({path for what, path in self.came_since(0) if path and path.startswith("/App/tasks/")}, {f"/App/tasks/{number}" for number in (1, 2, 3)})
+
+    def test_the_next_group_whatever_the_last_thing_of_the_one_before_is(self):
+        says = (self.SAY, lambda: self.became("chat", "sent", self.returned[0]))
+        browses = (self.BROWSE, lambda: self.became("browser", "opened", self.returned[0]))
+        asks = (self.ASK, lambda: None)
+        claims = (call("/App/tasks", "claim", task="/App/tasks/4"), lambda: self.at(self.world_clock.now))  # which creates nothing, so the clock is waited for
+        for name, first, last, wakes in (("a message", (browses, asks), says, 2), ("a page", (says, asks), browses, 3),  # what is on the page wakes it too
+                                         ("a task", (says, browses), asks, 2), ("a claim", (says, browses), claims, 2)):
+            with self.subTest(name):
+                if name == "a claim":
+                    self.event("tasks", "create", participant=ADA, content={"text": "draw a cat"})
+                    self.settled()
+                for made, then in first:
+                    self.in_a_wake(made, then=then)
+                self.assertEqual(len(self.tasks()), 3)
+                self.assertEqual(len(self.last_thing(last[0], then=last[1], wakes=wakes)), 3)
+                self.doCleanups()
+                self.setUp()
+
+    def test_the_last_group_when_an_entry_of_the_calendar_was_created(self):
+        """Nothing is sent out for it, and no event says that it was done."""
+        for made, then in ((self.BROWSE, lambda: self.became("browser", "opened", self.returned[0])), (self.ASK, lambda: None), (self.SAY, lambda: self.became("chat", "sent", self.returned[0]))):
+            self.in_a_wake(made, then=then)
+        self.event("terminal", ALLOW, TERMINAL, participant=ADA, content={"program": "execute"})
+        self.in_a_wake(call(TERMINAL, "execute", command="date"), call("/App/showcase", "publish", title="Rain", kind="text", body="rain"), then=lambda: (
+            self.event("terminal", "ended", TERMINAL, content={"number": self.returned[0], "exit_code": 0, "output": "today"}), self.became("showcase", "sent", self.returned[1])))
+        self.assertEqual(len(self.tasks()), 6)
+        self.assertEqual(len(self.last_thing(call("/App/calendar", "create", text="tea", time=2_000_000_000.0))), 2)
+
+    def test_on_its_day_when_nothing_was_done(self):
+        self.at(self.world_clock.now)
+        began = self.content("/App/tasks")["began"]
+        for day, there in ((2, 3), (4, 6)):
+            morning = programs._morning(began, day - 1)
+            self.at(morning - 1)
+            self.assertEqual(len(self.tasks()), there)
+            before = self.tasks()
+            came, woken = self.at(morning)
+            self.woken_by(came, [path for path in self.tasks() if path not in before])
+            self.assertEqual(woken, 1)
+        self.assertEqual(len(self.tasks()), 8)
+
+    def test_one_that_is_to_appear_later(self):
+        def by_the_model(**asked):
+            came, woken = self.in_a_wake(call("/App/tasks", "create", **asked))
+            self.assertEqual((came, woken), ([], 1))
+            return self.returned[0]
+
+        def by_the_person(**asked):
+            self.event("tasks", "create", participant=ADA, content=asked)
+            self.settled()
+            return f"/App/tasks/{self.content('/App/tasks')['tasks']}"
+
+        for creates in (by_the_model, by_the_person):
+            with self.subTest(creates.__name__):
+                now = self.world_clock.now
+                path = creates(text="buy tea", appears=now + 3600)
+                self.at(now + 3599)
+                self.assertNotIn(path.rpartition("/")[2], self.names("/App/tasks"))
+                self.assertEqual(self.at(now + 3600), ([(ARRIVED, path)], 1))
+                self.assertIn(path.rpartition("/")[2], self.names("/App/tasks"))
+
+    def test_one_that_the_model_creates_and_that_is_there_at_once_does_not_wake_it(self):
+        self.assertEqual(self.in_a_wake(self.ASK), ([(OWN, "/App/tasks/4")], 1))
 
 
 class ResultTests(OwnCase):

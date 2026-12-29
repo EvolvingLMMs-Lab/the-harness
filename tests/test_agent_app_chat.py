@@ -20,7 +20,7 @@ from harness_agent.app import NOT_SENT, SENT, exchange, exchanged
 from harness_agent.app.chat import CHANGED, KEPT, MESSAGE, NAMED, _message
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
 from said import said, words
-from test_agent_app import OWNER, AppCase
+from test_agent_app import ALONE, OWNER, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -55,6 +55,8 @@ def comes_twice(case, component, *shape, id="e1", **fields):
 
 
 class ChatCase(AppCase):
+    COMPONENTS = ALONE
+
     def setUp(self):
         super().setUp()
         self.agent = self.add("caller", {"programs": {"call": CALL}})  # what the Agent will be able to do, by an object of the test

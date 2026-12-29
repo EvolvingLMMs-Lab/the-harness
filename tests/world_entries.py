@@ -80,6 +80,11 @@ def not_by_the_agent(records):
     return found
 
 
+def given(record):
+    """The arguments of an execution, to compare what is done for one object and for another. Of a signal, which has the id of its object and a strength of its own, only that it arrived."""
+    return [one["event"] for one in record.arguments["events"]] if "events" in record.arguments else record.arguments
+
+
 def opened(life):
     """A life that is not started has no world until this."""
     if life.world is None:

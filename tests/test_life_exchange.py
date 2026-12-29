@@ -26,6 +26,7 @@ from harness_agent.runtime import life as life_module, world_exchange, world_out
 from harness_agent.runtime.life import Service
 from harness_agent.runtime.world_exchange import PLATFORM, USER
 from harness_agent.world import NoSuchObject
+from world_entries import given
 
 
 def on_host(account):
@@ -94,12 +95,12 @@ class InTests(ExchangeCase):
             """All that is executed for a message, without who it is from."""
             occurred = self.service.exchange.event(account, "ada", "chat", "message", content={"text": "hi"}, id="1")
             self.assertTrue(occurred.entered)
-            found = [(one.path, one.program, one.arguments, one.result, [(change.how, change.path) for change in one.changed])
+            found = [(one.path, one.program, given(one), one.result, [(change.how, change.path) for change in one.changed])
                      for one in self.records(self.ada) if one.number in occurred.executions and one.path.startswith("/App")]
             self.assertGreater(len(found), 2)
             shown = json.dumps(found, sort_keys=True)
             self.assertIn(account, shown)
-            event = json.dumps([arguments["event"] for _, _, arguments, _, _ in found if "content" in arguments and "event" in arguments][0])
+            event = json.dumps([arguments["event"] for _, _, arguments, _, _ in found if isinstance(arguments, dict) and "content" in arguments and "event" in arguments][0])
             return shown.replace(event, "EVENT").replace(account, "ACCOUNT")
 
         self.assertEqual(programs(USER), programs("bo"))

@@ -21,6 +21,7 @@ for _sub in ("src", "packages/agent", "tests"):
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, NOBODY, SENT, STORAGE, Component, InitialAgent, ObjectStore,
                                create_initial_objects, exchanged, having, native, natives, only, participant_name)
 from harness_agent.app.participants import ONLY
+from harness_agent.app.tasks import TASKS
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, Refused, WorldError, open_world
 from test_world_objects import WorldCase, everything, execute
@@ -45,6 +46,9 @@ BOARD = Component("board", lambda app: {"n": 1, "startup": "start"} | having(
 
 
 OWNER = {"platform": "mail", "account": "owner"}  # whose consent counts
+
+# For the tests of what one component does: until the introduction is over the tasks look at whatever happens in the world, which is an execution each time.
+ALONE = tuple(component for component in COMPONENTS if component is not TASKS)
 
 
 class AppCase(WorldCase):
@@ -161,7 +165,7 @@ class InitialStateTests(AppCase):
 
 
 class OneMoreComponentTests(AppCase):
-    COMPONENTS = (*COMPONENTS, BOARD)
+    COMPONENTS = (*ALONE, BOARD)
 
     def test_a_component_is_added_by_registering_it(self):
         agent = self.add("caller", {"programs": {"call": CALL}})
