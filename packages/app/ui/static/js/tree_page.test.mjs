@@ -138,5 +138,5 @@ test('no sample is shown with something that is no text, and what is written in 
         })
     }
     const html = nodeHtml({ node: '/t/<i>', kind: 'leaf', condition: [], nodes: [], action: { kind: 'call', path: '/<b>', program: 'go', arguments: { text: '<script>' } } })
-    assert.doesNotMatch(html, /<b>go|<script|\/<i>/)
+    assert.doesNotMatch(html, /<b>go|<script|\/<i>/i)
 })
