@@ -28,6 +28,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -2436,6 +2437,7 @@ class CommonsSpace:
         rel = "/".join(parts)
         if len(rel) > 240:
             raise ValueError("shared file path is too long")
+        rel = self._spelled_as_on_disk(rel)
         base = self.files_dir.resolve()
         target = (base / rel).resolve()
         try:
@@ -2443,6 +2445,31 @@ class CommonsSpace:
         except ValueError:
             raise ValueError(f"shared file path escapes Commons directory: {rel_path!r}") from None
         return rel, target
+
+    def _spelled_as_on_disk(self, rel: str) -> str:
+        """`rel` with each part that is there spelled as the folder has it. A volume that ignores case or Unicode
+        normalization reaches one file by several spellings, and what is known of the file is kept under one."""
+        here, out = self.files_dir, []
+        parts = rel.split("/")
+        for at, part in enumerate(parts):
+            try:
+                names = os.listdir(here) if (here / part).exists() else None
+            except OSError:
+                names = None
+            if names is None:  # not there (yet): it is spelled as it was given
+                out.extend(parts[at:])
+                break
+            if part not in names:
+                key = unicodedata.normalize("NFC", part).casefold()
+                for name in names:
+                    if unicodedata.normalize("NFC", name).casefold() == key:
+                        with contextlib.suppress(OSError):
+                            if os.path.samefile(here / name, here / part):
+                                part = name
+                                break
+            out.append(part)
+            here = here / part
+        return "/".join(out)
 
     def _file_kind_and_mime(self, path: Path) -> tuple[str, str]:
         ext = path.suffix.lower()
