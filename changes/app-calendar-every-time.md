@@ -1,6 +1,7 @@
 ---
 app: patch
+core: patch
 ---
-The schedule of the calendar lists each time of an event that repeats, as the day, the week and the month do.
+The schedule of the calendar lists each time of an event that repeats, as the day, the week and the month do. Deleting such an event asks once, in the app and in the terminal chat, because all of its times are deleted.
 <!-- zh -->
-日历的日程视图列出重复日程的每一次，和日、周、月视图一样。
+日历的日程视图列出重复日程的每一次，和日、周、月视图一样。删除重复的日程会先问一次，app 和终端聊天里都是，因为删掉的是它的每一次。

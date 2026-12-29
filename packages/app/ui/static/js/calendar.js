@@ -282,7 +282,13 @@ function undoLast() {
 const now = () => Date.now() / 1000
 const SAVED = () => tt('已保存', 'Saved'), UNDONE = () => tt('已撤销', 'Undone')
 const removed = (identity) => (made) => change(identity, { action: 'remove', id: made.id }, UNDONE())
-const remove = (e) => change(e.source, { action: 'remove', id: e.id }, tt('已删除', 'Deleted'), () => change(e.source, { action: 'restore', id: e.id }, tt('已恢复', 'Restored')))
+// An entry that repeats is one entry: all of its times go with it, so that is asked first.
+async function remove(e) {
+    closePop(true)
+    if (e.repeat && !await confirm({ title: word('calendar', 'delete repeated', { name: e.title }), text: word('calendar', 'not one deleted'), yes: word('calendar', 'delete all'), danger: true })) return
+    chosen = null
+    return change(e.source, { action: 'remove', id: e.id }, tt('已删除', 'Deleted'), () => change(e.source, { action: 'restore', id: e.id }, tt('已恢复', 'Restored')))
+}
 const add = (identity, fields) => change(identity, { action: 'add', ...fields }, SAVED(), removed(identity))
 // The time an entry is given so that this occurrence of it is at `start`, and the end that makes it last that long.
 const timeFor = (e, start) => (e.repeat ? movedSeries(e, start, now()) : start)
@@ -608,7 +614,7 @@ function card(e, target, container = null) {
     if (container) positionPop(box, target.getBoundingClientRect()); else place(box, target.getBoundingClientRect())
     const open = box.querySelector('[data-chat]'); if (open) open.onclick = () => { closePop(); app.shell.openWork(e.source, e.chat) }
     const change = box.querySelector('[data-edit]'); if (change) change.onclick = () => { closePop(); edit(e) }
-    const del = box.querySelector('[data-delete]'); if (del) del.onclick = () => { closePop(); chosen = null; remove(e) }
+    const del = box.querySelector('[data-delete]'); if (del) del.onclick = () => remove(e)
     box.querySelector('[data-close]').onclick = () => closePop(true)
     box.tabIndex = -1; box.focus() // the card has the keyboard: E, Delete and Esc act on it, Tab reaches its buttons
 }
@@ -865,7 +871,7 @@ function wirePointer(body) {
 function entryMenu(ev, e, open) {
     ev.preventDefault()
     menu(null, [{ label: tt('打开', 'Open'), icon: 'calendar', run: open },
-        ...(scheduled(e) ? [{ label: tt('编辑', 'Edit'), icon: 'edit', run: () => { closePop(); edit(e) } }, '-', { label: tt('删除', 'Delete'), icon: 'trash', danger: true, run: () => { closePop(); remove(e) } }] : [])],
+        ...(scheduled(e) ? [{ label: tt('编辑', 'Edit'), icon: 'edit', run: () => { closePop(); edit(e) } }, '-', { label: tt('删除', 'Delete'), icon: 'trash', danger: true, run: () => remove(e) }] : [])],
     { point: { x: ev.clientX, y: ev.clientY }, label: nameOf(e) })
 }
 function groupMenu(ev, node) {
@@ -944,8 +950,7 @@ export const KEYS = {
     'cal-delete': () => {
         if (!chosen) return
         if (!scheduled(chosen)) return toast(tt('历史执行记录不可删除。', 'Completed history entries cannot be deleted.'))
-        const e = chosen; chosen = null; closePop()
-        return remove(e)
+        return remove(chosen)
     },
 }
 

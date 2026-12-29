@@ -206,6 +206,9 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "created by you": ("由你创建", "Created by you"), "created by the agent": ("由助手创建", "Created by assistant"), "created by": ("由 {name} 创建", "Created by {name}"),
         "requested": ("受托执行", "Requested task"), "on its own": ("自主执行", "Autonomous run"),
         "task": ("任务", "Task"), "reminder": ("提醒", "Reminder"), "goal": ("目标", "Goal"), "plan": ("打算", "Plan"),
+        # What is asked before an entry that repeats is deleted: it goes with all of its times.
+        "delete repeated": ("删除全部重复的“{name}”？", "Delete all occurrences of “{name}”?"), "delete all": ("全部删除", "Delete all"),
+        "not one deleted": ("不能只删这一次。", "It cannot be deleted for one occurrence only."),
     },
     # What stays on this computer when an agent is shared, by what the preview says of it.
     "kept here": {

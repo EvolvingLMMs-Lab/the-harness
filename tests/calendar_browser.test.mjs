@@ -273,6 +273,48 @@ test('every view shows each time of an entry that repeats', { skip }, async () =
     assert.equal(await inChromium(page), 'PASS')
 })
 
+test('deleting an entry that repeats asks once and says that all of it goes, wherever it is asked for', { skip }, async () => {
+    const page = repeatedFixture(`
+        const shown = () => $('.pc-body [data-key$="' + at(1) + '"]')
+        const item = (name) => $$('.menu button').find((b) => b.textContent.trim() === name)
+        const press = (key) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+        const card = () => { shown().focus(); press('Enter'); return $('.pc-pop') }
+        const ways = {
+            menu: () => { shown().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 })); item('Delete').click() },
+            card: () => card().querySelector('[data-delete]').click(),
+            'key on the card': () => { card(); press('Delete') },
+            'key on the entry': () => { shown().focus(); press('Delete') },
+            schedule: () => { const button = shown().querySelector('[data-sched="delete"]'); button.focus(); button.click() },
+        }
+        for (const [way, ask] of Object.entries(ways)) {
+            $('[data-act="cal-view"][data-arg="' + (way === 'schedule' ? 'schedule' : 'month') + '"]').click()
+            await settle()
+            for (const sure of [false, true]) {
+                writes.length = 0
+                ask()
+                await settle()
+                check($('.dlg h5')?.textContent === 'Delete all occurrences of “Run”?' && $('.dlg .say').textContent === 'It cannot be deleted for one occurrence only.', way + ' asks and names it')
+                check(document.activeElement === $('.dlg [data-no]') && $('.dlg [data-yes]').textContent === 'Delete all', way + ' starts on Cancel')
+                check(!$('.pc-pop') && !writes.length, way + ' has done nothing yet')
+                $(sure ? '.dlg [data-yes]' : '.dlg [data-no]').click()
+                await settle()
+                check(!$('.dlg'), way + ' asks once')
+                if (!sure) check(!writes.length && (way === 'menu' || shown().contains(document.activeElement)), way + ': no leaves it, and the keyboard where it was')
+            }
+            check(writes.length === 1 && writes[0].action === 'remove' && writes[0].id === 'c1', way + ' deletes the entry')
+            check($('.toast button')?.textContent.includes('Undo'), way + ' can be undone')
+        }
+        // one that does not repeat goes at once, as before
+        entries.forEach((e) => { e.repeat = null })
+        writes.length = 0
+        await calendar.load()
+        ways.schedule()
+        await settle()
+        check(!$('.dlg') && writes.length === 1 && writes[0].action === 'remove' && $('.toast button')?.textContent.includes('Undo'), 'one that does not repeat is deleted without a question')
+    `)
+    assert.equal(await inChromium(page), 'PASS')
+})
+
 test('all-identities search follows membership changes without a new query', { skip }, async () => {
     const page = identitiesFixture(`
         app.identities = [identities[0], { ...identities[1], moved: true }, { id: 'c', name: 'Gamma' }]
