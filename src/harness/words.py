@@ -53,7 +53,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "package_old": ("这个版本用不了 {name}", "This version cannot use {name}"), "no_key": ("没有填 {name} 的 API Key", "No API key for {name}"),
         "key_refused": ("{name} 不接受这个 Key", "{name} refused the key"), "no_credit": ("{name} 的账户没有余额", "The {name} account has no credit left"),
         "no_model": ("{name} 没有这个模型", "{name} has no such model"), "rate_limited": ("{name} 暂时限制了请求", "{name} is limiting requests"),
-        "failed": ("{name} 没有回应", "{name} did not answer"),
+        "context_too_long": ("这段对话太长，{name} 放不下", "The conversation is too long for {name}"), "failed": ("{name} 没有回应", "{name} did not answer"),
     },
     "source next": {
         "not_signed_in": ("点“登录”", "Choose Sign in"), "sign_in_failed": ("再登录一次，在打开的网页里完成", "Sign in again and finish on the page that opens"),
@@ -63,7 +63,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "package_old": ("更新 The Harness，再打开一次", "Update The Harness, then open it again"), "no_key": ("填上再试", "Enter it, then try again"),
         "key_refused": ("检查它是否完整、是不是这个提供方的", "Check that it is complete and belongs to this provider"), "no_credit": ("充值，或换一个", "Add credit, or choose another"),
         "no_model": ("从列表里选一个", "Choose one from the list"), "rate_limited": ("过一分钟再试", "Try again in a minute"),
-        "failed": ("再试一次，或换一个", "Try again, or choose another"),
+        "context_too_long": ("换一个上下文更大的模型", "Choose a model with a larger context window"), "failed": ("再试一次，或换一个", "Try again, or choose another"),
     },
     "source doing": {
         "reading": ("正在读取…", "Loading…"), "installing": ("正在安装 {name}…", "Installing {name}…"), "connecting": ("正在连接 {name}…", "Connecting to {name}…"),

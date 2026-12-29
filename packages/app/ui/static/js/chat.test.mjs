@@ -79,6 +79,22 @@ test('why it takes nothing is one card with what can be done about it', () => {
     assert.match(stateCard({ state: 'not open' }), /data-act="host-logs"/)
 })
 
+test('why the model failed is said once, in the language of the page: on the card, and in the work only when that is opened', () => {
+    const work = { work: 3, time: 10, ended: 12, state: 'failed', reason: 'ConnectionError: closed', steps: [] }, before = { ...work, work: 2, time: 5, ended: 6 }
+    const problem = { time: 11.9, error: 'Claude did not answer: closed', fix: 'try again', error_zh: 'Claude 没有回应：closed', fix_zh: '再试一次' }
+    const drawn = (more = {}) => renderFeed([], { ...ctx, state: 'running', problem, works: [before, work], ...more })
+    const [earlier, row, card] = drawn()
+    assert.match(earlier, /<small title="ConnectionError: closed">/) // what no card says any more
+    assert.match(row, /<b>Failed<\/b>/)
+    assert.doesNotMatch(row, /ConnectionError/)
+    assert.match(drawn({ opened: new Map([['work 3', true]]) })[1], /<p class="c-failed">ConnectionError: closed<\/p>/)
+    assert.match(drawn({ state: 'paused' })[1], /ConnectionError/) // the card says that it is paused
+    assert.match(drawn({ busy: true })[1], /ConnectionError/)
+    assert.match(card, /Claude did not answer: closed[\s\S]*try again/)
+    setLanguage('zh')
+    try { assert.match(drawn()[2], /模型出错[\s\S]*Claude 没有回应：closed[\s\S]*再试一次/); assert.doesNotMatch(drawn()[2], /did not answer|try again/) } finally { setLanguage('en') }
+})
+
 test('a message that was just sent is replaced by the one of the host, by either id', () => {
     const sent = (n, more = {}) => ({ event: 'user', optimistic: true, clientId: `p-${n}`, text: 'same words', ...more })
     assert.equal(matchesPending(sent(1), { event: 'user', client_id: 'p-1' }), true)

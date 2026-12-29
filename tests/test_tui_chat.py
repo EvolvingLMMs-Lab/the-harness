@@ -360,7 +360,10 @@ class WorkingTests(Driven):
         chat = await self.open(host)
         await self.press("first", ENTER)
         await self.until(lambda: len(chat.unsent) == 1)
-        self.assertEqual(self.text(chat._waits()), "› [waiting] first")
+        self.assertEqual(self.text(chat._waits()), f"› [{word('message', 'waiting')}] first")
+        chat.lang = "zh"
+        self.assertEqual(self.text(chat._waits()), "› [等待中] first")
+        chat.lang = "en"
         self.assertIn(word("life", "paused"), self.text(chat._status()))
         await self.press("second", ENTER)
         await self.until(lambda: len(chat.unsent) == 2)

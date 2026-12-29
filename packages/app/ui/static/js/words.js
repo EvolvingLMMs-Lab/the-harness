@@ -72,6 +72,7 @@ export const WORDS = {
         "no_credit": ["{name} 的账户没有余额", "The {name} account has no credit left"],
         "no_model": ["{name} 没有这个模型", "{name} has no such model"],
         "rate_limited": ["{name} 暂时限制了请求", "{name} is limiting requests"],
+        "context_too_long": ["这段对话太长，{name} 放不下", "The conversation is too long for {name}"],
         "failed": ["{name} 没有回应", "{name} did not answer"],
     },
     "source next": {
@@ -89,6 +90,7 @@ export const WORDS = {
         "no_credit": ["充值，或换一个", "Add credit, or choose another"],
         "no_model": ["从列表里选一个", "Choose one from the list"],
         "rate_limited": ["过一分钟再试", "Try again in a minute"],
+        "context_too_long": ["换一个上下文更大的模型", "Choose a model with a larger context window"],
         "failed": ["再试一次，或换一个", "Try again, or choose another"],
     },
     "source doing": {

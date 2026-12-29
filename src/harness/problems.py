@@ -3,8 +3,8 @@
 which adds to the reason and never stands for it). `code` names the kind for programs.
 
 A Problem is raised where the failure is understood; the host's API carries it as
-{"error": reason, "fix": ..., "code": ..., "log": ...} (as_dict / of), with "error_zh" when it is known in Chinese too, and the terminal chat,
-the command line and the app's page show it from lines().
+{"error": reason, "fix": ..., "code": ..., "log": ...} (as_dict / of), with "error_zh" and "fix_zh" when it is known in Chinese too, and the terminal
+chat, the command line and the app's page show it from lines().
 
 Standard library only.
 """
@@ -16,13 +16,13 @@ from urllib.error import HTTPError, URLError
 
 
 class Problem(RuntimeError):
-    """A failure with its reason, its fix and optionally its log. `zh`: the reason in Chinese, for a frontend that is."""
+    """A failure with its reason, its fix and optionally its log. `zh` and `fix_zh`: the reason and the fix in Chinese, for a frontend that is."""
 
-    def __init__(self, reason: str, fix: str = "", *, code: str = "error", log=None, zh: str = ""):
+    def __init__(self, reason: str, fix: str = "", *, code: str = "error", log=None, zh: str = "", fix_zh: str = ""):
         super().__init__(reason)
         self.reason, self.fix, self.code = str(reason), str(fix or ""), code
         self.log = str(log) if log else ""
-        self.zh = str(zh or "")
+        self.zh, self.fix_zh = str(zh or ""), str(fix_zh or "")
 
     def __str__(self) -> str:
         # Read as one sentence where only str(error) is shown.
@@ -36,13 +36,15 @@ class Problem(RuntimeError):
             out["log"] = self.log
         if self.zh:
             out["error_zh"] = self.zh
+        if self.fix_zh:
+            out["fix_zh"] = self.fix_zh
         return out
 
     @classmethod
     def of(cls, payload: dict, default: str = "") -> "Problem":
         """The Problem an API answer {"error", "fix", "code", "log"} stands for."""
         return cls(payload.get("error") or default, payload.get("fix") or "", code=payload.get("code") or "error",
-                   log=payload.get("log"), zh=payload.get("error_zh") or "")
+                   log=payload.get("log"), zh=payload.get("error_zh") or "", fix_zh=payload.get("fix_zh") or "")
 
 
 def explain(error: BaseException) -> Problem:

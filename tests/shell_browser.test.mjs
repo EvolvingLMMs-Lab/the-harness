@@ -209,3 +209,15 @@ test('the row of a workspace has the same menu under its button as under the rig
         check(labels() === under, 'under the right button: ' + labels())
     `)), 'PASS')
 })
+
+test('the global search begins with the pages of the rail, in its order and with its icons', { skip }, async () => {
+    assert.equal(await inChromium(shell(`
+        chord('k')
+        await settle()
+        const drawn = (one, name) => [one.querySelector(name).textContent, one.querySelector('svg').innerHTML].join()
+        const rail = [...document.querySelectorAll('[data-rail-page]')].map((one) => drawn(one, '.rail-label'))
+        const found = [...document.querySelectorAll('.pal-list .po')].slice(0, 5).map((one) => drawn(one, '.pt'))
+        check(rail.length === 5 && found.join('|') === rail.join('|'), found.join('|'))
+        check([...document.querySelectorAll('.pal-list .po .pt')].filter((one) => one.textContent === 'Calendar').length === 1, 'each once')
+    `)), 'PASS')
+})

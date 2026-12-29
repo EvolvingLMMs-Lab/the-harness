@@ -38,6 +38,7 @@ from urllib.request import urlopen
 
 from . import providers
 from .problems import Problem
+from .words import WORDS, word
 
 MARK = "onboarded.json"
 TRY_SYSTEM = "You are being tried out. Reply with the single word: ok"
@@ -868,11 +869,19 @@ NO_NETWORK = ("getaddrinfo", "enotfound", "econnrefused", "econnreset", "enetunr
               "unable to connect", "network is unreachable", "failed to lookup address", "error sending request", "temporary failure in name resolution")
 
 
+def _failed(name: str, reason: str, fix: str, *, code: str, said: str = "", fix_zh: str = "") -> Problem:
+    """A model that failed, in Chinese as the first run says it, with what the provider `said` after that as it is. `fix_zh`: what to do
+    where the first run has a button for it."""
+    kind = code if code in WORDS["source failed"] else "failed"
+    return Problem(reason, fix, code=code, zh=word("source failed", kind, "zh", name=name) + (f"：{said}" if said else ""),
+                   fix_zh=fix_zh or word("source next", kind, "zh"))
+
+
 def _unreachable(name: str, text) -> Problem | None:
     """That there was no connection, when that is what `text` says."""
     if not any(word in str(text).lower() for word in NO_NETWORK):
         return None
-    return Problem(f"no connection to {name}", "check the network, then try again", code="network")
+    return _failed(name, f"no connection to {name}", "check the network, then try again", code="network")
 
 
 def refused(entry: dict, name: str, error: Exception) -> Problem:
@@ -883,48 +892,50 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
     if providers.is_agent(entry["provider"]):
         known = providers.AGENTS.get(entry["provider"].removeprefix("acp:"))
         if getattr(error, "limited", False):  # it says so by the code of the protocol
-            return Problem(f"{name} has reached its plan's limit ({text[:200]})", "wait until it resets, or pick another source", code="plan_limit")
+            return _failed(name, f"{name} has reached its plan's limit ({text[:200]})", "wait until it resets, or pick another source", code="plan_limit", said=text[:200])
         if "extra usage" in low:
-            return Problem(f"{name} says that this use is not part of the plan but extra usage ({text[:300]})",
-                           "see the usage settings of your account, or pick another source", code="extra_usage")
+            return _failed(name, f"{name} says that this use is not part of the plan but extra usage ({text[:300]})",
+                           "see the usage settings of your account, or pick another source", code="extra_usage", said=text[:300])
         if offline := _unreachable(name, text):  # before the sign-in: the address it could not reach can be that of one
             return offline
         if any(word in low for word in ("auth", "log in", "login", "sign in", "signed in", "credential", "401")):
             # one whose command line is here is signed in to with that; any other through the agent itself
             here = known is not None and providers.which_agent(known.executable) is not None
-            return Problem(f"{name} is not signed in",
+            return _failed(name, f"{name} is not signed in",
                            (known.sign_in if here else
                             f"sign in to it (the-harness agents login {entry['provider'].removeprefix('acp:')})") + ", then try again",
-                           code="not_signed_in")
+                           code="not_signed_in",
+                           fix_zh=f"运行 {known.executable if here else 'the-harness agents login ' + entry['provider'].removeprefix('acp:')} 登录，再试一次")
         if any(word in low for word in ("limit", "quota", "429", "usage")):
-            return Problem(f"{name} has reached its plan's limit ({text[:200]})",
-                           "wait until it resets, or pick another source", code="plan_limit")
-        return Problem(f"{name} did not answer: {text[:300]}",
-                       "run it once by itself to see that it works, then try again", code="agent_failed")
+            return _failed(name, f"{name} has reached its plan's limit ({text[:200]})",
+                           "wait until it resets, or pick another source", code="plan_limit", said=text[:200])
+        return _failed(name, f"{name} did not answer: {text[:300]}",
+                       "run it once by itself to see that it works, then try again", code="agent_failed", said=text[:300])
     from .runtime.decision.model import is_context_overflow
 
     if is_context_overflow(text):
-        return Problem(
-            f"{name} rejected the request: context window exceeded ({text[:220]})",
+        return _failed(
+            name, f"{name} rejected the request: context window exceeded ({text[:220]})",
             "start a new session, or choose a model with a larger context window",
-            code="context_too_long",
+            code="context_too_long", said=text[:220],
         )
     if "http 401" in low or "http 403" in low or "unauthorized" in low or "invalid api key" in low:
-        return Problem(f"{name} refused the key", "check that the key is complete and belongs to this provider",
+        return _failed(name, f"{name} refused the key", "check that the key is complete and belongs to this provider",
                        code="key_refused")
     if "http 402" in low or "insufficient" in low or "credit" in low or "balance" in low:
-        return Problem(f"{name} says the account has no credit left", "add credit, or pick another source",
+        return _failed(name, f"{name} says the account has no credit left", "add credit, or pick another source",
                        code="no_credit")
     if "http 404" in low or "not a valid model" in low or "no endpoints" in low or "model_not_found" in low:
-        return Problem(f"{name} has no model called {entry['model']}", "pick a model from its list", code="no_model")
+        return _failed(name, f"{name} has no model called {entry['model']}", "pick a model from its list", code="no_model",
+                       said=entry["model"])
     if "http 429" in low:
-        return Problem(f"{name} is limiting requests right now", "try again in a minute", code="rate_limited")
+        return _failed(name, f"{name} is limiting requests right now", "try again in a minute", code="rate_limited")
     if "request failed" in low or "timed out" in low or "connection" in low or "getaddrinfo" in low:
         where = entry.get("base_url") or (providers.PROVIDERS[entry["provider"]].base_url
                                          if entry["provider"] in providers.PROVIDERS else "") or name
-        return Problem(f"no connection to {where}", "check the network (and the address, for an endpoint of your own)",
+        return _failed(where, f"no connection to {where}", "check the network (and the address, for an endpoint of your own)",
                        code="network")
-    return Problem(f"{name} did not answer: {text[:300]}", "check the model name and the key", code="model_failed")
+    return _failed(name, f"{name} did not answer: {text[:300]}", "check the model name and the key", code="model_failed", said=text[:300])
 
 
 # Signing in to an agent through the agent itself.

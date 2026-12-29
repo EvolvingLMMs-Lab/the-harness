@@ -61,7 +61,7 @@ export function openPalette(commands, { find = null } = {}) {
     all = commands; at = 0
     const name = tt('全局搜索', 'Search')
     box = el('div', 'pal-layer', `<div class="pal" role="dialog" aria-modal="true" aria-label="${esc(name)}">`
-        + `<div class="pal-in">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="${esc(tt('搜索会话、消息、日程、命令', 'Search chats, messages, events, commands'))}"></div>`
+        + `<div class="pal-in">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="${esc(tt('搜索对话、消息、日程、命令', 'Search chats, messages, events, commands'))}"></div>`
         + `<div class="pal-list" id="pal-list" role="listbox" aria-label="${esc(name)}"></div>`
         + `<div class="pal-foot"><kbd>↑</kbd><kbd>↓</kbd> ${esc(tt('移动', 'move'))} · <kbd>${label('enter')}</kbd> ${esc(tt('执行', 'run'))} · <kbd>Esc</kbd> ${esc(tt('关闭', 'close'))}</div></div>`)
     ;($('.app-body') || $('.app') || document.body).append(box)
@@ -119,11 +119,11 @@ export function openShortcuts() {
     d.querySelector('[data-dismiss]').onclick = closeDialog
 }
 
-// The pages, each under where it is: the calendar, those of the partner, those of this computer.
-export function buildViewCommands({ go, openCalendar, openCustomizations, openSettings, settingsKeys = '' }) {
+// The pages, each under where it is: those of the partner, those of this computer.
+export function buildViewCommands({ go, openCustomizations, openSettings, settingsKeys = '' }) {
     const found = pages().map(({ id, icon, partner, title, also }) => ({ title, group: go, icon, also, run: () => (partner ? openCustomizations(id) : openSettings(id)) }))
     found.find((one) => one.icon === 'settings').keys = settingsKeys
     found.splice(1 + found.findIndex((one) => one.also.startsWith('customize tree')), 0,
         { title: `${tt('自定义', 'Customize')} › ${tt('黑板', 'Blackboard')}`, group: go, icon: 'branch', also: 'blackboard 黑板', run: () => openCustomizations('tree', { view: 'blackboard' }) })
-    return [{ title: tt('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() }, ...found]
+    return found
 }

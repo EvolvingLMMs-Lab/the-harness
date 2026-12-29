@@ -1779,6 +1779,7 @@ button.ob:hover { text-decoration: underline; text-underline-offset: 2px; }
 .work.failed > .work-head > b { color: var(--ar-outcome-failed); }
 .work-head > small { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-12); color: var(--ar-muted); }
 .work-steps { display: flex; flex-direction: column; margin-left: 5px; padding-left: 8px; border-left: 1px solid var(--line-card); }
+.work-steps > p.c-failed { margin: 0; padding: 3px 6px; font-size: var(--fs-12); color: var(--ar-outcome-failed); overflow-wrap: anywhere; }
 .did { min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 26px; }
 .did > button { font-size: var(--fs-12); line-height: 18px; }
 .did-i { display: inline-flex; flex: none; width: 14px; justify-content: center; color: var(--ar-dim); }

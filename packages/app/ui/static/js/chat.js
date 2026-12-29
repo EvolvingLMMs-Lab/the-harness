@@ -1,6 +1,6 @@
 // A conversation as the page shows it: what was said, by whom and what became of it, the messages
 // that wait while the agent is stopped, and what it did and does now (steps.js).
-import { esc, tt, when, word } from './i18n.js'
+import { esc, problemSaid, tt, when, word } from './i18n.js'
 import { icon } from './icons.js'
 import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
@@ -129,14 +129,15 @@ export function stateCard({ state, problem, busy } = {}) {
     const name = lifeState(state, problem, busy)
     if (!name) return ''
     if (state === 'paused') problem = null // the person paused it, whatever happened before
+    const told = problem && problemSaid(problem)
     const act = (id, glyph, label, arg = '') => `<button type="button" data-act="${id}"${arg ? ` data-arg="${arg}"` : ''}>${icon(glyph, 14)}${label}</button>`
     const acts = state === 'paused' ? act('agent-resume', 'play', word('pause', 'resume'))
         : state === 'out of quota' ? act('settings', 'sliders', tt('额度', 'Budget'), 'budget')
         : state === 'not open' ? act('host-logs', 'log', tt('打开日志', 'Open logs'))
             : act('model-pick', 'model', tt('换模型', 'Switch model')) + (problem ? act('host-logs', 'log', tt('打开日志', 'Open logs')) : '')
     return `<div class="pe card fail" role="group" aria-label="${esc(name)}"><div class="ah"><b>${icon('alert')}<span>${esc(name)}</span></b></div>`
-        + (problem?.error ? `<p class="why">${esc(problem.error)}</p>` : '')
-        + (problem?.fix ? `<p class="fix">${esc(problem.fix)}</p>` : '')
+        + (told?.error ? `<p class="why">${esc(told.error)}</p>` : '')
+        + (told?.fix ? `<p class="fix">${esc(told.fix)}</p>` : '')
         + `<div class="na">${acts}</div></div>`
 }
 
@@ -155,7 +156,8 @@ export function renderFeed(records, given) {
     // What it does now is the last row of what it did, or a row of its own if something was said since.
     const lately = ctx.busy && !ctx.waiting?.length && between.findLast((one) => one.time !== Infinity)
     const within = lately && lately.open && lately.work === ctx.live?.work && !shown.some((r) => r.time > lately.time) ? lately : null
-    const htmlOf = (one) => (one.work == null ? one.html : one.html({ live: ctx.live, stopping: ctx.stopping, last: one === within }))
+    const card = stateCard(ctx), failedAt = card && ctx.state !== 'paused' ? ctx.problem?.time : null
+    const htmlOf = (one) => (one.work == null ? one.html : one.html({ live: ctx.live, stopping: ctx.stopping, last: one === within, told: one.time <= failedAt && failedAt <= (one.ended ?? Infinity) }))
     const until = (time) => { while (between.length && between[0].time < time) rows.push(htmlOf(between.shift())) }
     for (const [at, r] of shown.entries()) {
         until(r.time)
@@ -170,7 +172,6 @@ export function renderFeed(records, given) {
         rows.push(mine({ text: m.text, files: m.files, time: m.queued, about: m.about }, ctx, { attrs: `data-waiting="${esc(m.id || '')}"`, waiting: true }))
     }
     if (ctx.busy && !within) rows.push(steps.nowHtml(ctx.live, ctx.stopping))
-    const why = stateCard(ctx)
-    if (why) rows.push(why)
+    if (card) rows.push(card)
     return rows
 }

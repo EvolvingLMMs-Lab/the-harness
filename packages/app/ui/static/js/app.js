@@ -10,7 +10,7 @@
 import { mountUnifiedShell } from './unified_shell.js'
 import { SHELL_PAGES, isPartnerPage } from './shell_logic.js'
 import { get, post, failed, onReach, unreachable, agent } from './api.js'
-import { esc, tt, when, setLanguage, onLanguageChange, word } from './i18n.js'
+import { esc, problemLines, tt, when, setLanguage, onLanguageChange, word } from './i18n.js'
 import { $, ic, tips, toast, said, ask, dialog, closeDialog, escapeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy, opening, closed } from './ui.js'
 import { icon } from './icons.js'
 import { sortIdentities } from './settings_logic.js'
@@ -218,7 +218,7 @@ function drawBar() {
     const { text, kind } = chatBarState({ paused: app.life.paused, state: app.life.state, problem: app.life.problem, stopping, busy, presence })
     s.className = kind ? `state ${kind}` : 'state'
     s.textContent = [stateText(workspace), text].filter(Boolean).join(' · ')
-    s.title = kind === 'presence' ? presence : [app.life.problem?.error, app.life.problem?.fix].filter(Boolean).join('\n')
+    s.title = kind === 'presence' ? presence : problemLines(app.life.problem).join('\n')
 }
 function drawChat(opts = {}) {
     cancelStreamDraw()
@@ -1233,18 +1233,17 @@ function commands() {
     const languages = [['system', '跟随系统', 'follow the system'], ['zh', '中文', '中文'], ['en', 'English', 'English']]
     const partners = tt('伙伴', 'Agent')
     return [
-        ...SHELL_PAGES.filter(({ id }) => id !== 'calendar').map(({ id, zh, en }) => ({ title: tt(zh, en), group: go, also: `${zh} ${en}`, run: () => app.shell?.go(id) })),
+        ...SHELL_PAGES.map(({ id, zh, en }) => ({ title: tt(zh, en), group: go, icon: 'page-' + id, also: `${zh} ${en}`, run: () => app.shell?.go(id) })),
         { title: tt('新建伙伴', 'New agent'), group: act, icon: 'plus', also: 'new agent 新建伙伴', run: () => app.newIdentity() },
         { title: tt('打开文件夹…', 'Open folder…'), group: act, icon: 'folderPlus', also: 'open folder workspace 打开文件夹 工作区', run: () => app.openWorkspaceFolder() },
         { title: tt('检查更新', 'Check for updates'), group: act, icon: 'retry', also: 'update 更新', run: () => { app.openSettings('about'); update.check(app) } },
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
         { title: tt('查找', 'Find'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
-        { title: inboxLabel(), group: go, icon: 'inbox', also: 'approvals requests 待批准', run: () => app.shell?.inbox() },
+        { title: inboxLabel(), group: go, icon: 'page-inbox', also: 'approvals requests 待批准', run: () => app.shell?.inbox() },
         { title: tt('搜索对话', 'Search chats'), group: act, icon: 'search', keys: keys.keysOf('search-chats'), run: () => sidebar.search(app) },
         { title: tt('切换模型…', 'Switch model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...buildViewCommands({
             go,
-            openCalendar,
             openCustomizations,
             openSettings: (id) => settings.open(app, id),
             settingsKeys: keys.keysOf('settings'),

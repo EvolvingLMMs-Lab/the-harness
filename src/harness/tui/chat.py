@@ -271,7 +271,7 @@ class Chat(Commands):
         out = []
         for row in self.unsent[:WAITING_ROWS]:
             first, _, more = str(row.get("text") or "").partition("\n")
-            out += [("class:queued", f"› [waiting] {formats.clip(first, room)}" + (" …" if more else "")), ("", "\n")]
+            out += [("class:queued", f"› [{called('message', 'waiting', self.lang)}] {formats.clip(first, room)}" + (" …" if more else "")), ("", "\n")]
         if len(self.unsent) > WAITING_ROWS:
             out += [("class:queued", f"  and {len(self.unsent) - WAITING_ROWS} more"), ("", "\n")]
         return out[:-1]
