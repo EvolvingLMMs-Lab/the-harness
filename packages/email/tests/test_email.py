@@ -17,6 +17,7 @@ from agent_space import End, OutcomeError, Participant, generate_key
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from harness_email import mailbox
 from harness_email.mailbox import Mailbox
 from harness_email.space import EmailSpace
 
@@ -43,6 +44,7 @@ class EmailTests(unittest.IsolatedAsyncioTestCase):
         self.validity = b"44"
         self.uids = b"3"
         self.raw = RAW
+        self.fetched = []
         self.imap.uid.side_effect = self.command
 
     def command(self, verb, *args):
@@ -50,7 +52,8 @@ class EmailTests(unittest.IsolatedAsyncioTestCase):
             return "OK", [self.uids]
         if verb == "FETCH":
             self.assertIn("BODY.PEEK[]<0.", args[1])
-            return "OK", [(b"1 (BODY[]<0> {150}", self.raw), b")"]
+            self.fetched.append(int(args[1].partition("<0.")[2].partition(">")[0]))
+            return "OK", [(b"1 (BODY[]<0> {150}", self.raw[:self.fetched[-1]]), b")"]
         if verb in ("MOVE", "STORE"):
             return "OK", []
         self.fail(f"Unexpected IMAP command {verb}")
@@ -291,6 +294,29 @@ class EmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent.end, End.DONE, sent)
         mail, = self.smtp_ssl.return_value.send_message.call_args.args
         self.assertEqual([(one.get_filename(), one.get_content()) for one in mail.iter_attachments()], [("plan.pdf", b"%PDF-1")])
+
+    def letter(self, text, *files):
+        letter = EmailMessage()
+        letter["From"], letter["To"], letter["Subject"], letter["Message-ID"] = "ada@example.net", "user@example.org", "Plan", "<9@example.net>"
+        letter.set_content(text)
+        for name, data in files:
+            letter.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+        return letter.as_bytes()
+
+    async def told(self, channel, raw):
+        self.raw, self.uids = raw, str(int(self.uids) + 1).encode()
+        await channel.poll_once()
+        blocks = [row for row in channel.space.store.read() if row["type"] == "email.message"][-1]["data"].get("blocks", [])
+        return [(one["resource"]["uri"].rpartition("/")[2] if one["type"] == "resource" else one["text"]) for one in blocks[1:]]
+
+    async def test_a_file_after_a_long_text_comes_with_the_mail(self):
+        channel = self.channel()
+        await channel.poll_once()
+        with patch("harness_email.mailbox.FETCH_BYTES", 2000):
+            self.assertEqual(await self.told(channel, self.letter("long line\n" * 300, ("note.txt", b"seventeen bytes!!"))), ["note.txt"])
+            self.assertEqual(self.fetched[-2:], [2000, mailbox.WHOLE_BYTES])
+            self.assertEqual(await self.told(channel, b"Subject: long\r\n\r\n" + b"long line\r\n" * 300), [])
+            self.assertEqual(self.fetched[-1], 2000)  # a mail without parts has nothing attached: its beginning is enough
 
     async def test_what_is_said_in_a_private_chat_is_mailed_as_an_answer(self):
         channel = self.channel()

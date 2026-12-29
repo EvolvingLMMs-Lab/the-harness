@@ -60,6 +60,14 @@ def _body(message: EmailMessage) -> str:
     return _safe_text(text.strip()[:16000])
 
 
+def has_parts(raw: bytes) -> bool:
+    """Whether a mail, of which this is the beginning, is made of parts, so that something may be attached to it."""
+    try:
+        return BytesParser(policy=policy.default).parsebytes(raw, headersonly=True).get_content_maintype() == "multipart"
+    except _PARSE_ERRORS:
+        return False
+
+
 def _files(message: EmailMessage) -> list[dict]:
     """The attachments, as content blocks. One that is larger than a file may be, or cannot be read, is a text that says so."""
     found = []

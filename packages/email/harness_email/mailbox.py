@@ -12,7 +12,7 @@ import ssl
 
 from agent_space.space import Failed, Refused, Uncertain
 
-from .mime import compose, parse_message
+from .mime import compose, has_parts, parse_message
 
 FETCH_BYTES = 256 * 1024
 WHOLE_BYTES = 30 * 1024 * 1024  # of a mail with attachments, which are a third longer in it
@@ -63,7 +63,7 @@ def _fetch(client, folder, chat, validity, uid, *, me, body=False, files=False):
 
     raw = got(FETCH_BYTES)
     message = parse_message(raw, me)
-    if files and len(raw) == FETCH_BYTES and "files" in message:  # it was cut, and there is something attached
+    if files and len(raw) == FETCH_BYTES and has_parts(raw):  # it was cut, and something may be attached after the cut
         message = parse_message(got(WHOLE_BYTES), me)
     if not files:
         message.pop("files", None)
