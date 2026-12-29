@@ -1,6 +1,8 @@
 import { contentOf } from './content.js'
 import { hasSharedArtifact, previewQuery } from './shared_preview_logic.js'
 
+const OWNER = '@user' // the account of the person at a frontend
+
 // SQLite seq is the paging cursor. Only use it as a UI key for pre-ID chats.
 function envelope(r, previous) {
     const id = [r.message_id, r.id].find(x => typeof x === 'string' && x.trim())
@@ -48,6 +50,10 @@ export function directMessages(rows, id, previous = []) {
             media:r.media ?? old?.media, moment_excerpt:r.moment_excerpt ?? old?.moment_excerpt,
             burst_id:r.burst_id ?? old?.burst_id, burst_index:r.burst_index ?? old?.burst_index,
             source_moment_id:r.source_moment_id ?? old?.source_moment_id,
+            reply_to:r.reply_to ?? old?.reply_to, reply_preview:r.reply_preview ?? old?.reply_preview,
+            // Each reaction is there or not there, whatever it was before: there is no revision to name.
+            reactions:r.reactions?.map(one => ({ reaction:one.reaction, sender:one.participant?.account === OWNER ? 'owner' : id })) ?? old?.reactions,
+            reaction_rev:0,
             // The shared viewer builds authenticated URLs only from local attachment ids.
             files: (r.files ?? old?.files ?? []).filter(f => f?.id).map(({ id, name, type, mime, size }) => ({ id, name, type, mime, size })),
         }
@@ -170,21 +176,64 @@ export function newGroupPosts(messages, seen) {
     return messages.filter(m => !m.mine && m.seq > seen)
 }
 
-export function mentionAtEnd(value, cursor, handles) {
-    const match = value.slice(0, cursor).match(/(?:^|\s)(@([^\s@]+) ?)$/u)
-    return match && handles.includes(match[2]) ? cursor - match[1].length : null
+// What is new with an agent. The host keeps how many are unread; what was read here (`seen`) may be ahead of it as in a room.
+export function directNews(thread, meta, messages) {
+    const earlier = meta?.earlier || 0, n = meta?.unread || 0
+    const first = n ? messages.filter(m => !m.mine).slice(-n)[0] : null
+    const read = first ? first.seq - 1 : messages.at(-1)?.seq || 0
+    const seen = Math.max(seenAmong(thread,earlier) ?? 0, read)
+    return { seen, earlier, unread:newGroupPosts(messages, seen).length }
+}
+
+// What is new in a room is kept with it by the host: `info` is its row there. What was read here (`seen`) may be ahead of an answer that was on its way.
+export function roomNews({ seen = 0 }, info, messages) {
+    if (seen <= info.read_seq) return { seen:info.read_seq, unread:info.unread, mentioned:info.mentioned }
+    const n = newGroupPosts(messages, seen).length
+    return { seen, unread:n, mentioned:!!n && info.mentioned }
+}
+
+// The workspace that a message is about.
+export const workspaceOf = m => m.about?.startsWith('/App/terminal/') ? m.about : null
+
+// Who can be mentioned in a room: by name where people read and write, by id in what is sent. Two of the same name have their ids in both.
+export function mentionable(members, everyone) {
+    const all = [{ id:'all', name:everyone }, ...members.map(m => ({ id:m.id, name:m.name || m.id }))]
+    return all.map(m => all.some(one => one !== m && one.name === m.name) ? { ...m, name:m.id } : m)
+}
+const NAME = 'A-Za-z0-9_\\-\\u4e00-\\u9fff'
+const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+export function mentionsToIds(text, people) {
+    const names = people.map(p => literal(p.name)).sort((a, b) => b.length - a.length)
+    return !names.length ? text : text.replace(new RegExp(`(?<![\\w.])@(${names.join('|')})(?![${NAME}])`, 'g'), (_, name) => '@' + people.find(p => p.name === name).id)
+}
+export function mentionsToNames(text, people) {
+    return text.replace(/(?<![\w.])@([\w-]+)/g, (all, id) => '@' + (people.find(p => p.id === id)?.name ?? all.slice(1)))
+}
+
+// Where the mention begins that ends at the cursor, if there is one.
+export function mentionAtEnd(value, cursor, names) {
+    const before = value.slice(0, cursor).replace(/ $/, '')
+    const starts = names.filter(name => before.endsWith('@' + name)).map(name => before.length - name.length - 1)
+    return starts.find(at => !/[\w.]$/.test(before.slice(0, at))) ?? null
+}
+
+// A reaction to a message of a conversation with an agent is a change of that message, an event for the chat component of its world. In a room Commons keeps it.
+export const reactor = (agent, target) => target.group ? agent.commonsAct : async (_, { message_id, reaction, active }) => {
+    const res = await agent.exchange(target.id, 'chat', 'changed', { object:message_id, content:{ change:'reaction', reaction, removed:!active } })
+    return !res.ok ? res : res.data?.entered ? { ok:true, data:{ reaction:{ reaction_rev:0, active } } } : { ok:false, error:res.data?.reason }
 }
 
 // Never route a queued write via a mutable current thread.
 export function dispatch(agent, target, item, name) {
+    const reply = item.reply_to ? { reply_to:item.reply_to, ...(item.quote ? { quote:item.quote } : {}) } : {}
     if (target.group) {
         if (item.files?.length) throw new Error('Room attachments are not supported')
         return agent.commonsAct('send', {
             room: target.id, text: item.text, owner_name: name, idempotency_key: item.client,
-            ...(item.reply_to ? { reply_to: item.reply_to } : {}),
+            ...reply,
         })
     }
-    return agent.say(target.id, target.chat, contentOf(item.text, item.files), { client_id: item.client, ...(item.source_moment_id ? { source_moment_id:item.source_moment_id } : {}) })
+    return agent.say(target.id, target.chat, contentOf(item.text, item.files), { client_id: item.client, ...reply, ...(item.source_moment_id ? { source_moment_id:item.source_moment_id } : {}) })
 }
 
 // A queued job has no source ID. A confirmed share can be opened while the

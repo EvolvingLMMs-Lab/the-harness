@@ -25,6 +25,8 @@ export const SHORTCUTS = [
     { id: 'terminal', keys: ['mod+`'], where: 'app', group: 'chat', zh: '打开或收起底部终端', en: 'Toggle bottom terminal' },
     { id: 'nav-back', keys: ['alt+left'], where: 'app', group: 'general', zh: '返回上一个对话', en: 'Previous conversation' },
     { id: 'nav-forward', keys: ['alt+right'], where: 'app', group: 'general', zh: '前进到下一个对话', en: 'Next conversation' },
+    { id: 'chat-up', keys: ['mod+up'], where: 'app', group: 'general', zh: '会话列表：上一个', en: 'Chat list: previous' },
+    { id: 'chat-down', keys: ['mod+down'], where: 'app', group: 'general', zh: '会话列表：下一个', en: 'Chat list: next' },
     { id: 'search-chats', keys: ['mod+shift+f'], where: 'app', group: 'general', zh: '搜索对话', en: 'Search chats' },
     { id: 'capture', keys: [mac ? 'ctrl+mod+a' : 'alt+a'], where: 'app', group: 'general', zh: '截图', en: 'Screenshot' },
     { id: 'escape', keys: ['escape'], where: 'app', group: 'general', zh: '关闭弹窗或取消；无弹窗时停止生成', en: 'Close or cancel; stop generation if idle' },

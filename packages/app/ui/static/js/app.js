@@ -755,7 +755,11 @@ app.openWorkspaceSsh = (options) => composer.openSsh(app, options)
 app.reconnectWorkspace = (workspace, options) => composer.reconnect(app, workspace, options)
 app.disconnectWorkspace = (workspace, options) => composer.disconnect(app, workspace, options)
 app.openSshAuthTerminal = (spec) => panel.openSshAuthTerminal(app, spec)
+// In what is on the screen: the conversation of the messages page, the calendar, else the chat of the workspace.
 async function find() {
+    if (!app.section && app.view === 'messages') return app.shell.find()
+    const calendarSearch = !app.section && app.view === 'calendar' && $('.pc-find')
+    if (calendarSearch) { calendarSearch.focus(); calendarSearch.select(); return }
     if (app.view !== 'chat' || app.section) await openChat(app.chat)
     thread.openFind()
 }
@@ -1138,7 +1142,8 @@ async function findEverywhere(words, signal) {
     const name = (id) => { const i = app.identities.find((x) => x.id === id); return (i && i.name) || id }
     const own = new Set(app.chats.map((c) => c.chat))
     return [
-        ...got.chats.filter((c) => c.identity !== app.identity.id || !own.has(c.chat)).map((c) => ({ title: c.title, icon: 'chat', group: name(c.identity), run: () => app.shell?.openWork(c.identity, c.chat) })),
+        ...got.chats.filter((c) => c.room).map((c) => ({ title: '#' + c.title, icon: 'users', group: tt('群聊', 'Group'), run: () => app.shell?.reveal(c) })),
+        ...got.chats.filter((c) => !c.room && (c.identity !== app.identity.id || !own.has(c.chat))).map((c) => ({ title: c.title, icon: 'chat', group: name(c.identity), run: () => app.shell?.openWork(c.identity, c.chat) })),
         ...got.messages.map((m) => ({
             title: m.text, icon: 'chat',
             group: `${m.room ? '#' + m.title : m.chat === 'main' ? name(m.identity) : `${name(m.identity)} · ${m.title}`} · ${when(m.time, { brief: true })}`,
@@ -1314,6 +1319,8 @@ function shortcuts() {
     keys.bind('nav-back', () => app.navBack())
     keys.bind('nav-forward', () => app.navForward())
     keys.bind('find', find)
+    keys.bind('chat-up', () => !app.section && app.view === 'messages' && app.shell.step(-1))
+    keys.bind('chat-down', () => !app.section && app.view === 'messages' && app.shell.step(1))
     keys.bind('search-chats', () => { app.shell?.go('work'); sidebar.search(app) })
     // Esc, asked in this order: what is open over the page, then what has the keyboard, then
     // the views, and with nothing left the turn at work
@@ -1329,6 +1336,7 @@ function shortcuts() {
     keys.onEscape(56, () => app.view === 'moments' && !app.section && app.shell.escapeMoments())
     keys.onEscape(60, () => { if (!settings.isOverlay()) return false; settings.closeSettings(app); return true })
     keys.onEscape(65, () => { if (!panel.isOpen() || matchMedia('(min-width: 1040px)').matches) return false; panel.closePanel(app); return true })
+    keys.onEscape(68, () => app.view === 'customizations' && !!app.shell?.escape())
     keys.onEscape(70, () => { const root = $('.app'); if (!root.classList.contains('side-open')) return false; root.classList.remove('side-open'); return true })
     keys.onEscape(90, () => { if (app.view !== 'chat' || !app.busy(app.chat)) return false; composer.stop(app); return true })
     // with a dialog, a menu or the palette open, the keys are theirs
@@ -1346,7 +1354,6 @@ async function main() {
     theme((app.values.general || {}).theme)
     matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => theme((app.values.general || {}).theme))
     app.record = record
-    app.openLightbox = openLightboxFromButton
     actions(); shortcuts()
     sash.start()
     wireActions(document); tips(document); contextmenu.mount(app)

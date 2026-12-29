@@ -26,7 +26,7 @@ from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.agent.initial import CLOCK_INTERVAL
 from harness_agent.app import AGENT, APP, COMPONENTS, NOT_SENT, exchanged
-from harness_agent.identity import take
+from harness_agent.identity import look, take
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
@@ -151,7 +151,7 @@ class OpeningTests(LifeWorldCase):
         self.assertEqual((started.program, started.cause), ("start", Startup()))
         self.assertEqual(life.world.unfinished(), [])
         self.assertEqual([wait["program"] for wait in life.world.content(me)["waits"]], ["tick"] * 3)
-        self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory", "hair", "clothes", "face", "eyes"])
+        self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory", *(one["name"] for one in look.born_with("ada"))])
         records = len(self.records(life))
         life.close()
         self.assertIsNone(life.world)

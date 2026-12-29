@@ -13,12 +13,14 @@ import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 from said import words
 from test_life_exchange import ExchangeCase, on_host  # first: it finds the packages
 from test_life_world import until
 from test_world_objects import nothing_there_at_first
 
+from harness.host.client import RemoteError
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.app import exchanged
@@ -64,6 +66,26 @@ class Platform:
 
     def close(self):
         pass
+
+
+class Routes:
+    """The session host's /api/agent routes, by the handlers of the agent package (JSON both ways, as over HTTP)."""
+
+    def __init__(self, server):
+        self.server = server
+
+    def _answer(self, path, body):
+        found = host.api.get(path.rsplit("/", 1)[1])
+        if found is None:
+            raise RemoteError("no such route")
+        return json.loads(json.dumps(found(self.server, body)))
+
+    def get(self, path):
+        parts = urlsplit(path)
+        return self._answer(parts.path, parse_qs(parts.query))
+
+    def post(self, path, body, timeout=None):
+        return self._answer(path, json.loads(json.dumps(body)))
 
 
 class TalkCase(ExchangeCase):
@@ -148,6 +170,31 @@ class MainConversationTests(TalkCase):
             self.say(" ")
         self.assertEqual(self.names(self.ada, f"/App/{PERSON}"), ["1"])
 
+    def test_a_reply_has_the_message_it_is_to(self):
+        there = f"/App/{PERSON}/1"
+        self.say("where is the red umbrella")
+        said = self.call(self.ada, "/App/chat", "send", participant=on_host(USER), content={"text": "in the hall, " + "behind the door " * 20})
+        self.settled(self.ada)
+        for to, passage, sender, excerpt in ((there, None, "owner", "where is the red umbrella"), (said, " behind\nthe door", "ada", "behind the door")):
+            with self.subTest(to):
+                self.ask("say", text="yes", reply_to=to, quote=passage)
+                record = self.ask("chat")["records"][-1]
+                self.assertEqual((record["text"], record["reply_to"], record["reply_preview"]), ("yes", to, {"id": to, "sender": sender, "excerpt": excerpt}))
+                self.assertEqual(self.content(self.ada, record["id"])["content"]["reply_to"], to)  # and the Agent finds it there
+        self.ask("say", text="yes", reply_to=said)
+        self.assertEqual(len(self.ask("chat")["records"][-1]["reply_preview"]["excerpt"]), 120)
+        for wrong in ("/App/chat", "/App/chat/harness:bo/1", f"/App/{PERSON}/99", "m1"):
+            with self.subTest(wrong), self.assertRaises(Problem):
+                self.ask("say", text="yes", reply_to=wrong)
+
+    def test_the_person_reacts_to_a_message(self):
+        said = self.call(self.ada, "/App/chat", "send", participant=on_host(USER), content={"text": "in the hall"})
+        self.settled(self.ada)
+        for removed, there in ((False, [{"participant": on_host(USER), "reaction": "👍"}]), (True, None)):
+            with self.subTest(removed=removed):
+                self.assertTrue(self.post(component="chat", kind="changed", object=said, content={"change": "reaction", "reaction": "👍", "removed": removed})["entered"])
+                self.assertEqual(self.ask("chat")["records"][0].get("reactions"), there)
+
     def test_there_is_no_other_conversation_with_the_person(self):
         for route in ("say", "dialogue"):
             with self.subTest(route), self.assertRaises(Problem):
@@ -177,6 +224,14 @@ class MainConversationTests(TalkCase):
         self.assertEqual(seqs(after=["5"]), ([6, 7], False, False))
         self.assertEqual(seqs(after=["7"]), ([], False, False))
         self.assertEqual(seqs(all=["1"], limit=["2"])[0], [1, 2, 3, 4, 5, 6, 7])
+
+    def test_a_room_is_found_by_its_title(self):
+        space = self.service.get_commons()
+        self.addCleanup(space.close)
+        space.create_room("design", "Design talks", creator_id="owner", actor_id="owner")
+        space.create_room("closed", "Design of others", creator_id="bo", actor_id="bo", members=["bo"])
+        found = self.ask("find", q="design")
+        self.assertEqual((found["chats"], found["messages"]), ([{"room": "design", "title": "Design talks"}], []))
 
     def test_what_is_listed_found_and_read(self):
         self.connected(self.ada)

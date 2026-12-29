@@ -160,6 +160,19 @@ class AppHostRevealTests(unittest.TestCase):
         windows.startfile.assert_not_called()
         self.run.assert_not_called()
 
+    def test_an_attachment_is_revealed_by_its_id(self):
+        kept = self.folder / "sessions" / "main" / "files"
+        kept.mkdir(parents=True)
+        (kept / "f0123-a.txt").touch()
+        (kept / "index.json").write_text('[{"id": "f0123", "file": "f0123-a.txt"}, {"id": "f0124", "file": "../../../out.txt"}]', encoding="utf-8")
+        with patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(self.folder)}), patch.object(app_host, "_reveal_path") as reveal:
+            app_host.open_path(None, {"attachment": "f0123", "identity": "default", "reveal": True})
+            reveal.assert_called_once_with(kept / "f0123-a.txt")
+            for body in ({"attachment": "f0124", "reveal": True}, {"attachment": "f9999", "reveal": True}, {"attachment": "../f0123", "reveal": True}, {"attachment": "f0123"}):
+                with self.subTest(body), self.assertRaises(ValueError):
+                    app_host.open_path(None, body | {"identity": "default"})
+        self.assertEqual(reveal.call_count, 1)
+
     def test_reveal_on_linux_uses_file_manager_show_items(self):
         with (
             patch.object(app_host, "os", SimpleNamespace(name="posix")),

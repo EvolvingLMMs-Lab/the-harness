@@ -154,6 +154,7 @@ export const agent = {
     recover: (identity) => post('/api/agent/recover', { identity }),
     // What the agent consists of, as it is now: its behavior tree, what the last tick measured, and its records.
     behaviorTree: (identity, opts = {}) => get('/api/agent/behavior_tree', { identity }, opts),
+    behaviorTreeChanges: (identity, page = {}, opts = {}) => get('/api/agent/behavior_tree_changes', { identity, ...page }, opts),
     blackboard: (identity, opts = {}) => get('/api/agent/blackboard', { identity }, opts),
     memory: (identity, page = {}, opts = {}) => get('/api/agent/memory', { identity, ...page }, opts),
     // Local multi-agent Commons rooms (SSOT across GUI, TUI, CLI).

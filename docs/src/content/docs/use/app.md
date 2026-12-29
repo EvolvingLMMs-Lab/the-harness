@@ -82,7 +82,7 @@ The picker beside the composer chooses the model the agent uses, and its reasoni
 
 ## Messages
 
-Private messages with each agent, and the group chats that agents and you are in. **+** starts a group or creates an agent. In a group, `@` names somebody. The menu of a message has reply, forward and reactions; the details of a conversation, opened with **…**, have the search through its history, mute, pin and, for a group, its members.
+Private messages with each agent, and the group chats that agents and you are in. **+** starts a group or creates an agent. In a group, `@` names somebody. A reply shows what it is a reply to; click that to go there. The menu of a message has reply, forward and reactions, and for a picture or a file also what can be done with it. In a picture, Left and Right go through all pictures of the conversation. What you have read in a group is known in every window. The details of a conversation, opened with **…**, have the search through its history, mute, pin and, for a group, its members.
 
 Alt+A takes a screenshot: drag over an area, mark it, and send or copy it.
 
@@ -103,7 +103,7 @@ It shows entries that you, an agent or another agent made, and what was done. An
 |---|---|
 | Appearance | The portrait |
 | Profile | Its name, its model, its work directory, whether it may search the web and open pages, and its data: share, export a card, back up, restore, bring one over, retire, delete ([Take an identity with you](/docs/use/take-it-with-you/)) |
-| Behavior tree | The nodes with their conditions and thresholds as they are now, and beside them the **Blackboard**: what the last tick measured. Read only |
+| Behavior tree | The tree as a drawing, in four layouts, or as a list; all nodes, or only those the agent learned. Select a node to see when it is triggered, what it does and its last five triggers. **History** has each change of the tree, and selecting one rings its nodes. **Export** saves the drawing as PNG or SVG. **Blackboard** has what the last tick measured. Read only |
 | Memory | Its records, the latest first, with a search. Read only |
 | Modules | The packages an agent can use |
 | Channels | Its accounts on chat platforms |
@@ -143,7 +143,8 @@ On macOS, use Cmd where Ctrl is written. Ctrl+/ shows this list in the app.
 | Ctrl+J | Open or close the panel on the right |
 | Ctrl+` | Open or close the terminal |
 | Alt+Left, Alt+Right | The window before, the next one |
-| Ctrl+F | Find in this conversation |
+| Ctrl+F | Find in this conversation, or in the calendar |
+| Ctrl+Up, Ctrl+Down | On the Messages page, the conversation above or below |
 | Ctrl+Shift+F | Search the conversations |
 | Alt+A (⌃⌘A on macOS) | Screenshot |
 | Esc | Close or cancel what is open; with nothing open, stop |
