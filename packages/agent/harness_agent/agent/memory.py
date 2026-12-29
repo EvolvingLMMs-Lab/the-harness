@@ -6,7 +6,7 @@ There is one kind of record. What the model records has a `text`, and so has wha
 [{"path", "program", "arguments", "result" or "failed"}, ...]}`, only the beginning if they are long, how many of them `failed`, `changed_by`, which
 has each of those by which objects changed as `{"path", "program"}`, with the paths of what was `created`, `changed` and `removed` by it and by what
 it called, and what it `returned`; if it woke the model, in place of that how the wake `ended`, the `reason`, whether the model `executed` at all,
-whether it `said` something that is no call, and if it executed whether it was `due` to be woken. Of another node it is only what it `returned`.
+whether it `said` something that is no call, if it executed whether it was `due` to be woken, and if it is known what it `used` (`world.model.tokens_of`). Of another node it is only what it `returned`.
 The record is created with the trigger, and has None as the result until that is over.
 
 A record of a trigger also has the `participant` that what came is of, if there is one, or a list of them if there are several, and in the `result` the `participants` that the objects are of

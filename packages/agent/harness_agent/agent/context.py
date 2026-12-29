@@ -13,7 +13,8 @@ A content that the model does not take is replaced by one that it does before it
 
 Of a wake whose model has begun, or may have (`wake`), the number is also in the field `executed`, until the context is dropped. So is that of one
 whose model has not begun yet in `queued`, until it begins. And what the model has done in it by tools of its own, as an external agent does, is in the field
-`own_tools`, by the number: that is no part of the context, and is there for the record of the wake.
+`own_tools`, by the number: that is no part of the context, and is there for the record of the wake. So is in `used` how many tokens the model had used when it made its last call,
+which is there only as long as it is known of any wake.
 
 What the nodes of a tick write is kept by the number of the tick until that is over, whichever of them writes it. A wake begins with a copy of
 what was written until then, in the order of `ORDER` (`take`), whichever node wrote it, so that what one node writes is there when another wakes the model, and each wake has a context of its own.
@@ -51,6 +52,7 @@ CONTEXTS = "contexts"
 EXECUTED = "executed"
 QUEUED = "queued"
 OWN_TOOLS = "own_tools"
+USED = "used"
 TICKS = "ticks"
 CHAT = "/App/chat"  # what has the names of the accounts
 
@@ -177,8 +179,14 @@ def take(content: dict[str, Any], tick: int, wake: int) -> dict[str, Any]:
 
 
 def drop(content: dict[str, Any], number: int) -> dict[str, Any]:
-    return content | {field: {name: kept for name, kept in content[field].items() if name != str(number)} for field in (CONTEXTS, TICKS, OWN_TOOLS)} | {
+    return used(content, number, {}) | {field: {name: kept for name, kept in content[field].items() if name != str(number)} for field in (CONTEXTS, TICKS, OWN_TOOLS)} | {
         field: [one for one in content[field] if one != number] for field in (EXECUTED, QUEUED)}
+
+
+def used(content: dict[str, Any], number: int, tokens: dict[str, Any]) -> dict[str, Any]:
+    """What the model used in a wake up to now, for when the world is closed before the end of it."""
+    every = {name: kept for name, kept in content.get(USED, {}).items() if name != str(number)} | ({str(number): tokens} if tokens else {})
+    return {name: value for name, value in content.items() if name != USED} | ({USED: every} if every else {})
 
 
 def of_tick(content: dict[str, Any], number: int, **fields: Any) -> dict[str, Any]:

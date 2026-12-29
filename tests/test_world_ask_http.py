@@ -141,6 +141,63 @@ class RequestTests(HttpCase):
         self.assertEqual((charged["cost_usd"], charged["input_tokens"], charged["output_tokens"]), (0.02, 100, 7))
         self.assertIn("seconds", charged)
 
+    def recorded(self, wake):
+        return self.content(wake.record)["result"].get("used")
+
+    def test_the_record_of_a_wake_says_how_many_tokens_it_used(self):
+        """Of all its requests, and which part of the window of the model the last one took."""
+        first, second = says(call("/App/probe", "ok", n=1)), says()
+        first["usage"] = USED | {"prompt_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 10}}
+        second["usage"] = {"prompt_tokens": 390, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 100}}
+        self.asks(lambda number, _payload, _cancellation: (first, second)[number - 1], context_window=1000)
+        used = {"input_tokens": 490, "cached_tokens": 140, "cache_write_tokens": 10, "output_tokens": 17, "context_tokens": 400, "context_window": 1000, "context_share": 0.4}
+        wake = self.wake()
+        self.assertEqual((self.recorded(wake), wake.used()), (used, used))
+        self.assertNotIn("used", self.content("/Agent"))
+        self.one_after_another(says() | {"usage": {"prompt_tokens": 50, "completion_tokens": 0, "context_window": 200}})  # the provider says how large it is
+        self.assertEqual(self.recorded(self.wake()), {"input_tokens": 50, "output_tokens": 0, "context_tokens": 50, "context_window": 200, "context_share": 0.25})
+        self.one_after_another(says())
+        self.assertEqual(self.recorded(self.wake()), {"input_tokens": 100, "output_tokens": 7, "context_tokens": 107})  # nobody knows how large it is
+        self.one_after_another({name: value for name, value in says().items() if name != "usage"})
+        self.assertIsNone(self.recorded(self.wake()))  # and nothing at all is said
+
+    def test_what_a_wake_used_that_was_cut_short(self):
+        def fails(number, _payload, _cancellation):
+            if number == 1:
+                return says(call("/App/probe", "ok", n=1))
+            raise RuntimeError("the line was cut")
+
+        used = {"input_tokens": 100, "output_tokens": 7, "context_tokens": 107}
+        self.asks(fails)
+        wake = self.wake()
+        self.assertEqual((wake.ended, self.recorded(wake)), ("failed", used))
+
+        reached = threading.Event()
+
+        def waits(number, _payload, cancellation):
+            if number == 1:
+                return says(call("/App/probe", "ok", n=2))
+            reached.set()
+            cancellation.event.wait(30)
+            cancellation.check()
+
+        for closed in (False, True):
+            with self.subTest(closed=closed):
+                reached.clear()
+                self.asks(waits)
+                self.message()
+                self.assertTrue(reached.wait(20))
+                [wake], before = self.go.wakes, self.go
+                if closed:  # it is known from what the world has when it is opened again
+                    self.open()
+                    self.w.begin()
+                    self.assertTrue(before.wait(wake, 30))
+                else:
+                    self.go.stop(wake)
+                self.settled()
+                self.assertEqual((self.content(wake.record)["result"]["ended"], self.recorded(wake)), ("interrupted" if closed else "stopped", used))
+                self.assertNotIn("used", self.content("/Agent"))
+
     def test_a_model_that_takes_no_tools(self):
         self.asks(lambda *_: says(), tool_calling="text")
         [woken] = self.message().result["triggered"]
