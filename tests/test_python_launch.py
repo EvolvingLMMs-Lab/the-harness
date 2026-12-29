@@ -270,6 +270,32 @@ class ThroughALinkTests(unittest.TestCase):
         self.assertEqual(done.stdout.splitlines(), [str(package / "__init__.py"), str(package / "part.py"), root],
                          done.stderr)
 
+    def test_script_python_prefers_console_interpreter_over_pythonw(self):
+        python_exe = self.folder / "python.exe"
+        pythonw_exe = self.folder / "pythonw.exe"
+        python_exe.write_bytes(b"")
+        pythonw_exe.write_bytes(b"")
+        with mock.patch.object(sys, "executable", str(pythonw_exe)):
+            self.assertEqual(interpreter.script_python(), str(python_exe))
+        python_exe.unlink()
+        with mock.patch.object(sys, "executable", str(pythonw_exe)):
+            self.assertEqual(interpreter.script_python(), str(pythonw_exe))
+
+    def test_utf8_console_preserves_stdout_when_launched_via_script_python(self):
+        pythonw_exe = Path(self.real) / "pythonw.exe"
+        if not pythonw_exe.is_file():
+            self.skipTest("no sibling pythonw.exe in base interpreter folder")
+        utf8_console = ROOT / "packages" / "workspace" / "harness_workspace" / "utf8_console.py"
+        with mock.patch.object(sys, "executable", str(pythonw_exe)):
+            chosen = interpreter.script_python()
+        done = subprocess.run(
+            [chosen, "-I", "-S", str(utf8_console), "cmd.exe", "/c", "echo ok"],
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "ok")
+
     def test_an_environment_uv_makes_for_the_harness_has_no_link(self):
         from harness.packages import environments
 
