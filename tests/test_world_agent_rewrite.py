@@ -319,6 +319,33 @@ class EvidenceTests(RewriteCase):
         self.do(TREE, "change", node=first, kind="Selector", children=[{"node": first}, nothing(happens("c"))], before=second)
         self.assertEqual((self.children(), len(self.parts(first))), ([first, second, LAST], 2))
 
+    def test_a_new_node_comes_before_one(self):
+        """Where it is does not depend on how many nodes there are by then."""
+        first = self.add(nothing(happens("a")))
+        second = self.add(nothing(happens("b")) | {"before": first})
+        third = self.add(nothing(happens("c")) | {"before": LAST, "under": FIRST})
+        self.assertEqual(self.children(), [second, first, third, LAST])
+        for kind in ("Selector", "Sequence", "Parallel"):
+            with self.subTest(kind):
+                outer = self.add({"kind": kind, "children": [nothing(happens("a")), nothing(happens("b"))], "before": first})
+                one, two = self.parts(outer)
+                between = self.add(nothing(happens("c")) | {"before": two})  # and so in what contains that one
+                end = self.add(nothing(happens("d")) | {"under": outer, "before": None})
+                self.assertEqual(self.parts(outer), [one, between, two, end])
+
+    def test_where_a_new_node_cannot_be(self):
+        first = self.add(nothing(happens("a")))
+        outer = self.add({"kind": "Sequence", "children": [nothing(happens("b"))]})
+        [inner], gone, there = self.parts(outer), self.add(nothing(happens("c"))), self.children()
+        self.do(TREE, "remove", node=gone)
+        new = nothing(happens("d"))
+        for where, why in (({"before": gone}, "is no node of the behavior tree"), ({"before": "/App"}, "is no node of the behavior tree"), ({"before": FIRST}, "contains all others"),
+                           ({"before": first, "under": outer}, "is not in"), ({"before": inner, "under": FIRST}, "is not in"), ({"before": first, "position": 0}, "not by both"),
+                           ({"before": None, "position": 0}, "not by both"), ({"before": None}, "no node that handles what no other does")):
+            with self.subTest(str(where)):
+                self.refused({"path": TREE, "program": "add", "arguments": new | where}, why)
+        self.assertEqual(self.children(), [one for one in there if one != gone])
+
     def test_where_a_node_cannot_be(self):
         outer = self.add({"kind": "Selector", "children": [nothing(happens("a")), nothing(happens("b"))]})
         node, [inner, other] = self.add(nothing(happens("c"))), self.parts(outer)
