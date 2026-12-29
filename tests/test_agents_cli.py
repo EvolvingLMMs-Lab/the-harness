@@ -105,3 +105,13 @@ class AgentsCliTests(TestCase):
             status, out, _ = run("test", "acp:codex-acp", "--json")
         self.assertEqual(status, 0)
         self.assertEqual((json.loads(out)["id"], json.loads(out)["reply"]), ("acp:codex-acp", ""))
+
+    def test_an_editor_file_that_is_no_object_is_refused_with_its_usage(self):
+        editor = Path(self.folder.name) / "editor.json"
+        editor.write_text("[]\n", encoding="utf-8")
+        for kind in ("zed", "jetbrains"):
+            with self.subTest(kind):
+                with self.assertRaises(SystemExit) as refused:
+                    run("import-editor", "--trust", kind, str(editor))
+                self.assertEqual(refused.exception.code, 2)
+        self.assertFalse((Path(self.folder.name) / "external-agents.json").exists())

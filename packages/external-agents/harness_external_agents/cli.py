@@ -176,7 +176,8 @@ def main(arguments=None):
                 hooks.set_scope(args.provider, args.folder, args.mode == "enable")
         elif action == "import-editor":
             settings = json.loads(args.path.read_text(encoding="utf-8"))
-            servers = settings.get("agent_servers") if args.format == "zed" else settings.get("acpServers")
+            servers = (settings.get("agent_servers") if args.format == "zed" else settings.get("acpServers")) \
+                if isinstance(settings, dict) else None
             if not isinstance(servers, dict):
                 parser.error("the selected editor file has no named ACP servers")
             imported = {}
