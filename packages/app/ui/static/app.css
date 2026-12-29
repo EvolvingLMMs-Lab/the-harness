@@ -540,7 +540,7 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
 .tip { position: fixed; z-index: var(--z-tooltip, 70); display: flex; align-items: center; gap: 8px; padding: 4px 9px; border-radius: var(--r-sm); font: 400 var(--fs-12) var(--ar-body); background: var(--ar-fg); color: var(--ar-bg); white-space: nowrap; pointer-events: none; max-width: calc(100vw - 8px); }
 .tip kbd { border-color: color-mix(in srgb, var(--ar-bg) 40%, transparent); background: transparent; color: var(--ar-bg); }
 /* what opens over a page from a control: one surface, one edge, one way in */
-.menu, .pc-pop, .us-agent-menu, .tk-mentions, .ps-pop:not([hidden]) {
+.menu, .pc-pop, .us-agent-menu, .rail-requests, .tk-mentions, .ps-pop:not([hidden]) {
 	background: var(--ar-surface); border: 1px solid var(--line-card); border-radius: var(--r-md);
 	box-shadow: var(--pop-shadow); animation: pop var(--t-pop) var(--ease) both;
 }
