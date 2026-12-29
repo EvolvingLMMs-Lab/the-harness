@@ -17,38 +17,17 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import helpers  # noqa: F401
-from test_life_chat import TalkCase  # first: it finds the packages
+from test_life_chat import Routes, TalkCase  # first: it finds the packages
 from test_life_world import until
 
 from harness import agent_text
 from harness.host.client import RemoteError
 from harness.problems import Problem
 from harness.tui import agent as life_view, views, world
-from harness_agent import host as agent_host
 from harness_agent.agent import Reply
 from test_tui_recovery import chat as bare_chat
 from test_world_agent_wake import calls_in, cause_in
 from world_entries import asked
-
-
-class Routes:
-    """The session host's /api/agent routes, by the handlers of the agent package (JSON both ways, as over HTTP)."""
-
-    def __init__(self, server):
-        self.server = server
-
-    def _answer(self, path, body):
-        found = agent_host.api.get(path.rsplit("/", 1)[1])
-        if found is None:
-            raise RemoteError("no such route")
-        return json.loads(json.dumps(found(self.server, body)))
-
-    def get(self, path):
-        parts = urlsplit(path)
-        return self._answer(parts.path, parse_qs(parts.query))
-
-    def post(self, path, body, timeout=None):
-        return self._answer(path, json.loads(json.dumps(body)))
 
 
 class Following:
