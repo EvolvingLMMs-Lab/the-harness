@@ -93,7 +93,7 @@ Set in the app under **Settings → Computer** or in the terminal chat under `/s
 | `monitor` | 1 | the monitor it starts on (1 is the primary) |
 | `max_side` | 1920 | screenshots are scaled to at most this many pixels on the long side |
 | `step_limit` | 300 | input steps a conversation may take |
-| `workspaces` | 4 | workspaces of any kind that work at once |
+| `workspaces` | 0 | workspaces of any kind that work at once; 0: no limit |
 | `displays` | 2 | displays of their own that run at once |
 | `display_backend` | `auto` | `auto` (Linux: a display server; elsewhere a virtual machine), `local`, `vm` (a virtual machine on Linux too, with KVM) |
 | `vm_image` | empty | the disk image a display workspace's virtual machine starts from |

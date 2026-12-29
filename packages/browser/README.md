@@ -37,7 +37,7 @@ if page["next_offset"]:
 
 ### Several at once
 
-Background browsers run side by side. Each conversation works in a workspace of its own: a worker with its own context (cookies, storage and pages kept apart) in a headless Chrome the background browsers share. **Settings → Computer** sets how many conversations work at once and how many headless Chromes they share. Beyond that number, a new conversation ends the one that has waited longest for you, or waits until one ends; **Restart** stops the workspaces no conversation uses.
+Background browsers run side by side. Each conversation works in a workspace of its own: a worker with its own context (cookies, storage and pages kept apart) in a headless Chrome the background browsers share. **Settings → Computer** sets how many conversations work at once and how many headless Chromes they share (by default no limit, and as many Chromes as needed). Beyond a set number, a new conversation ends the one that has waited longest for you, or waits until one ends; **Restart** stops the workspaces no conversation uses.
 
 For a suite, an experiment with `bench = "browser"` runs its seeds in N such workspaces at once with `--workspaces N`:
 
@@ -68,8 +68,8 @@ Set in the app under **Settings → Computer** or in the terminal chat under `/s
 | Key | Default | |
 |---|---|---|
 | `mode` | `browser` | `browser` starts new conversations in a background browser |
-| `workspaces` | 4 | conversations of any kind that work at once |
-| `chromes` | 1 | headless Chromes the background browsers share; more use more memory, and a Chrome that crashes takes only its own conversations with it |
+| `workspaces` | 0 | conversations of any kind that work at once; 0: no limit |
+| `chromes` | 0 | headless Chromes the background browsers share; 0: as many as needed. More use more memory, and a Chrome that crashes takes only its own conversations with it |
 | `browser_locale` | `system` | the language the browser asks websites for: a tag such as `en-US`, or `system` |
 | `browser_windows` | `off` | `off` (headless) or `tiled` (one window per conversation or agent, tiled on one screen) |
 | `browser_area` | `0,0,1920,1080` | tiled: `x,y,width,height` of the part of the screen they are tiled in |
