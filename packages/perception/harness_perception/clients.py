@@ -9,9 +9,21 @@ import base64
 import json
 import re
 
-import numpy as np
-
 from harness.sdk import USAGE, ChatModel, add_usage, control, decode_data_url, image_data_url, json_list, open_url, post_json, span
+
+
+class _NumPy:
+    """numpy, imported the first time a client uses it: the kernel of a project, browser
+    or desktop task can run in an interpreter without it, and builds VisionModel for the
+    roles that answer about images (the verifier of every task)."""
+
+    def __getattr__(self, name):
+        import numpy
+
+        return getattr(numpy, name)
+
+
+np = _NumPy()
 
 
 def _url(image):
