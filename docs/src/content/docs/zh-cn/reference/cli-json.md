@@ -238,7 +238,7 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 | `gpus[].name` | 字符串 | 型号 |
 | `gpus[].used_gb` | 数 | 已用显存 |
 | `gpus[].total_gb` | 数 | 显存 |
-| `services` | 列表 | 检查的服务，即 `the-harness status --json` 的各行 |
+| `services` | 列表 | 检查的服务，即 `the-harness status NAME --json` 的各行 |
 | `installed` | 列表 | 服务，已安装或未安装 |
 | `installed[].name` | 字符串 | 名称 |
 | `installed[].what` | 字符串 | `service` |
@@ -312,7 +312,7 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 | `the-harness library show LIBRARY --json` | `{"directory", "version", "entries"}` |
 | `the-harness config --json` | 解析后的 agent：`agent`、`version`、`identity`、`main`、`runtime`、`placement`、`lock`；对实验还有它的任务、seed、layout 和 strict 设置 |
 | `the-harness services --json` | 每个服务一行：`service`、`kind`、`protocol`、`port`、`vram_gb`、`summary` |
-| `the-harness up --json`、`the-harness status --json` | deploy 的每个服务一行：它在哪里运行，是否有响应 |
+| `the-harness up --json`、`the-harness status NAME --json`（或 `--deploy FILE`） | 指名的每个服务（或 deploy 的每个服务）一行：它在哪里运行，是否有响应。不带名字的 `the-harness status --json` 是 The Harness 自己的状态 |
 | `harness report RUNS --json` | 这些运行的 episode 的分数表 |
 | `harness audit-run RUN --json` | 审计报告，与 `audit.json` 相同 |
 

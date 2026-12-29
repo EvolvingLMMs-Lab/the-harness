@@ -242,7 +242,7 @@ What `the-harness run` prints at the end and writes to `OUTPUT/outcome.json`.
 | `gpus[].name` | string | model |
 | `gpus[].used_gb` | number | memory in use |
 | `gpus[].total_gb` | number | memory |
-| `services` | list | the services checked, as rows of `the-harness status --json` |
+| `services` | list | the services checked, as rows of `the-harness status NAME --json` |
 | `installed` | list | the services, installed or not |
 | `installed[].name` | string | name |
 | `installed[].what` | string | `service` |
@@ -318,7 +318,7 @@ shape follows the command and may change between releases.
 | `the-harness library show LIBRARY --json` | `{"directory", "version", "entries"}` |
 | `the-harness config --json` | the resolved agent: `agent`, `version`, `identity`, `main`, `runtime`, `placement`, `lock`; for an experiment also its tasks, seeds, layouts and strictness |
 | `the-harness services --json` | one row per service: `service`, `kind`, `protocol`, `port`, `vram_gb`, `summary` |
-| `the-harness up --json`, `the-harness status --json` | one row per service of the deploy: where it runs and whether it answers |
+| `the-harness up --json`, `the-harness status NAME --json` (or `--deploy FILE`) | one row per service named, or per service of the deploy: where it runs and whether it answers. `the-harness status --json` alone is The Harness's own status |
 | `harness report RUNS --json` | the score table over the runs' episodes |
 | `harness audit-run RUN --json` | the audit's report, as `audit.json` |
 

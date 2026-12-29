@@ -18,7 +18,8 @@ the-harness doctor sam3           # whether it is installed, what is missing, th
 the-harness install sam3          # its environment, sources and weights, without starting it
 the-harness fetch sam3            # only its weights
 the-harness up sam3               # start it (without names: every resident service)
-the-harness status                # where each runs and whether it answers
+the-harness status sam3          # where it runs and whether it answers (several names, or --deploy FILE for
+                                  # every service of a deploy file; without either: the-harness's own status)
 the-harness down sam3             # stop it (without names: everything the-harness up started)
 ```
 
@@ -30,28 +31,30 @@ the-harness down sam3             # stop it (without names: everything the-harne
 不做任何配置时，The Harness 自己放置服务：GPU 上有空间时，服务是**常驻**的（加载一次并保持）；GPU 需要共享时，服务是**按需**的（skill
 第一次调用时启动，空闲一段时间后停止）。没有 GPU 的电脑可以运行所有模型都是托管模型的 agent，或者通过 URL 访问在别处运行的服务。
 
-要自己决定，写一个 **deploy 文件**，用 `--deploy FILE`（每条命令都接受）或 `HARNESS_DEPLOY` 传入：
+要自己决定，写一个 **deploy 文件**，用 `--deploy FILE`（`doctor`、`install`、`fetch`、`up`、`status`、`down` 和实验的运行都接受；`services` 列出的清单与 deploy 无关）或 `HARNESS_DEPLOY` 传入：
 
 ```toml
 # my-deploy.toml
 [services.sam3]
 gpu = 0                   # resident on GPU 0
 
-[services.g05]
+[services.qwen3-vl-32b]
 gpu = 1
 mode = "on_demand"
-swap = "policies"         # services of one swap group share GPU 1, one loaded at a time
+swap = "models"           # services of one swap group share GPU 1, one loaded at a time
 idle_seconds = 600        # stopped after 10 minutes without a request
 
-[services.openwam]
+[services.qwen3-vl-8b]
 gpu = 1
 mode = "on_demand"
-swap = "policies"
+swap = "models"
 
 [services.molmo2]
 mode = "external"         # someone else runs it
 url = "http://gpu-box.local:8830"
 ```
+
+deploy 文件里写的是已安装的包提供的服务（这里是 `perception` 和 `local-models`）；没有列出的服务是关闭的。
 
 | 键 | |
 |---|---|
@@ -72,7 +75,7 @@ broker；broker 在服务没有运行时启动它，等到它响应，并在 `id
 
 ## 日志和问题
 
-每个服务把日志写到 `~/.cache/harness/logs/<name>.log`。`the-harness status` 显示每个服务是否响应。如果服务要启动时它的端口已经有响应，就直接使用已有的那个（另一次运行启动的，或手动启动的），而
+每个服务把日志写到 `~/.cache/harness/logs/<name>.log`。`the-harness status NAME` 显示该服务是否响应。如果服务要启动时它的端口已经有响应，就直接使用已有的那个（另一次运行启动的，或手动启动的），而
 `the-harness down` 只停止 `the-harness up` 启动的服务。
 
 当一次运行无法启动它需要的服务时，agent 可能在没有那些依赖该服务的 skill 的情况下运行；`the-harness doctor EXPERIMENT` 和

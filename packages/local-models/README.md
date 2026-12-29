@@ -65,11 +65,11 @@ To install ahead of time, keep a model loaded across runs, or see what is runnin
 harness services                 # every manifest: kind, protocol, port, GPU memory
 harness doctor qwen3-vl-32b      # installed or not, what is missing, GPUs and free memory
 harness up qwen3-vl-32b          # start it, and wait until it answers
-harness status                   # where each service runs, whether it answers
+harness status qwen3-vl-32b      # where it runs, whether it answers
 harness down qwen3-vl-32b        # stop what harness up started
 ```
 
-Every command takes `--deploy NAME` (a file `configs/deploy/<name>.toml`) or a path when you place services yourself:
+`doctor`, `up`, `status`, `down`, `fetch` and `install` take `--deploy NAME` (a file `configs/deploy/<name>.toml`) or a path when you place services yourself; `harness status --deploy NAME` shows every service the file places:
 
 ```toml
 [services.qwen3-vl-32b]
