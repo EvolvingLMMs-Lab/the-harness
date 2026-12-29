@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "packages" / "agent"))
 
+from helpers import in_language
 from harness import extensions, paths as harness_paths, settings as harness_settings, terminal
 from harness.host import http as host_http
 from harness.host.tasks import TaskHost, TaskServer
@@ -218,7 +219,7 @@ class GenericUiPluginHooksTest(unittest.TestCase):
         except ModuleNotFoundError:
             tui_settings = None
         if tui_settings is not None:
-            rows = tui_settings.settings_rows(desc2, saved, lang="en")
+            rows = tui_settings.settings_rows(desc2, saved)
             names = {row["name"] for row in rows}
             self.assertIn("demo_ext.theme", names)
             self.assertNotIn("demo_ext.audio", names)
@@ -318,8 +319,7 @@ class GenericUiPluginHooksTest(unittest.TestCase):
             stub_chat = SimpleNamespace(conversation=None, host=fake_host)
             vals = Chat.settings_values(stub_chat)
             self.assertEqual(vals["demo_ext"]["theme"], "nord")
-            stub_chat.settings_values = lambda: vals
-            self.assertEqual(Chat.language(stub_chat), "zh")
+            self.assertEqual([in_language(language, Chat.language, stub_chat) for language in ("zh", "en")], ["zh", "en"])
 
             # Synchronous exceptions inside a package TUI command are reported via chat.problem() cleanly
             reported = []

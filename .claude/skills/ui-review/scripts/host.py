@@ -49,8 +49,8 @@ def fill(server):
         for first in range(0, count, 100):
             lives.life(name).world_event(exchanged("chat", "kept", content={"conversations": [{"participant": person, "messages": messages[first:first + 100]}]}), wait=60)
     soon = (time.time() // 1800 + 1) * 1800
-    for account, text, after in (("@user", SAID[0], 0), ("j", SAID[1], 1), ("solid", LONG * 2, 2), ("@user", "J", 26)):
-        lives.exchange.event(account, "long", "calendar", "create", content={"text": text, "time": soon + after * 3600, "lasts": 3600})
+    for account, text, after, repeat in (("@user", SAID[0], 0, None), ("j", SAID[1], 1, None), ("solid", LONG * 2, 2, None), ("@user", "J", 26, None), ("@user", LONG, 27, "weekly")):
+        lives.exchange.event(account, "long", "calendar", "create", content={"text": text, "time": soon + after * 3600, "lasts": 3600, "repeat": repeat})
     shared, works = lives.exchange.showcase, []
     for account, title, body, name in (("@user", "J", SAID[2], "j.md"), ("solid", SOLID * 2, SAID[4], "a" * 90 + ".txt"),
                                        ("j", "<b>Bold</b>", "<h1>hi</h1><script>document.body.append('script')</script>", "page.html"),

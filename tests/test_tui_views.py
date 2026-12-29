@@ -14,6 +14,7 @@ import helpers  # noqa: F401
 
 from harness.core import format as formats
 from harness.tui import agent as life_view, calendar, connectors, settings as tui_settings, usage, views, world
+from harness.texts import t
 from harness.words import word
 
 
@@ -78,30 +79,30 @@ class CalendarTests(unittest.TestCase):
         rows, headers, items = calendar.rows(self.entries(), "week", start, end, now=self.NOW)
         self.assertEqual([rows[index] for index in headers], ["Thu 11-26 · today", "Fri 11-27"])
         text = "\n".join(rows)
-        self.assertRegex(text, r"09:00 +⊘ +git push origin main +Autonomous run · safety refused")
+        self.assertRegex(text, r"09:00 +⊘ +git push origin main +Autonomous run · refused by the safety layer")
         self.assertNotIn("battery low", text)
-        self.assertRegex(text, r"11:00–12:00 +⏸ +autonomous paused +until 12:00")
-        self.assertRegex(text, r"13:00–15:00 +☾ +asleep +until 15:00")
-        self.assertRegex(text, r"09:00–09:30 +· +weekly report +Created by you · Goal · weekly")
+        self.assertRegex(text, r"11:00–12:00 +⏸ +Paused +until 12:00")
+        self.assertRegex(text, r"13:00–15:00 +☾ +Asleep +until 15:00")
+        self.assertRegex(text, r"09:00–09:30 +· +weekly report +Created by you · Goal · Every week")
         self.assertEqual(items[-1]["id"], "c1")
 
     def test_a_month_has_a_row_for_every_day(self):
         start, end = calendar.span("month", self.NOW)
         rows, headers, items = calendar.rows(self.entries(), "month", start, end, now=self.NOW)
         self.assertEqual((len(rows), headers), (30, []))
-        self.assertRegex(rows[25], r"Thu 11-26 · today +1 refused · paused/asleep")
+        self.assertRegex(rows[25], r"Thu 11-26 · today +1 refused · Paused · Asleep")
         self.assertRegex(rows[26], r"Fri 11-27 +1 planned +weekly report")
         self.assertEqual(items[26][0], "day")
 
     def test_an_entry_put_in_the_past_is_missed_not_done_refused_or_failed(self):
         missed = {"id": "c9", "title": "call the bank", "start": self.at(25, 9), "end": self.at(25, 9, 30), "kind": "task",
                   "planned": True, "by": "owner", "missed": True, "outcome": "missed"}
-        self.assertRegex(calendar.entry_row(missed), r"09:00 +◌ +call the bank +Created by you · missed: put at a time already past")
+        self.assertRegex(calendar.entry_row(missed), r"09:00 +◌ +call the bank +Created by you · missed$")
         start, end = calendar.span("month", self.NOW)
         rows, _, _ = calendar.rows([missed, *self.entries()], "month", start, end, now=self.NOW)
         self.assertRegex(rows[24], r"Wed 11-25 +1 missed")
         self.assertNotIn("planned", rows[24])
-        self.assertIn("never due", calendar.details(missed))
+        self.assertRegex(calendar.details(missed), r"Outcome +missed")
 
     def test_live_running_turn_renders_as_in_progress_until_now(self):
         running = {"id": "live-j1", "title": "folder.changed in sihan-machine", "start": self.at(26, 11, 30),
@@ -110,7 +111,7 @@ class CalendarTests(unittest.TestCase):
         self.assertRegex(calendar.entry_row(running), r"11:30–now +● +folder\.changed in sihan-machine +Autonomous run · in progress")
         start, end = calendar.span("month", self.NOW)
         rows, _, _ = calendar.rows([running, *self.entries()], "month", start, end, now=self.NOW)
-        self.assertRegex(rows[25], r"Thu 11-26 · today +1 in progress · 1 refused · paused/asleep")
+        self.assertRegex(rows[25], r"Thu 11-26 · today +1 in progress · 1 refused · Paused")
         detail = calendar.details(running)
         self.assertIn("– now", detail)
         self.assertIn("in progress", detail)
@@ -141,8 +142,23 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bodies[1], {"action": "update", "id": "c1", "title": "new title"})
         self.assertEqual(bodies[2], {"action": "remove", "id": "c1"})
         self.assertEqual(bodies[3], {"action": "restore", "id": "c1"})   # z puts back what was removed last
-        self.assertTrue(any("z in /calendar puts it back" in note for note in notes))
+        self.assertTrue(any("weekly report" in note and "/calendar" in note for note in notes))
         self.assertIn({"q": "report"}, client.asked)   # / asks the host for the entries with the text
+
+    async def test_removing_an_entry_that_repeats_asks_once_and_names_the_whole_series(self):
+        now = time.time()
+        entry = {"id": "c1", "title": "weekly report", "start": now + 600, "end": now + 2400, "kind": "task", "planned": True, "by": "owner", "has_end": True, "repeat": "weekly"}
+        client = Client({"calendar": {"entries": [entry], "paused": False}, "usage": {"today": {}}})
+        questions, answers = [], iter([False, True])
+
+        async def confirm(title, text="", yes="Yes", no="No", **options):
+            questions.append((title, text, yes, no))
+            return next(answers)
+
+        with mock.patch.object(views, "browse", side_effect=answered(("x", 1), ("x", 1))), mock.patch.object(views, "confirm", side_effect=confirm):
+            await calendar.calendar_view(client, lambda text: None)
+        self.assertEqual(questions, [("Delete all occurrences of “weekly report”?", "It cannot be deleted for one occurrence only.", "Delete all", "Cancel")] * 2)
+        self.assertEqual([body for _, body in client.posted], [{"action": "remove", "id": "c1"}])   # the first answer was no
 
 
 class UsageTests(unittest.TestCase):
@@ -152,7 +168,7 @@ class UsageTests(unittest.TestCase):
     def test_a_stretch_without_a_call_says_so(self):
         text = "\n".join(usage.rows({"today": self.TODAY, "quota": self.QUOTA, "days": [], "start": "2026-11-20", "end": "2026-11-26"}, "Last 7 days"))
         self.assertRegex(text, r"24-hour limit +\$2\nLeft +0% · \d\d:\d\d\nToday \$0\.50 · on its own \$0\.10")
-        self.assertIn("No model calls in this stretch yet.", text)
+        self.assertIn("Empty", text)
         self.assertNotIn("By day", text)
 
     def test_the_numbers_of_the_route_by_day_chat_task_and_model(self):
@@ -165,11 +181,11 @@ class UsageTests(unittest.TestCase):
                   "by_model": [{"model": "a-model", "basis": "reported", "cost_usd": 0.03, "calls": 2},
                                {"model": "an agent's plan", "basis": "plan", "cost_usd": 0, "plan_usd": 0.4, "calls": 1}]}
         text = "\n".join(usage.rows(answer, "Last 7 days"))
-        self.assertIn("$0.03 · 4 calls (2 priced · 1 plan · 1 unpriced)", text)
+        self.assertIn("$0.03 · 4 calls (2 priced · 1 on the plan · 1 free or local)", text)
         self.assertIn("plan list price: $0.40", text)   # a call, never invented dollars
         self.assertRegex(text, r"2026-11-26 +█+ +\$0\.02 +3 calls")
         self.assertRegex(text, r"Old chat \(deleted\)")
-        self.assertRegex(text, r"learning: review")
+        self.assertRegex(text, r"Learning · review")
         self.assertRegex(text, r"an agent's plan +plan +1 call")
 
 
@@ -239,7 +255,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(text, r"files +2/3 tools +node server.js")
         self.assertRegex(text, r"Linear +sign-in needed +https://mcp.linear.app/mcp")
         self.assertIn(("directory", "mcp"), items)
-        self.assertRegex(text, r"One +found +connected +not signed in: run one login")
+        self.assertRegex(text, r"One +found +connected +not signed in")
         self.assertEqual([item for item in items if item[0] == "add"],
                          [("add", "channels"), ("add", "mcp"), ("add", "acp")])
 
@@ -247,7 +263,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         rows, headers, items = connectors.listing({"channels": {**CHANNELS, "kinds": [], "mcp": [], "channels": []},
                                                    "mcp": {"servers": []}, "acp": ValueError("no registry")})
         text = "\n".join(rows)
-        self.assertIn("＋ Add a channel (no channel package is installed yet)", text)
+        self.assertIn("＋ Add a channel (no channel package is installed)", text)
         self.assertIn("could not be read: no registry", text)
 
     async def test_adding_a_channel_asks_what_its_package_declares(self):
@@ -320,7 +336,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
                                                            "args": ["-m", "server", "--root", "."], "env": {"API_KEY": "k1"}}))
         self.assertEqual(host.posted[1], ("/api/app/mcp", {"action": "test", "name": "files"}))
         self.assertEqual(host.posted[2], ("/api/app/mcp", {"action": "add", "name": "", "url": "https://mcp.example/mcp"}))
-        self.assertEqual(notes, ["connected files · 2 tools", "connected example · 2 tools"])
+        self.assertEqual(notes, ["Connected files · 2 tools", "Connected example · 2 tools"])
 
     async def test_the_json_other_tools_keep_is_added_asking_what_it_leaves_to_fill_in(self):
         host, notes, asked = Host(), [], []
@@ -331,8 +347,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
 
         async def ask(title, default="", **options):
             asked.append((title, options.get("secret", False)))
-            return {"Its address (https://…), the command that starts it, or its JSON (a line, or a .json file)":
-                    '{"mcpServers": {}}', "GitHub: TOKEN": "t0k"}[title]
+            return {t("connect", "target"): '{"mcpServers": {}}', "GitHub: TOKEN": "t0k"}[title]
 
         with self.waits(), mock.patch.object(views, "ask", side_effect=ask):
             await connectors._add_server(host, None, {}, notes.append)
@@ -340,7 +355,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(host.posted[1], ("/api/app/mcp", {"action": "add", "name": "gh", "title": "GitHub", "command": "npx",
                                                            "args": ["-y", "gh-mcp"], "env": {"TOKEN": "t0k"}}))
         self.assertEqual(asked[-1], ("GitHub: TOKEN", True))
-        self.assertEqual(notes, ["added gh · skipped files (there is one already) · t in /mcp tests one"])
+        self.assertEqual(notes, ["Added gh · skipped files (there is one already) · t in /mcp tests it"])
 
     async def test_a_server_of_the_directory_is_added_with_its_key_or_its_sign_in(self):
         host, notes = Host(), []
@@ -350,7 +365,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(asked.call_args.kwargs.get("secret"), True)            # a key is not shown as it is typed
         self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "install", "name": "brave-search",
                                                            "values": {"BRAVE_API_KEY": "k3y"}, "open": True}))
-        self.assertEqual(notes, ["connected Brave Search · 2 tools"])
+        self.assertEqual(notes, ["Connected Brave Search · 2 tools"])
         # One that signs in: the host opens the browser, the terminal waits until it has signed in.
         host.posted.clear()
         notes.clear()
@@ -363,7 +378,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(views, "working", side_effect=working), mock.patch.object(connectors.time, "sleep"):
             await connectors._add_from_directory(host, notes.append)
         self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "install", "name": "linear", "values": {}, "open": True}))
-        self.assertEqual(notes, ["connected Linear · 2 tools"])
+        self.assertEqual(notes, ["Connected Linear · 2 tools"])
 
     async def test_a_command_of_the_registry_is_added_only_once_it_is_confirmed(self):
         host, notes, questions = Host(), [], []
@@ -384,10 +399,10 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
             if not host.posted:
                 self.assertEqual(notes, [])                                      # no: nothing is added
         self.assertEqual(questions[0], ("weather runs npx -y weather-mcp on this computer",
-                                        "Published by io.github.someone. Add it?"))
+                                        "Published by io.github.someone"))
         self.assertEqual(host.posted[0], ("/api/app/mcp", {"action": "install", "entry": host.registry[0], "values": {},
                                                            "open": True}))
-        self.assertEqual(notes, ["connected weather · 2 tools"])
+        self.assertEqual(notes, ["Connected weather · 2 tools"])
 
     async def test_a_servers_tools_are_turned_off_and_on_and_it_is_changed_keeping_its_secrets(self):
         host = Host()
@@ -528,13 +543,13 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                                     "choices": ["system"], "scope": "global", "default": "system"}}}
 
     def test_rows_have_titles_pages_and_values_in_words(self):
-        rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.hours": 5.0}, lang="en")
+        rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.hours": 5.0})
         self.assertEqual([(row["page"], row["title"], tui_settings.shown(row["description"], row["value"]), row["scope"])
                           for row in rows],
                          [("Safety & Defaults", "What programs may do", "Allow", "global"),
                           ("Profile", "Cautious", "on", "identity"),
                           ("Profile", "Hours", "5.0", "identity")])   # the page's looks are left out
-        only = tui_settings.settings_rows(self.SCHEMA, {}, None, pages=("General",), lang="en")
+        only = tui_settings.settings_rows(self.SCHEMA, {}, None, pages=("General",))
         self.assertEqual(only, [])
 
     def test_a_setting_sits_on_the_page_the_app_has_it_on(self):
@@ -630,9 +645,9 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         host.get.side_effect = lambda path: {"chats": [{"title": "Main conversation"}, {"title": "Trip"}]} if "chats" in path \
             else {"channels": [{"account": "example-1"}]} if "channels" in path else {"cost_usd": 1.25, "calls": {"total": 40}}
         text = tui_settings._goes_with(host, "work")
-        self.assertIn("conversations   2: Main conversation, Trip", text)
-        self.assertIn("channels        1: example-1", text)
-        self.assertIn("spent           $1.25 in the last 30 days, 40 calls", text)
+        self.assertIn("conversations 2: Main conversation, Trip", text)
+        self.assertIn("channels 1: example-1", text)
+        self.assertIn("last 30 days $1.25, 40 calls", text)
         self.assertTrue(all("identity=work" in call.args[0] for call in host.get.call_args_list))
 
     async def test_a_new_identity_is_made_with_the_one_form(self):
@@ -646,7 +661,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(views, "browse", side_effect=browse), mock.patch("harness.tui.new_agent.new_agent", new=mock.AsyncMock()) as form:
             await tui_settings.identities_view(host, "neon")
-        self.assertEqual((form.await_args.args[0], options[0]["keys"]), (host, ["n", "r", "p", "x"]))
+        self.assertEqual((form.await_args.args[0], list(options[0]["keys"])), (host, ["n", "r", "p", "x"]))
 
     async def test_an_identity_that_is_paused_is_shown_so_and_goes_on(self):
         host = mock.Mock()
@@ -689,7 +704,7 @@ class NewAgentTests(unittest.IsolatedAsyncioTestCase):
             return None if picked is None else ("enter", picked)
 
         with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "ask", side_effect=answered(*answers)):
-            made = await new_agent(host, "en")
+            made = await new_agent(host)
         return made, host, lists
 
     async def test_what_is_chosen_is_sent_as_it_is(self):
@@ -756,13 +771,13 @@ class BrowseTests(unittest.IsolatedAsyncioTestCase):
         from prompt_toolkit.output import DummyOutput
 
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
-            task = asyncio.ensure_future(views.browse("Calendar", ["Thu", "an entry"], headers=[0], keys=["x", "delete"]))
+            task = asyncio.ensure_future(views.browse("Calendar", ["Thu", "an entry"], headers=[0], keys={"x": "remove"}, also={"delete": "x"}))
             await asyncio.sleep(0.1)
             pipe.send_text("\x1b[3~")   # Delete
-            self.assertEqual(await asyncio.wait_for(task, 3), ("delete", 1))
+            self.assertEqual(await asyncio.wait_for(task, 3), ("x", 1))
             real, apps = views.Application, []
             with mock.patch.object(views, "Application", side_effect=lambda *a, **k: apps.append(real(*a, **k)) or apps[-1]):
-                task = asyncio.ensure_future(views.browse("Calendar", [], keys=["c"], empty="Nothing on the calendar."))
+                task = asyncio.ensure_future(views.browse("Calendar", [], keys={"c": "create"}, empty="Nothing on the calendar."))
                 await asyncio.sleep(0.1)
                 shown = "".join(text for _, text in apps[0].layout.container.children[2].content.text())
                 pipe.send_text("c")

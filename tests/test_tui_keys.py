@@ -14,6 +14,7 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_processor import KeyPress
 from prompt_toolkit.keys import Keys
 
+from harness.texts import t
 from harness.tui import keymap, keys, terminal_setup
 
 
@@ -213,10 +214,10 @@ class TerminalSetupTests(unittest.TestCase):
     def test_vscode_gets_the_binding_and_a_second_run_changes_nothing(self):
         path = self.home / ".config" / "Code" / "User" / "keybindings.json"
         said = self.run_in({"TERM_PROGRAM": "vscode"})
-        self.assertIn("Installed VSCode terminal Shift+Enter key binding", said[0][0])
+        self.assertIn(t("terminal", "installed", name="VSCode terminal keybindings"), said[0][0])
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), [terminal_setup.VSCODE_BINDING])
         again = self.run_in({"TERM_PROGRAM": "vscode"})
-        self.assertIn("already configured", again[0][0])
+        self.assertIn("is set already", again[0][0])
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), [terminal_setup.VSCODE_BINDING])
 
     def test_existing_bindings_and_comments_are_kept_with_a_backup(self):
@@ -225,7 +226,7 @@ class TerminalSetupTests(unittest.TestCase):
         before = '// my keys\n[\n  { "key": "ctrl+shift+u", "command": "x", }, // trailing comma\n]\n'
         path.write_text(before, encoding="utf-8")
         said = self.run_in({"TERM_PROGRAM": "vscode", "CURSOR_TRACE_ID": "1"})
-        self.assertIn("Installed Cursor", said[0][0])
+        self.assertIn("Cursor terminal keybindings: Shift+Enter is set", said[0][0])
         after = path.read_text(encoding="utf-8")
         self.assertIn("// my keys", after)
         items = json.loads(terminal_setup.strip_comments(after))
@@ -241,7 +242,7 @@ class TerminalSetupTests(unittest.TestCase):
                  "when": "terminalFocus"}]
         path.write_text(json.dumps(mine), encoding="utf-8")
         said = self.run_in({"TERM_PROGRAM": "vscode"})
-        self.assertIn("different args", said[0][0])
+        self.assertIn("nothing changed", said[0][0])
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), mine)
 
     def test_a_file_that_does_not_read_is_left_unchanged(self):
@@ -249,7 +250,7 @@ class TerminalSetupTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_text("[ {broken", encoding="utf-8")
         said = self.run_in({"TERM_PROGRAM": "vscode"})
-        self.assertIn("left unchanged", said[0][0])
+        self.assertIn("nothing changed", said[0][0])
         self.assertTrue(any("shift+enter" in text for text, _ in said))  # the block to add by hand
         self.assertEqual(path.read_text(encoding="utf-8"), "[ {broken")
 
@@ -261,12 +262,12 @@ class TerminalSetupTests(unittest.TestCase):
     def test_alacritty_and_zed(self):
         said = self.run_in({"TERM": "alacritty"})
         path = self.home / ".config" / "alacritty" / "alacritty.toml"
-        self.assertIn("Installed Alacritty", said[0][0])
+        self.assertIn("Alacritty config: Shift+Enter is set", said[0][0])
         self.assertIn('key = "Return"\nmods = "Shift"\nchars = "\\u001B\\r"', path.read_text(encoding="utf-8"))
-        self.assertIn("already configured", self.run_in({"TERM": "alacritty"})[0][0])
+        self.assertIn("is set already", self.run_in({"TERM": "alacritty"})[0][0])
         said = self.run_in({"ZED_TERM": "true"})
         zed = self.home / ".config" / "zed" / "keymap.json"
-        self.assertIn("Installed Zed", said[0][0])
+        self.assertIn("Zed keymap: Shift+Enter is set", said[0][0])
         self.assertEqual(json.loads(zed.read_text(encoding="utf-8")), [terminal_setup.ZED_BINDING])
 
     def test_windows_keeps_the_editors_files_under_appdata(self):
@@ -275,9 +276,9 @@ class TerminalSetupTests(unittest.TestCase):
         self.assertTrue((roaming / "Code" / "User" / "keybindings.json").is_file())
 
     def test_a_terminal_that_needs_nothing_and_one_that_cannot(self):
-        self.assertIn("nothing to set up", self.run_in({"WT_SESSION": "1"}, platform="win32")[0][0])
+        self.assertIn("works as it is", self.run_in({"WT_SESSION": "1"}, platform="win32")[0][0])
         said = "\n".join(text for text, _ in self.run_in({"VTE_VERSION": "7600"}))
-        self.assertIn("Terminal setup cannot be run from", said)
+        self.assertIn("Shift+Enter cannot be set here", said)
         self.assertIn("Ctrl+J", said)
         inside = "\n".join(text for text, _ in self.run_in({"TMUX": "/tmp/tmux-1/default,1,0"}))
         self.assertIn("extended-keys on", inside)

@@ -1,13 +1,17 @@
 """What an agent did, in the terminal chat: a line for each step once it is over, several reads in one, in its place among the messages; what goes on
 turns above the input; and all that is known of each step is in the transcript. The host here gives what it is told to."""
+import io
 import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-import helpers  # noqa: F401
+from helpers import in_language
 from test_tui_recovery import chat as bare_chat
 
+from harness.core.format import cells
 from harness.tui import agent as life_view, steps as view
+from harness.tui.chat import console
+from harness.tui.line import Line
 
 T = "/App/terminal"
 
@@ -56,8 +60,8 @@ class Host:
         return {"ok": True}
 
 
-def printed(records, language="en"):
-    return [line for record in records for line, _ in life_view.lines(record, language)]
+def printed(records):
+    return [line for record in records for line, _ in life_view.lines(record)]
 
 
 class StepsTests(unittest.TestCase):
@@ -73,7 +77,7 @@ class StepsTests(unittest.TestCase):
         self.assertEqual(printed(given), ["● Read 2", "● Run npm test", "  ⎿  Exit 1 · 1 failed", "● Read 3.md", "  ⎿  12 lines", "● Read 4.md", "  ⎿  there is no such file",
                                           "● Run npm test", "  ⎿  3 lines", "  ⎿  Worked for 20s · Read 4 · Ran 2"])
         self.assertEqual({style for record in given for line, style in life_view.lines(record) if "4.md" in line or "Exit 1" in line}, {"red"})
-        self.assertEqual(printed(given, "zh")[:3], ["● 读取 2", "● 执行 npm test", "  ⎿  退出码 1 · 1 failed"])
+        self.assertEqual(in_language("zh", printed, given)[:3], ["● 读取 2", "● 执行 npm test", "  ⎿  退出码 1 · 1 failed"])
         self.assertEqual(steps.next(), [])
 
     def test_what_is_not_over_is_given_once_it_is(self):
@@ -114,7 +118,7 @@ class StepsTests(unittest.TestCase):
         self.assertEqual((printed(steps.next()), steps.used()), (["● Run make", "  ⎿  Exit 0"], {"input_tokens": 900, "output_tokens": 100}))
         host.works = [work([run(0, "make")], "done", used={"input_tokens": 11000, "output_tokens": 1430})]
         steps.read({"chat": "main"})
-        self.assertEqual((printed(steps.next(), "zh"), steps.used()), (["  ⎿  用时 20 秒 · 12.4k token · 执行 1"], None))  # the one that only said something has none
+        self.assertEqual((in_language("zh", printed, steps.next()), steps.used()), (["  ⎿  用时 20 秒 · 12.4k token · 执行 1"], None))  # the one that only said something has none
         steps.read({"chat": "main"})
         self.assertEqual(steps.next(), [])
         steps.works[4] = {**work([run(0, "make"), run(1, "ls")], "done", used={"input_tokens": 20000, "output_tokens": 2000}), "ended": 130.0}
@@ -134,14 +138,14 @@ class ConversationTests(unittest.TestCase):
         rows = list(conversation._apply({"records": [{"seq": 2, "event": "reply", "text": "half", "time": 101.1}], "busy": True,
                                          "live": {"job": "wake", "since": 100.0, "work": 4, "made": 3}}, cursor))
         self.assertEqual([row["event"] if row["event"] != "steps" else row["steps"][0]["step"] for row in rows], ["4.0", "reply", "4.3", "live_now"])
-        self.assertEqual(view.doing(conversation.live, "zh"), "执行 b")
+        self.assertEqual(in_language("zh", view.doing, conversation.live), "执行 b")
 
     def test_a_command_goes_on_after_the_model_and_is_told_when_it_is_over(self):
         host = Host(work([run(0, "make", state="in progress", exit_code=None)]), life={"state": "running"}, chats={"chats": []})
         conversation = self.conversation(host)
         list(conversation._apply({"busy": False, "live": None}, [0]))
         self.assertEqual((conversation.status, conversation.live["step"]["step"]), ("IDLE", "4.0"))
-        chat = bare_chat(conversation=conversation, status="IDLE", identity={"id": "ada"}, live=conversation.live, lang="en")
+        chat = bare_chat(conversation=conversation, status="IDLE", identity={"id": "ada"}, live=conversation.live)
         self.assertTrue(chat._busy())
         text = "".join(text for _, text in chat._working())
         self.assertIn("Run make", text)
@@ -174,7 +178,7 @@ class ConversationTests(unittest.TestCase):
         steps = [read(3, state="failed", lines=None, reason="no object '/3.md'", why="no file"), read(0, output="one\ntwo", lines=2), run(1, "npm test", output="ok\n1 failed", state="failed", exit_code=1, reason="1 failed", seconds=2.5)]
         host = Host(work(steps), records=[{"seq": 1, "event": "user", "text": "go", "time": 99.0, "from_owner": True}])
         conversation = self.conversation(host)
-        chat = bare_chat(conversation=conversation, lang="en", seen=[])
+        chat = bare_chat(conversation=conversation, seen=[])
         conversation.steps.whole = True
         chat._transcript_records = conversation.transcript_records()
         clock = time.strftime("%H:%M:%S", time.localtime(101.0))
@@ -195,7 +199,7 @@ class ConversationTests(unittest.TestCase):
                                                                               {"seq": 2, "event": "user", "text": "go on", "time": 130.0, "from_owner": True}])
         conversation = self.conversation(host)
         seen = [*host.records, *conversation._apply({}, [2])]
-        chat = bare_chat(conversation=conversation, lang="en", seen=seen)
+        chat = bare_chat(conversation=conversation, seen=seen)
         chat._transcript_records = conversation.transcript_records()
         text = chat.transcript_text()
         self.assertEqual((text.count("Stopped"), text.index("Stopped") < text.index("go on")), (1, True))
@@ -205,7 +209,7 @@ class ConversationTests(unittest.TestCase):
         host = Host(work([run(0, "make")], "done", used=used))
         conversation = self.conversation(host)
         seen = conversation._apply({}, [0])
-        chat = bare_chat(conversation=conversation, lang="en", seen=list(seen))
+        chat = bare_chat(conversation=conversation, seen=list(seen))
         host.works = [{**work([run(0, "make")], "done", used={**used, "output_tokens": 2430}), "ended": 130.0}]  # it went on since
         chat._transcript_records = conversation.transcript_records()
         text = chat.transcript_text()
@@ -217,13 +221,30 @@ class ConversationTests(unittest.TestCase):
         used = {"input_tokens": 3000, "output_tokens": 200, "context_tokens": 3200, "context_window": 10000, "context_share": 0.32}
         conversation = self.conversation(Host(work([run(0, "make", state="in progress", exit_code=None)], used=used)))
         list(conversation._apply({"busy": True, "live": {"job": "wake", "since": 100.0, "work": 4, "made": 0}}, [0]))
-        chat = bare_chat(conversation=conversation, status="RUNNING", identity={"id": "ada", "name": "Ada"}, live=conversation.live, lang="en", model="vendor/a-model-with-a-long-name", model_options=None, requests=[], elsewhere=0)
+        chat = bare_chat(conversation=conversation, status="RUNNING", identity={"id": "ada", "name": "Ada"}, live=conversation.live, model="vendor/a-model-with-a-long-name", model_options=None, requests=[], elsewhere=0)
         self.assertIn(" · 3.2k tokens", "".join(text for _, text in chat._working()))
         full = "Ada (ada) · vendor/a-model-with-a-long-name"
         for columns, shown in ((120, f"{full} · Last context 32%"), (80, full)):
             with self.subTest(columns=columns):
                 chat._columns = lambda columns=columns: columns
                 self.assertEqual("".join(text for _, text in chat._status()).strip(), shown)
+
+    def test_a_line_that_is_too_long_goes_on_under_its_text(self):
+        def rows(text, width):
+            stream = io.StringIO()
+            console(None, file=stream, width=width).print(Line(text, style="dim"))
+            shown = stream.getvalue().rstrip("\n").split("\n")
+            self.assertEqual([row.rstrip() for row in Line(text).wrap(console(None), width)], [row.rstrip() for row in shown])  # the transcript breaks it as the chat does
+            self.assertLessEqual(max(map(cells, shown)), width)
+            return [row.rstrip() for row in shown]
+
+        ended = "  ⎿  用时 24 秒 · 44.6k token · 读取 3 · 搜索 1 · 修改 3 · 执行 3 · 网页 1 · 记忆 1"
+        self.assertEqual(rows(ended, 120), [ended])
+        self.assertEqual(rows(ended, 80), ["  ⎿  用时 24 秒 · 44.6k token · 读取 3 · 搜索 1 · 修改 3 · 执行 3 · 网页 1 ·", "     记忆 1"])
+        self.assertEqual(rows("● Run make all\n  ⎿  Exit 1 · it is broken", 18), ["● Run make all", "  ⎿  Exit 1 · it", "     is broken"])
+        self.assertEqual(rows("13:49:11  Worked for 24s · Read 3\n          ⎿  14 lines of it", 26), ["13:49:11  Worked for 24s ·", "          Read 3", "          ⎿  14 lines of", "             it"])
+        self.assertEqual(rows("  ⎿  one two", 8), ["  ⎿  one", "two"])
+        self.assertEqual(rows("\none\n\ntwo", 20), ["", "one", "", "two"])
 
 
 if __name__ == "__main__":

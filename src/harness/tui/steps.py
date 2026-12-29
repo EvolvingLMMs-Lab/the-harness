@@ -11,11 +11,12 @@ import math
 
 from ..agent_text import is_shown, step_text, step_words, steps_done, took_text, used_text, work_text
 from ..core import format as formats
+from ..texts import t
 from ..words import word
 
 IN_PROGRESS = "in progress"
 SHOWN = 100  # steps of a work that are printed of what was before the chat was opened, the last ones
-WIDTH = 160  # characters of what a step is about, and of what became of it
+WIDTH = 160  # columns of what a step is about, and of what became of it
 STYLES = {"failed": "red", "refused": "yellow", "unanswered": "yellow", "cancelled": "yellow"}
 
 
@@ -128,56 +129,56 @@ class Steps:
             yield {"event": "work", "time": max(time, work["ended"] or 0), "work": work}
 
 
-def _head(step, language) -> str:
-    said = step_text(step, language)
-    return " ".join(filter(None, (said["verb"], formats.clip(said["object"], WIDTH))))
+def _head(step) -> str:
+    said = step_text(step)
+    return " ".join(filter(None, (said["verb"], formats.shorten(said["object"], WIDTH))))
 
 
-def _together(steps, language) -> str:
-    return _head(steps[0], language) if len(steps) == 1 else word("steps", "read", language, count=len(steps))
+def _together(steps) -> str:
+    return _head(steps[0]) if len(steps) == 1 else word("steps", "read", count=len(steps))
 
 
-def doing(live, language: str = "en") -> str:
+def doing(live) -> str:
     """The step that it is at, or else what it read last, "" if neither is known."""
     steps = [live["step"]] if live.get("step") else live.get("held")
-    return _together(steps, language) if steps else ""
+    return _together(steps) if steps else ""
 
 
-def lines(record, language: str = "en") -> list:
+def lines(record) -> list:
     """A record as (text, style) lines."""
     if "earlier" in record:
-        return [(f"  {word('step', 'earlier', language, count=record['earlier'])}", "dim")]
+        return [(f"  {word('step', 'earlier', count=record['earlier'])}", "dim")]
     if record["event"] == "work":
-        said, state = work_text(record["work"], language), record["work"]["state"]
-        return [(f"  ⎿  {' · '.join(filter(None, (said['state'], said['text'], formats.clip(said['reason'], WIDTH))))}", {"failed": "red", "done": "dim"}.get(state, "yellow"))]
+        said, state = work_text(record["work"]), record["work"]["state"]
+        return [(f"  ⎿  {' · '.join(filter(None, (said['state'], said['text'], formats.shorten(said['reason'], WIDTH))))}", {"failed": "red", "done": "dim"}.get(state, "yellow"))]
     steps = record["steps"]
-    outcome, style = "" if len(steps) > 1 else step_text(steps[0], language)["outcome"], STYLES.get(steps[0]["state"])
-    return [(f"● {_together(steps, language)}", style or "")] + ([(f"  ⎿  {formats.clip(outcome, WIDTH)}", style or "dim")] if outcome else [])
+    outcome, style = "" if len(steps) > 1 else step_text(steps[0])["outcome"], STYLES.get(steps[0]["state"])
+    return [(f"● {_together(steps)}", style or "")] + ([(f"  ⎿  {formats.shorten(outcome, WIDTH)}", style or "dim")] if outcome else [])
 
 
-def details(record, language: str = "en") -> list:
+def details(record) -> list:
     """(when it began, its first line, the lines under it) of each step, or of a work that is over."""
     if "steps" not in record:
         work = record.get("work") or {}
-        said = [*([work["reason"]] if work.get("why") else []), *(f"{one['name']}: {one['value']}" for one in used_text(work.get("used"), language))]
-        return [(record["time"], line.strip().removeprefix("⎿  "), said) for line, _ in lines(record, language)]
-    return [(one.get("time") or record["time"], *_detail(one, record, language)) for one in record["steps"]]
+        said = [*([work["reason"]] if work.get("why") else []), *(t("line", "about", what=one["name"], said=one["value"]) for one in used_text(work.get("used")))]
+        return [(record["time"], line.strip().removeprefix("⎿  "), said) for line, _ in lines(record)]
+    return [(one.get("time") or record["time"], *_detail(one, record)) for one in record["steps"]]
 
 
-def _detail(step, record, language) -> tuple:
-    said = step_text(step, language)
+def _detail(step, record) -> tuple:
+    said = step_text(step)
     own = "own_tool" in step
     given = step.get("input") if own else step.get("arguments")
     rest = [" ".join(filter(None, (step["own_tool"], step.get("title")) if own else (step.get("path"), step.get("program"))))]
     for name, value in (given.items() if isinstance(given, dict) else ()):
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         rest += [f"{name}: {text}"] if "\n" not in text else [f"{name}:", *(f"  {line}" for line in text.splitlines())]
-    took = took_text(step["seconds"], language) if (step.get("seconds") or 0) >= 0.05 else ""
+    took = took_text(step["seconds"]) if (step.get("seconds") or 0) >= 0.05 else ""
     rest += filter(None, [" · ".join(filter(None, (took, *record.get("models", ()))))])
     rest += [f"⎿  {said['outcome']}"] if said["outcome"] else []
     rest += [f"   {line}" for line in str(step["reason"]).splitlines()] if step.get("why") else []
     output = "" if step_words(step) else str(step.get("output") or "")
     rest += [f"   {line}" for line in output.rstrip().splitlines()]
     if step.get("left_out"):
-        rest.append(f"   {word('step', 'left out', language, count=step['left_out'])}")
-    return f"● {_head(step, language)}", rest
+        rest.append(f"   {word('step', 'left out', count=step['left_out'])}")
+    return f"● {_head(step)}", rest

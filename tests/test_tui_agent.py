@@ -193,7 +193,7 @@ class MainConversationTests(TalkCase):
         found.conversation.about = "/App/terminal/papers"
         self.assertEqual(rename("other"), ["Only a branch can be renamed: this is the window of a workspace"])
         found.conversation = life_view.AgentChat(found.host, found.identity, life_view.BRANCH + self.ask("chat")["records"][0]["id"])
-        self.assertEqual(rename("other"), ["The branch begins with what is said in it next: it can be renamed then"])
+        self.assertEqual(rename("other"), ["The branch begins with what is said next: it can be renamed then"])
         found.conversation.send("instead")
         opened(found.conversation.chat)
         self.assertEqual((rename("Plan B"), found.conversation.title), (["Renamed: Plan B"], "Plan B"))
@@ -311,19 +311,19 @@ class AgentChatTests(unittest.TestCase):
 
     def test_what_was_not_sent_says_why(self):
         self.assertEqual(life_view.lines({"event": "reply", "text": "hi", "state": "not sent", "reason": "no connection"}),
-                         [("answer", "hi"), ("  not sent (no connection)", "red")])
+                         [("answer", "hi"), ("  Not sent (no connection)", "red")])
         conversation = life_view.AgentChat(Answering(), {"id": "default"})
         cursor = [0]
         list(conversation._apply({"records": [{"seq": 1, "event": "reply", "text": "hi", "state": "sending"}]}, cursor))
         again = list(conversation._apply({"records": [{"seq": 1, "event": "reply", "text": "hi", "state": "not sent"}]}, cursor))
-        self.assertEqual([(row["event"], row["text"]) for row in again], [("notice", "— not sent: hi")])
+        self.assertEqual([(row["event"], row["text"]) for row in again], [("notice", "— Not sent: hi")])
 
     def test_what_came_elsewhere_is_told_once(self):
         listed = [{"chat": "main", "title": "Main conversation", "updated": 1},
                   {"chat": "c-1", "title": "Echo · Lin", "updated": 1, "unread": 2, "preview": "old"}]
         conversation = life_view.AgentChat(Answering(chats=lambda: {"chats": listed}), {"id": "default"})
         others = {}
-        self.assertEqual([row["text"] for row in conversation._look(others)], ["Echo · Lin 2 new · /sessions"])
+        self.assertEqual([row["text"] for row in conversation._look(others)], ["Echo · Lin · 2 new · /sessions"])
         self.assertEqual(list(conversation._look(others)), [])
         listed[1].update(updated=2, unread=3, preview="are you there?")
         self.assertEqual([row["text"] for row in conversation._look(others)], ["Echo · Lin: are you there?"])
@@ -331,7 +331,7 @@ class AgentChatTests(unittest.TestCase):
 
     def test_the_model_is_changed_keeping_the_rest_and_followed(self):
         host = Answering()
-        conversation = life_view.AgentChat(host, {"id": "default", "name": "default"})
+        conversation = life_view.AgentChat(host, {"id": "default", "name": "default"}, "c-1")
         self.assertTrue(conversation._sync_meta({"model": "opus-4", "effort": "medium", "model_options": {"thinking": "on"}}))
         conversation.set_model(reasoning_effort="high")
         self.assertEqual(host.posted[-1], ("/api/agent/chats", {
@@ -386,6 +386,38 @@ class AgentChatTests(unittest.TestCase):
         host.url, host.token = self.serve(respond), "tok"
         following = self.follow(life_view.AgentChat(host, {"id": "default", "name": "default"}))
         self.assertTrue(until(lambda: any(row.get("text") == "read" for row in following.records)))
+
+    def test_what_cannot_be_read_is_told_and_what_comes_after_it_is_shown(self):
+        answers = iter([{"records": [{"seq": 1, "event": "reply", "text": "before"}], "newest_seq": 1}, {"records": [{"seq": "x"}]}])
+        host = Answering(chat=lambda: next(answers, {"records": [{"seq": 2, "event": "reply", "text": "after"}]}), chats={"chats": []})
+        conversation = life_view.AgentChat(host, {"id": "default", "name": "default"})
+        with mock.patch.object(conversation.steps, "read", side_effect=KeyError("time")):
+            following = self.follow(conversation)
+            self.assertTrue(until(lambda: any(row.get("text") == "after" for row in following.records)))
+        self.assertEqual([row["text"] for row in following.records if row["event"] == "reply"], ["before", "after"])
+        self.assertTrue(any(row["event"] == "unread" for row in following.records))
+        self.assertFalse(any(row["event"] == "connection" for row in following.records))
+
+    def test_a_host_that_does_not_answer_is_asked_until_it_does_where_it_runs_then(self):
+        down, answer = threading.Event(), {"records": []}
+
+        def chat():
+            if down.is_set():
+                raise OSError("refused")
+            return answer
+
+        host = Answering(chat=chat, life=chat, chats={"chats": []})
+        host.find_again = found = mock.Mock()
+        with mock.patch.object(life_view, "LOST_SECONDS", 0.05), mock.patch.object(life_view, "RETRY_SECONDS", 0.05):
+            following = self.follow(life_view.AgentChat(host, {"id": "default", "name": "default"}))
+            down.set()
+            self.assertTrue(until(lambda: any(row["event"] == "connection" for row in following.records)))
+            answer = {"records": [{"seq": 1, "event": "reply", "text": "after"}]}
+            down.clear()
+            self.assertTrue(until(lambda: any(row.get("text") == "after" for row in following.records)))
+        told = [row for row in following.records if row["event"] == "connection"]
+        self.assertEqual([(row["error"] is None, row.get("host")) for row in told], [(False, None), (True, host)])
+        found.assert_called()
 
     def test_a_file_that_cannot_be_attached_is_not_said_and_files_are_named(self):
         posted = []
