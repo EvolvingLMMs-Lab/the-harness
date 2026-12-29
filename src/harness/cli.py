@@ -2616,13 +2616,14 @@ def _config(words) -> int:
     spec = SCHEMA[section][name_]
     if args.identity:
         host, name = own(args.identity)
+        full = f"{section}.{name_}"  # the host answers by the section's own name, whichever was typed (ghost: agent)
         if args.action == "get":
             found = host.get(f"/api/agent/settings?identity={name}")
-            value = found["values"].get(key, store.get()[section][name_])
+            value = found["values"].get(full, store.get()[section][name_])
         else:
             value = None if args.action == "unset" else _value_of(spec.kind, args.value)
             found = host.post("/api/agent/settings", {"identity": args.identity, "key": key, "value": value})
-            value = found["values"].get(key)
+            value = found["values"].get(full)
     elif args.action == "get":
         value = store.get()[section][name_]
     elif args.action == "set":

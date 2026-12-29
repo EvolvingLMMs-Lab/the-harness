@@ -192,6 +192,31 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(refused.exception.fix, f"the-harness config unset {self.KEY}")
                 self.assertEqual(self.kept(), kept)
 
+    def test_a_setting_named_by_its_sections_other_name_reads_the_identitys_value(self):
+        import json
+
+        class Host:
+            def __init__(self):
+                self.own, self.sent = {}, []
+
+            def get(self, path):
+                return {"values": {"agent.wakes_at_once": 4, **self.own}, "own": self.own}
+
+            def post(self, path, body):
+                self.sent.append(body)
+                self.own = {"agent.wakes_at_once": body["value"]}
+                return self.get(path)
+
+        host = Host()
+        with patch("harness.host.Host.connect", return_value=host):
+            # ghost is another name of the section agent: the host answers by the one name it has.
+            status, text = self.config("set", "ghost.wakes_at_once", "12", "--identity", "work", "--json")
+            self.assertEqual((status, json.loads(text)["value"]), (0, 12))
+            self.assertEqual(self.config("set", "ghost.wakes_at_once", "12", "--identity", "work")[1],
+                             "ghost.wakes_at_once = 12 for work\n")
+            for name in ("ghost.wakes_at_once", "agent.wakes_at_once"):
+                self.assertEqual(self.config("get", name, "--identity", "work")[1], "12\n")
+
     def test_an_identity_value_equal_to_the_one_it_would_have_is_not_marked_changed(self):
         import json
 
