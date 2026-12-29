@@ -128,9 +128,9 @@ export function branchesUnread(t, open = null) {
     return (t.branches || []).reduce((sum, b) => sum + (b.chat === open ? 0 : b.unread || 0), 0)
 }
 
-// When something was said last in any of its conversations, and what.
+// When something was said last in any of its conversations that are shown, and what.
 export function latest(t) {
-    return (t.branches || []).reduce((last, b) => b.updated > last.time ? { time: b.updated, preview: plain(b.preview) } : last, { time: t.time, preview: t.preview })
+    return (t.branches || []).filter(b => !b.hidden).reduce((last, b) => b.updated > last.time ? { time: b.updated, preview: plain(b.preview) } : last, { time: t.time, preview: t.preview })
 }
 
 export function visibleThreads(threads, search = '') {

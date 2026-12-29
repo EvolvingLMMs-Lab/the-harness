@@ -194,6 +194,9 @@ describe('Talk conversations', () => {
         assert.deepEqual(visibleThreads([other,branch,main]),[main,other])
         assert.deepEqual(visibleThreads([other,branch,main],'tea'),[main])
         assert.deepEqual(latest(main),{ time:30, preview:'ready' })
+        branches[0].hidden = true // a branch that is not shown says nothing in the row
+        assert.deepEqual(latest(main),{ time:10, preview:'hi' })
+        delete branches[0].hidden
         main.elsewhere = branchesUnread(main)
         assert.equal(unread(main),4)
         assert.equal(unreadTotal([main,branch,other]),4)
