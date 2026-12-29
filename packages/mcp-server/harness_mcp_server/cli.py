@@ -14,6 +14,13 @@ import sys
 from .server import McpServer, http_server, serve_stdio
 
 
+def _port(text: str) -> int:
+    port = int(text)
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"a port is 0 to 65535, not {text}")
+    return port
+
+
 def main(arguments) -> int:
     arguments = list(arguments)
     if arguments[:1] == ["serve"]:
@@ -24,7 +31,7 @@ def main(arguments) -> int:
                                                  "127.0.0.1. (the-harness mcp list | add | remove | test manage the "
                                                  "MCP servers the agent uses.)")
     parser.add_argument("--http", action="store_true", help="serve streamable HTTP at http://127.0.0.1:PORT/mcp")
-    parser.add_argument("--port", type=int, default=None, help="the HTTP port (default 8790; 0: any free port)")
+    parser.add_argument("--port", type=_port, default=None, help="the HTTP port (default 8790; 0: any free port)")
     args = parser.parse_args(list(arguments))
     if args.port is not None and not args.http:
         parser.error("--port goes with --http")

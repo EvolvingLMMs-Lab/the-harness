@@ -397,5 +397,18 @@ class LazyHostTest(unittest.TestCase):
         self.assertEqual(len(made), 1)
 
 
+class CommandLineTest(unittest.TestCase):
+    def test_a_port_out_of_range_is_a_usage_error(self):
+        import contextlib
+        from harness_mcp_server import cli
+        for port in ("65536", "-1"):
+            with self.subTest(port=port):
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as stopped:
+                    cli.main(["serve", "--http", f"--port={port}"])
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("a port is 0 to 65535", errors.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
