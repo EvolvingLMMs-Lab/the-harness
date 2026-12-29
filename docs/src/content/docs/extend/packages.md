@@ -18,8 +18,8 @@ in the repository.
 name = "mine"
 version = "0.1.0"
 summary = "Save and export documents in the editors this team uses"
-harness = ">=1.0,<2"              # the versions of The Harness it works with
-depends = { computer = "^1.0" }   # other packages, by name and range
+harness = ">=0.93,<2"             # the versions of The Harness it works with
+depends = { computer = "^0.10" }  # other packages, by name and range
 platforms = ["windows", "macos", "linux"]
 license = "MIT"
 homepage = "https://github.com/you/mine"
