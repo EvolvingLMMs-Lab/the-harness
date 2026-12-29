@@ -84,11 +84,14 @@ def extract(source: bytes | Path, mime_type: str, *, name: str, uri: str, most_t
     """Read the text of a file called `name`, whose original is at `uri`: at most `most_text` characters, and of pages without text images of at most `room`
     characters of base64 together; 0 for a model that sees none. A file that cannot be read raises nothing. If `stopped` says so it is given up."""
     kind = kind_of(mime_type, name)
-    data = source if isinstance(source, bytes) else Path(source).read_bytes()
+    try:
+        data = source if isinstance(source, bytes) else Path(source).read_bytes()
+    except OSError as error:
+        return Extracted(missing=[Missing(WHOLE, f"it cannot be read: {error.strerror or type(error).__name__}")])
     if kind is None:
         return Extracted(missing=[Missing(WHOLE, "it is no document that a program here reads")])
     if kind == "":
-        called = NOT_READ.get(mime_type) or NOT_READ[NOT_READ_ENDS[name.rpartition(".")[2].lower()]]
+        called = NOT_READ.get(mime_type.partition(";")[0].strip().lower()) or NOT_READ[NOT_READ_ENDS[name.rpartition(".")[2].lower()]]
         return Extracted(missing=[Missing(WHOLE, f"it is {called}, which no program here reads")])
     if kind == "text" and (said := _utf8(data)) is not None:
         found = {"text": said[:most_text], "missing": [Missing(f"what follows after {most_text} characters", "it is longer than what can be given")] if len(said) > most_text else []}

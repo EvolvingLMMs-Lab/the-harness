@@ -123,6 +123,14 @@ class EntranceTests(unittest.TestCase):
                 self.assertEqual((found.blocks, [one.where for one in found.missing]), ([], ["the whole file"]))
                 self.assertIn(why, found.missing[0].why)
 
+    def test_a_type_with_parameters_and_a_file_that_is_gone(self):
+        found = extract(b"test", 'application/msword; name="file.doc"', name="file.dat", uri="/file.dat", most_text=100)
+        self.assertEqual((found.blocks, found.missing), ([], [Missing("the whole file", "it is an old Word format, which no program here reads")]))
+        with tempfile.TemporaryDirectory() as folder:
+            found = extract(Path(folder) / "gone.txt", "text/plain", name="gone.txt", uri="/gone.txt", most_text=100)
+        self.assertEqual((found.blocks, [one.where for one in found.missing]), ([], ["the whole file"]))
+        self.assertIn("it cannot be read", found.missing[0].why)
+
     def test_how_a_file_is_read(self):
         for mime_type, name, kind in (("application/octet-stream", "a.docx", "docx"), (DOCX, "a", "docx"), ("application/vnd.ms-excel", "a.csv", "text"), ("image/png", "a.png", None),
                                       ("application/vnd.ms-excel", "a.xls", "sheets"), ("text/html; charset=utf-8", "a", "html"), ("video/mp4", "a.mp4", None)):
