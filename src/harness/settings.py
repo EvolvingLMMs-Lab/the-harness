@@ -630,13 +630,16 @@ def check(section: str, key: str, value):
     if kind in ("int", "float"):
         if isinstance(value, bool):
             raise ValueError(f"{section}.{key} is a number")
+        low, high = bounds
         try:
             number = int(value) if kind == "int" else float(value)
         except (TypeError, ValueError):
             raise ValueError(f"{section}.{key} is a number") from None
-        if kind == "int" and float(value) != number:
+        except OverflowError:  # an infinity
+            raise ValueError(f"{section}.{key} is between {low} and {high}") from None
+        # Only a float has a part after the point to lose; an int of any size is whole (and may be too large for a float).
+        if kind == "int" and isinstance(value, float) and value != number:
             raise ValueError(f"{section}.{key} is a whole number")
-        low, high = bounds
         if not low <= number <= high:
             raise ValueError(f"{section}.{key} is between {low} and {high}")
         return number

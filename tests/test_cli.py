@@ -232,6 +232,26 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(refused.exception.code, "setting_value", typed)
             self.assertIn("true or false", str(refused.exception))
 
+    def test_a_number_too_large_for_a_float_is_refused_as_out_of_range(self):
+        from harness import settings
+        from harness.problems import Problem
+
+        huge = 10 ** 310
+        for typed in (str(huge), str(-huge)):
+            with self.assertRaises(Problem) as refused:
+                self.config("set", "limits.max_steps", typed, "--json")
+            self.assertEqual((refused.exception.code, refused.exception.reason),
+                             ("setting_value", "limits.max_steps is between 0 and 10000"))
+        # The same refusal whatever gives the value: a number, or its digits.
+        for value in (huge, str(huge), -huge, float("inf"), 10001):
+            with self.assertRaisesRegex(ValueError, "limits.max_steps is between 0 and 10000"):
+                settings.check("limits", "max_steps", value)
+        with self.assertRaisesRegex(ValueError, "is a whole number"):
+            settings.check("limits", "max_steps", 2.5)
+        with self.assertRaisesRegex(ValueError, "is a number"):
+            settings.check("limits", "max_steps", float("nan"))
+        self.assertEqual((settings.check("limits", "max_steps", "25"), settings.check("limits", "max_steps", 25.0)), (25, 25))
+
     def test_an_identity_value_equal_to_the_one_it_would_have_is_not_marked_changed(self):
         import json
 
