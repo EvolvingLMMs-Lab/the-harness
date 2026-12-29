@@ -645,7 +645,7 @@ app.openSettingsFor = async (section, identityId, opts = null) => {
 }
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
-app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
+app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), app.reloadIdentities()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
 
 // ── the views ──
 function openCalendar(at = {}) {
@@ -794,10 +794,14 @@ function avatarFields(current) {
     }
 }
 
+// The partners, and what is shown of the open one. A list does not choose who is open: that stays as it is while the partner is there, also when
+// another window or the command line made another one the current one. True: it was no longer there, and the one in its place is still to be opened.
 async function loadIdentity(preloaded) {
+    const id = app.identity.id, epoch = identityEpoch
     const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
+    if (epoch !== identityEpoch) return false // it was asked for before the open one was chosen, and may not know it
     const raw = Array.isArray(rows) ? rows : rows.identities || []
-    const current = raw.find((i) => i.current && !i.moved) || raw.find((i) => !i.moved) || raw.find((i) => i.current) || raw[0]
+    const current = raw.find((i) => i.id === id && !i.moved) || raw.find((i) => i.current && !i.moved) || raw.find((i) => !i.moved) || raw.find((i) => i.current) || raw[0]
     if (current) {
         const prevId = app.identity && app.identity.id
         const prevName = app.identity && app.identity.name
@@ -818,6 +822,7 @@ async function loadIdentity(preloaded) {
     }
     app.identities = sortIdentities(raw, app.identity.id)
     app.refreshShell?.()
+    return !!id && app.identity.id !== id
 }
 
 async function useIdentity(id, { destination, tab } = {}) {
@@ -857,7 +862,11 @@ async function useIdentity(id, { destination, tab } = {}) {
 }
 app.switchIdentity = useIdentity
 // The identities changed (one was renamed, restored or made): the list of them again.
-app.reloadIdentities = async () => { await loadIdentity(); sidebar.draw(app); settings.syncIdentityChrome(app); if (app.view === 'chat') composer.draw(app) }
+app.reloadIdentities = async () => {
+    const replaced = await loadIdentity()
+    sidebar.draw(app); settings.syncIdentityChrome(app); if (app.view === 'chat') composer.draw(app)
+    if (replaced) await useIdentity(app.identity.id, { destination: () => app.shell.page })
+}
 app.afterRetire = async (id) => {
     const wasActive = app.identity.id === id
     await loadIdentity()
