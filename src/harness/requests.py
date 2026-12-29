@@ -66,6 +66,15 @@ def allowed(rule: dict) -> bool:
     return rule["held"] == ALLOW if rule["held"] else rule["who"] != "nobody"
 
 
+def plain(one: dict, allow: bool):
+    """What it is to allow what is requested this once, or to refuse it, as an answer of the box. Of a permission that a model asks for itself it is the
+    option of that kind, (CHOOSE, its id), and None if it has none."""
+    if "options" not in one:
+        return ONCE if allow else REFUSE
+    wanted = "allow_once" if allow else "reject_once"
+    return next(((CHOOSE, option["optionId"]) for option in one["options"] if option.get("kind") == wanted), None)
+
+
 def rule_text(rule: dict) -> str:
     """Who may do it without asking, as it is once what is decided has entered."""
     who = "nobody" if not allowed(rule) else "agent" if rule["who"] == "nobody" else rule["who"]

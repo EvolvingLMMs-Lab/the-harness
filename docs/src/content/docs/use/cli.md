@@ -14,8 +14,8 @@ harness                              # the chat
 the-harness "explain this folder"        # the chat, started with that message
 the-harness -p "what changed today?"     # answer and exit
 git diff | the-harness -p "review this"  # what is piped in goes with the question
-the-harness -c                           # go on with the most recent chat
-the-harness -r "trip notes"              # go on with a chat, by its id or title; -r alone lists them
+the-harness -c                           # open the main conversation
+the-harness -r "trip notes"              # open a conversation, by its id or title; -r alone lists them
 ```
 
 A word that is no command is the chat's first message. One word that is close to a command
@@ -23,12 +23,13 @@ is taken for a slip: `harness udpate` prints `Did you mean harness update?` and 
 status 2, starting nothing. `the-harness --help` lists the commands on one screen, and
 `the-harness COMMAND --help` describes one.
 
-`-p` (`--print`) answers without the chat on screen: the agent identity takes the question
-in a chat of its own (`-c`: in its most recent chat, `-r CHAT`: in that one), and the
-command ends when its turn is over, with status 0 when it answered. `--output-format` is
-`text` (the answer), `json` (one object: `result`, `is_error`, `session_id`, `identity`) or
-`stream-json` (every record of the turn as a line, then that object). `--model ENTRY` uses
-another model of the model list for that chat. Ctrl+C stops the turn.
+`-p` (`--print`) answers without the chat on screen: the question is a message in the main
+conversation with the agent identity, and the command ends when its turn is over, with
+status 0 when it answered. `--output-format` is `text` (the answer), `json` (one object:
+`result`, `is_error`, `session_id`, `identity`) or `stream-json` (every record of the turn as
+a line, then that object). Ctrl+C stops the turn. `the-harness run "question" -p --model MODEL`
+answers once with another model, and `the-harness agent say "text" --chat CHAT` is a message
+in another conversation.
 
 | Command | |
 |---|---|
@@ -48,7 +49,7 @@ Two commands of packages share a name with these: `the-harness config EXPERIMENT
 evaluation package's (an experiment's resolved configuration), and `the-harness status` with
 service names or `--deploy` is the `local-models` package's (the services of a deploy).
 
-Put options after their command: `the-harness run "task" --model MODEL`. A continuation, in either the terminal or `the-harness run`, keeps its saved model, workspace and run settings; omit new-conversation options such as `--model`, `--effort` and `--folder`. In an open terminal, `/effort LEVEL` changes that conversation; `/model` selects only new ones. Restarting an ended session requires its saved model entry to remain enabled. The terminal's `--agent` also rejects `--model` and `--effort`; an external agent task can use `the-harness run "task" --agent NAME --effort LEVEL`.
+Put options after their command: `the-harness run "task" --model MODEL`. A continuation, in either the terminal or `the-harness run`, keeps its saved model, workspace and run settings; omit new-conversation options such as `--model`, `--effort` and `--folder`. In an open terminal, `/effort LEVEL` changes that conversation; `/model` selects only new ones; in the conversation with an agent identity, both change the identity's. Restarting an ended session requires its saved model entry to remain enabled. The terminal's `--agent` also rejects `--model` and `--effort`; an external agent task can use `the-harness run "task" --agent NAME --effort LEVEL`.
 
 ## One task: harness run
 

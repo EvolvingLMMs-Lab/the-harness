@@ -10,8 +10,8 @@ usage: harness ["first message"]     the chat with the agent on this computer
        the-harness COMMAND ...          harness COMMAND --help says more
 
   -p, --print                 print the answer and exit (--output-format text | json | stream-json)
-  -c, --continue              go on with the most recent chat
-  -r, --resume [CHAT]         go on with a chat (its id or title); alone: choose one
+  -c, --continue              open the main conversation
+  -r, --resume [CHAT]         open a conversation (its id or title); alone: choose one
       --model MODEL           the model for this chat (an entry of the model list)
       --identity ID           the agent identity (default: the current one)
   -v, --version               the version
