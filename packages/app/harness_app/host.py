@@ -88,13 +88,7 @@ def _elsewhere() -> list:
 
 
 def elsewhere(server, body):
-    """The OpenClaw and Hermes agents on this computer ("bring it over"); POST {kind}: a new
-    identity from one: its name and who it is."""
-    kind = _one(body, "kind")
-    if kind:
-        from harness_agent.identity.take import import_from
-
-        return import_from(str(kind))
+    """The OpenClaw and Hermes agents on this computer, that `/api/agent/take` {action: import, kind} brings over."""
     return {"found": _elsewhere()}
 
 

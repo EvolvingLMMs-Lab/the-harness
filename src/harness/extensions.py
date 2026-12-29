@@ -55,7 +55,6 @@ by name and imports no package itself. A host module may define:
                                       (world.Model of the agent package)
     Agent                             harness.sdk.Agent: an identity in Python (the agent package's)
     elsewhere() -> list               agents of other products on this computer ([{kind, folder}])
-    bring_over(kind) -> dict          a new identity from one of them (the first run offers it)
     background(server)               a service with start(), close(), and keep_alive().
                                      Optionally registered(run, conversation) is called
                                      after session registration, before execution.

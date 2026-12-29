@@ -5,7 +5,7 @@
 import { esc, tt, usd } from '../i18n.js'
 import { post, get } from '../api.js'
 import { $$, on, dialog, closeDialog, press, toast, row, mark, lock } from '../ui.js'
-import { importDialog } from '../onboarding.js'
+import { importDialog } from '../new_agent.js'
 
 let c = null
 

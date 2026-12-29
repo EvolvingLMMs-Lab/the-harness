@@ -26,6 +26,9 @@ class ConfigurationRecoveryTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.update(HARNESS_DATA=str(self.directory), HARNESS_HOME=str(self.directory / "cache"),
                           HARNESS_PACKAGE_ROOTS="")
+        there_is_an_agent = patch("harness.cli._identity", return_value={"id": "ada", "name": "Ada"})  # else the chat asks for one first
+        there_is_an_agent.start()
+        self.addCleanup(there_is_an_agent.stop)
 
     def listed(self, *rows):
         (self.directory / "models.json").write_text(json.dumps(rows), encoding="utf-8")

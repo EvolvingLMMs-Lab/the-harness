@@ -7,14 +7,10 @@ import base64
 import hashlib
 import io
 import json
-import shutil
 import struct
-import subprocess
 import unittest
 import zlib
 from contextlib import redirect_stdout
-from pathlib import Path
-from unittest import mock
 
 import test_life_agent  # noqa: F401  (the paths of the packages)
 from earlier_agent import before_consent, only_accessories
@@ -30,19 +26,28 @@ from harness_avatar import MountSpec, SkinMountState, create_iris_skin, mint_ass
 from test_life_chat import PERSON_THERE, TalkCase
 from test_life_world import until
 
-ROOT = Path(__file__).resolve().parents[1]
-RECIPE_JS = ROOT / "packages/app/ui/static/js/partner_recipe.js"
 MADE_OF = ["behavior_tree", "blackboard", "memory"]
 LOOK = ["hair", "clothes", "face", "eyes"]
 EVE = {"platform": "test", "account": "eve"}
+ADA = {"hair": "quiff", "wear": "school", "face": "base", "eyes": "base", "decor": "music"}
 PLAIN = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
 def picture(decor, colors=None, **look):
-    """A PNG as the page where an agent is dressed saves it."""
-    recipe = {"version": 6, "variation": 1, "seed": "abc", "birthSeed": "5" * 64, "template": -1, "hair": "bob", "bangs": "bowl", "wear": "tee", "face": "base", "eyes": "base"}
-    data = json.dumps(recipe | look | {"decor": decor, "colors": {"hair.main": "#101010"} | {f"decor.{part}": color for part, color in (colors or {}).items()}}).encode()
+    """A PNG as the page where an agent is dressed saves it, with what is worn there."""
+    chosen, seeds = {"hair": "bob", "bangs": "bowl", "wear": "tee", "face": "base", "eyes": "base"} | look, {"seed": look.get("seed", "abc"), "birthSeed": "5" * 64, "template": -1}
+    return worn_as([{"hair": chosen["hair"], "bangs": chosen["bangs"], "colors": {"main": "#101010"}} | seeds, *({field: chosen[field]} | seeds for field in ("wear", "face", "eyes")),
+                    *({"decor": one, "colors": {part: color for part, color in (colors or {}).items() if part in accessories.parts("decor", one)}} for one in decor)])
+
+
+def worn_as(value):
+    """A PNG with this in the chunk where what is worn is."""
+    data = json.dumps(value).encode()
     return PLAIN[:-12] + struct.pack(">I", len(data)) + b"gbRC" + data + struct.pack(">I", zlib.crc32(b"gbRC" + data)) + PLAIN[-12:]
+
+
+def decor(png):
+    return [one["content"]["decor"] for one in look.worn_with(png) if "decor" in one["content"]]
 
 
 def without_a_look(name):
@@ -129,12 +134,14 @@ class BeginningTests(AccessoryCase):
         other = self.new("dee", avatar_preset="#ff6b9d")
         self.assertEqual((self.content(other, "/Agent/color")["color"], self.row("dee")["avatar_preset"], self.row("dee")["has_avatar"]), ("#ff6b9d", "#ff6b9d", False))
 
-    @unittest.skipUnless(shutil.which("node"), "no node")
-    def test_the_look_of_an_id_is_the_one_that_is_drawn(self):
-        ids = ["default", "ada", "蓝蓝", "a😀", *(f"partner-{number}" for number in range(300))]
-        script = f"import {{ birthFace, wornBy }} from {json.dumps(RECIPE_JS.as_uri())}\nconsole.log(JSON.stringify({json.dumps(ids)}.map(id => wornBy(birthFace(id)))))"
-        drawn = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, encoding="utf-8", check=True, timeout=120).stdout
-        self.assertEqual([[{"name": one["name"]} | {name: value for name, value in one["content"].items() if name != "title"} for one in look.born_with(id)] for id in ids], json.loads(drawn))
+    def test_the_look_of_an_id_is_always_the_same_and_can_be_drawn(self):
+        born = {id: look.born_with(id) for id in ("default", "ada", "蓝蓝", "a😀", *(f"partner-{number}" for number in range(300)))}
+        for id, worn in born.items():
+            self.assertEqual((look.born_with(id), look.named(one["content"] for one in worn)), (worn, worn))
+            self.assertEqual([one["name"] for one in worn][:4], LOOK)
+        of_ada = {name: value for one in born["ada"] for name, value in one["content"].items() if name in accessories.DRAWN}
+        self.assertEqual(of_ada, ADA)  # an agent that has not begun keeps its look when the program is another
+        self.assertGreater(len({json.dumps([one["content"].get(field) for one in worn for field in ("hair", "wear")]) for worn in born.values()}), 100)
 
 
 class ProgramTests(AccessoryCase):
@@ -303,7 +310,7 @@ class PersonTests(AccessoryCase):
         saved = self.dress(take_off=["round"], wear=[{"name": "round", "decor": "crown"}])
         self.assertEqual(([one["program"] for one in saved["refused"]], saved["refused"][0]["name"]), (["wear"], "round"))
         self.assertEqual((self.accessories(self.cy), self.content(self.cy, "/round-2")["decor"]), (["beret"], "crown"))  # each is asked for itself, and the gift is there
-        self.assertEqual(look.recipe((self.cy.identity.directory / "avatar.png").read_bytes())["decor"], ["round", "beret"])  # the picture of its card is of what it wears
+        self.assertEqual(decor((self.cy.identity.directory / "avatar.png").read_bytes()), ["round", "beret"])  # the picture of its card is of what it wears
         self.cy = self.restarted(self.cy)
         self.assertEqual(self.dress(wear=[{"name": "tie", "decor": "tie"}])["refused"][0]["program"], "wear")
         self.assertIn("tie", self.names(self.cy))
@@ -407,9 +414,9 @@ class PersonTests(AccessoryCase):
 
     def test_whoever_adopts_it_begins_with_what_it_wears_now(self):
         self.dress(take_off=["round", "beret", "hair", "eyes"], wear=[{"name": "crown", "decor": "crown", "colors": {"crown": "#abcdef"}}, {"name": "hair", "hair": "long", "colors": {"main": "#111111"}}])
-        recipe = look.recipe(take.collect(Identity("cy"))["avatar.png"])
-        self.assertEqual((recipe["decor"], recipe["colors"], recipe["hair"], recipe["wear"], "eyes" in recipe, "bangs" in recipe),
-                         (["crown"], {"hair.main": "#111111", "decor.crown": "#abcdef"}, "long", "tee", False, False))
+        worn = {one["name"]: one["content"] for one in look.worn_with(take.collect(Identity("cy"))["avatar.png"])}
+        self.assertEqual((sorted(worn), worn["crown"]["colors"], worn["hair"]["hair"], worn["hair"]["colors"], "bangs" in worn["hair"], worn["clothes"]["wear"]),
+                         (["clothes", "crown", "face", "hair"], {"crown": "#abcdef"}, "long", {"main": "#111111"}, False, "tee"))
         card = self.root / "cy.png"
         take.share_card(Identity("cy"), card, confirm=lambda _preview: True)
         with redirect_stdout(io.StringIO()):
@@ -451,6 +458,12 @@ class EarlierTests(AccessoryCase):
         life = self.service.life("cy")
         self.settled(life)
         self.assertEqual(list(self.worn(life)), [*LOOK, "sun"])
+
+    def test_a_picture_that_an_earlier_version_drew_is_worn_as_it_is(self):
+        drawn = worn_as({"version": 6, "variation": 1, "hair": "bob", "wear": "robe", "face": "base", "eyes": "base", "decor": ["sun"], "colors": {}})
+        self.earlier("cy", avatar_bytes=drawn, avatar_source="generated")
+        self.settled(self.service.life("cy"))
+        self.assertEqual(self.row("cy")["picture"], hashlib.sha256(drawn).hexdigest())
 
     def test_one_without_a_picture_gets_those_of_its_look(self):
         id = without_a_look("music")

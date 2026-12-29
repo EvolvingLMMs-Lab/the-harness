@@ -117,7 +117,7 @@ class CommonsMemberCleanupTests(unittest.TestCase):
         self.assertNotIn("p-beta", self.space._presence_map)
         self.assertEqual([m["id"] for m in other_space.members()], ["beta"])
 
-    def test_host_delete_retire_and_setup_detach_commons_even_without_live_entry(self):
+    def test_host_delete_and_retire_detach_commons_even_without_live_entry(self):
         # 1) delete
         state.create("tempbot")
         self.space.register_member("tempbot", "TempBot", presence="here", online=True)
@@ -144,16 +144,7 @@ class CommonsMemberCleanupTests(unittest.TestCase):
         self.assertNotIn("retiredbot", self.space._feed_listeners)
         self.assertNotIn("p-ret", self.space._presence_map)
 
-        # 3) setup replacing untouched default
-        state.create("default")
-        self.space.register_member("default", "default", online=True)
-        self.space.register_feed_listener("default", lambda _deltas: None)
-        host.identity_change(server, {"action": "setup", "id": "default", "new_id": "nova", "name": "Nova"})
-        self.assertNotIn("default", state.identities())
-        self.assertEqual([m["id"] for m in self.space.members()], [])
-        self.assertNotIn("default", self.space._feed_listeners)
-
-        # 4) delete does not lazily start Commons when _commons is None
+        # 3) delete does not lazily start Commons when _commons is None
         state.create("lazybot")
         lazy_server = SimpleNamespace(background={"agent": _StubService(None)})
         host.identity_change(lazy_server, {"action": "delete", "id": "lazybot"})

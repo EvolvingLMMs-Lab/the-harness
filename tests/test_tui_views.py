@@ -597,7 +597,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("spent           $1.25 in the last 30 days, 40 calls", text)
         self.assertTrue(all("identity=work" in call.args[0] for call in host.get.call_args_list))
 
-    async def test_a_new_identity_is_asked_who_it_is_and_nothing_else_of_what_it_does(self):
+    async def test_a_new_identity_is_made_with_the_one_form(self):
         host = mock.Mock()
         host.get.side_effect = lambda path: [{"id": "neon", "name": "Neon", "current": True}] if path.endswith("/identities") else {}
         picks, options = iter([("n", 0), None]), []
@@ -606,12 +606,67 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             options.append(given)
             return next(picks)
 
-        with mock.patch.object(views, "browse", side_effect=browse), \
-                mock.patch.object(views, "ask", side_effect=answered("ada", "Ada", "", "2", "A careful editor.")):
+        with mock.patch.object(views, "browse", side_effect=browse), mock.patch("harness.tui.new_agent.new_agent", new=mock.AsyncMock()) as form:
             await tui_settings.identities_view(host, "neon")
-        host.post.assert_called_once_with("/api/agent/identity", {"action": "new", "id": "ada", "name": "Ada", "limit": 2.0,
-                                                                  "text": "A careful editor."})
-        self.assertEqual(options[0]["keys"], ["n", "r", "x"])
+        self.assertEqual((form.await_args.args[0], options[0]["keys"]), (host, ["n", "r", "x"]))
+
+
+class NewAgentTests(unittest.IsolatedAsyncioTestCase):
+    """The form for a new agent (new_agent.py): what it shows is what the host says there is to choose."""
+
+    NAMED = {name: {"zh": name, "en": name} for name in ("Title", "Called", "Look", "Runs on", "Who", "Mood", "Tags", "You", "Folder", "Money", "Red", "Calm", "Dry")}
+    OFFERED = {"title": NAMED["Title"], "fields": [
+        {"id": "name", "kind": "text", "label": NAMED["Called"], "required": True}, {"id": "avatar", "kind": "avatar", "label": NAMED["Look"], "options": [{"id": "red", "label": NAMED["Red"]}]},
+        {"id": "text", "kind": "persona", "label": NAMED["Who"]}, {"id": "limit", "kind": "money", "label": NAMED["Money"], "more": True}],
+        "persona": [{"id": "mood", "kind": "one", "label": NAMED["Mood"], "value": "calm", "options": [{"id": "calm", "label": NAMED["Calm"]}, {"id": "dry", "label": NAMED["Dry"]}]},
+                    {"id": "tags", "kind": "some", "most": 1, "label": NAMED["Tags"], "value": [], "options": [{"id": "calm", "label": NAMED["Calm"]}, {"id": "dry", "label": NAMED["Dry"]}]},
+                    {"id": "you", "kind": "text", "label": NAMED["You"], "value": "Alex"}]}
+
+    async def form(self, picks, answers, post=None):
+        from harness.tui.new_agent import new_agent
+
+        host, lists, picks = mock.Mock(), [], iter(picks)
+        host.get.return_value = self.OFFERED
+        host.post.side_effect = post or (lambda path, body, *_: {"text": "Drafted."} if path.endswith("presets") else {"identity": "ada", "name": "Ada"})
+
+        async def browse(title, rows, **given):
+            lists.append((title, [getattr(row, "text", row) for row in rows]))
+            picked = next(picks)
+            return None if picked is None else ("enter", picked)
+
+        with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "ask", side_effect=answered(*answers)), mock.patch.object(views, "failed", new=mock.AsyncMock()) as failed:
+            made = await new_agent(host, "en")
+        return made, host, lists, failed
+
+    async def test_what_is_chosen_is_sent_as_it_is(self):
+        made, host, lists, _ = await self.form([0, 3, 3, 4], ["Ada", "7"])
+        self.assertEqual(made, {"id": "ada", "name": "Ada"})
+        self.assertEqual((lists[0][0], [row.split("  ")[0] for row in lists[0][1]]), ("Title", ["Called", "Look", "Who", "More", "Create"]))
+        self.assertEqual([row.split("  ")[0] for row in lists[2][1]], ["Called", "Look", "Who", "Money", "Create"])
+        self.assertEqual(host.post.call_args.args[:2], ("/api/agent/identity", {"action": "new", "lang": "en", "name": "Ada", "limit": 7.0}))
+
+    async def test_a_persona_is_drafted_from_the_choices(self):
+        made, host, _, _ = await self.form([0, 2, 4, None, 4], ["Ada", "Drafted, and mine."])
+        self.assertEqual([call.args[:2] for call in host.post.call_args_list], [
+            ("/api/agent/presets", {"action": "synthesize", "persona": {"mood": "calm", "tags": [], "you": "Alex"}, "name": "Ada", "lang": "en"}),
+            ("/api/agent/identity", {"action": "new", "lang": "en", "name": "Ada", "text": "Drafted, and mine."})])
+
+    async def test_a_name_that_is_needed_is_asked_for_and_a_refusal_keeps_what_was_chosen(self):
+        answers = iter([ValueError("no"), {"identity": "ada", "name": "Ada"}])
+
+        def post(*_):
+            if isinstance(answer := next(answers), Exception):
+                raise answer
+            return answer
+
+        made, host, _, failed = await self.form([4, 4, 4], ["Ada"], post)
+        self.assertEqual((made["id"], failed.await_count, host.post.call_count), ("ada", 1, 2))
+        self.assertEqual(host.post.call_args_list[0], host.post.call_args_list[1])
+
+    async def test_left_nothing_is_made(self):
+        made, host, _, _ = await self.form([None], [])
+        self.assertIsNone(made)
+        host.post.assert_not_called()
 
 
 class BrowseTests(unittest.IsolatedAsyncioTestCase):

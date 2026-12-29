@@ -97,6 +97,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_package_layout",
     "test_agent_take",
     "test_agent_tasks",
+    "test_agent_creation",
     "test_life_agent",
     "test_life_pages",
     "test_life_chat",

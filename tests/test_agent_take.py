@@ -111,7 +111,7 @@ class Take(TestCase):
         refused = take.share(identity, str(self.root / "out"), confirm=lambda preview: False, log=lambda text: None)
         self.assertTrue(refused["needs_consent"])
         self.assertFalse((self.root / "out").exists())
-        identity.begin_with(f"my key is {MODEL_KEY}")
+        identity.begin_with(text=f"my key is {MODEL_KEY}")
         with self.assertRaisesRegex(ValueError, "credential"):
             take.share(identity, str(self.root / "out"), confirm=lambda preview: True, log=lambda text: None)
 

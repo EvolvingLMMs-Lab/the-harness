@@ -191,19 +191,6 @@ class BeginningTests(AgentCase):
         with mock.patch.object(Own, "given_path", gone):
             self.assertNotIn("The record ", "\n".join(entry["text"] for entry in self.said_to(life)))
 
-    def test_the_first_agent_is_set_up(self):
-        Identity("default")
-        self.settled(self.service.life("default"))
-        host.api["identity"](self.server, {"action": "setup", "id": "default", "name": "Neo", "text": self.TEXT, "limit": 7})
-        life = self.service.life("default")
-        self.settled(life)
-        self.assertEqual((self.content(life, "/Agent/memory/1")["text"], life.identity.name, life.world_model.change()["limit"]), (self.TEXT, "Neo", 7))
-        self.assertIn("Neo", self.facts_for(life))
-        with self.assertRaises(Problem) as refused:
-            host.api["identity"](self.server, {"action": "setup", "id": "default", "text": "somebody else"})
-        self.assertEqual(refused.exception.code, "begun")
-        self.assertEqual(self.content(self.service.life("default"), "/Agent/memory/1")["text"], self.TEXT)
-
     def test_what_it_is_called(self):
         life = self.begun_as("cy", name="Cy")
         self.assertIn("Participants call Agent by the name Cy.", self.facts_for(life).splitlines())

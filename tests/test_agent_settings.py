@@ -174,8 +174,6 @@ class SettingTests(Base):
                 cli.main(["new", "scout", "--work-directory", str(folder)])
 
         for ask in (lambda: self.host.post("/api/agent/identity", {"action": "new", "id": "scout", "name": "Scout", "work_directory": str(owners)}),
-                    lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "name": "Changed", "work_directory": str(owners)}),
-                    lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "new_id": "scout", "work_directory": str(owners)}),
                     lambda: Agent.new("scout", work_directory=str(owners)), lambda: new(owners)):
             with self.assertRaises((Problem, state.WorkspaceError)) as refused:
                 ask()
