@@ -1896,13 +1896,12 @@ def _host_command(words) -> int:
         if on:
             print("  the-harness host uninstall · no longer start at login")
         return 0
-    if host is None:
-        print("no session host runs (the-harness starts it; the-harness host install starts it at login)")
-        return 0
     if "--json" in words:
-        output(host.info())
-        return 0
-    print("\n".join(host_lines(host)))
+        output(host.info() if host is not None else None)
+    elif host is None:
+        print("no session host runs (the-harness starts it; the-harness host install starts it at login)")
+    else:
+        print("\n".join(host_lines(host)))
     return 0
 
 
