@@ -222,6 +222,7 @@ class ObjectView:
     programs: Mapping[str, ProgramSpec]
     permissions: PermissionPolicy
     data: Mapping[str, Any]
+    revision: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -234,6 +235,7 @@ class ObjectView:
             "programs": {name: self.programs[name].to_dict() for name in sorted(self.programs)},
             "permissions": self.permissions.to_dict(),
             "data": _unfreeze_value(self.data),
+            "revision": self.revision,
         }
 
 
@@ -248,6 +250,7 @@ class WorldObjectRecord:
     name: str
     parent_id: str | None
     content: ObjectContent
+    revision: int = 1
 
     def clone(self) -> WorldObjectRecord:
         return WorldObjectRecord(
@@ -255,6 +258,7 @@ class WorldObjectRecord:
             name=self.name,
             parent_id=self.parent_id,
             content=self.content.clone(),
+            revision=self.revision,
         )
 
     def to_view(self, *, path: str) -> ObjectView:
@@ -268,6 +272,7 @@ class WorldObjectRecord:
             programs=MappingProxyType(dict(sorted(self.content.programs.items()))),
             permissions=self.content.permissions,
             data=_freeze_mapping(self.content.data),
+            revision=self.revision,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -276,6 +281,7 @@ class WorldObjectRecord:
             "name": self.name,
             "parent_id": self.parent_id,
             "content": self.content.to_dict(),
+            "revision": self.revision,
         }
 
     @classmethod
@@ -289,12 +295,16 @@ class WorldObjectRecord:
         parent_id = raw.get("parent_id")
         if parent_id is not None and (not isinstance(parent_id, str) or not parent_id):
             raise ContainmentError(f"Invalid parent_id: {parent_id!r}")
+        raw_revision = raw.get("revision", 1)
+        if isinstance(raw_revision, bool) or not isinstance(raw_revision, int) or raw_revision < 1:
+            raise WorldError(f"Invalid object revision: {raw_revision!r}", code="invalid_object")
         content = ObjectContent.from_dict(raw.get("content", {}))
         return cls(
             object_id=object_id,
             name=name,
             parent_id=parent_id,
             content=content,
+            revision=raw_revision,
         )
 
 

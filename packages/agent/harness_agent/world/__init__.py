@@ -33,6 +33,7 @@ from harness_agent.world.errors import (
     PermissionDeniedError,
     ProgramError,
     QuotaExhaustedError,
+    SignalPolicyError,
     WorldError,
     WorldStoppedError,
 )
@@ -77,6 +78,35 @@ from harness_agent.world.permissions import (
 )
 from harness_agent.world.quota import QuotaController, QuotaPolicy, QuotaSnapshot
 from harness_agent.world.runtime import AgentWorldRuntime
+from harness_agent.world.signal_field import SignalFieldEngine
+from harness_agent.world.signal_policy import (
+    ExcessNoisyOrAggregationPolicy,
+    ExponentialAttenuationPolicy,
+    StateFeatureEmissionPolicy,
+    default_signal_field_strategy,
+)
+from harness_agent.world.signal_types import (
+    LOCAL_FIELD_CHANGED_EVENT,
+    AggregationOutput,
+    AggregationPolicy,
+    AttenuationPolicy,
+    ChildAggregateInput,
+    EmissionOutput,
+    EmissionPolicy,
+    FieldDelta,
+    KernelObjectMeta,
+    LocalField,
+    ObjectReadView,
+    Scalar,
+    SignalEntry,
+    SignalFieldStrategy,
+    SignalPayload,
+    validate_aggregation_output,
+    validate_attenuated_strength,
+    validate_emission_output,
+    validate_max_hops,
+    validate_strategy,
+)
 from harness_agent.world.world import WORLD_SCHEMA, BootCall, DispatchResult, World
 
 __all__ = [
@@ -149,4 +179,30 @@ __all__ = [
     "ModelError",
     "AppDisconnectedError",
     "WorldStoppedError",
+    "SignalPolicyError",
+    "Scalar",
+    "LOCAL_FIELD_CHANGED_EVENT",
+    "SignalPayload",
+    "SignalEntry",
+    "LocalField",
+    "FieldDelta",
+    "KernelObjectMeta",
+    "ObjectReadView",
+    "EmissionOutput",
+    "ChildAggregateInput",
+    "AggregationOutput",
+    "EmissionPolicy",
+    "AggregationPolicy",
+    "AttenuationPolicy",
+    "SignalFieldStrategy",
+    "validate_strategy",
+    "validate_emission_output",
+    "validate_aggregation_output",
+    "validate_attenuated_strength",
+    "validate_max_hops",
+    "StateFeatureEmissionPolicy",
+    "ExcessNoisyOrAggregationPolicy",
+    "ExponentialAttenuationPolicy",
+    "default_signal_field_strategy",
+    "SignalFieldEngine",
 ]
