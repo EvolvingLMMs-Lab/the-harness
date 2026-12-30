@@ -1,10 +1,14 @@
-"""World kernel (Layer 1) and initial world state (Layer 2: App, Agent, clock, model, quota)."""
+"""World kernel (Layer 1), initial state (Layer 2), spatial signal field (Layer 3), and Agent/BT shell (Layer 4)."""
 
 from harness_agent.world.agent_objects import (
     AGENT_OBJECT_NAME,
+    BEHAVIOR_TREE_OBJECT_NAME,
+    BLACKBOARD_OBJECT_NAME,
     DEFAULT_APPEARANCE_PARTS,
+    MEMORY_OBJECT_NAME,
     build_agent_handlers,
     build_agent_specs,
+    default_agent_component_permission_policy,
     default_agent_permission_policy,
 )
 from harness_agent.world.app_client import AppClient
@@ -17,12 +21,23 @@ from harness_agent.world.app_objects import (
     build_app_handlers,
     build_app_specs,
 )
+from harness_agent.world.blackboard import (
+    VALID_BLACKBOARD_SOURCES,
+    BlackboardEntry,
+    BlackboardSnapshot,
+    BlackboardSource,
+    build_blackboard_handlers,
+    build_blackboard_spec,
+)
 from harness_agent.world.clock import WorldClock
 from harness_agent.world.errors import (
     AppDisconnectedError,
     ApprovalRequiredError,
+    BehaviorTreeError,
+    BlackboardError,
     ClockError,
     ContainmentError,
+    ContextSlotError,
     EventCategoryError,
     InvalidMoveError,
     IsolationError,
@@ -50,6 +65,10 @@ from harness_agent.world.execution import (
     validate_event_category,
     validate_script_source,
 )
+from harness_agent.world.memory_objects import (
+    build_memory_handlers,
+    build_memory_spec,
+)
 from harness_agent.world.model import (
     ChatModelBackend,
     ExternalAgentBackend,
@@ -66,6 +85,12 @@ from harness_agent.world.object import (
     ProgramSpec,
     validate_object_name,
     validate_program_name,
+)
+from harness_agent.world.oracle_context import (
+    ContextEntry,
+    ContextSlot,
+    OracleInvocationRecord,
+    OracleSlotManager,
 )
 from harness_agent.world.permissions import (
     VALID_DECISIONS,
@@ -107,6 +132,12 @@ from harness_agent.world.signal_types import (
     validate_max_hops,
     validate_strategy,
 )
+from harness_agent.world.tree_object import (
+    build_tree_object_handlers,
+    build_tree_object_spec,
+    build_v2_leaf_executor,
+    extract_tree_initial_meta,
+)
 from harness_agent.world.world import WORLD_SCHEMA, BootCall, DispatchResult, World
 
 __all__ = [
@@ -126,6 +157,25 @@ __all__ = [
     "ChatModelBackend",
     "ExternalAgentBackend",
     "WorldModel",
+    "ContextEntry",
+    "ContextSlot",
+    "OracleInvocationRecord",
+    "OracleSlotManager",
+    "BlackboardSource",
+    "VALID_BLACKBOARD_SOURCES",
+    "BlackboardEntry",
+    "BlackboardSnapshot",
+    "BLACKBOARD_OBJECT_NAME",
+    "build_blackboard_spec",
+    "build_blackboard_handlers",
+    "BEHAVIOR_TREE_OBJECT_NAME",
+    "extract_tree_initial_meta",
+    "build_tree_object_spec",
+    "build_tree_object_handlers",
+    "build_v2_leaf_executor",
+    "MEMORY_OBJECT_NAME",
+    "build_memory_spec",
+    "build_memory_handlers",
     "AppClient",
     "APP_OBJECT_NAME",
     "APP_CAPABILITY_NAMES",
@@ -137,6 +187,7 @@ __all__ = [
     "AGENT_OBJECT_NAME",
     "DEFAULT_APPEARANCE_PARTS",
     "default_agent_permission_policy",
+    "default_agent_component_permission_policy",
     "build_agent_specs",
     "build_agent_handlers",
     "ObjectSpec",
@@ -159,8 +210,6 @@ __all__ = [
     "VALID_EVENT_CATEGORIES",
     "ProgramHandler",
     "STANDARD_HANDLERS",
-    "validate_object_name",
-    "validate_program_name",
     "validate_event_category",
     "validate_script_source",
     "WorldError",
@@ -180,6 +229,9 @@ __all__ = [
     "AppDisconnectedError",
     "WorldStoppedError",
     "SignalPolicyError",
+    "BehaviorTreeError",
+    "BlackboardError",
+    "ContextSlotError",
     "Scalar",
     "LOCAL_FIELD_CHANGED_EVENT",
     "SignalPayload",

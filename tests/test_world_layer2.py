@@ -867,10 +867,10 @@ class TestWorldLayer2(unittest.TestCase):
         self.assertEqual([obj.name for obj in top_objs], ["Agent", "App"])
         self.assertEqual(len(top_objs), 2)
 
-        # 2. Initial appearance components exist under /Agent as ordinary contained objects.
+        # 2. Initial components (/Agent/行为树, /Agent/黑板, /Agent/记忆) and appearance exist under /Agent as ordinary contained objects.
         agent_id = rt.world.resolve_path("/Agent")
-        appearance_names = [obj.name for obj in rt.world.adjacent_objects(agent_id)]
-        self.assertEqual(set(appearance_names), set(DEFAULT_APPEARANCE_PARTS))
+        agent_child_names = {obj.name for obj in rt.world.adjacent_objects(agent_id)}
+        self.assertEqual(agent_child_names, set(DEFAULT_APPEARANCE_PARTS) | {"行为树", "黑板", "记忆"})
 
         # 3. /Agent creates a new object at top level -> alongside /App and /Agent, contained by neither.
         # Drive /Agent through its own clock waiter using a second runtime with clock_action.
@@ -1298,26 +1298,34 @@ class TestWorldLayer2(unittest.TestCase):
         )
 
         # Send identical message from human participant and from peer agent participant.
+        def _peer_synced_and_decided(peer_path: str) -> bool:
+            if not _path_exists(rt, peer_path):
+                return False
+            if rt.world.get_object_by_path(peer_path).data.get("message_count", 0) != 1:
+                return False
+            recs = rt.world.execution_records()
+            append_seqs = [
+                r.seq for r in recs if r.target_path == peer_path and r.program_name == "追加消息" and r.status == "ok"
+            ]
+            if not append_seqs:
+                return False
+            last_append = max(append_seqs)
+            return any(
+                r.seq > last_append
+                and r.target_path == "/Agent"
+                and r.program_name == "on_local_field"
+                and r.status == "ok"
+                for r in recs
+            )
+
         dm_h = c_human.ensure_dm("p_agent_target")["thread"]
         c_human.send_talk_message(dm_h["id"], text="same hello")
-        self.assertTrue(
-            _wait_until(
-                lambda: _path_exists(rt, "/App/聊天/p_human")
-                and rt.world.get_object_by_path("/App/聊天/p_human").data.get("message_count", 0) == 1,
-                timeout=5.0,
-            )
-        )
+        self.assertTrue(_wait_until(lambda: _peer_synced_and_decided("/App/聊天/p_human"), timeout=5.0))
         recs_after_human = rt.world.execution_records()
 
         dm_b = c_peer.ensure_dm("p_agent_target")["thread"]
         c_peer.send_talk_message(dm_b["id"], text="same hello")
-        self.assertTrue(
-            _wait_until(
-                lambda: _path_exists(rt, "/App/聊天/p_agent_b")
-                and rt.world.get_object_by_path("/App/聊天/p_agent_b").data.get("message_count", 0) == 1,
-                timeout=5.0,
-            )
-        )
+        self.assertTrue(_wait_until(lambda: _peer_synced_and_decided("/App/聊天/p_agent_b"), timeout=5.0))
         recs_after_peer = rt.world.execution_records()
 
         def _normalized_trace(records):
@@ -1461,7 +1469,10 @@ class TestWorldLayer2(unittest.TestCase):
         boot_recs = [r for r in rt.world.execution_records() if r.reason == "boot"]
         self.assertEqual([(r.target_path, r.program_name) for r in boot_recs], [("/App", "boot"), ("/Agent", "boot")])
         waiters = rt.world.list_waiters()
-        self.assertEqual({(rt.world.canonical_path(w.object_id), w.category) for w in waiters}, {("/App", "app_external"), ("/Agent", "clock")})
+        self.assertEqual(
+            {(rt.world.canonical_path(w.object_id), w.category) for w in waiters},
+            {("/App", "app_external"), ("/Agent", "clock"), ("/Agent", "signal")},
+        )
 
         # While idle (no events), state_bytes() stays byte-for-byte identical.
         idle_before = rt.world.state_bytes()
@@ -1497,8 +1508,8 @@ class TestWorldLayer2(unittest.TestCase):
         self.assertEqual(rt.world.get_object_by_path("/App/Terminal").data["concurrent_mark"], "app_done")
         self.assertEqual(rt.world.get_object_by_path("/Agent").data["concurrent_mark"], "agent_done")
 
-        # After finishing, both waiters remain registered for subsequent events.
-        self.assertEqual(len(rt.world.list_waiters()), 2)
+        # After finishing, all three waiters remain registered for subsequent events.
+        self.assertEqual(len(rt.world.list_waiters()), 3)
 
     # ------------------------------------------------------------------
     # 3.7 WorldModel is not an object, does not pass through App, supports ChatModel & external agent

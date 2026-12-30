@@ -1,20 +1,35 @@
-"""Top-level /Agent initial object and basic programs (rules 1.6, 3.5, supplement #5).
+"""Top-level /Agent initial object and basic programs (rules 1.6, 3.5, 6.3, 7.1-7.3, supplement #5).
 
 /Agent is an ordinary unified WorldObjectRecord placed at the top level alongside
-/App with no special object classification or kernel privilege. Optional initial
-appearance components (clothing, hair, face, eyes, accessories) are ordinary
-contained child objects under /Agent.
+/App with no special object classification or kernel privilege. Initial components
+(/Agent/行为树, /Agent/黑板, /Agent/记忆) and optional appearance components are
+ordinary contained child objects under /Agent governed by object permissions.
 """
 
 from __future__ import annotations
 
 import copy
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from harness_agent.world.errors import PathError, ProgramError
+from harness_agent.tree.reactions import Tree
+from harness_agent.world.blackboard import (
+    BLACKBOARD_OBJECT_NAME,
+    build_blackboard_spec,
+)
+from harness_agent.world.errors import ContextSlotError, PathError, ProgramError
 from harness_agent.world.execution import ExecutionContext, ProgramHandler
+from harness_agent.world.memory_objects import (
+    MEMORY_OBJECT_NAME,
+    build_memory_spec,
+)
 from harness_agent.world.object import ObjectSpec, ProgramSpec
+from harness_agent.world.oracle_context import OracleSlotManager
 from harness_agent.world.permissions import PermissionPolicy, PermissionRule
+from harness_agent.world.tree_object import (
+    BEHAVIOR_TREE_OBJECT_NAME,
+    build_tree_object_spec,
+    build_v2_leaf_executor,
+)
 
 AGENT_OBJECT_NAME = "Agent"
 DEFAULT_APPEARANCE_PARTS: tuple[str, ...] = ("服装", "发型", "脸", "眼睛", "配饰")
@@ -31,8 +46,24 @@ def _child_exists(ctx: ExecutionContext, path: str) -> bool:
         return False
 
 
+def default_agent_component_permission_policy() -> PermissionPolicy:
+    """Default permissions for /Agent sub-objects (/Agent/行为树, /Agent/黑板, /Agent/记忆).
+
+    External callers are denied by default; /Agent is granted explicit read and execute
+    rules and remains strictly bound by the object's PermissionPolicy (never bypassed).
+    """
+    return PermissionPolicy(
+        default_read="deny",
+        default_execute="deny",
+        rules=(
+            PermissionRule(operation="read", program="*", caller="/Agent", decision="allow"),
+            PermissionRule(operation="execute", program="*", caller="/Agent", decision="allow"),
+        ),
+    )
+
+
 def default_agent_permission_policy() -> PermissionPolicy:
-    """Default /Agent permissions: self always allowed; external accessory & permission edits denied until granted."""
+    """Default /Agent permissions: self always allowed; external privileged edits denied until granted."""
     return PermissionPolicy(
         default_read="allow",
         default_execute="allow",
@@ -40,6 +71,10 @@ def default_agent_permission_policy() -> PermissionPolicy:
             PermissionRule(operation="execute", program="修改自身权限", caller="*", decision="deny"),
             PermissionRule(operation="execute", program="戴上配饰", caller="*", decision="deny"),
             PermissionRule(operation="execute", program="摘下配饰", caller="*", decision="deny"),
+            PermissionRule(operation="execute", program="写入上下文", caller="*", decision="deny"),
+            PermissionRule(operation="execute", program="唤醒模型", caller="*", decision="deny"),
+            PermissionRule(operation="execute", program="创建子对象", caller="*", decision="deny"),
+            PermissionRule(operation="execute", program="移除子对象", caller="*", decision="deny"),
         ),
     )
 
@@ -58,8 +93,13 @@ def build_agent_specs(
     permissions: PermissionPolicy | dict[str, Any] | None = None,
     extra_programs: Mapping[str, ProgramSpec | dict[str, Any]] | None = None,
     clock_action: dict[str, Any] | list[dict[str, Any]] | None = None,
+    include_components: bool = True,
+    tree_initial_meta: Mapping[str, Any] | None = None,
+    tree_permissions: PermissionPolicy | dict[str, Any] | None = None,
+    blackboard_permissions: PermissionPolicy | dict[str, Any] | None = None,
+    memory_permissions: PermissionPolicy | dict[str, Any] | None = None,
 ) -> list[ObjectSpec]:
-    """Build ObjectSpec declarations for /Agent and any optional initial appearance components."""
+    """Build ObjectSpec declarations for /Agent, its Layer 4 sub-objects, and optional appearance."""
     policy = (
         PermissionPolicy.from_dict(permissions)
         if permissions is not None
@@ -68,8 +108,14 @@ def build_agent_specs(
     programs: dict[str, ProgramSpec | dict[str, Any]] = {
         "boot": _handler_spec("boot", "agent.boot"),
         "on_clock": _handler_spec("on_clock", "agent.on_clock"),
+        "on_local_field": _handler_spec("on_local_field", "agent.on_local_field"),
+        "决策": _handler_spec("决策", "agent.decide"),
+        "写入上下文": _handler_spec("写入上下文", "agent.write_context"),
+        "唤醒模型": _handler_spec("唤醒模型", "agent.wake_oracle"),
         "移动": _handler_spec("移动", "agent.move"),
         "创建顶层对象": _handler_spec("创建顶层对象", "agent.create_top_level"),
+        "创建子对象": _handler_spec("创建子对象", "agent.create_child"),
+        "移除子对象": _handler_spec("移除子对象", "agent.remove_child"),
         "戴上配饰": _handler_spec("戴上配饰", "agent.wear_accessory"),
         "摘下配饰": _handler_spec("摘下配饰", "agent.remove_accessory"),
         "修改自身权限": _handler_spec("修改自身权限", "agent.set_permissions"),
@@ -98,6 +144,27 @@ def build_agent_specs(
         )
     ]
 
+    if include_components:
+        specs.append(
+            build_tree_object_spec(
+                parent="/Agent",
+                permissions=tree_permissions or default_agent_component_permission_policy(),
+                initial_meta=tree_initial_meta,
+            )
+        )
+        specs.append(
+            build_blackboard_spec(
+                parent="/Agent",
+                permissions=blackboard_permissions or default_agent_component_permission_policy(),
+            )
+        )
+        specs.append(
+            build_memory_spec(
+                parent="/Agent",
+                permissions=memory_permissions or default_agent_component_permission_policy(),
+            )
+        )
+
     if appearance is not None:
         if isinstance(appearance, Mapping):
             items = [(str(k), copy.deepcopy(dict(v)) if isinstance(v, Mapping) else {}) for k, v in appearance.items()]
@@ -117,13 +184,20 @@ def build_agent_specs(
     return specs
 
 
-def build_agent_handlers() -> dict[str, ProgramHandler]:
+def build_agent_handlers(
+    *,
+    get_oracle_slots: Callable[[], OracleSlotManager | None] | None = None,
+    get_host_metrics: Callable[[], dict[str, Any]] | None = None,
+    get_tree_handle: Callable[[], Tree | None] | None = None,
+) -> dict[str, ProgramHandler]:
     """Build isolated handler functions for /Agent and its appearance components."""
 
     def agent_boot(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         wid = ctx.register_wait("clock", "on_clock")
         ctx.write_data("clock_waiter_id", wid)
-        return {"waiter_id": wid}
+        swid = ctx.watch_local_field("on_local_field")
+        ctx.write_data("signal_waiter_id", swid)
+        return {"waiter_id": wid, "signal_waiter_id": swid}
 
     def agent_on_clock(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         payload = args.get("payload") if isinstance(args.get("payload"), Mapping) else args
@@ -158,6 +232,196 @@ def build_agent_handlers() -> dict[str, ProgramHandler]:
             ctx.write_data("last_clock_results", results)
         return {"clock_ticks": ticks, "clock": payload_dict, "results": results}
 
+    def agent_on_local_field(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+        payload = args.get("payload") if isinstance(args.get("payload"), Mapping) else args
+        payload_dict = copy.deepcopy(dict(payload)) if isinstance(payload, Mapping) else {}
+        delta = payload_dict.get("delta") if isinstance(payload_dict.get("delta"), Mapping) else {}
+
+        # Avoid self-echo when only /Agent's own internal components (/Agent/黑板, /Agent/行为树)
+        # changed without movement.
+        if not bool(delta.get("moved", False)):
+            changed_ids: set[str] = set()
+            for bucket in ("added", "updated"):
+                items = delta.get(bucket)
+                if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
+                    for item in items:
+                        if isinstance(item, Mapping) and isinstance(item.get("source_id"), str):
+                            changed_ids.add(item["source_id"])
+            removed = delta.get("removed")
+            if isinstance(removed, Sequence) and not isinstance(removed, (str, bytes)):
+                for sid in removed:
+                    if isinstance(sid, str):
+                        changed_ids.add(sid)
+            if changed_ids:
+                internal_ids: set[str] = set()
+                for comp_name in (BLACKBOARD_OBJECT_NAME, BEHAVIOR_TREE_OBJECT_NAME):
+                    comp_path = f"/Agent/{comp_name}"
+                    if _child_exists(ctx, comp_path):
+                        cid = ctx.resolve_path(comp_path)
+                        if cid is not None:
+                            internal_ids.add(cid)
+                if internal_ids and changed_ids.issubset(internal_ids):
+                    return {"ignored": True, "reason": "internal_component_delta"}
+
+        trigger = {
+            "kind": "local_field_changed",
+            "source": "local_field",
+            "event_id": args.get("event_id"),
+            "location": payload_dict.get("location"),
+            "location_path": payload_dict.get("location_path"),
+            "delta": copy.deepcopy(dict(delta)),
+        }
+        return ctx.call(ctx.self_path, "决策", {"trigger": trigger})
+
+    def agent_decide(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+        # 1. Strictly local spatial-field observation (clause 5.4).
+        local_field = ctx.observe_local_field()
+        metrics = get_host_metrics() if get_host_metrics is not None else {}
+
+        # 2. Sync transparent blackboard via object call & permissions (clause 8.4).
+        sync_args: dict[str, Any] = {
+            "local_field": local_field.to_dict(),
+            "location_path": ctx.current_location_path,
+            "host_metrics": metrics,
+        }
+        if args.get("trigger") is not None:
+            sync_args["trigger"] = copy.deepcopy(args["trigger"])
+        if args.get("app_event") is not None:
+            sync_args["app_event"] = copy.deepcopy(args["app_event"])
+        bb_res = ctx.call(f"/Agent/{BLACKBOARD_OBJECT_NAME}", "同步观测", sync_args)
+
+        # 3. Verify read permission on /Agent/行为树 strictly through object permissions (clause 7.1, 8.2).
+        ctx.call(f"/Agent/{BEHAVIOR_TREE_OBJECT_NAME}", "读树", {})
+
+        tree = get_tree_handle() if get_tree_handle is not None else None
+        if tree is None:
+            return {
+                "status": "FAILURE",
+                "taken": [],
+                "contexts": [],
+                "halted": [],
+                "lit_paths": [],
+                "allocated_slots": [],
+                "invocations": [],
+                "skill_results": [],
+                "reminders": [],
+                "last_error": None,
+            }
+
+        slots = get_oracle_slots() if get_oracle_slots is not None else None
+
+        def _allocate_slot() -> str:
+            if slots is None:
+                raise ContextSlotError("OracleSlotManager is not configured on this world runtime", code="slots_missing")
+            return slots.allocate_slot(ctx.object_id)
+
+        slot_state: dict[str, Any] = {
+            "slot_id": None,
+            "allocated_slots": [],
+            "invocations": [],
+            "skill_results": [],
+            "reminders": [],
+            "stopped_nodes": [],
+            "last_error": None,
+        }
+        extra_halted: list[str] = []
+
+        def _on_halt(node_name: str) -> None:
+            if node_name not in extra_halted:
+                extra_halted.append(node_name)
+
+        executor = build_v2_leaf_executor(
+            ctx=ctx,
+            tree=tree,
+            blackboard_snapshot=bb_res,
+            slot_state=slot_state,
+            allocate_slot=_allocate_slot,
+            on_halt=_on_halt,
+        )
+
+        try:
+            tick_res = tree.tick(
+                bb_res["view"],
+                executor=executor,
+                on_halt=_on_halt,
+                record_use=True,
+            )
+        finally:
+            if slots is not None:
+                for sid in list(slot_state.get("allocated_slots", ())):
+                    slots.clear_slot(sid, holder_object_id=ctx.object_id)
+
+        halted = list(dict.fromkeys([*tick_res.halted, *extra_halted, *slot_state.get("stopped_nodes", ())]))
+        return {
+            "status": tick_res.status,
+            "taken": copy.deepcopy(tick_res.taken),
+            "contexts": copy.deepcopy(tick_res.contexts),
+            "halted": halted,
+            "lit_paths": copy.deepcopy(tick_res.lit_paths),
+            "next_cooldown_at": tick_res.next_cooldown_at,
+            "allocated_slots": list(slot_state.get("allocated_slots", ())),
+            "invocations": copy.deepcopy(slot_state.get("invocations", ())),
+            "skill_results": copy.deepcopy(slot_state.get("skill_results", ())),
+            "reminders": copy.deepcopy(slot_state.get("reminders", ())),
+            "last_error": copy.deepcopy(slot_state.get("last_error")),
+        }
+
+    def agent_write_context(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+        slots = get_oracle_slots() if get_oracle_slots is not None else None
+        if slots is None:
+            raise ContextSlotError("OracleSlotManager is not configured on this world runtime", code="slots_missing")
+        slot_id = str(args.get("slot_id") or "").strip()
+        key = str(args.get("key") or "").strip()
+        if not slot_id or not key:
+            raise ContextSlotError("写入上下文 requires non-empty 'slot_id' and 'key'", code="invalid_args")
+        entry = slots.append_entry(
+            slot_id,
+            holder_object_id=ctx.object_id,
+            key=key,
+            content=args.get("content"),
+            writer_program="写入上下文",
+            action_id=ctx.action_id,
+        )
+        return entry.to_dict()
+
+    def agent_wake_oracle(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+        slots = get_oracle_slots() if get_oracle_slots is not None else None
+        if slots is None:
+            raise ContextSlotError("OracleSlotManager is not configured on this world runtime", code="slots_missing")
+        slot_id = str(args.get("slot_id") or "").strip()
+        if not slot_id:
+            raise ContextSlotError("唤醒模型 requires non-empty 'slot_id'", code="invalid_args")
+        estimated_cost = float(args.get("estimated_cost", 0.0))
+
+        output, inv_rec = slots.invoke_slot(
+            slot_id,
+            holder_object_id=ctx.object_id,
+            wake_action_id=ctx.action_id,
+            estimated_cost=estimated_cost,
+        )
+
+        # Every ModelOutput.call takes effect strictly via world path calls & object permissions (clause 7.3).
+        call_results: list[dict[str, Any]] = []
+        for mcall in output.calls:
+            res = ctx.call(mcall.path, mcall.program_name, copy.deepcopy(mcall.args))
+            call_results.append(
+                {
+                    "path": mcall.path,
+                    "program_name": mcall.program_name,
+                    "result": res,
+                }
+            )
+
+        return {
+            "invocation_id": inv_rec.invocation_id,
+            "slot_id": slot_id,
+            "text": output.text,
+            "usage": dict(output.usage),
+            "metadata": copy.deepcopy(output.metadata),
+            "calls": call_results,
+            "cleared_after": inv_rec.cleared_after,
+        }
+
     def agent_move(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         target = args.get("target")
         if not isinstance(target, str) or not target:
@@ -183,6 +447,29 @@ def build_agent_handlers() -> dict[str, ProgramHandler]:
             link_target=link_target,
         )
         return {"object_id": obj_id, "path": ctx.canonical_path(obj_id)}
+
+    def agent_create_child(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+        name = args.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ProgramError("创建子对象 requires non-empty 'name'", code="invalid_args")
+        link_target = args.get("link_target")
+        if link_target is None and isinstance(args.get("link_target_path"), str):
+            link_target = ctx.resolve_path(args["link_target_path"])
+        obj_id = ctx.create_child(
+            name.strip(),
+            data=args.get("data"),
+            programs=args.get("programs"),
+            permissions=args.get("permissions"),
+            link_target=link_target,
+        )
+        return {"object_id": obj_id, "path": ctx.canonical_path(obj_id)}
+
+    def agent_remove_child(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+        target = args.get("target")
+        if not isinstance(target, str) or not target.strip():
+            raise ProgramError("移除子对象 requires non-empty 'target'", code="invalid_args")
+        removed = ctx.remove_child(target.strip())
+        return {"removed": list(removed)}
 
     def agent_wear_accessory(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         name = str(args.get("name") or "").strip()
@@ -248,8 +535,14 @@ def build_agent_handlers() -> dict[str, ProgramHandler]:
     return {
         "agent.boot": agent_boot,
         "agent.on_clock": agent_on_clock,
+        "agent.on_local_field": agent_on_local_field,
+        "agent.decide": agent_decide,
+        "agent.write_context": agent_write_context,
+        "agent.wake_oracle": agent_wake_oracle,
         "agent.move": agent_move,
         "agent.create_top_level": agent_create_top_level,
+        "agent.create_child": agent_create_child,
+        "agent.remove_child": agent_remove_child,
         "agent.wear_accessory": agent_wear_accessory,
         "agent.remove_accessory": agent_remove_accessory,
         "agent.set_permissions": agent_set_permissions,
