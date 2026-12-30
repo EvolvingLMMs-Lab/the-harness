@@ -1410,6 +1410,113 @@ class TestWorldLayer1(unittest.TestCase):
         self.assertEqual(re_res.records[0].result, "done")
         self.assertEqual(world.get_object_by_path("/Runner").data, {"k1": 1, "k2": 2})
 
+    def test_rollback_preserves_state_bytes_after_staged_create_and_wait(self) -> None:
+        world = self._new_world(world_id="rollback_seq", subdir="rollback_seq")
+        world.boot(
+            [
+                ObjectSpec(
+                    name="Actor",
+                    programs={
+                        **_std_programs("register_wait", "noop"),
+                        "on_event": _dispatcher_program(),
+                        "create_wait_then_fail": ProgramSpec(
+                            name="create_wait_then_fail",
+                            mode="script",
+                            source=(
+                                "ctx.create_child('temp_child')\n"
+                                "ctx.create_top_level('temp_peer')\n"
+                                "ctx.register_wait('clock', 'noop')\n"
+                                "raise RuntimeError('rollback_now')\n"
+                            ),
+                        ),
+                        "create_wait_then_denied": ProgramSpec(
+                            name="create_wait_then_denied",
+                            mode="script",
+                            source=(
+                                "ctx.create_child('temp_child_2')\n"
+                                "ctx.register_wait('clock', 'noop')\n"
+                                "ctx.call('/Locked', 'noop')\n"
+                            ),
+                        ),
+                        "nested_create": ProgramSpec(
+                            name="nested_create",
+                            mode="script",
+                            source=(
+                                "c1 = ctx.create_child('outer_child')\n"
+                                "w1 = ctx.register_wait('clock', 'noop', event_type='outer')\n"
+                                "c2 = ctx.call('/Peer', 'create_one')\n"
+                                "result = {'c1': c1, 'c2': c2, 'w1': w1}\n"
+                            ),
+                        ),
+                    },
+                ),
+                ObjectSpec(
+                    name="Peer",
+                    programs={
+                        **_std_programs("noop"),
+                        "create_one": ProgramSpec(
+                            name="create_one",
+                            mode="script",
+                            source=(
+                                "cid = ctx.create_child('inner_child')\n"
+                                "ctx.register_wait('clock', 'noop', event_type='inner')\n"
+                                "result = cid\n"
+                            ),
+                        ),
+                    },
+                ),
+                ObjectSpec(
+                    name="Locked",
+                    permissions=PermissionPolicy(default_read="allow", default_execute="deny"),
+                    programs=_std_programs("noop"),
+                ),
+            ],
+            boot_calls=[
+                BootCall("/Actor", "register_wait", {"category": "app_external", "program": "on_event"}),
+            ],
+        )
+
+        state_file = world.root_dir / ".world" / "world.json"
+        mem_before = world.state_bytes()
+        disk_before = state_file.read_bytes()
+        self.assertEqual(mem_before, disk_before)
+
+        # 1. Runtime exception after staged create_child + create_top_level + register_wait
+        #    must leave both in-memory state_bytes() and disk world.json byte-for-byte identical.
+        res_fail = world.dispatch_event(
+            "app_external",
+            {"op": "call", "path": "/Actor", "program": "create_wait_then_fail"},
+        )
+        self.assertEqual(res_fail.records[0].status, "failed")
+        self.assertEqual(state_file.read_bytes(), disk_before)
+        self.assertEqual(world.state_bytes(), mem_before)
+        self.assertEqual(world.state_bytes(), state_file.read_bytes())
+
+        # 2. Uncaught PermissionDeniedError after staged create_child + register_wait
+        #    must likewise preserve byte-for-byte equality between memory and disk.
+        res_denied = world.dispatch_event(
+            "app_external",
+            {"op": "call", "path": "/Actor", "program": "create_wait_then_denied"},
+        )
+        self.assertEqual(res_denied.records[0].status, "failed")
+        self.assertEqual(res_denied.records[0].error["code"], "permission_denied")
+        self.assertEqual(state_file.read_bytes(), disk_before)
+        self.assertEqual(world.state_bytes(), mem_before)
+        self.assertEqual(world.state_bytes(), state_file.read_bytes())
+
+        # 3. Nested cross-object creations and waiter registrations must allocate distinct IDs
+        #    and commit cleanly without collision.
+        res_nested = world.dispatch_event(
+            "app_external",
+            {"op": "call", "path": "/Actor", "program": "nested_create"},
+            raise_on_error=True,
+        )
+        ids = res_nested.records[0].result
+        self.assertNotEqual(ids["c1"], ids["c2"])
+        self.assertEqual(world.state_bytes(), state_file.read_bytes())
+        self.assertEqual(world.get_object_by_path("/Actor/outer_child").object_id, ids["c1"])
+        self.assertEqual(world.get_object_by_path("/Peer/inner_child").object_id, ids["c2"])
+
 
 if __name__ == "__main__":
     unittest.main()

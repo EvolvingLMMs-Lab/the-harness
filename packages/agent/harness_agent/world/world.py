@@ -83,7 +83,13 @@ class DispatchResult:
 class _StagingFrame:
     """Per-execution staging buffer enforcing process-style isolation and atomic commit."""
 
-    def __init__(self, target_record: WorldObjectRecord) -> None:
+    def __init__(
+        self,
+        target_record: WorldObjectRecord,
+        *,
+        next_object_seq: int,
+        next_waiter_seq: int,
+    ) -> None:
         self.object_id: str = target_record.object_id
         self.working_self: WorldObjectRecord = target_record.clone()
         self.self_ops: list[tuple[str, Any]] = []
@@ -91,6 +97,8 @@ class _StagingFrame:
         self.removed_ids: set[str] = set()
         self.added_waiters: dict[str, EventWaiter] = {}
         self.removed_waiter_ids: set[str] = set()
+        self.next_object_seq: int = next_object_seq
+        self.next_waiter_seq: int = next_waiter_seq
 
 
 class World:
@@ -140,6 +148,7 @@ class World:
         self._next_waiter_seq: int = 1
         self._next_action_seq: int = 1
         self._next_event_seq: int = 1
+        self._active_frames: list[_StagingFrame] = []
         self._in_observer: bool = False
 
         self._created_hooks: list[Callable[[ObjectView], None]] = []
@@ -717,7 +726,11 @@ class World:
             )
             return rec, err
 
-        frame = _StagingFrame(target)
+        frame = _StagingFrame(
+            target,
+            next_object_seq=self._next_object_seq,
+            next_waiter_seq=self._next_waiter_seq,
+        )
         ctx = self._build_context(
             frame=frame,
             action_id=action_id,
@@ -726,80 +739,84 @@ class World:
             depth=depth,
         )
 
+        self._active_frames.append(frame)
         try:
-            if spec.mode == "script":
-                raw_result = execute_script(
-                    spec.source or "",
-                    ctx,
-                    copy.deepcopy(args),
-                    max_steps=self._script_max_steps,
-                )
-            else:
-                handler_name = spec.handler or ""
-                handler = self._handlers.get(handler_name)
-                if handler is None:
-                    raise ProgramError(
-                        f"Handler {handler_name!r} for program {program_name!r} is not registered",
-                        code="handler_not_found",
+            try:
+                if spec.mode == "script":
+                    raw_result = execute_script(
+                        spec.source or "",
+                        ctx,
+                        copy.deepcopy(args),
+                        max_steps=self._script_max_steps,
                     )
-                raw_result = handler(ctx, copy.deepcopy(args))
-            clean_result = validate_json_value(raw_result, field_path="result")
-        except Exception as exc:
-            ctx._deactivate()
-            wrapped = exc if isinstance(exc, WorldError) else ProgramError(
-                f"Program {target_path}:{program_name} raised {type(exc).__name__}: {exc}",
-                code="program_runtime_error",
-            )
-            rec = self._record_failure_unlocked(
-                seq=seq,
-                action_id=action_id,
-                reason=reason,
-                cause_id=cause_id,
-                event_category=event_category,
-                caller_id=caller_id,
-                target_id=target_id,
-                target_path=target_path,
-                program_name=program_name,
-                args=args,
-                status="failed",
-                error=wrapped,
-            )
-            return rec, wrapped
-        finally:
-            ctx._deactivate()
+                else:
+                    handler_name = spec.handler or ""
+                    handler = self._handlers.get(handler_name)
+                    if handler is None:
+                        raise ProgramError(
+                            f"Handler {handler_name!r} for program {program_name!r} is not registered",
+                            code="handler_not_found",
+                        )
+                    raw_result = handler(ctx, copy.deepcopy(args))
+                clean_result = validate_json_value(raw_result, field_path="result")
+            except Exception as exc:
+                ctx._deactivate()
+                wrapped = exc if isinstance(exc, WorldError) else ProgramError(
+                    f"Program {target_path}:{program_name} raised {type(exc).__name__}: {exc}",
+                    code="program_runtime_error",
+                )
+                rec = self._record_failure_unlocked(
+                    seq=seq,
+                    action_id=action_id,
+                    reason=reason,
+                    cause_id=cause_id,
+                    event_category=event_category,
+                    caller_id=caller_id,
+                    target_id=target_id,
+                    target_path=target_path,
+                    program_name=program_name,
+                    args=args,
+                    status="failed",
+                    error=wrapped,
+                )
+                return rec, wrapped
+            finally:
+                ctx._deactivate()
 
-        # Commit staged mutations atomically.
-        try:
-            rec = self._commit_frame_unlocked(
-                frame=frame,
-                seq=seq,
-                action_id=action_id,
-                reason=reason,
-                cause_id=cause_id,
-                event_category=event_category,
-                caller_id=caller_id,
-                target_path=target_path,
-                program_name=program_name,
-                args=args,
-                result=clean_result,
-            )
-        except Exception as exc:
-            wrapped = exc if isinstance(exc, WorldError) else WorldError(str(exc), code="commit_failed")
-            rec = self._record_failure_unlocked(
-                seq=seq,
-                action_id=action_id,
-                reason=reason,
-                cause_id=cause_id,
-                event_category=event_category,
-                caller_id=caller_id,
-                target_id=target_id,
-                target_path=target_path,
-                program_name=program_name,
-                args=args,
-                status="failed",
-                error=wrapped,
-            )
-            return rec, wrapped
+            # Commit staged mutations atomically.
+            try:
+                rec = self._commit_frame_unlocked(
+                    frame=frame,
+                    seq=seq,
+                    action_id=action_id,
+                    reason=reason,
+                    cause_id=cause_id,
+                    event_category=event_category,
+                    caller_id=caller_id,
+                    target_path=target_path,
+                    program_name=program_name,
+                    args=args,
+                    result=clean_result,
+                )
+            except Exception as exc:
+                wrapped = exc if isinstance(exc, WorldError) else WorldError(str(exc), code="commit_failed")
+                rec = self._record_failure_unlocked(
+                    seq=seq,
+                    action_id=action_id,
+                    reason=reason,
+                    cause_id=cause_id,
+                    event_category=event_category,
+                    caller_id=caller_id,
+                    target_id=target_id,
+                    target_path=target_path,
+                    program_name=program_name,
+                    args=args,
+                    status="failed",
+                    error=wrapped,
+                )
+                return rec, wrapped
+        finally:
+            self._active_frames.pop()
 
         return rec, None
 
@@ -832,19 +849,31 @@ class World:
             return merged
 
         def _alloc_object_id() -> str:
-            existing = set(self._objects) | set(frame.created_objects)
+            existing = set(self._objects)
+            seq = self._next_object_seq
+            for active in self._active_frames:
+                existing.update(active.created_objects.keys())
+                if active.next_object_seq > seq:
+                    seq = active.next_object_seq
             while True:
-                candidate = f"obj_{self._next_object_seq:06x}"
-                self._next_object_seq += 1
+                candidate = f"obj_{seq:06x}"
+                seq += 1
                 if candidate not in existing:
+                    frame.next_object_seq = seq
                     return candidate
 
         def _alloc_waiter_id() -> str:
-            existing = set(self._waiters) | set(frame.added_waiters)
+            existing = set(self._waiters)
+            seq = self._next_waiter_seq
+            for active in self._active_frames:
+                existing.update(active.added_waiters.keys())
+                if active.next_waiter_seq > seq:
+                    seq = active.next_waiter_seq
             while True:
-                candidate = f"wait_{self._next_waiter_seq:06x}"
-                self._next_waiter_seq += 1
+                candidate = f"wait_{seq:06x}"
+                seq += 1
                 if candidate not in existing:
+                    frame.next_waiter_seq = seq
                     return candidate
 
         def _current_location() -> str | None:
@@ -1280,6 +1309,10 @@ class World:
 
         self._objects = candidate_objects
         self._waiters = candidate_waiters
+        if frame.created_objects:
+            self._next_object_seq = max(self._next_object_seq, frame.next_object_seq)
+        if frame.added_waiters:
+            self._next_waiter_seq = max(self._next_waiter_seq, frame.next_waiter_seq)
         self._state_version = v_before + 1
         self._persist_state_unlocked()
 
