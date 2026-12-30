@@ -20,7 +20,7 @@ harness doctor** 显示同样的内容。
 |---|---|
 | `~/.harness/logs/host.log` | session host：会话的开始和结束、工作区、它发起的安装 |
 | `~/.cache/harness/logs/install-<name>.log` | 包的环境或服务的安装 |
-| `~/.cache/harness/logs/<service>.log` | 模型服务运行期间的日志 |
+| `~/.cache/harness/services/logs/<service>.log` | 模型服务运行期间的日志 |
 | 一次运行的 `kernel.log` | agent 的程序：它们的输出和错误 |
 | 一次运行的 `events.jsonl` | 发生的一切，逐条记录（[事件和 trace](/docs/zh-cn/reference/traces/)） |
 | 一次运行输出中的 `suite.log` | `the-harness run`：worker、episode、错误 |

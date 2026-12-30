@@ -9,8 +9,8 @@ the slots are N workspaces of this machine instead (background browsers, isolate
 displays or VMs: Bench.workspace_slots), which share each task's seeds; background
 browsers attach to the headless Chromes they share (the computer's `chromes` setting),
 each in a context of its own. Results go to
-OUTPUT/<task>/seed-<n>/; summarize with `harness report OUTPUT`. While it runs, the
-process is listed in OUTPUT/.running (runs.liveness); at the end it writes what ran to
+OUTPUT/<task>/seed-<n>/. Generate an HTML report with `harness view --no-serve OUTPUT`.
+While it runs, the process is listed in OUTPUT/.running (runs.liveness). At the end it writes what ran to
 OUTPUT/outcome.json, with the exit code of `harness run` (EXIT_CODES). OUTPUT/suite.json
 records the run's command line (`invocation`), so `harness run --resume OUTPUT` continues
 it without the original flags (recorded_invocation). Before the first episode, what the

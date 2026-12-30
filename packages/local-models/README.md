@@ -27,13 +27,13 @@ The environments are built with [uv](https://docs.astral.sh/uv/) when it is on `
 
 ## Use
 
-Run an experiment with the self-hosted model file:
+With `eval`, `computer` and `perception` installed, preview the computer experiment using a deploy file that places the model’s services:
 
 ```bash
-harness run dev --model qwen3-vl-32b --output runs/local
+harness run computer --workspace display --set worker.instruction="Open the calculator and multiply 23 by 17." --model qwen3-vl-32b --deploy FILE --output runs/local --dry-run
 ```
 
-The run installs the service if it is missing, places it on a GPU with room for it, starts it, and waits until it answers. The model file `configs/models/qwen3-vl-32b.toml` points each role at the service:
+A run without `--dry-run` installs the service if it is missing, places it on a GPU with room for it, starts it, and waits until it answers. The model file `configs/models/qwen3-vl-32b.toml` points each role at the service:
 
 ```toml
 [main]
@@ -65,11 +65,11 @@ To install ahead of time, keep a model loaded across runs, or see what is runnin
 harness services                 # every manifest: kind, protocol, port, GPU memory
 harness doctor qwen3-vl-32b      # installed or not, what is missing, GPUs and free memory
 harness up qwen3-vl-32b          # start it, and wait until it answers
-harness status                   # where each service runs, whether it answers
+harness status qwen3-vl-32b      # where it runs, whether it answers
 harness down qwen3-vl-32b        # stop what harness up started
 ```
 
-Every command takes `--deploy NAME` (a file `configs/deploy/<name>.toml`) or a path when you place services yourself:
+When you place services yourself, `doctor`, `up`, `status` and `down` take `--deploy NAME` (a file `configs/deploy/<name>.toml`) or a path. Use `harness status --deploy FILE` to check all enabled services. `harness services` lists manifests without a deploy file.
 
 ```toml
 [services.qwen3-vl-32b]

@@ -23,7 +23,7 @@ the-harness doctor sam3           # whether it is installed, what is missing, th
 the-harness install sam3          # its environment, sources and weights, without starting it
 the-harness fetch sam3            # only its weights
 the-harness up sam3               # start it (without names: every resident service)
-the-harness status                # where each runs and whether it answers
+the-harness status sam3           # where it runs and whether it answers
 the-harness down sam3             # stop it (without names: everything the-harness up started)
 ```
 
@@ -41,28 +41,29 @@ demand** (started when a skill first calls it, stopped after a while idle) when 
 must be shared. A computer without a GPU runs agents whose models are all hosted, or
 reaches services that run elsewhere by their URL.
 
-To decide yourself, write a **deploy** file and pass it with `--deploy FILE` (every
-command takes it) or `HARNESS_DEPLOY`:
+This **deploy** file uses the perception and local-models packages. Pass `--deploy FILE` to `doctor`, `install`,
+`fetch`, `up`, `status` or `down`, or set `HARNESS_DEPLOY`. `the-harness services` lists
+the available services and does not accept `--deploy`.
 
 ```toml
 # my-deploy.toml
 [services.sam3]
 gpu = 0                   # resident on GPU 0
 
-[services.g05]
+[services.qwen3-vl-32b]
 gpu = 1
 mode = "on_demand"
 swap = "policies"         # services of one swap group share GPU 1, one loaded at a time
 idle_seconds = 600        # stopped after 10 minutes without a request
 
-[services.openwam]
+[services.qwen3-vl-8b]
 gpu = 1
 mode = "on_demand"
 swap = "policies"
 
 [services.molmo2]
 mode = "external"         # someone else runs it
-url = "http://gpu-box.local:8830"
+url = "http://127.0.0.1:8830"
 ```
 
 | Key | |
@@ -87,8 +88,10 @@ others first.
 
 ## Logs and problems
 
-Each service writes its log to `~/.cache/harness/logs/<name>.log`. `the-harness status`
-says whether each one answers. A service whose port already answers when it should
+A service started here writes its log to `~/.cache/harness/services/logs/<name>.log`, or to
+`logs/<name>.log` in the `state` folder the deploy file names. `the-harness status sam3`
+shows the state of one service. `the-harness status --deploy my-deploy.toml` checks the
+services enabled in that deploy. A service whose port already answers when it should
 start is used as it is (another run, or started by hand), and `the-harness down` stops only
 what `the-harness up` started.
 

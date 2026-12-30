@@ -7,7 +7,7 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 删除字段、改名或改变字段含义都会提升版本。读取方忽略不认识的字段，在依赖其他字段之前先检查
 `schema_version`。这些表格列出了命令写出的每个字段；某个版本改动了字段，也会同时改动对应的表格。
 
-其他命令输出不带版本的 JSON（[其他 JSON 输出](#其他-json-输出)），所有命令都以同样的方式报告错误（[错误](#错误)）。
+其他命令输出不带版本的 JSON（[其他 JSON 输出](#其他-json-输出)）。退出码和输出格式见[错误](#错误)。
 
 类型以 `?` 结尾表示可以是 `null`。标为*可选*的行只在部分情况下出现。时间除非另有说明，都是 UTC 的 ISO 8601 格式；
 花费的单位是美元。
@@ -208,7 +208,7 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 | `legacy_unchecked_fields` | 列表 | 同 `suite.json` |
 | `warnings` | 列表 | 无法读取或无法确认的内容 |
 | `next_steps` | 对象 | 后续命令 |
-| `next_steps.report` | 字符串 | `harness report OUTPUT` |
+| `next_steps.report` | 字符串 | `harness report OUTPUT`（此命令不可用）。用 `harness view --no-serve OUTPUT` 生成 HTML 报告 |
 | `next_steps.view` | 字符串 | `the-harness view OUTPUT` |
 | `next_steps.resume` | 字符串 | `the-harness run --resume OUTPUT`；没有 `invocation` 的 suite 则说明如何手动续跑 |
 
@@ -238,7 +238,7 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 | `gpus[].name` | 字符串 | 型号 |
 | `gpus[].used_gb` | 数 | 已用显存 |
 | `gpus[].total_gb` | 数 | 显存 |
-| `services` | 列表 | 检查的服务，即 `the-harness status --json` 的各行 |
+| `services` | 列表 | 检查的服务，即 `the-harness status NAME --json` 的各行 |
 | `installed` | 列表 | 服务，已安装或未安装 |
 | `installed[].name` | 字符串 | 名称 |
 | `installed[].what` | 字符串 | `service` |
@@ -308,20 +308,22 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 | `the-harness library ls --json` | 每个库一行，带着它安装自哪个包 |
 | `the-harness share LIBRARY DESTINATION --json` | 发出了什么：`name`、`version`、`library_version`、`destination`、`entries`、`warnings`、`install`（安装它的那一行）、`sent`；没有发出时带 `needs_consent` |
 | `the-harness library show LIBRARY --json`、`the-harness library show RUN --json` | 统一记忆格式的条目（`scope`、`kind`、`name`、`text`、`where`、`evidence`、`source`、`seen`、`version`、`cells`）：一个库的，或一次运行的记忆后接它的库的 |
-| `the-harness config --json` | 解析后的 agent：`agent`、`agent_version`、`identity`、`main`、`runtime`、`placement`、`lock`；对实验还有它的任务、seed、layout 和 strict 设置 |
-| `the-harness library show LIBRARY --json` | `{"directory", "version", "entries"}` |
 | `the-harness config --json` | 解析后的 agent：`agent`、`version`、`identity`、`main`、`runtime`、`placement`、`lock`；对实验还有它的任务、seed、layout 和 strict 设置 |
 | `the-harness services --json` | 每个服务一行：`service`、`kind`、`protocol`、`port`、`vram_gb`、`summary` |
-| `the-harness up --json`、`the-harness status --json` | deploy 的每个服务一行：它在哪里运行，是否有响应 |
-| `harness report RUNS --json` | 这些运行的 episode 的分数表 |
-| `harness audit-run RUN --json` | 审计报告，与 `audit.json` 相同 |
+| `the-harness status --json` | The Harness 自身的状态，含 `version`、`model` 和 `host` |
+| `the-harness status NAME --json`、`the-harness status --deploy FILE --json` | 每个点名的服务一行；只给部署文件时，每个启用的服务一行 |
+| `the-harness up --json` | 常驻服务的状态行；没有常驻服务时，列出所有启用的服务 |
 
 ## 错误
 
-命令失败时向标准错误输出一行 JSON，并以非零状态退出。
+先看退出码。标准错误可能是 JSON 或纯文本。指定服务名或部署文件后，若有服务返回 `"up": false`，`status --json` 返回 1，仍把状态行写到标准输出。
 
-| 字段 | 类型 | 含义 |
-| --- | --- | --- |
-| `error` | 字符串 | 命令行有误时为 `usage: ...`（退出状态 2）；否则为错误的类型和消息，例如 `ValueError: limits.max_steps is between 1 and 1000`（退出状态 1） |
+参数解析器因缺少参数（`the-harness replay --json`）或未知选项（`the-harness status --bad --json`）拒绝命令时，向标准错误输出纯文本，退出状态为 2。
+
+例如，`the-harness config set limits.max_steps 10001 --json` 退出时返回 1，并向标准错误写入以下 JSON。
+
+```json
+{"error": "limits.max_steps is between 0 and 10000", "code": "setting_value", "fix": "limits.max_steps: model calls a task may take (0: unlimited)"}
+```
 
 Ctrl-C 以退出状态 130 结束命令。

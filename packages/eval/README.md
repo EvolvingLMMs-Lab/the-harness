@@ -10,9 +10,10 @@ runs`, `harness inspect`, `harness view` and the TUI's suite pages read the suit
 installs a benchmark's checkout and assets ahead of its first run. Every benchmark package
 depends on it.
 
+With the eval and computer packages installed, preview a run without starting a worker:
+
 ```bash
-harness install eval
-harness run dev --model grok-low --tasks stack_bowls --seeds 0-2
+harness run computer --workspace display --dry-run
 ```
 
 ## Benchmark & evaluation conventions

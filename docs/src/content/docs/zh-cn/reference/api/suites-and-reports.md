@@ -6,7 +6,7 @@ title: "Suite 与报告"
 
 在多个任务和 seed 上运行实验：`the-harness run EXPERIMENT.toml`。
 
-一个 worker 运行一个任务，因此每个槽位为下一任务启动 worker，运行其 seed 后停止。benchmark（harness.sdk Bench）决定任务列表、槽位含义（deploy [sim] 的 GPU × workers_per_gpu，或 OS-Omni deploy 表中的 VM）及 worker 启动方式。已完成的 episode（存在 summary.json）被跳过，因此重新运行时可从未完成的 episode 继续。使用 `--workspaces N` 时，槽位改为本机的 N 个工作区（后台浏览器、隔离屏或虚拟机：Bench.workspace_slots），分摊每个任务的 seed；后台浏览器连到它们共用的无界面 Chrome（电脑设置的 `chromes`），各有自己的 context。结果写入 OUTPUT/&lt;task&gt;/seed-&lt;n&gt;/；用 `harness report OUTPUT` 汇总。运行期间，进程登记在 OUTPUT/.running 中（runs.liveness）；结束时把运行情况写入 OUTPUT/outcome.json，其中包含 `the-harness run` 的退出码（EXIT_CODES）。OUTPUT/suite.json 记录本次运行的命令行（`invocation`），因此 `the-harness run --resume OUTPUT` 不需要原来的参数就能续跑（recorded_invocation）。首个 episode 前，安装本机缺少且运行需要的内容（packages/provision.py），并启动常驻服务。
+一个 worker 运行一个任务，因此每个槽位为下一任务启动 worker，运行其 seed 后停止。benchmark（harness.sdk Bench）决定任务列表、槽位含义（deploy [sim] 的 GPU × workers_per_gpu，或 OS-Omni deploy 表中的 VM）及 worker 启动方式。已完成的 episode（存在 summary.json）被跳过，因此重新运行时可从未完成的 episode 继续。使用 `--workspaces N` 时，槽位改为本机的 N 个工作区（后台浏览器、隔离屏或虚拟机：Bench.workspace_slots），分摊每个任务的 seed；后台浏览器连到它们共用的无界面 Chrome（电脑设置的 `chromes`），各有自己的 context。结果写入 OUTPUT/&lt;task&gt;/seed-&lt;n&gt;/；用 `harness view --no-serve OUTPUT` 生成 HTML 报告。运行期间，进程登记在 OUTPUT/.running 中（runs.liveness）；结束时把运行情况写入 OUTPUT/outcome.json，其中包含 `the-harness run` 的退出码（EXIT_CODES）。OUTPUT/suite.json 记录本次运行的命令行（`invocation`），因此 `the-harness run --resume OUTPUT` 不需要原来的参数就能续跑（recorded_invocation）。首个 episode 前，安装本机缺少且运行需要的内容（packages/provision.py），并启动常驻服务。
 
 ### `log`
 

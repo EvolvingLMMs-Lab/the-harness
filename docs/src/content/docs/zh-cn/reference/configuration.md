@@ -85,7 +85,7 @@ agent 的 `[runtime]`（也可来自模型文件或实验覆盖项）。部分�
 | `search` | search() 的联网搜索（skills/web）：{model, engine}，OpenRouter 上一个带联网搜索插件的模型，可选插件的 engine（exa、native 等）。没有时 search() 会说明没有 |
 | `keep_images` | 配合 runtime.cameras：在历史记录中保留最近多少轮的图像（默认 2）。不写 cameras 时，画面保留多久由模型说明（look(keep=)、pin=） |
 | `viewer` | 由会话主机写入：主模型不能读图时，为它描述画面的模型角色（设置 model.vision）；没有时，这样的模型会被告知画面没有发送 |
-| `knowledge` | 游戏知识："learned"（默认：agent 从空 library 开始学这个游戏；harness audit-run 会检查没有加载任何手写内容，benches/minecraft/audit.py）或 "handwritten"（可以加载参考基线手写的 skill、反射、读取器和库） |
+| `knowledge` | 游戏知识："learned"（默认：使用 agent 自己的 library）或 "handwritten"（可以加载参考基线手写的 skill、反射、读取器和库） |
 | `label` | 运行查看器显示的配置名称 |
 | `layers` | 由解析过程根据 [skills] layers 写入 |
 | `library` | agent 学到的东西：[runtime.library] path = ...（相对路径，或 $HARNESS_HOME/ 下；layers = [...]）。uses = "learn"（默认：学习的运行把闭环的结果算作 library 条目的使用，runtime/memory.py）、"on"（冻结的 library 也算：练习）或 "off"。学习（runtime/learner.py）：learn = "off"（默认：冻结，和评测一样）或 "on"（运行中收下的条目在本次运行里就生效）；trigger = "passive"（执行任务的运行）或 "active"（学习环境的运行）；evidence = "test"（条目自带的测试在运行中就能把它收进来）或 "validated"（只有开发种子能收）；load = 条目被加载所需的最低证据档位（proposed、provisional、replayed、validated）；replay = true（每次运行开始时重测 provisional 条目）；reflect = true（每个 episode 结束后由反思提出一个条目）。主动学习的安排（runtime/active.py）：active_before = true（每个任务运行前先跑一次学习环境的运行），active_minutes = 1 到 240（那次运行的实机时间，默认 30） |

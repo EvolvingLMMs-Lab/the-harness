@@ -4,33 +4,28 @@ configs/deploy/<machine>.toml says which GPUs this machine gives the project, wh
 its weights live, and for each service how it runs (git ignores machine files there;
 only the example-*.toml ones are tracked):
 
-    weights = "/data/weights"         root of the services' weight directories
-    state = "/data/harness-services"  pid files and logs of started services
-    gpus = [2, 3, 4, 5]               GPUs services and simulators may use
+    weights = "/data/weights"         # root of the services' weight directories
+    state = "/data/harness-services"  # pid files and logs of started services
+    gpus = [1, 2, 3, 4, 5]            # GPUs services and simulators may use
     gpu_memory_gb = 24
 
-    [sim]                             simulator workers of `harness run`
+    [sim]                             # simulator workers of `the-harness run`
     gpus = [5]
     workers_per_gpu = 2
 
-    [benches.osomni]                  a bench's own settings (its bench.toml `deploy` keys):
-    checkout = "/data/OS-Omni"        here OS-Omni's checkout, environment and desktop VMs,
-    python = "/data/OS-Omni/.venv/bin/python"                         one worker each
-    machines = [{ runtime_url = "http://127.0.0.1:15001", qmp_socket = "/vm/qmp-1.sock" }]
-
     [services.sam3]
-    gpu = 3                           a GPU index, or "auto" (fit by vram_gb)
+    gpu = 3                           # a GPU index, or "auto" (fit by vram_gb)
     [services.molmo2]
-    mode = "external"                 someone else runs it
-    url = "http://10.0.0.7:8830"
-    [services.openwam]
+    mode = "external"                 # someone else runs it
+    url = "http://127.0.0.1:8830"
+    [services.vision]
     mode = "off"
 
-    [services.g05]
+    [services.qwen3-vl-32b]
     gpu = 1
-    mode = "on_demand"                started when a skill first calls it ...
-    swap = "big"                      ... and sharing GPU 1 with the other services of
-    [services.openwam]                its swap group, one loaded at a time
+    mode = "on_demand"                # started when a skill first calls it ...
+    swap = "big"                      # ... and sharing GPU 1 with the other services of
+    [services.qwen3-vl-8b]           # its swap group, one loaded at a time
     gpu = 1
     mode = "on_demand"
     swap = "big"
