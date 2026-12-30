@@ -15,7 +15,19 @@ import threading
 from typing import Any, Callable, Mapping, Sequence
 
 from harness_agent.tree.reactions import Tree
-from harness_agent.world.agent_objects import build_agent_handlers, build_agent_specs
+from harness_agent.world.adaptation_policy import default_adaptation_strategy
+from harness_agent.world.adaptation_types import (
+    AdaptationStrategy,
+    validate_adaptation_strategy,
+    validate_dynamics_snapshot,
+)
+from harness_agent.world.agent_objects import (
+    BEHAVIOR_TREE_OBJECT_NAME,
+    BLACKBOARD_OBJECT_NAME,
+    MEMORY_OBJECT_NAME,
+    build_agent_handlers,
+    build_agent_specs,
+)
 from harness_agent.world.app_client import AppClient
 from harness_agent.world.app_objects import build_app_handlers, build_app_specs
 from harness_agent.world.blackboard import build_blackboard_handlers
@@ -66,6 +78,8 @@ class AgentWorldRuntime:
         extra_agent_programs: Mapping[str, ProgramSpec | dict[str, Any]] | None = None,
         signal_strategy: SignalFieldStrategy | None = None,
         initial_tree_nodes: Sequence[Mapping[str, Any]] | None = None,
+        adaptation_strategy: AdaptationStrategy | None = None,
+        adaptation_seed: int | None = None,
     ) -> None:
         if not isinstance(participant_id, str) or not participant_id.strip():
             raise WorldError("participant_id must be a non-empty string", code="invalid_participant_id")
@@ -100,6 +114,16 @@ class AgentWorldRuntime:
         except (ValueError, RuntimeError) as exc:
             raise BehaviorTreeError(str(exc), code="invalid_behavior_tree") from exc
 
+        # Host-level pluggable adaptation strategy (tree-dynamics.json lives outside Git repo).
+        if adaptation_strategy is not None:
+            validate_adaptation_strategy(adaptation_strategy)
+            self.adaptation_strategy: AdaptationStrategy = adaptation_strategy
+        else:
+            self.adaptation_strategy = default_adaptation_strategy(
+                path=tree_base / "tree-dynamics.json",
+                seed=adaptation_seed,
+            )
+
         # Host-level Oracle pure-function context slot manager (not a world object).
         self.oracle_slots: OracleSlotManager = OracleSlotManager(
             get_model=lambda: self.model,
@@ -113,6 +137,10 @@ class AgentWorldRuntime:
                 get_oracle_slots=lambda: self.oracle_slots,
                 get_host_metrics=self._host_metrics_snapshot,
                 get_tree_handle=lambda: self.behavior_tree,
+                get_adaptation=lambda: self.adaptation_strategy,
+                schedule_flip_timer=self._schedule_flip_timer,
+                cancel_flip_timer=self._cancel_flip_timer,
+                get_world_state_version=lambda: self.world.state_version,
             )
         )
         handlers.update(build_tree_object_handlers(lambda: self.behavior_tree))
@@ -151,6 +179,58 @@ class AgentWorldRuntime:
             if model_backend is not None
             else None
         )
+
+    def _schedule_flip_timer(self, fire_at: float, payload: Mapping[str, Any] | None = None) -> str:
+        return self.clock.schedule_timer(fire_at, timer_id="dynamics_flip", payload=payload)
+
+    def _cancel_flip_timer(self) -> bool:
+        return self.clock.cancel_timer("dynamics_flip")
+
+    def _read_agent_external_field(self) -> tuple[dict[str, Any], float]:
+        agent_id = self.world.resolve_path("/Agent")
+        if agent_id is None:
+            return {"location": None, "entries": {}}, 0.0
+        raw_field = self.world.observe_local_field(agent_id).to_dict()
+        excluded: set[str] = {agent_id}
+        for comp_name in (BLACKBOARD_OBJECT_NAME, BEHAVIOR_TREE_OBJECT_NAME, MEMORY_OBJECT_NAME):
+            cid = self.world.resolve_path(f"/Agent/{comp_name}")
+            if cid is not None:
+                excluded.add(cid)
+        raw_entries = raw_field.get("entries")
+        filtered: dict[str, Any] = {}
+        peak = 0.0
+        if isinstance(raw_entries, Mapping):
+            for sid, item in raw_entries.items():
+                if str(sid) in excluded:
+                    continue
+                filtered[str(sid)] = copy.deepcopy(item)
+                if isinstance(item, Mapping):
+                    sval = item.get("received_strength", 0.0)
+                    if not isinstance(sval, bool) and isinstance(sval, (int, float)) and float(sval) > peak:
+                        peak = float(sval)
+        return {"location": raw_field.get("location"), "entries": filtered}, peak
+
+    def _schedule_initial_flip_timer(self) -> None:
+        if self.model is None:
+            return
+        metrics = self._host_metrics_snapshot()
+        now = float((metrics.get("clock") or {}).get("now", 0.0))
+        ext_field, peak = self._read_agent_external_field()
+        snap = self.adaptation_strategy.dynamics.evaluate(
+            now=now,
+            nodes=list(self.behavior_tree.data.get("nodes", ())),
+            local_field=ext_field,
+            quota_snapshot=metrics["quota"],
+            oracle_configured=True,
+        )
+        validate_dynamics_snapshot(snap, max_local_field_strength=peak)
+        if snap.next_flip_at is not None and snap.next_flip_at > now:
+            self._schedule_flip_timer(
+                snap.next_flip_at,
+                {"kind": "dynamics_flip", "target_at": snap.next_flip_at},
+            )
+        else:
+            self._cancel_flip_timer()
 
     def _host_metrics_snapshot(self) -> dict[str, Any]:
         snap = self.quota.snapshot()
@@ -236,6 +316,9 @@ class AgentWorldRuntime:
         with self._state_lock:
             self._started = True
 
+        if self.model is not None:
+            self._schedule_initial_flip_timer()
+
         if connect_app and self.app_client is not None:
             self.connect_app()
 
@@ -255,6 +338,7 @@ class AgentWorldRuntime:
         *,
         trigger: Mapping[str, Any] | None = None,
         app_event: Mapping[str, Any] | None = None,
+        tensions: Sequence[Mapping[str, Any]] | None = None,
         raise_on_error: bool = False,
     ) -> dict[str, Any]:
         """Drive one /Agent:决策 tick strictly through world execution & object permissions."""
@@ -267,6 +351,8 @@ class AgentWorldRuntime:
             call_args["trigger"] = copy.deepcopy(dict(trigger))
         if app_event is not None:
             call_args["app_event"] = copy.deepcopy(dict(app_event))
+        if tensions is not None:
+            call_args["tensions"] = copy.deepcopy([dict(t) for t in tensions])
         rec, exc = self.world._execute_action(
             target_id=agent_id,
             program_name="决策",
@@ -295,6 +381,19 @@ class AgentWorldRuntime:
         """Advance the world clock monotonically to target_ts and dispatch a 'clock' event."""
         self._ensure_not_stopped()
         return self.clock.advance_to(target_ts, raise_on_error=raise_on_error)
+
+    def advance_to_next_flip(
+        self,
+        *,
+        max_advance: float | None = None,
+        raise_on_error: bool = False,
+    ) -> DispatchResult | None:
+        """Advance the world clock directly to the next scheduled exact flip timer (zero polling)."""
+        self._ensure_not_stopped()
+        return self.clock.advance_to_next_timer(
+            max_advance=max_advance,
+            raise_on_error=raise_on_error,
+        )
 
     def execute_model(self, context: Any, *, estimated_cost: float = 0.0) -> ModelOutput:
         """Execute the world's model with context under the world's quota and stop controls."""

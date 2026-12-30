@@ -1,5 +1,21 @@
-"""World kernel (Layer 1), initial state (Layer 2), spatial signal field (Layer 3), and Agent/BT shell (Layer 4)."""
+"""World kernel (Layer 1), initial state (Layer 2), spatial signal field (Layer 3), Agent/BT shell (Layer 4), and pluggable dynamics/adaptation (Layer 5)."""
 
+from harness_agent.world.adaptation_policy import (
+    BoundedWindowRetentionPolicy,
+    CognitiveDynamicsPolicy,
+    default_adaptation_strategy,
+)
+from harness_agent.world.adaptation_types import (
+    VALID_DYNAMICS_REGIMES,
+    AdaptationStrategy,
+    DynamicsPolicy,
+    DynamicsSnapshot,
+    ExecutionTraceRecord,
+    NodeDriveView,
+    RecordRetentionPolicy,
+    validate_adaptation_strategy,
+    validate_dynamics_snapshot,
+)
 from harness_agent.world.agent_objects import (
     AGENT_OBJECT_NAME,
     BEHAVIOR_TREE_OBJECT_NAME,
@@ -257,4 +273,16 @@ __all__ = [
     "ExponentialAttenuationPolicy",
     "default_signal_field_strategy",
     "SignalFieldEngine",
+    "VALID_DYNAMICS_REGIMES",
+    "NodeDriveView",
+    "DynamicsSnapshot",
+    "ExecutionTraceRecord",
+    "DynamicsPolicy",
+    "RecordRetentionPolicy",
+    "AdaptationStrategy",
+    "validate_adaptation_strategy",
+    "validate_dynamics_snapshot",
+    "CognitiveDynamicsPolicy",
+    "BoundedWindowRetentionPolicy",
+    "default_adaptation_strategy",
 ]

@@ -31,7 +31,7 @@ VALID_BLACKBOARD_SOURCES: frozenset[str] = frozenset(
 )
 
 _RESERVED_SYSTEM_KEYS: frozenset[str] = frozenset(
-    {"location", "local_field", "trigger", "app_event", "clock", "quota", "oracle"}
+    {"location", "local_field", "trigger", "app_event", "clock", "quota", "oracle", "dynamics"}
 )
 
 
@@ -444,6 +444,24 @@ def build_blackboard_handlers(
                 value=ev_dict,
                 source="app_event",
                 provenance=ev_prov,
+            )
+
+        raw_dynamics = args.get("dynamics")
+        if raw_dynamics is not None:
+            if not isinstance(raw_dynamics, Mapping):
+                raise BlackboardError("dynamics must be a mapping", code="invalid_entry")
+            dyn_dict = copy.deepcopy(dict(raw_dynamics))
+            policy_label = str(args.get("dynamics_policy") or dyn_dict.get("policy") or "dynamics_policy").strip()
+            entries["dynamics"] = BlackboardEntry(
+                key="dynamics",
+                value=dyn_dict,
+                source="agent_state",
+                provenance={
+                    "writer_object_id": observer_id,
+                    "writer_program": "同步观测",
+                    "action_id": ctx.action_id,
+                    "policy": policy_label or "dynamics_policy",
+                },
             )
 
         # Validate any caller-supplied extra_entries strictly against the 4 legal sources & provenance.

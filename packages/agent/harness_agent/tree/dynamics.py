@@ -71,7 +71,7 @@ import math
 from pathlib import Path
 import threading
 import time
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from harness.sdk import atomic_read_text, atomic_write
 
@@ -545,8 +545,12 @@ class CognitiveDynamics:
         aimd_probe_scale: float = DEFAULT_AIMD_PROBE_SCALE,
         shadow_price_scale: float = DEFAULT_SHADOW_PRICE_SCALE,
         initial_turn_seconds: float = DEFAULT_TURN_SECONDS,
+        seed: int | None = None,
+        init_jitter: float = 0.0,
     ) -> None:
         self.path: Path | None = Path(path) if path is not None else None
+        self.seed: int | None = int(seed) if seed is not None else None
+        self.init_jitter: float = max(0.0, float(init_jitter))
         self.tau_wake_rate = max(1.0, float(tau_wake_rate))
         pinned = capacity_rate if capacity_rate is not None else target_wake_rate
         self.aimd_beta = _clamp(aimd_beta, 0.25, 0.95)
@@ -622,6 +626,8 @@ class CognitiveDynamics:
                 aimd_probe_scale=self.aimd_probe_scale,
                 shadow_price_scale=self.shadow_price_scale,
                 initial_turn_seconds=self._cap.mean_turn_seconds,
+                seed=self.seed,
+                init_jitter=self.init_jitter,
             )
             clone._cap = CapacityState(
                 mean_turn_seconds=self._cap.mean_turn_seconds,
@@ -824,6 +830,19 @@ class CognitiveDynamics:
             )
             self._disk_fingerprint = self._compute_disk_fingerprint()
 
+    def _initial_weight_for(
+        self,
+        node_name: str,
+        default_weight: float = SLOW_WEIGHT_BASELINE,
+    ) -> float:
+        base = float(default_weight)
+        if self.seed is not None and self.init_jitter > 0.0:
+            digest = hashlib.sha256(f"{self.seed}:{node_name}".encode("utf-8")).digest()
+            unit = int.from_bytes(digest[:8], "big") / float((1 << 64) - 1)
+            eps = (2.0 * unit - 1.0) * self.init_jitter
+            base += eps
+        return _clamp(base, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX)
+
     def ensure_node(
         self,
         node_name: str,
@@ -835,11 +854,26 @@ class CognitiveDynamics:
             st = self._states.get(node_name)
             if st is None:
                 st = NodeDynamicsState(
-                    slow_weight=_clamp(default_weight, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX),
+                    slow_weight=self._initial_weight_for(node_name, default_weight),
                     updated_at=float(now),
                 )
                 self._states[node_name] = st
             return st
+
+    def set_node_tau_fatigue(
+        self,
+        node_name: str,
+        tau_fatigue: float,
+        *,
+        now: float = 0.0,
+        persist: bool = False,
+    ) -> float:
+        with self._lock:
+            st = self._materialize_unlocked(node_name, now)
+            st.tau_fatigue = max(0.05, float(tau_fatigue))
+            if persist:
+                self.persist(now=now if now > 0.0 else None)
+            return st.tau_fatigue
 
     def state_of(self, node_name: str) -> NodeDynamicsState | None:
         with self._lock:
@@ -926,12 +960,17 @@ class CognitiveDynamics:
     def current_weight(self, node_name: str, *, now: float) -> float:
         with self._lock:
             st = self._states.get(node_name)
-            return SLOW_WEIGHT_BASELINE if st is None else round(self._recovered_weight(st, now), 5)
+            if st is None:
+                return round(self._initial_weight_for(node_name, SLOW_WEIGHT_BASELINE), 5)
+            return round(self._recovered_weight(st, now), 5)
 
     def _materialize_unlocked(self, node_name: str, now: float) -> NodeDynamicsState:
         st = self._states.get(node_name)
         if st is None:
-            st = NodeDynamicsState(updated_at=float(now))
+            st = NodeDynamicsState(
+                slow_weight=self._initial_weight_for(node_name, SLOW_WEIGHT_BASELINE),
+                updated_at=float(now),
+            )
             self._states[node_name] = st
             return st
         a, f = self._decayed_values(st, now)
@@ -961,7 +1000,11 @@ class CognitiveDynamics:
         name = _node_name(node)
         with self._lock:
             st = self._states.get(name)
-            slow_w = self._recovered_weight(st, now) if st is not None else 1.0
+            slow_w = (
+                self._recovered_weight(st, now)
+                if st is not None
+                else self._initial_weight_for(name, SLOW_WEIGHT_BASELINE)
+            )
         total = 0.0
         for lp in loop_list:
             if _loop_field(lp, "status", "") not in ("active", "incubating"):
@@ -991,7 +1034,7 @@ class CognitiveDynamics:
         with self._lock:
             st = self._states.get(name)
             if st is None:
-                w, a, f = 1.0, 0.0, 0.0
+                w, a, f = self._initial_weight_for(name, SLOW_WEIGHT_BASELINE), 0.0, 0.0
             else:
                 w = self._recovered_weight(st, now)
                 a, f = self._decayed_values(st, now)
@@ -1014,13 +1057,55 @@ class CognitiveDynamics:
         with self._lock:
             st = self._states.get(name)
             if st is None:
-                w, f = SLOW_WEIGHT_BASELINE, 0.0
+                w, f = self._initial_weight_for(name, SLOW_WEIGHT_BASELINE), 0.0
             else:
                 w = self._recovered_weight(st, now)
                 f = self._decayed_values(st, now)[1]
         tension = self.node_loop_drive(node, now, loops or ())
         val = w - self.gamma_fatigue * f + tension
         return val if precise else round(val, 5)
+
+    def node_snapshot(
+        self,
+        node: Any,
+        *,
+        now: float,
+        loops: Iterable[Any] = (),
+        field_boost: float = 0.0,
+        threshold_offset: float = 0.0,
+    ) -> dict[str, Any]:
+        """Read-only transparent snapshot of a node's bounded continuous state at `now`."""
+        name = _node_name(node)
+        fb = max(0.0, float(field_boost))
+        off = max(0.0, float(threshold_offset))
+        with self._lock:
+            st = self._states.get(name)
+            if st is None:
+                w = self._initial_weight_for(name, SLOW_WEIGHT_BASELINE)
+                a, f = 0.0, 0.0
+            else:
+                w = self._recovered_weight(st, now)
+                a, f = self._decayed_values(st, now)
+            _lam, gam = self._eq_values_unlocked(now)
+        tension = self.node_loop_drive(node, now, loops)
+        gate_val = w - self.gamma_fatigue * f + tension + fb
+        rec_val = SLOW_WEIGHT_BASELINE - self.gamma_fatigue * f + tension
+        eff_threshold = _clamp(gam + off, self.threshold_min, self.threshold_max)
+        refractory_ok = rec_val >= REFRACTORY_THRESHOLD - 1e-9
+        gate_open = (gate_val >= eff_threshold - 1e-9) and refractory_ok
+        return {
+            "node_name": name,
+            "slow_weight": round(w, 6),
+            "fast_activation": round(a, 6),
+            "fatigue": round(f, 6),
+            "tension": round(tension, 6),
+            "field_drive": round(fb, 6),
+            "gate_drive": round(gate_val, 6),
+            "recovery_drive": round(rec_val, 6),
+            "global_threshold": round(eff_threshold, 6),
+            "refractory_ok": refractory_ok,
+            "gate_open": gate_open,
+        }
 
     # ── KKT primal-dual wake-rate homeostat (lambda, mu = gamma - gamma_0) ───
 
@@ -1126,6 +1211,40 @@ class CognitiveDynamics:
                 self.persist(now=t)
             return self.equilibrium_state(t)
 
+    def sync_world_quota(
+        self,
+        now: float,
+        *,
+        quota_snapshot: Mapping[str, Any],
+        persist: bool = False,
+    ) -> dict[str, Any]:
+        """Derive physical sustainable wake-rate ceiling `lambda_cap` directly from the unified
+        Layer 2 world `QuotaSnapshot` (zero special-identity reserve)."""
+        with self._lock:
+            t = float(now)
+            self._materialize_eq_unlocked(t)
+            cap = self._cap
+            if cap.fixed_rate is None:
+                available = bool(quota_snapshot.get("available", True))
+                raw_limit = quota_snapshot.get("limit")
+                raw_remaining = quota_snapshot.get("remaining")
+                raw_window = quota_snapshot.get("window_seconds")
+                limit = float(raw_limit) if raw_limit is not None else 0.0
+                remaining = float(raw_remaining) if raw_remaining is not None else limit
+                window_s = float(raw_window) if raw_window is not None else 0.0
+                if not available or remaining <= 0.0:
+                    cap.calls_rate = MIN_CAPACITY_RATE
+                    cap.budget_rate = None
+                elif window_s > 0.0 and limit > 0.0:
+                    cap.calls_rate = max(MIN_CAPACITY_RATE, remaining / max(1.0, window_s))
+                    cap.budget_rate = None
+                else:
+                    cap.calls_rate = None
+                    cap.budget_rate = None
+            if persist:
+                self.persist(now=t)
+            return self.equilibrium_state(t)
+
     def record_turn_metrics(
         self,
         now: float,
@@ -1157,6 +1276,40 @@ class CognitiveDynamics:
                 else:
                     cap.mean_cost_usd = (1.0 - DEFAULT_EMA_ALPHA) * cap.mean_cost_usd + DEFAULT_EMA_ALPHA * c
                 cap.cost_samples += 1
+            if persist:
+                self.persist(now=t)
+            return self.equilibrium_state(t)
+
+    def sync_world_quota(
+        self,
+        now: float,
+        *,
+        quota_snapshot: Mapping[str, Any],
+        persist: bool = False,
+    ) -> dict[str, Any]:
+        """Derive physical sustainable wake-rate ceiling `lambda_cap` directly from the unified
+        Layer 2 world `QuotaSnapshot` (zero special-identity reserve)."""
+        with self._lock:
+            t = float(now)
+            self._materialize_eq_unlocked(t)
+            cap = self._cap
+            if cap.fixed_rate is None:
+                available = bool(quota_snapshot.get("available", True))
+                raw_limit = quota_snapshot.get("limit")
+                raw_remaining = quota_snapshot.get("remaining")
+                raw_window = quota_snapshot.get("window_seconds")
+                limit = float(raw_limit) if raw_limit is not None else 0.0
+                remaining = float(raw_remaining) if raw_remaining is not None else limit
+                window_s = float(raw_window) if raw_window is not None else 0.0
+                if not available or remaining <= 0.0:
+                    cap.calls_rate = MIN_CAPACITY_RATE
+                    cap.budget_rate = None
+                elif window_s > 0.0 and limit > 0.0:
+                    cap.calls_rate = max(MIN_CAPACITY_RATE, remaining / max(1.0, window_s))
+                    cap.budget_rate = None
+                else:
+                    cap.calls_rate = None
+                    cap.budget_rate = None
             if persist:
                 self.persist(now=t)
             return self.equilibrium_state(t)
@@ -1213,6 +1366,40 @@ class CognitiveDynamics:
                 self.persist(now=t)
             return self.equilibrium_state(t)
 
+    def sync_world_quota(
+        self,
+        now: float,
+        *,
+        quota_snapshot: Mapping[str, Any],
+        persist: bool = False,
+    ) -> dict[str, Any]:
+        """Derive physical sustainable wake-rate ceiling `lambda_cap` directly from the unified
+        Layer 2 world `QuotaSnapshot` (zero special-identity reserve)."""
+        with self._lock:
+            t = float(now)
+            self._materialize_eq_unlocked(t)
+            cap = self._cap
+            if cap.fixed_rate is None:
+                available = bool(quota_snapshot.get("available", True))
+                raw_limit = quota_snapshot.get("limit")
+                raw_remaining = quota_snapshot.get("remaining")
+                raw_window = quota_snapshot.get("window_seconds")
+                limit = float(raw_limit) if raw_limit is not None else 0.0
+                remaining = float(raw_remaining) if raw_remaining is not None else limit
+                window_s = float(raw_window) if raw_window is not None else 0.0
+                if not available or remaining <= 0.0:
+                    cap.calls_rate = MIN_CAPACITY_RATE
+                    cap.budget_rate = None
+                elif window_s > 0.0 and limit > 0.0:
+                    cap.calls_rate = max(MIN_CAPACITY_RATE, remaining / max(1.0, window_s))
+                    cap.budget_rate = None
+                else:
+                    cap.calls_rate = None
+                    cap.budget_rate = None
+            if persist:
+                self.persist(now=t)
+            return self.equilibrium_state(t)
+
     def _free_threshold(self, gamma_s: float, lam_s: float, dt: float) -> float:
         """Unconstrained `gamma` after `dt` seconds from `(gamma_s, lam_s)` with no wake in between."""
         tau = self.tau_wake_rate
@@ -1228,6 +1415,8 @@ class CognitiveDynamics:
         lam0: float,
         gamma0: float,
         horizon: float,
+        *,
+        lo_override: float | None = None,
     ) -> list[tuple[str, float, float, float, float]]:
         """Projected `gamma` trajectory over `[0, horizon]` with no wake in between, as segments
         `(kind, start, end, gamma_at_start, lambda_at_start)`:
@@ -1241,7 +1430,8 @@ class CognitiveDynamics:
         tau = self.tau_wake_rate
         kap = self.threshold_gain
         ls = max(MIN_CAPACITY_RATE, self._effective_capacity_unlocked()[0])
-        lo, hi = self.threshold_min, self.threshold_max
+        lo = self.threshold_min if lo_override is None else _clamp(lo_override, self.threshold_min, self.threshold_max)
+        hi = self.threshold_max
         horizon = max(0.0, float(horizon))
         g = _clamp(gamma0, lo, hi)
         lam = max(0.0, float(lam0))
@@ -1300,11 +1490,18 @@ class CognitiveDynamics:
             segs.append(("hold", t + dt_min, horizon, lo, lam * math.exp(-dt_min / tau)))
         return segs
 
-    def _segment_threshold(self, seg: tuple[str, float, float, float, float], x: float) -> float:
+    def _segment_threshold(
+        self,
+        seg: tuple[str, float, float, float, float],
+        x: float,
+        *,
+        lo_override: float | None = None,
+    ) -> float:
         kind, start, _end, g_s, lam_s = seg
         if kind == "hold":
             return g_s
-        return _clamp(self._free_threshold(g_s, lam_s, max(0.0, x - start)), self.threshold_min, self.threshold_max)
+        lo = self.threshold_min if lo_override is None else _clamp(lo_override, self.threshold_min, self.threshold_max)
+        return _clamp(self._free_threshold(g_s, lam_s, max(0.0, x - start)), lo, self.threshold_max)
 
     def _eq_values_unlocked(self, now: float) -> tuple[float, float]:
         """`(lambda(now), gamma(now))` from the stored anchor, in closed form. A homeostat that
@@ -1642,7 +1839,8 @@ class CognitiveDynamics:
         with self._lock:
             st = self._states.get(name)
             if st is None:
-                w, a0, f0, tau_a, tau_f = 1.0, 0.0, 0.0, DEFAULT_TAU_ACTIVATION, DEFAULT_TAU_FATIGUE
+                w = self._initial_weight_for(name, SLOW_WEIGHT_BASELINE)
+                a0, f0, tau_a, tau_f = 0.0, 0.0, DEFAULT_TAU_ACTIVATION, DEFAULT_TAU_FATIGUE
             else:
                 w = self._recovered_weight(st, now)
                 a0, f0 = self._decayed_values(st, now)
@@ -1710,6 +1908,8 @@ class CognitiveDynamics:
         horizon_seconds: float = DEFAULT_FLIP_HORIZON,
         include_activation: bool = True,
         not_before: float | None = None,
+        threshold_offset: float = 0.0,
+        field_boost: float = 0.0,
     ) -> float | None:
         """Exact O(1) earliest `t` in `(now, now + horizon_seconds]` where
         `effective_drive(node, t)` (or `recovery_drive` with `include_activation=False`)
@@ -1728,6 +1928,8 @@ class CognitiveDynamics:
                 loops=loop_tuple,
                 horizon=float(horizon_seconds),
                 not_before=not_before,
+                threshold_offset=threshold_offset,
+                field_boost=field_boost,
             )
 
         def signal(t: float) -> float:
@@ -1773,24 +1975,30 @@ class CognitiveDynamics:
         loops: tuple[Any, ...],
         horizon: float,
         not_before: float | None = None,
+        threshold_offset: float = 0.0,
+        field_boost: float = 0.0,
     ) -> float | None:
         horizon = max(0.0, horizon)
         x0 = max(0.0, float(not_before) - now) if not_before is not None else 0.0
         if x0 > horizon:
             return None
+        off = max(0.0, float(threshold_offset))
+        fb = max(0.0, float(field_boost))
         with self._lock:
             lam0, gam0 = self._eq_values_unlocked(now)
             cap_rate = max(MIN_CAPACITY_RATE, self._effective_capacity_unlocked()[0])
-        segs = self._threshold_segments(lam0, gam0, horizon)
+        lo_eff = _clamp(self.threshold_min + off, self.threshold_min, self.threshold_max) if off > 0.0 else None
+        gam0_eff = _clamp(gam0 + off, self.threshold_min, self.threshold_max) if off > 0.0 else gam0
+        segs = self._threshold_segments(lam0, gam0_eff, horizon, lo_override=lo_eff)
 
         def gamma_at(x: float) -> float:
             for seg in segs:
                 if x <= seg[2]:
-                    return self._segment_threshold(seg, x)
-            return self._segment_threshold(segs[-1], x)
+                    return self._segment_threshold(seg, x, lo_override=lo_eff)
+            return self._segment_threshold(segs[-1], x, lo_override=lo_eff)
 
         def gap(x: float) -> float:
-            return self.gate_drive(node, now=now + x, loops=loops, precise=True) - gamma_at(x)
+            return self.gate_drive(node, now=now + x, loops=loops, precise=True) + fb - gamma_at(x)
 
         if horizon <= 0.0:
             return None
@@ -1800,6 +2008,7 @@ class CognitiveDynamics:
         const_offset, terms, has_loops = self._exp_poly_for_node(
             node, now=now, loops=loops, include_activation=False, weighted=True,
         )
+        const_offset += fb
         tau = self.tau_wake_rate
         kap = self.threshold_gain
         for seg in segs:
