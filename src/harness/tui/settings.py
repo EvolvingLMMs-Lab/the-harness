@@ -15,52 +15,24 @@ from urllib.parse import quote
 
 from .. import access as access_mod, model_list
 from ..core import format as formats
-from ..settings import CATALOG_PAGES, page_of as _catalog_page_of, resolve_page as _catalog_resolve_page
+from ..settings import (
+    catalog as _catalog_snapshot,
+    described as _core_described,
+    page_of as _catalog_page_of,
+    resolve_page as _catalog_resolve_page,
+)
 from . import views
 
-# Keep ORDER/PAGES/KEYS aliases for backward compatibility with callers and tests,
-# derived directly from the backend SSOT catalog.
-ORDER = tuple(page["id"] for page in CATALOG_PAGES)
-PAGE_BY_ID = {page["id"]: page for page in CATALOG_PAGES}
+# Keep ORDER/PAGE_BY_ID aliases for backward compatibility with callers and tests,
+# derived directly from the backend SSOT catalog(surface="tui").
+_TUI_CATALOG_PAGES = tuple(_catalog_snapshot(surface="tui")["pages"])
+ORDER = tuple(page["id"] for page in _TUI_CATALOG_PAGES)
+PAGE_BY_ID = {page["id"]: page for page in _TUI_CATALOG_PAGES}
+# Only historical TUI-specific labels that are not in CATALOG_PAGES aliases.
 LEGACY_PAGE_ALIASES = {
-    "general": "general",
-    "model": "model",
-    "models": "model",
-    "models & providers": "model",
-    "models & agents": "model",
     "permissions and limits": "safety",
-    "permissions": "safety",
-    "safety": "safety",
-    "safety & defaults": "safety",
-    "computer": "safety",
-    "rules": "rules",
-    "instructions": "rules",
-    "skills": "skills",
-    "mcp": "mcp",
     "mcp & connectors": "mcp",
-    "connectors": "mcp",
-    "packages": "packages",
-    "integrations": "mcp",
-    "about": "about",
-    "data & about": "about",
-    "personalization": "profile",
-    "profile": "profile",
-    "profile & persona": "profile",
-    "data": "profile",
-    "access": "access",
-    "tools & access": "access",
-    "capabilities": "access",
-    "tools": "access",
-    "budget": "budget",
-    "budget & autonomy": "budget",
-    "usage": "usage",
-    "channels": "channels",
-    "channels & sources": "channels",
     "what it learned": "learned",
-    "learned": "learned",
-    "memory": "learned",
-    "memory & learning": "learned",
-    "learning & memory": "learned",
 }
 PROACTIVE_CHOICES = ("off", "learn", "do")
 PROACTIVE_LABELS = {
@@ -147,10 +119,8 @@ def identity_summary(row: dict, lang: str = "en") -> str:
 
 
 def described() -> dict:
-    """{section: {key: description}} from backend SSOT settings.described()."""
-    from .. import settings
-
-    return settings.described()
+    """{section: {key: description}} from backend SSOT settings.described(surface='tui')."""
+    return _core_described(surface="tui")
 
 
 def page_of(name: str, description: dict | None = None) -> str:
@@ -207,8 +177,9 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
                 continue
             if wanted is not None and page_id not in wanted:
                 continue
-            is_identity = description.get("scope") == "identity" and own is not None
-            value = own[name] if is_identity and name in own else (values.get(section) or {}).get(key, description.get("default"))
+            declared_scope = "identity" if description.get("scope") == "identity" else "global"
+            use_own = declared_scope == "identity" and own is not None
+            value = own[name] if use_own and name in own else (values.get(section) or {}).get(key, description.get("default"))
             out.append({
                 "name": name,
                 "section": section,
@@ -220,7 +191,7 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
                 "placeholder": tr(description.get("placeholder"), use_lang),
                 "description": description,
                 "value": value,
-                "scope": "identity" if is_identity else "global",
+                "scope": declared_scope,
                 "widget": description.get("widget") or description.get("type") or description.get("kind"),
                 "advanced": bool(description.get("advanced")),
             })
@@ -1111,15 +1082,17 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
         values, schema, own = None, None, None
         via_host = False
         if resolved_host is not None:
-            try:
-                remote = await asyncio.to_thread(resolved_host.get, "/api/app/settings")
-                if isinstance(remote, dict) and isinstance(remote.get("values"), dict):
-                    values = remote["values"]
-                    raw_schema = remote.get("schema")
-                    schema = {sec: dict(keys) for sec, keys in raw_schema.items()} if isinstance(raw_schema, dict) else described()
-                    via_host = True
-            except Exception:  # noqa: BLE001
-                values = None
+            for endpoint in ("/api/settings/global?surface=tui", "/api/app/settings"):
+                try:
+                    remote = await asyncio.to_thread(resolved_host.get, endpoint)
+                    if isinstance(remote, dict) and isinstance(remote.get("values"), dict):
+                        values = remote["values"]
+                        raw_schema = remote.get("schema")
+                        schema = {sec: dict(keys) for sec, keys in raw_schema.items()} if isinstance(raw_schema, dict) else described()
+                        via_host = True
+                        break
+                except Exception:  # noqa: BLE001
+                    values = None
         if values is None:
             values, schema = store.get(), described()
         lang = lang_of(values)
@@ -1134,12 +1107,31 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
 
         if active_identity and resolved_host is not None:
             try:
-                answer = await asyncio.to_thread(resolved_host.get, f"/api/agent/settings?identity={active_identity}")
+                encoded_id = quote(str(active_identity), safe="")
+                answer = None
+                for endpoint in (f"/api/settings/identity/{encoded_id}?surface=tui", f"/api/agent/settings?identity={encoded_id}"):
+                    try:
+                        cand = await asyncio.to_thread(resolved_host.get, endpoint)
+                        if isinstance(cand, dict) and isinstance(cand.get("values"), dict):
+                            answer = cand
+                            break
+                    except Exception:  # noqa: BLE001
+                        answer = None
+                if answer is None:
+                    raise RuntimeError("identity settings unavailable")
                 own = dict(answer.get("values") or {})
                 for name, description in (answer.get("schema") or {}).items():
                     section, _, key = name.partition(".")
                     schema.setdefault(section, {})[key] = description
-                for place_id, proactive in sorted((answer.get("spaces") or {}).items()):
+                spaces_map = answer.get("spaces")
+                if spaces_map is None:
+                    try:
+                        legacy_id = await asyncio.to_thread(resolved_host.get, f"/api/agent/settings?identity={encoded_id}")
+                        if isinstance(legacy_id, dict):
+                            spaces_map = legacy_id.get("spaces") or {}
+                    except Exception:  # noqa: BLE001
+                        spaces_map = {}
+                for place_id, proactive in sorted((spaces_map or {}).items()):
                     key = f"{place_id}.proactive"
                     full_name = f"spaces.{key}"
                     own[full_name] = proactive
@@ -1393,14 +1385,36 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 value = None if typed is None else int(typed) if kind == "int" else float(typed) if kind == "float" else typed
             if value is None or value == row["value"]:
                 continue
-            if row["scope"] == "identity":
+            target_scope = "identity" if (description.get("scope") or row["scope"]) == "identity" else "global"
+            is_runtime_identity_key = row["section"] == "spaces" or (
+                row["section"] == "access" and row["key"] != "mode"
+            )
+            if target_scope == "identity":
                 if resolved_host is not None and active_identity:
-                    await asyncio.to_thread(resolved_host.post, "/api/agent/settings",
-                                            {"identity": active_identity, "key": row["name"], "value": value})
+                    if not is_runtime_identity_key and hasattr(resolved_host, "patch"):
+                        encoded_id = quote(str(active_identity), safe="")
+                        await asyncio.to_thread(
+                            resolved_host.patch,
+                            f"/api/settings/identity/{encoded_id}",
+                            {row["name"]: value},
+                        )
+                    else:
+                        await asyncio.to_thread(
+                            resolved_host.post,
+                            "/api/agent/settings",
+                            {"identity": active_identity, "key": row["name"], "value": value},
+                        )
                 elif client is not None:
                     await asyncio.to_thread(client.post, "settings", {"key": row["name"], "value": value})
+                elif via_host and resolved_host is not None and hasattr(resolved_host, "patch"):
+                    await asyncio.to_thread(resolved_host.patch, "/api/settings/global", {row["section"]: {row["key"]: value}})
+                else:
+                    store.update({row["section"]: {row["key"]: value}})
             elif via_host and resolved_host is not None:
-                await asyncio.to_thread(resolved_host.post, "/api/app/settings", {row["section"]: {row["key"]: value}})
+                if hasattr(resolved_host, "patch"):
+                    await asyncio.to_thread(resolved_host.patch, "/api/settings/global", {row["section"]: {row["key"]: value}})
+                else:
+                    await asyncio.to_thread(resolved_host.post, "/api/app/settings", {row["section"]: {row["key"]: value}})
             else:
                 store.update({row["section"]: {row["key"]: value}})
             changed.append(f"{row['title']} ({row['name']}) = {shown(description, value, lang)}")

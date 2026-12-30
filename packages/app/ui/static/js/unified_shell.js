@@ -1,4 +1,4 @@
-import { tt, sectionName } from './i18n.js'
+import { tt, language, sectionName } from './i18n.js'
 import { menu, ic } from './ui.js'
 import { icon } from './icons.js'
 import { sashHtml } from './sash.js'
@@ -9,6 +9,7 @@ import { mountMoments } from './moments.js'
 import { mountModules } from './modules_workbench.js'
 import { mountAppearance } from './partner_studio.js'
 import { mountRail } from './rail.js'
+import { catalogPageTitle } from './settings_logic.js'
 import { CUSTOMIZE_TABS } from './shell_logic.js'
 
 export function mountUnifiedShell(app, first = 'messages') {
@@ -30,7 +31,7 @@ export function mountUnifiedShell(app, first = 'messages') {
     customize.innerHTML = `<aside class="cust-nav-col"><div class="cust-nav-head">${toggle}
         <strong class="cust-nav-title">${tt('自定义', 'Customize')}</strong></div>
         <nav class="cust-nav-list">${CUSTOMIZE_TABS.map(tab => !tab ? '<hr>' :
-            `<button type="button" class="cust-nav-btn" data-cust-tab="${tab[0]}">${icon(tab[1])}<span>${tab[2] ? tt(tab[2], tab[3]) : sectionName(tab[0])}</span></button>`).join('')}</nav>
+            `<button type="button" class="cust-nav-btn" data-cust-tab="${tab[0]}">${icon(tab[1])}<span>${tab[2] ? tt(tab[2], tab[3]) : (catalogPageTitle(tab[0], language()) || sectionName(tab[0]))}</span></button>`).join('')}</nav>
         <div class="cust-agent-slot"></div></aside>${sashHtml('side')}
         <main class="us-stage-card cust-stage"><div class="cust-restore">${toggle}</div><div class="cust-content"></div></main>`
     const stage = customize.querySelector('.cust-stage')

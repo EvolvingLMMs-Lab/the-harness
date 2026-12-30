@@ -78,10 +78,10 @@ import traceback
 from typing import Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .. import __version__
+from .. import __version__, settings as settings_mod
 from ..app_services import AppPlatform
 from ..problems import Problem, explain
-from ..settings import ChoiceRequired
+from ..settings import ChoiceRequired, IdentitySettings, Settings
 from .acl import AclStore, ApprovalStore
 from .auth import (
     AuthError,
@@ -1312,6 +1312,190 @@ class Handler(BaseHTTPRequestHandler):
         res = self.server.platform.partners.put_appearance(self.principal, partner_id, appearance)
         self._json(res)
 
+    # Unified Settings & Dual-Scope SSOT (Contract §3.3)
+    def _settings_data_dir(self) -> Path:
+        app_obj = getattr(self.server, "app", None)
+        if app_obj is not None and getattr(app_obj, "directory", None) is not None:
+            return Path(app_obj.directory)
+        return Path(self.server.root)
+
+    def _settings_store(self) -> Settings:
+        app_obj = getattr(self.server, "app", None)
+        if app_obj is not None and getattr(app_obj, "settings", None) is not None:
+            return app_obj.settings
+        return Settings(self._settings_data_dir())
+
+    def _apply_global_settings(self, body: dict) -> dict:
+        if not isinstance(body, dict):
+            raise ValueError("send a JSON object of settings")
+        raw_reset = body.get("reset")
+        reset_pairs: list[tuple[str, str]] = []
+        if raw_reset is not None:
+            if not isinstance(raw_reset, (list, tuple)):
+                raise ValueError("reset must be a list of setting names")
+            for raw_name in raw_reset:
+                sec, key = settings_mod.split(str(raw_name))
+                if settings_mod.SCHEMA[sec][key].system:
+                    raise ValueError(f"{sec}.{key} is kept by the system and cannot be reset")
+                reset_pairs.append((sec, key))
+        if "key" in body and not isinstance(body["key"], dict) and "key" not in settings_mod.SCHEMA:
+            entries = {str(body["key"]): body.get("value")}
+        elif "values" in body and isinstance(body["values"], dict) and "values" not in settings_mod.SCHEMA:
+            entries = body["values"]
+        else:
+            entries = {k: v for k, v in body.items() if k != "reset"}
+        checked = settings_mod.validate_scope_entries("global", entries, allow_none=False) if entries else {}
+        store = self._settings_store()
+        if checked:
+            store.update(checked)
+        for sec, key in reset_pairs:
+            store.reset(sec, key)
+        values = store.get()
+        changed_keys = sorted(
+            {f"{sec}.{key}" for sec, kv in checked.items() for key in kv}
+            | {f"{sec}.{key}" for sec, key in reset_pairs}
+        )
+        if changed_keys and getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "system",
+                "settings.updated",
+                self.principal.participant_id if self.principal is not None else "system",
+                "settings",
+                "global",
+                {"scope": "global", "keys": changed_keys},
+                audience=None,
+            )
+        return values
+
+    def get_settings_schema(self, query):
+        require_permission("settings.global.read", target="settings:schema", server=self.server)
+        raw_surface = self._q1(query, "surface")
+        surface = str(raw_surface).strip().lower() if raw_surface else None
+        try:
+            doc = settings_mod.schema_document(surface=surface)
+        except ValueError as exc:
+            return self._error_envelope(
+                HTTPStatus.BAD_REQUEST,
+                "invalid_request",
+                str(exc),
+                target="settings:schema",
+            )
+        self._json(doc)
+
+    def get_settings_global(self, query):
+        require_permission("settings.global.read", target="settings:global", server=self.server)
+        raw_surface = self._q1(query, "surface")
+        surface = str(raw_surface).strip().lower() if raw_surface else None
+        try:
+            doc = settings_mod.schema_document(surface=surface)
+        except ValueError as exc:
+            return self._error_envelope(
+                HTTPStatus.BAD_REQUEST,
+                "invalid_request",
+                str(exc),
+                target="settings:global",
+            )
+        self._json({
+            "version": doc["version"],
+            "values": self._settings_store().get(),
+            "schema": doc["schema"],
+            "catalog": {"pages": doc["pages"]},
+        })
+
+    def patch_settings_global(self, body):
+        require_permission("settings.global.write", target="settings:global", server=self.server)
+        try:
+            values = self._apply_global_settings(body)
+        except ValueError as exc:
+            return self._error_envelope(
+                HTTPStatus.BAD_REQUEST,
+                "invalid_request",
+                str(exc),
+                target="settings:global",
+            )
+        self._json({"ok": True, "values": values})
+
+    def get_settings_identity(self, partner_id: str, query: dict):
+        if self.principal is None or (
+            self.principal.participant_id != partner_id and not self.principal.has_permission("partner.read")
+        ):
+            require_permission("partner.read", target=f"partner:{partner_id}", server=self.server)
+        raw_surface = self._q1(query, "surface")
+        surface = str(raw_surface).strip().lower() if raw_surface else None
+        try:
+            doc = settings_mod.schema_document(surface=surface)
+            id_schema = settings_mod.identity_schema(surface=surface)
+            id_store = IdentitySettings(self._settings_data_dir(), partner_id)
+            snap = id_store.get(global_values=self._settings_store().get())
+        except ValueError as exc:
+            return self._error_envelope(
+                HTTPStatus.BAD_REQUEST,
+                "invalid_request",
+                str(exc),
+                target=f"partner:{partner_id}",
+            )
+        self._json({
+            "version": doc["version"],
+            "partner_id": id_store.partner_id,
+            "identity": id_store.partner_id,
+            "values": snap["values"],
+            "own": snap["own"],
+            "schema": id_schema,
+            "catalog": {"pages": doc["pages"]},
+        })
+
+    def patch_settings_identity(self, partner_id: str, body: dict):
+        if self.principal is None or (
+            self.principal.participant_id != partner_id and not self.principal.has_permission("partner.update")
+        ):
+            require_permission("partner.update", target=f"partner:{partner_id}", server=self.server)
+        if not isinstance(body, dict):
+            return self._error_envelope(
+                HTTPStatus.BAD_REQUEST,
+                "invalid_request",
+                "send a JSON object of identity settings",
+                target=f"partner:{partner_id}",
+            )
+        if "key" in body and not isinstance(body["key"], dict) and "key" not in settings_mod.SCHEMA:
+            entries = {str(body["key"]): body.get("value")}
+        elif "values" in body and isinstance(body["values"], dict) and "values" not in settings_mod.SCHEMA:
+            entries = body["values"]
+        else:
+            entries = body
+        try:
+            id_store = IdentitySettings(self._settings_data_dir(), partner_id)
+            checked = settings_mod.validate_scope_entries("identity", entries, allow_none=True)
+            snap = id_store.update(entries, global_values=self._settings_store().get())
+        except ValueError as exc:
+            return self._error_envelope(
+                HTTPStatus.BAD_REQUEST,
+                "invalid_request",
+                str(exc),
+                target=f"partner:{partner_id}",
+            )
+        changed_keys = sorted(f"{sec}.{key}" for sec, kv in checked.items() for key in kv)
+        if changed_keys and getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "system",
+                "settings.updated",
+                self.principal.participant_id,
+                "partner",
+                id_store.partner_id,
+                {"scope": "identity", "partner_id": id_store.partner_id, "keys": changed_keys},
+                audience={"participants": [id_store.partner_id, self.principal.participant_id], "perm": "partner.read"},
+            )
+        doc = settings_mod.schema_document()
+        self._json({
+            "ok": True,
+            "version": doc["version"],
+            "partner_id": id_store.partner_id,
+            "identity": id_store.partner_id,
+            "values": snap["values"],
+            "own": snap["own"],
+            "schema": settings_mod.identity_schema(),
+            "catalog": {"pages": doc["pages"]},
+        })
+
     # Global Search & Events Stream & App Attachments Upload
     def get_search(self, query):
         res = self.server.platform.search.search(
@@ -1358,6 +1542,14 @@ class Handler(BaseHTTPRequestHandler):
         """Resolve REST GET routes (including parameterized paths)."""
         if path == "/api/events/stream":
             return self.get_events_stream
+        if path == "/api/settings/schema":
+            return self.get_settings_schema
+        if path == "/api/settings/global":
+            return self.get_settings_global
+        m = re.fullmatch(r"/api/settings/identity/([^/]+)", path)
+        if m:
+            pid = unquote(m.group(1))
+            return lambda query: self.get_settings_identity(pid, query)
         m = re.fullmatch(r"/api/talk/threads/([^/]+)/messages", path)
         if m:
             tid = unquote(m.group(1))
@@ -1403,6 +1595,12 @@ class Handler(BaseHTTPRequestHandler):
         if method == "PATCH":
             if path == "/api/me":
                 return self.patch_me
+            if path == "/api/settings/global":
+                return self.patch_settings_global
+            m = re.fullmatch(r"/api/settings/identity/([^/]+)", path)
+            if m:
+                pid = unquote(m.group(1))
+                return lambda body: self.patch_settings_identity(pid, body)
             m = re.fullmatch(r"/api/participants/([^/]+)/permissions", path)
             if m:
                 pid = unquote(m.group(1))

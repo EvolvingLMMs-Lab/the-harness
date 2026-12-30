@@ -1056,7 +1056,12 @@ def describe(section: str, key: str, spec: Setting) -> dict:
     about = {"en": spec.about, "zh": spec.about_zh or spec.about}
     surfs = SCHEMA.surfaces(section, key)
     sec_title = SCHEMA.section_title(section)
-    return {**spec._asdict(), "name": f"{section}.{key}", "title": title, "about": about, "description": about,
+    raw = spec._asdict()
+    if isinstance(raw.get("bounds"), tuple):
+        raw["bounds"] = list(raw["bounds"])
+    if isinstance(raw.get("fields"), dict):
+        raw["fields"] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in raw["fields"].items()}
+    return {**raw, "name": f"{section}.{key}", "title": title, "about": about, "description": about,
             "type": spec.kind, "choices": choices, "labels": labels, "options": options,
             "page": page_of(section, key, spec), "widget": widget_of(section, key, spec),
             **({"surfaces": list(surfs)} if surfs else {}),
@@ -1065,7 +1070,9 @@ def describe(section: str, key: str, spec: Setting) -> dict:
 
 # Canonical settings surfaces and navigation shared by GUI, TUI, and CLI (SSOT).
 # Global pages configure this computer; identity pages configure the selected agent identity.
-SURFACES = ("app", "tui")
+SURFACES = ("app", "tui", "cli")
+SCHEMA_VERSION = 1
+VALID_SCOPES = ("global", "identity")
 
 CATALOG_PAGES = (
     {"id": "general", "scope": "global", "title": {"en": "General", "zh": "通用"}, "aliases": ()},
@@ -1205,10 +1212,205 @@ def catalog(surface: str | None = None) -> dict:
     return {"pages": pages}
 
 
-def described() -> dict:
+def described(surface: str | None = None) -> dict:
     """The schema as the pages read it: {section: {key: describe()}}."""
-    return {section: {key: describe(section, key, spec) for key, spec in keys.items()}
-            for section, keys in SCHEMA.items()}
+    if surface is not None and surface not in SURFACES:
+        raise ValueError(f"unknown settings surface {surface!r}; expected one of {SURFACES}")
+    out = {}
+    for section, keys in SCHEMA.items():
+        bucket = {
+            key: describe(section, key, spec)
+            for key, spec in keys.items()
+            if visible_on(section, key, surface)
+        }
+        if bucket or surface is None:
+            out[section] = bucket
+    return out
+
+
+def identity_schema(surface: str | None = None) -> dict:
+    """Every identity-scoped setting described as a flat {"section.key": describe()} map."""
+    if surface is not None and surface not in SURFACES:
+        raise ValueError(f"unknown settings surface {surface!r}; expected one of {SURFACES}")
+    return {
+        f"{section}.{key}": describe(section, key, spec)
+        for section, keys in SCHEMA.items()
+        for key, spec in keys.items()
+        if spec.scope == "identity" and visible_on(section, key, surface)
+    }
+
+
+def schema_document(surface: str | None = None) -> dict:
+    """Unified SSOT settings catalog and schema document for GUI, TUI, and CLI."""
+    if surface is not None and surface not in SURFACES:
+        raise ValueError(f"unknown settings surface {surface!r}; expected one of {SURFACES}")
+    return {
+        "version": SCHEMA_VERSION,
+        "pages": catalog(surface=surface)["pages"],
+        "schema": described(surface=surface),
+    }
+
+
+def _flatten_entries(entries: Mapping) -> list[tuple[str, str, object]]:
+    """Normalize {section: {key: value}} or {'section.key': value} into [(section, key, value)]."""
+    if not isinstance(entries, Mapping):
+        raise ValueError("entries must be a JSON object of settings")
+    items: list[tuple[str, str, object]] = []
+    for raw_name, raw_val in entries.items():
+        name = str(raw_name or "").strip()
+        if "." in name:
+            section, key = split(name)
+            items.append((section, key, raw_val))
+        elif isinstance(raw_val, Mapping):
+            section = canonical_section(name)
+            if section not in SCHEMA:
+                raise ValueError(f"no settings section {raw_name}")
+            for raw_key, val in raw_val.items():
+                key = str(raw_key or "").strip()
+                if key not in SCHEMA[section]:
+                    raise ValueError(f"no setting {section}.{key}")
+                items.append((section, key, val))
+        else:
+            raise ValueError(f"no setting {raw_name}")
+    return items
+
+
+def validate_scope_entries(
+    scope: str,
+    entries: Mapping,
+    *,
+    allow_none: bool | None = None,
+) -> dict[str, dict[str, object]]:
+    """Validate every setting in `entries` against `SCHEMA` and the target `scope`.
+
+    - Rejects unknown scopes and any setting key not declared in `SCHEMA`.
+    - When `scope == "identity"`: strictly rejects any key whose declared `spec.scope != "identity"`
+      so global settings can never be written to a partner's settings.toml. `None` removes the
+      partner override (restoring global inheritance) unless `allow_none=False`.
+    - When `scope == "global"`: validates every declared key (including global defaults for
+      identity-scoped keys) against `check(section, key, value)`.
+    Returns normalized `{section: {key: checked_value}}`.
+    """
+    if scope not in VALID_SCOPES:
+        raise ValueError(f"unknown settings scope {scope!r}; expected one of {VALID_SCOPES}")
+    reset_allowed = (scope == "identity") if allow_none is None else bool(allow_none)
+    items = _flatten_entries(entries)
+    checked: dict[str, dict[str, object]] = {}
+    for section, key, value in items:
+        spec = SCHEMA[section][key]
+        if scope == "identity" and spec.scope != "identity":
+            raise ValueError(
+                f"{section}.{key} has scope {spec.scope!r}, not 'identity'; "
+                "update it through global settings instead"
+            )
+        bucket = checked.setdefault(section, {})
+        if value is None and reset_allowed:
+            bucket[key] = None
+        else:
+            bucket[key] = check(section, key, value)
+    return checked
+
+
+def _safe_partner_id(partner_id: str) -> str:
+    pid = str(partner_id or "").strip()
+    if not pid or "/" in pid or "\\" in pid or ".." in pid or pid in (".", ".."):
+        raise ValueError(f"invalid partner_id {partner_id!r}")
+    return pid
+
+
+class IdentitySettings:
+    """Standard-library per-partner settings store backed by `<data>/agents/<partner_id>/settings.toml`.
+
+    Zero dependency on `packages/agent`. Enforces `scope == "identity"` on every write via
+    `validate_scope_entries`, uses `file_lock` + `atomic_write`, and removes overrides on `None`
+    so the partner inherits the global value again.
+    """
+
+    def __init__(self, data_dir: Path, partner_id: str):
+        self.data_dir = Path(data_dir)
+        self.partner_id = _safe_partner_id(partner_id)
+        self.directory = self.data_dir / "agents" / self.partner_id
+        self.file = self.directory / "settings.toml"
+        self._lock_file = self.directory / ".settings.lock"
+
+    def _read_raw(self) -> dict:
+        try:
+            return tomllib.loads(atomic_read_bytes(self.file).decode("utf-8"))
+        except FileNotFoundError:
+            return {}
+        except UnicodeError:
+            raise ValueError(f"{self.file}: invalid UTF-8; correct the configuration before saving changes") from None
+        except (OSError, tomllib.TOMLDecodeError) as error:
+            raise ValueError(f"{self.file}: {error}; correct the configuration before saving changes") from None
+
+    def own(self) -> dict[str, object]:
+        """Explicit identity-scoped overrides kept in this partner's settings.toml (`{"section.key": val}`)."""
+        raw = self._read_raw()
+        found: dict[str, object] = {}
+        for raw_section, values in raw.items():
+            if not isinstance(values, dict):
+                continue
+            section = canonical_section(raw_section)
+            for key, value in values.items():
+                spec = (SCHEMA.get(section) or {}).get(key)
+                if spec is not None and spec.scope == "identity":
+                    found[f"{section}.{key}"] = value
+        return found
+
+    def effective(self, global_values: dict | None = None) -> dict[str, object]:
+        """Effective value of every `scope == "identity"` setting: own override else global value."""
+        globals_map = global_values if global_values is not None else Settings(self.data_dir).get()
+        overrides = self.own()
+        values: dict[str, object] = {}
+        for section, keys in SCHEMA.items():
+            for key, spec in keys.items():
+                if spec.scope != "identity":
+                    continue
+                full = f"{section}.{key}"
+                default_val = (globals_map.get(section) or {}).get(key, spec.default)
+                if full in overrides:
+                    try:
+                        values[full] = check(section, key, overrides[full])
+                    except ValueError:
+                        values[full] = default_val
+                else:
+                    values[full] = default_val
+        return values
+
+    def get(self, global_values: dict | None = None) -> dict:
+        """Return `{"values": effective, "own": overrides}` for this partner."""
+        return {
+            "values": self.effective(global_values),
+            "own": self.own(),
+        }
+
+    def update(self, entries: Mapping, *, global_values: dict | None = None) -> dict:
+        """Validate and atomically apply identity-scoped changes (`None` deletes an override)."""
+        from .core.procs import file_lock
+
+        checked = validate_scope_entries("identity", entries, allow_none=True)
+        with _WRITING:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with file_lock(self._lock_file):
+                raw = self._read_raw()
+                for section, kv in checked.items():
+                    bucket = raw.get(section)
+                    if not isinstance(bucket, dict):
+                        bucket = {}
+                        raw[section] = bucket
+                    for key, value in kv.items():
+                        if value is None:
+                            bucket.pop(key, None)
+                        else:
+                            bucket[key] = value
+                    if not bucket:
+                        raw.pop(section, None)
+                atomic_write(self.file, dumps(raw))
+        return self.get(global_values=global_values)
+
+    def reset(self, name: str, *, global_values: dict | None = None) -> dict:
+        """Remove a partner override so it inherits the global value again."""
+        return self.update({name: None}, global_values=global_values)
 
 
 def split(name: str) -> tuple:

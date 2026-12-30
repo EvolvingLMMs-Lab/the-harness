@@ -1,3 +1,5 @@
+import { isIdentityPage } from './settings_logic.js'
+
 // These positions also drive the shortcut registry and the rail.
 export const SHELL_PAGES = [
     ['messages', '消息', 'Messages'], ['work', '工作区', 'Workspace'],
@@ -5,18 +7,23 @@ export const SHELL_PAGES = [
     ['moments', '动态', 'Moments'],
 ].map(([id, zh, en], i) => ({ id, zh, en, keys: ['mod+' + (i + 1)] }))
 
-// What a partner is made of, each on its own page of Customize. A page with no name of its own is a
-// settings page, named by sectionName. The Settings overlay holds the rest: the pages of this computer.
+// What a partner is made of, each on its own page of Customize (aligned with handbook 1.6 §4).
+// Settings pages with no explicit title here are strictly the `scope="identity"` pages from
+// src/harness/settings.py (CATALOG_PAGES). Global pages (including rules, skills, mcp, packages)
+// belong solely to More -> Settings.
 export const CUSTOMIZE_TABS = [
-    ['appearance', 'image', '形象装扮', 'Appearance'], ['profile', 'user'], ['learned', 'archive'],
+    ['appearance', 'image', '形象装扮', 'Appearance'],
+    ['profile', 'user'],
+    ['access', 'sliders'],
+    ['learned', 'archive'],
+    ['channels', 'chat'],
+    ['budget', 'clock'],
+    ['usage', 'chart'],
     null,
-    ['tree', 'branch', '行为树', 'Behavior tree'], ['rules', 'shield'], ['skills', 'bolt'],
-    ['modules', 'plugins', '模块', 'Modules'], ['mcp', 'server'], ['access', 'sliders'],
-    null,
-    ['channels', 'chat'], ['budget', 'clock'], ['usage', 'chart'],
+    ['modules', 'plugins', '模块与扩展', 'Modules & Extensions'],
+    ['tree', 'branch', '行为树', 'Behavior tree'],
 ]
-const PARTNER_PAGES = CUSTOMIZE_TABS.filter(t => t && !t[2]).map(t => t[0])
-export const isPartnerPage = id => PARTNER_PAGES.includes(id)
+export const isPartnerPage = (id) => isIdentityPage(id)
 
 // Special scopes have no identity id. Even a partner named "all" remains addressable.
 export function pickerRows(identities, calendar, labels) {

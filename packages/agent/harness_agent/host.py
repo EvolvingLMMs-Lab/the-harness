@@ -2266,7 +2266,7 @@ def settings(server, body):
             if hasattr(found, "invalidate_sessions_for_access"):
                 found.invalidate_sessions_for_access()
         else:
-            from harness.sdk import check_setting, data as harness_data, model_list
+            from harness.sdk import check_setting, data as harness_data, model_list, validate_scope_entries
 
             prev_model = identity.model_entry() if (section, key) in (
                 ("agent", "model"), ("agent", "reasoning_effort"), ("agent", "model_options"),
@@ -2277,6 +2277,8 @@ def settings(server, body):
             prev_options = identity.model_options() if (section, key) == ("agent", "model_options") else None
             move_ws = (section, key) == ("agent", "workspace_path") and (body.get("move") is True or _flag(body.get("move")))
             try:
+                if not ((section, key) == ("learning", "admission") and value == state.OWN_ADMISSION):
+                    validate_scope_entries("identity", {f"{section}.{key}": value}, allow_none=True)
                 if (section, key) == ("agent", "reasoning_effort") and value not in (None, "", "default"):
                     checked_eff = check_setting("agent", "reasoning_effort", value)
                     eff_entry = model_list.resolve_entry(harness_data(), prev_model)
