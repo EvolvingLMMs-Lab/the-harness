@@ -35,7 +35,7 @@ it('renders a Commons shared preview only for marked messages and keeps web link
     }
 })
 
-it('drops a revoked feed before loading Lounge and keeps it cleared if the fallback fails', async t => {
+it('drops a revoked feed before loading a readable room and keeps it cleared if the fallback fails', async t => {
     const { agent } = await import('./api.js')
     const saved = globalThis.document
     const root = { children: [], querySelector: () => null }
@@ -56,7 +56,7 @@ it('drops a revoked feed before loading Lounge and keeps it cleared if the fallb
         await commons.refresh(app)
         assert.match(root.innerHTML, /restricted text/)
         await commons.refresh(app)
-        assert.deepEqual(attempts, ['lounge','peers','lounge'])
+        assert.deepEqual(attempts, ['lounge','peers',''])
         assert.equal(cleared, true)
         assert.doesNotMatch(root.innerHTML, /restricted text|data-act="commons-preview"/)
     } finally {

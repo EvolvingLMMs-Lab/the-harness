@@ -189,7 +189,7 @@ export const agent = {
     momentsAct: (op, body = {}) => post('/api/app/moments', { ...body, op, _write: true }),
     commons: async (room = 'lounge', more = {}, onForbidden) => {
         const data = await get('/api/agent/commons', { room, ...more }, {
-            onProblem: issue => { if (issue.code === 'forbidden') onForbidden?.() },
+            onProblem: issue => { if (issue.code === 'forbidden' || issue.code === 'bad_room') onForbidden?.() },
         })
         // Management rights alone do not grant a participant access to restricted conversations.
         if (!Array.isArray(data?.rooms)) return data

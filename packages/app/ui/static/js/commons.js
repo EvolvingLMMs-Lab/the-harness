@@ -1567,7 +1567,8 @@ export async function refresh(app = boundApp) {
                 roomScroll.delete(requested)
                 initializedRooms.delete(requested)
                 draw(app)
-                if (requested !== 'lounge') res = await agent.commons('lounge', { identity: identId })
+                // Without a name the host gives the lounge, or another room that can be read.
+                res = await agent.commons('', { identity: identId })
             }
             if (res && activeRoom === (denied ? 'lounge' : requested)) {
                 commonsData = keepNewerReactions(res, commonsData)

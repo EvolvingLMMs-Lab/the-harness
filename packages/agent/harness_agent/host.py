@@ -2647,23 +2647,16 @@ def commons(server, body):
                 raise Problem(str(err), "pick an existing file in the Commons shared directory", code="no_file") from None
         rooms = space.list_rooms(actor_id=actor_id, manage_check=manage_check)
         readable_ids = [r["id"] for r in rooms if r.get("can_read", True)]
-        if raw_room:
-            slug_cand = space._resolve_room_slug(raw_room)
-            with space._lock:
-                space._sync_rooms_meta_from_disk_unlocked()
-                exists_on_space = slug_cand in space._rooms
-            target = slug_cand if exists_on_space else (readable_ids[0] if readable_ids else "lounge")
-        else:
-            target = room if room in readable_ids else (readable_ids[0] if readable_ids else "lounge")
+        if not raw_room and room not in readable_ids and readable_ids:
+            room = readable_ids[0]
+        limit = int(_one(body.get("limit")) or 60)
+        after = int(_one(body.get("after")) or 0)
         try:
-            detail = space.read_room(
-                target,
-                limit=int(_one(body.get("limit")) or 60),
-                after_seq=int(_one(body.get("after")) or 0),
-                actor_id=actor_id,
-            )
+            detail = space.read_room(room, limit=limit, after_seq=after, actor_id=actor_id)
         except CommonsAccessError as err:
             raise Problem(str(err), "join the room or ask a room manager for access", code="forbidden") from None
+        except ValueError as err:
+            raise Problem(str(err), "pick an existing room", code="bad_room") from None
         return {
             "actor_id": actor_id,
             "rooms": rooms,

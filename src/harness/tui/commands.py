@@ -2246,6 +2246,8 @@ class Commands:
     def do_commons(self, words):
         """/commons [room | send <room> <text> | reply <room> <id> <text> | react/unreact <room> <id> <reaction> | new <room> | rename <room> <title> | delete <room> | delmsg <room> <id> | files | read <path> | policy [do|ask|off]]:
         inspect or join the local multi-agent Commons rooms and shared files (same SSOT as Desktop App & CLI)."""
+        from urllib.parse import urlencode
+
         parts = str(words or "").strip().split()
         ident = (self.identity or {}).get("id") or "default"
 
@@ -2313,7 +2315,8 @@ class Commands:
                     self.note(f"Commons policy: {(res or {}).get('policy', 'do')}")
                 return
             room = parts[0] if parts else "lounge"
-            data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?room={room}&identity={ident}"))
+            query = urlencode({"room": room, "identity": ident})
+            data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?{query}"))
             rooms = (data_res or {}).get("rooms") or []
             msgs = (data_res or {}).get("messages") or []
             members = (data_res or {}).get("members") or []
