@@ -2014,11 +2014,12 @@ def _principal_for_platform(server):
         return principal
     from harness.sdk import PERMISSIONS, Principal
 
+    actor_id = _caller_actor(server)
     return Principal(
-        participant_id=_caller_actor(server),
+        participant_id=actor_id,
+        display_name=actor_id,
         permissions=frozenset(PERMISSIONS),
         token_id="legacy",
-        token_kind="bootstrap",
     )
 
 

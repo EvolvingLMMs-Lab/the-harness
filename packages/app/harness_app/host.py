@@ -71,9 +71,9 @@ def _effective_principal(server):
     actor_id = sdk.active_actor_id(server)
     return sdk.Principal(
         participant_id=actor_id,
+        display_name=actor_id,
         permissions=frozenset(sdk.PERMISSIONS),
         token_id="local",
-        token_kind="bootstrap",
     )
 
 
