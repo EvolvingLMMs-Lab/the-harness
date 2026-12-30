@@ -1643,11 +1643,16 @@ class CommonsSpace:
         return slug
 
     @staticmethod
-    def _can_manage_room_info(info: dict[str, Any], actor_id: str | None) -> bool:
+    def _can_manage_room_info(
+        info: dict[str, Any],
+        actor_id: str | None,
+        *,
+        has_manage_override: bool = False,
+    ) -> bool:
         actor = str(actor_id or "").strip()
         if not actor:
             return False
-        if actor == "owner":
+        if has_manage_override:
             return True
         creator = str(info.get("creator") or "").strip()
         return bool(creator and actor == creator)
@@ -1668,6 +1673,7 @@ class CommonsSpace:
         info: dict[str, Any],
         *,
         actor_id: str | None = None,
+        has_manage_override: bool = False,
     ) -> dict[str, Any]:
         mode = str(info.get("membership_mode") or "open_default")
         if mode not in ROOM_MEMBERSHIP_MODES:
@@ -1675,14 +1681,14 @@ class CommonsSpace:
         members = list(info.get("members") or ()) if mode == "explicit" else []
         workspace = info.get("workspace")
         can_read = self._can_access_room_info(info, actor_id)
-        can_manage = self._can_manage_room_info(info, actor_id)
+        can_manage = self._can_manage_room_info(info, actor_id, has_manage_override=has_manage_override)
         expose_config = can_read or can_manage
         out: dict[str, Any] = {
             "id": slug,
             "room": slug,
             "title": str(info.get("title") or slug),
             "created": float(info.get("created") or 0.0),
-            "creator": str(info.get("creator") or "owner"),
+            "creator": str(info.get("creator") or ""),
             "membership_mode": mode,
             "members": members if expose_config else [],
             "workspace": (workspace if isinstance(workspace, str) and workspace else None) if expose_config else None,
@@ -1704,14 +1710,21 @@ class CommonsSpace:
             )
         return info
 
-    def _require_room_manage_unlocked(self, slug: str, actor_id: str | None, *, op: str = "manage") -> dict[str, Any]:
+    def _require_room_manage_unlocked(
+        self,
+        slug: str,
+        actor_id: str | None,
+        *,
+        op: str = "manage",
+        has_manage_override: bool = False,
+    ) -> dict[str, Any]:
         self._sync_rooms_meta_from_disk_unlocked()
         info = self._rooms.get(slug)
         if info is None:
             raise ValueError(f"unknown room {slug!r}")
-        if not self._can_manage_room_info(info, actor_id):
+        if not self._can_manage_room_info(info, actor_id, has_manage_override=has_manage_override):
             raise CommonsAccessError(
-                f"actor {str(actor_id or '')!r} cannot {op} room {slug!r} (only creator or owner may manage)"
+                f"actor {str(actor_id or '')!r} cannot {op} room {slug!r} (manage permission required)"
             )
         return info
 
@@ -1725,12 +1738,13 @@ class CommonsSpace:
         members: list[str] | tuple[str, ...] | set[str] | None = None,
         workspace: str | None = None,
         _workspace_provided: bool = False,
+        has_manage_override: bool = False,
     ) -> dict[str, Any]:
         norm_room = str(room or "").strip()
         clean_title = str(title or "").strip()[:120]
         effective_title = clean_title or (norm_room[:120] if (norm_room and not norm_room.isascii()) else "")
         slug = slugify_room(norm_room)
-        eff_creator = str(creator_id or actor_id or "owner").strip() or "owner"
+        eff_creator = str(creator_id or actor_id or "local").strip() or "local"
         eff_actor = actor_id if actor_id is not None else creator_id
         norm_ws = _normalize_room_workspace(workspace) if (workspace is not None or _workspace_provided) else None
         norm_members = (
@@ -1776,8 +1790,9 @@ class CommonsSpace:
                 if norm_members is not None or workspace is not None or _workspace_provided:
                     self._require_room_manage_unlocked(
                         slug,
-                        eff_actor if eff_actor is not None else "owner",
+                        eff_actor if eff_actor is not None else eff_creator,
                         op="configure",
+                        has_manage_override=has_manage_override,
                     )
                     if norm_members is not None:
                         existing_row["membership_mode"] = "explicit"
@@ -1787,12 +1802,14 @@ class CommonsSpace:
                     self._save_meta()
                 elif str(existing_row.get("membership_mode") or "open_default") == "explicit" and not (
                     self._can_access_room_info(existing_row, eff_actor)
-                    or self._can_manage_room_info(existing_row, eff_actor)
+                    or self._can_manage_room_info(existing_row, eff_actor, has_manage_override=has_manage_override)
                 ):
                     raise CommonsAccessError(
                         f"actor {str(eff_actor or '')!r} is not a member of explicit room {slug!r}"
                     )
-                return self._project_room_info_unlocked(slug, existing_row, actor_id=eff_actor)
+                return self._project_room_info_unlocked(
+                    slug, existing_row, actor_id=eff_actor, has_manage_override=has_manage_override
+                )
 
             if slug not in self._rooms:
                 display_title = effective_title or slug.replace("-", " ").title()
@@ -1809,7 +1826,9 @@ class CommonsSpace:
                 self._messages.setdefault(slug, [])
                 self._save_meta()
                 created = True
-            info = self._project_room_info_unlocked(slug, self._rooms[slug], actor_id=eff_actor)
+            info = self._project_room_info_unlocked(
+                slug, self._rooms[slug], actor_id=eff_actor, has_manage_override=has_manage_override
+            )
         if created:
             self._emit_asp(
                 "commons.room_created",
@@ -1828,10 +1847,11 @@ class CommonsSpace:
         room: str,
         title: str = "",
         *,
-        creator_id: str | None = "owner",
+        creator_id: str | None = "local",
         actor_id: str | None = None,
         members: list[str] | tuple[str, ...] | set[str] | None = None,
         workspace: str | None = None,
+        has_manage_override: bool = False,
     ) -> dict[str, Any]:
         """Atomically create (or configure) a room with optional explicit ``members`` and ``workspace``."""
         return self.ensure_room(
@@ -1842,9 +1862,16 @@ class CommonsSpace:
             members=members,
             workspace=workspace,
             _workspace_provided=(workspace is not None),
+            has_manage_override=has_manage_override,
         )
 
-    def room_info(self, room: str, *, actor_id: str | None = "owner") -> dict[str, Any]:
+    def room_info(
+        self,
+        room: str,
+        *,
+        actor_id: str | None = "local",
+        has_manage_override: bool = False,
+    ) -> dict[str, Any]:
         """Return single-room membership mode, explicit members, workspace binding, ``can_manage``, and ``can_read``."""
         eff_actor = str(actor_id or "").strip()
         with self._lock:
@@ -1855,13 +1882,15 @@ class CommonsSpace:
                 str(raw_info.get("membership_mode") or "open_default") == "explicit"
                 and not (
                     self._can_access_room_info(raw_info, eff_actor)
-                    or self._can_manage_room_info(raw_info, eff_actor)
+                    or self._can_manage_room_info(raw_info, eff_actor, has_manage_override=has_manage_override)
                 )
             ):
                 raise CommonsAccessError(
                     f"actor {eff_actor!r} is not permitted to inspect explicit room {slug!r}"
                 )
-            projected = self._project_room_info_unlocked(slug, raw_info, actor_id=eff_actor)
+            projected = self._project_room_info_unlocked(
+                slug, raw_info, actor_id=eff_actor, has_manage_override=has_manage_override
+            )
         return {"ok": True, **projected}
 
     def add_room_member(
@@ -1869,7 +1898,8 @@ class CommonsSpace:
         room: str,
         member_id: str,
         *,
-        actor_id: str = "owner",
+        actor_id: str = "local",
+        has_manage_override: bool = False,
     ) -> dict[str, Any]:
         """Add ``member_id`` to a single room's explicit member list (never alters global space members)."""
         clean_member = str(member_id or "").strip()
@@ -1877,9 +1907,11 @@ class CommonsSpace:
             raise ValueError("member_id must be a non-empty printable string <= 80 chars")
         with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
-            raw_info = self._require_room_manage_unlocked(slug, actor_id, op="add_room_member")
+            raw_info = self._require_room_manage_unlocked(
+                slug, actor_id, op="add_room_member", has_manage_override=has_manage_override
+            )
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
-            creator = str(raw_info.get("creator") or "owner").strip() or "owner"
+            creator = str(raw_info.get("creator") or "").strip()
             cur_members = list(raw_info.get("members") or ()) if cur_mode == "explicit" else []
             seed = [*cur_members]
             if cur_mode != "explicit":
@@ -1891,7 +1923,9 @@ class CommonsSpace:
             raw_info["membership_mode"] = "explicit"
             raw_info["members"] = seed
             self._save_meta()
-            projected = self._project_room_info_unlocked(slug, raw_info, actor_id=actor_id)
+            projected = self._project_room_info_unlocked(
+                slug, raw_info, actor_id=actor_id, has_manage_override=has_manage_override
+            )
         return {"ok": True, **projected}
 
     def remove_room_member(
@@ -1899,7 +1933,8 @@ class CommonsSpace:
         room: str,
         member_id: str,
         *,
-        actor_id: str = "owner",
+        actor_id: str = "local",
+        has_manage_override: bool = False,
     ) -> dict[str, Any]:
         """Remove ``member_id`` from an explicit room's member list (never alters global space members)."""
         clean_member = str(member_id or "").strip()
@@ -1907,7 +1942,9 @@ class CommonsSpace:
             raise ValueError("member_id is required")
         with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
-            raw_info = self._require_room_manage_unlocked(slug, actor_id, op="remove_room_member")
+            raw_info = self._require_room_manage_unlocked(
+                slug, actor_id, op="remove_room_member", has_manage_override=has_manage_override
+            )
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
             if cur_mode != "explicit":
                 raise ValueError(
@@ -1919,7 +1956,9 @@ class CommonsSpace:
             cur_members = [m for m in (raw_info.get("members") or ()) if m != clean_member]
             raw_info["members"] = cur_members
             self._save_meta()
-            projected = self._project_room_info_unlocked(slug, raw_info, actor_id=actor_id)
+            projected = self._project_room_info_unlocked(
+                slug, raw_info, actor_id=actor_id, has_manage_override=has_manage_override
+            )
         return {"ok": True, **projected}
 
     def set_room_workspace(
@@ -1927,16 +1966,21 @@ class CommonsSpace:
         room: str,
         workspace: str | None,
         *,
-        actor_id: str = "owner",
+        actor_id: str = "local",
+        has_manage_override: bool = False,
     ) -> dict[str, Any]:
         """Bind or clear (``None`` / ``""``) a workspace identifier on a single Commons room."""
         norm_ws = _normalize_room_workspace(workspace)
         with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
-            raw_info = self._require_room_manage_unlocked(slug, actor_id, op="set_room_workspace")
+            raw_info = self._require_room_manage_unlocked(
+                slug, actor_id, op="set_room_workspace", has_manage_override=has_manage_override
+            )
             raw_info["workspace"] = norm_ws
             self._save_meta()
-            projected = self._project_room_info_unlocked(slug, raw_info, actor_id=actor_id)
+            projected = self._project_room_info_unlocked(
+                slug, raw_info, actor_id=actor_id, has_manage_override=has_manage_override
+            )
         return {"ok": True, **projected}
 
     def _require_existing_room_unlocked(self, room: str) -> str:
@@ -1990,6 +2034,7 @@ class CommonsSpace:
         *,
         actor_id: str | None = None,
         source: str | None = None,
+        has_manage_override: bool = False,
     ) -> dict[str, Any]:
         """Rename an existing Commons room's display title (keeping its slug id intact)."""
         clean_title = str(title or "").strip()
@@ -2000,10 +2045,14 @@ class CommonsSpace:
         with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
             if actor_id is not None:
-                self._require_room_manage_unlocked(slug, actor_id, op="rename_room")
+                self._require_room_manage_unlocked(
+                    slug, actor_id, op="rename_room", has_manage_override=has_manage_override
+                )
             self._rooms[slug]["title"] = clean_title
             self._save_meta()
-            info = self._project_room_info_unlocked(slug, self._rooms[slug], actor_id=actor_id)
+            info = self._project_room_info_unlocked(
+                slug, self._rooms[slug], actor_id=actor_id, has_manage_override=has_manage_override
+            )
         self._emit_asp(
             "commons.room_renamed",
             {"room": slug, "title": info["title"], "chat": f"room:{slug}"},
@@ -2017,6 +2066,7 @@ class CommonsSpace:
         *,
         actor_id: str | None = None,
         source: str | None = None,
+        has_manage_override: bool = False,
     ) -> dict[str, Any]:
         """Delete a non-default Commons room along with its persisted message log."""
         with self._lock:
@@ -2024,7 +2074,9 @@ class CommonsSpace:
             if slug == DEFAULT_ROOM:
                 raise ValueError(f"cannot delete default room {DEFAULT_ROOM!r}")
             if actor_id is not None:
-                self._require_room_manage_unlocked(slug, actor_id, op="delete_room")
+                self._require_room_manage_unlocked(
+                    slug, actor_id, op="delete_room", has_manage_override=has_manage_override
+                )
             with self._room_lock(slug), self._meta_txn():
                 self._rooms.pop(slug, None)
                 self._messages.pop(slug, None)
@@ -2038,7 +2090,7 @@ class CommonsSpace:
                 except OSError:
                     pass
                 self._save_meta()
-            remaining = self.list_rooms(actor_id=actor_id)
+            remaining = self.list_rooms(actor_id=actor_id, has_manage_override=has_manage_override)
         self._emit_asp(
             "commons.room_deleted",
             {"room": slug, "chat": f"room:{slug}"},
@@ -2090,19 +2142,28 @@ class CommonsSpace:
         )
         return {"deleted": target_id, "room": slug}
 
-    def list_rooms(self, *, actor_id: str | None = None) -> list[dict[str, Any]]:
+    def list_rooms(
+        self,
+        *,
+        actor_id: str | None = None,
+        has_manage_override: bool = False,
+        manage_check=None,
+    ) -> list[dict[str, Any]]:
         with self._lock:
             self._sync_rooms_meta_from_disk_unlocked()
             out = []
             for slug, info in self._rooms.items():
+                override = bool(has_manage_override) or (bool(manage_check(slug)) if callable(manage_check) else False)
                 can_read = self._can_access_room_info(info, actor_id)
-                can_manage = self._can_manage_room_info(info, actor_id)
+                can_manage = self._can_manage_room_info(info, actor_id, has_manage_override=override)
                 if (
                     str(info.get("membership_mode") or "open_default") == "explicit"
                     and not (can_read or can_manage)
                 ):
                     continue
-                projected = self._project_room_info_unlocked(slug, info, actor_id=actor_id)
+                projected = self._project_room_info_unlocked(
+                    slug, info, actor_id=actor_id, has_manage_override=override
+                )
                 if can_read:
                     with self._room_lock(slug):
                         self._sync_room_from_disk_unlocked(slug)
@@ -3239,7 +3300,7 @@ class CommonsSpace:
         except ValueError as exc:
             raise Refused("commons.unknown_file", str(exc)) from None
         author = str(existing.get("author") or "")
-        if sid != "owner" and author and author != sid:
+        if author and author != sid:
             raise Refused(
                 "commons.not_author",
                 f"you can only delete shared files you authored yourself ({existing['path']!r} was authored by {existing.get('author_name') or author})",

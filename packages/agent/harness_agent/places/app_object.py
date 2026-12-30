@@ -1528,10 +1528,10 @@ class AppWorldObject:
         role = (
             str(sender_role).strip()
             if sender_role is not None and str(sender_role).strip()
-            else ("owner" if sid == "owner" else "peer")
+            else "participant"
         )
-        if role not in ("owner", "peer"):
-            raise ValueError("sender_role must be 'owner' or 'peer'")
+        if role not in ("owner", "peer", "participant"):
+            raise ValueError("sender_role must be 'owner', 'peer', or 'participant'")
         clean_chat = str(chat_id or "main").strip() or "main"
         src_moment: str | None = None
         if source_moment_id is not None and str(source_moment_id).strip():
@@ -1668,10 +1668,10 @@ class AppWorldObject:
         role = (
             str(sender_role).strip()
             if sender_role is not None and str(sender_role).strip()
-            else ("owner" if sid == "owner" else "peer")
+            else "participant"
         )
-        if role not in ("owner", "peer"):
-            raise ValueError("sender_role must be 'owner' or 'peer'")
+        if role not in ("owner", "peer", "participant"):
+            raise ValueError("sender_role must be 'owner', 'peer', or 'participant'")
 
         with self._lock:
             self._known_contacts.add(sid)

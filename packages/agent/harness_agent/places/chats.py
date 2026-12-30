@@ -1161,8 +1161,9 @@ class Chats:
             extra["parent_chat"] = str(parent_chat)
         if spawned_from:
             extra["spawned_from"] = str(spawned_from)
-        if created_by in ("agent", "owner"):
-            extra["created_by"] = created_by
+        clean_creator = str(created_by or "").strip()
+        if clean_creator:
+            extra["created_by"] = clean_creator[:80]
         if spawn_mode in ("fresh", "fork"):
             extra["spawn_mode"] = spawn_mode
         if forked_from_seq is not None:

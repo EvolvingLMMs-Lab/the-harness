@@ -69,21 +69,31 @@ class RequestCancellation:
         return build_opener(HttpHandler(), HttpsHandler()).open
 
 
-def open_url(url, body=None, headers=None, timeout=60.0, *, cancellation=None):
+def open_url(url, body=None, headers=None, timeout=60.0, *, method=None, cancellation=None):
     """The open response (a context manager) to a request to `url`: a POST of `body` as
-    JSON (no NaN; numpy values as lists), a GET without one. urllib's HTTPError and
-    URLError go to the caller, which says what failed."""
+    JSON (no NaN; numpy values as lists), a GET without one (or explicit `method` such as
+    PATCH/PUT/DELETE). urllib's HTTPError and URLError go to the caller, which says what failed."""
     data = None if body is None else json.dumps(body, allow_nan=False, default=_jsonable).encode()
     headers = {"user-agent": "the-harness", **({} if data is None else {"content-type": "application/json"}),
                **(headers or {})}
+    effective_method = str(method).upper() if method else ("GET" if data is None else "POST")
     opener = urlopen if cancellation is None else cancellation.opener()
-    return opener(Request(url, data=data, headers=headers, method="GET" if data is None else "POST"), timeout=timeout)
+    return opener(Request(url, data=data, headers=headers, method=effective_method), timeout=timeout)
+
+
+def request_json(url, method="GET", body=None, headers=None, timeout=60.0, *, cancellation=None):
+    """Send an HTTP JSON request with `method` and parse the JSON response."""
+    kwargs = {"method": method}
+    if cancellation:
+        kwargs["cancellation"] = cancellation
+    with open_url(url, body, headers, timeout, **kwargs) as response:
+        raw = response.read()
+        return json.loads(raw) if raw else {}
 
 
 def post_json(url, body, headers=None, timeout=60.0, *, cancellation=None):
     """POST `body` as JSON to `url` and return the JSON answer."""
-    with open_url(url, body, headers, timeout, **({"cancellation": cancellation} if cancellation else {})) as response:
-        return json.loads(response.read())
+    return request_json(url, "POST", body, headers, timeout, cancellation=cancellation)
 
 
 def read_sse(lines):

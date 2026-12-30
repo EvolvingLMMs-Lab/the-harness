@@ -30,6 +30,7 @@ from ..problems import Problem
 from harness.runtime.task.delegation import Agents, Place
 from harness.runtime.task.environments import Place as Attaching
 from ..settings import ChoiceRequired, Credentials, Settings
+from .auth import require_any_permission, require_permission
 from .http import Handler, Server
 from .sessions import title as session_title
 
@@ -1780,11 +1781,13 @@ class TaskHandler(Handler):
 
     def post_app_onboard(self, body):
         """Try the chosen source with one call and keep it when it answers (set_model)."""
+        require_permission("settings.global.write", target="settings:onboard", server=self.server)
         self._json(self.server.app.set_model(body))
 
     def post_app_onboarded(self, body):
         """The first run was gone through; {"background": bool} also sets whether the host
         starts at login (the system's login item is the one truth of it)."""
+        require_permission("settings.global.write", target="settings:onboard", server=self.server)
         from .. import onboarding
         from . import login
 
@@ -1828,6 +1831,7 @@ class TaskHandler(Handler):
         it is); update takes what changes of these; tools takes `off`, the tools turned off."""
         from . import connectors
 
+        require_any_permission(("settings.global.write", "modules.manage"), target="mcp", server=self.server)
         directory = self.server.app.directory
         action, name = body.get("action"), body.get("name")
         if action == "add":
@@ -1887,6 +1891,7 @@ class TaskHandler(Handler):
         through)."""
         from . import connectors
 
+        require_any_permission(("settings.global.write", "modules.manage"), target="acp", server=self.server)
         action = body.get("action")
         name = body.get("id") or body.get("name")
         if action == "add":
@@ -1929,6 +1934,7 @@ class TaskHandler(Handler):
         first when it is not in the list yet, as its source describes it (its name, its effort
         levels); `entry` is it. {action: "describe", id}: an entry kept before its source was
         asked gets its effort levels (and its name) from the source now."""
+        require_permission("settings.global.write", target="models:global", server=self.server)
         app = self.server.app
         if body.get("action") == "use":
             from .. import model_list, onboarding
@@ -2056,6 +2062,7 @@ class TaskHandler(Handler):
     def post_app_models_catalog(self, body):
         """List models offered by `provider`, optionally using transient `base_url` / `key`
         from an unsaved setup form without persisting credentials or polluting cache."""
+        require_permission("settings.global.write", target="models:catalog", server=self.server)
         identifier = str(body.get("provider") or "").strip()
         model = str(body.get("model") or "").strip() or None
         from .. import onboarding
@@ -2071,6 +2078,7 @@ class TaskHandler(Handler):
         ))
 
     def post_app_model(self, body):
+        require_permission("settings.global.write", target="models:default", server=self.server)
         self._json(self.server.app.set_model(body))
 
     def post_app_model_test(self, body):
@@ -2078,6 +2086,7 @@ class TaskHandler(Handler):
         entry, no default, no key ({provider, model, base_url, key}, as onboard takes them).
         {"ok": True, "seconds", "reply"}, or {"ok": False, "detail", "error", "fix", "code"}
         in the words of the first run (onboarding.refused)."""
+        require_permission("settings.global.write", target="models:test", server=self.server)
         from .. import onboarding
         from ..problems import explain
 
@@ -2258,6 +2267,7 @@ class TaskHandler(Handler):
         self._json({"path": str(path), "lines": lines})
 
     def get_app_settings(self, query):
+        require_permission("settings.global.read", target="settings:global", server=self.server)
         from ..extensions import public_chat_commands, ui_plugins
         from ..settings import catalog, described
 
@@ -2265,6 +2275,7 @@ class TaskHandler(Handler):
                     "ui_plugins": ui_plugins(), "chat_commands": public_chat_commands(surface="app")})
 
     def post_app_settings(self, body):
+        require_permission("settings.global.write", target="settings:global", server=self.server)
         self._json({"values": self.server.app.settings.update(body)})
 
     def get_app_learning(self, query):
@@ -2274,6 +2285,7 @@ class TaskHandler(Handler):
         self._json(self.server.app.skills())
 
     def post_app_skills_switch(self, body):
+        require_permission("modules.manage", target="skills", server=self.server)
         self._json(self.server.app.switch_skill(str(body.get("name")), bool(body.get("on"))))
 
     def get_app_packages(self, query):
@@ -2291,17 +2303,21 @@ class TaskHandler(Handler):
         self._json({**found, "shown": describe(found)})
 
     def post_app_packages_install(self, body):
+        require_permission("modules.manage", target="modules:install", server=self.server)
         self._json(self.server.app.install_packages(body))
 
     def post_app_packages_remove(self, body):
+        require_permission("modules.manage", target="modules:remove", server=self.server)
         self.server.app.packages.remove([str(body.get("name"))], log=lambda message: None)
         self._json(self.server.app.packages_state())
 
     def post_app_packages_update(self, body):
+        require_permission("modules.manage", target="modules:update", server=self.server)
         self.server.app.packages.update(body.get("names") or [], log=lambda message: None)
         self._json(self.server.app.packages_state())
 
     def post_app_packages_enable(self, body):
+        require_permission("modules.manage", target="modules:enable", server=self.server)
         self.server.app.packages.enable(str(body.get("name")), bool(body.get("on")))
         self._json(self.server.app.packages_state())
 

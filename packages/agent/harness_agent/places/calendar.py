@@ -199,7 +199,7 @@ class Calendar:
 
     # Planned entries.
 
-    def add(self, title, at, *, until=None, kind="task", repeat=None, by="owner", chat=None, place=None, note="") -> dict:
+    def add(self, title, at, *, until=None, kind="task", repeat=None, by="local", chat=None, place=None, note="") -> dict:
         if kind not in KINDS:
             raise ValueError(f"an entry's kind is one of {', '.join(KINDS)}")
         if repeat not in REPEATS:
@@ -235,10 +235,10 @@ class Calendar:
             row["missed"] = now
             _mark_done(row, now)   # due() takes it for handled up to now
 
-    def update(self, entry, *, by="owner", due_at=None, **changes) -> dict:
+    def update(self, entry, *, by=None, due_at=None, **changes) -> dict:
         """Change a planned entry: any of title, at, until (None: no end), kind, repeat, note,
-        outcome. A new time makes it due again. When the owner moves something it planned itself,
-        it remembers that."""
+        outcome. A new time makes it due again. When an external participant moves something the
+        agent planned itself, it remembers that."""
         unknown = set(changes) - {"title", "at", "until", "kind", "repeat", "note", "outcome", "place"}
         if unknown:
             raise Problem(f"an entry has no {sorted(unknown)[0]}", "what can change is title, at, until, kind, repeat, "
@@ -303,8 +303,8 @@ class Calendar:
             kept.update(row)
             row = kept
             self._save()
-        if by == "owner" and row["by"] == "agent" and row["at"] != before:
-            self._remember(f"calendar: {row['title']}", f"My owner moved \"{row['title']}\", which I had planned for "
+        if by and row.get("by") == "agent" and by != "agent" and row["at"] != before:
+            self._remember(f"calendar: {row['title']}", f"{by} moved \"{row['title']}\", which I had planned for "
                            f"{iso(before)}, to {iso(row['at'])}. Plan such things for times like that.")
         self.life.chats.record(row.get("chat") or MAIN, "calendar", action="changed", entry=row)
         return row
@@ -407,10 +407,10 @@ class Calendar:
             "free_slot_minutes": free_minutes,
         }
 
-    def move(self, entry, at, *, until=None, by="owner") -> dict:
+    def move(self, entry, at, *, until=None, by=None) -> dict:
         return self.update(entry, by=by, at=at, **({"until": until} if until else {}))
 
-    def remove(self, entry, *, by="owner") -> dict:
+    def remove(self, entry, *, by=None) -> dict:
         """Take a planned entry off the calendar. It can be put back (restore)."""
         with self._lock:
             row = self._find(entry)
@@ -418,8 +418,8 @@ class Calendar:
             self._save()
             removed = [*read(self.removed_path, []), {**row, "removed": self.life.clock(), "removed_by": by}]
             save(self.removed_path, removed[-REMOVED_KEPT:])
-        if by == "owner" and row["by"] == "agent":
-            self._remember(f"calendar: {row['title']}", f"My owner removed \"{row['title']}\", which I had put on my "
+        if by and row.get("by") == "agent" and by != "agent":
+            self._remember(f"calendar: {row['title']}", f"{by} removed \"{row['title']}\", which I had put on my "
                            f"calendar for {iso(row['at'])}. Do not plan this kind of thing on my own again unless asked.")
         self.life.chats.record(row.get("chat") or MAIN, "calendar", action="removed", entry=row)
         return row
@@ -438,7 +438,7 @@ class Calendar:
             row.pop("removed", None)
             self.entries.append(row)
             self._save()
-        if by == "owner" and row["by"] == "agent":
+        if by and row.get("by") == "agent" and by != "agent":
             self._forget(f"calendar: {row['title']}")
         self.life.chats.record(row.get("chat") or MAIN, "calendar", action="restored", entry=row)
         return row
