@@ -125,7 +125,7 @@ def avatar(server, body):
 def moments(server, body):
     """Pass authenticated participant requests to the moments service. GET supplies string parameters only."""
     sdk.require_permission("moments.use", target="moments", server=server)
-    actor = sdk.active_actor_id(server, fallback="local")
+    actor = sdk.active_actor_id(server)
     request = dict(body)
     writing = request.pop("_write", None) is True
     if writing:
@@ -174,7 +174,7 @@ def moment_media(server, body):
 def artifact_preview(server, body):
     """Look up a share by its source ID only. Visibility and file authorization live in agent."""
     sdk.require_any_permission(("moments.use", "talk.use"), target="artifact_preview", server=server)
-    viewer = sdk.active_actor_id(server, fallback="local")
+    viewer = sdk.active_actor_id(server)
     fields = set(body) - {"viewer"}
     if fields not in ({"moment_id"}, {"message_id"}):
         raise ValueError("expected one share source")
@@ -1460,7 +1460,7 @@ def rules(server, body):
                 identity_obj.archive_memory(
                     file=name,
                     expected=identity_obj.memory()["revision"],
-                    reason=sdk.active_actor_id(server, fallback="local"),
+                    reason=sdk.active_actor_id(server),
                 )
             elif action == "restore":
                 identity_obj.restore_memory(file=name, expected=identity_obj.memory()["revision"])

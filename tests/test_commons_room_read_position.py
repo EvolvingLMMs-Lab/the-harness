@@ -356,13 +356,13 @@ class CommonsMetaLostUpdateTests(unittest.TestCase):
 
     def test_a_rename_does_not_undo_another_instances_new_members(self) -> None:
         self.a.create_room("crew", "Crew", creator_id="owner", members=["owner", "x"])
-        self.b.room_info("crew")
-        worker = self.while_a_is_mid_change(lambda: self.b.add_room_member("crew", "y"))
+        self.b.room_info("crew", actor_id="owner")
+        worker = self.while_a_is_mid_change(lambda: self.b.add_room_member("crew", "y", actor_id="owner"))
         self.a.ensure_room("crew2", "Crew Two")  # any change by A that reads the clock mid-transaction
         worker.join(5)
         self.a.rename_room("crew", "Crew Renamed")
         fresh = CommonsSpace(self.root, clock=lambda: self.T)
-        info = fresh.room_info("crew")
+        info = fresh.room_info("crew", actor_id="owner")
         self.assertEqual(info["title"], "Crew Renamed")
         self.assertIn("y", info["members"])
         self.assertIn("crew2", {r["id"] for r in fresh.list_rooms()})

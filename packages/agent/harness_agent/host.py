@@ -35,7 +35,7 @@ from harness_agent.runtime.session import Session
 api_aliases = ("ghost",)
 
 
-def _caller_actor(server, fallback: str = "local") -> str:
+def _caller_actor(server, fallback: str | None = None) -> str:
     return active_actor_id(server, fallback=fallback)
 
 
@@ -2420,7 +2420,7 @@ def commons(server, body):
         require_permission("talk.group.create", target="group:new", server=server)
     else:
         require_permission("talk.use", target=f"group:{room}", server=server)
-    actor_id = _caller_actor(server, fallback=str(_one(body.get("actor_id")) or "local").strip() or "local")
+    actor_id = _caller_actor(server, fallback=str(_one(body.get("actor_id")) or "").strip() or None)
     caller_name = _caller_display_name(server, body, actor_id)
     manage_check = lambda slug: _has_object_manage(server, "group", slug)  # noqa: E731
     life_obj = None

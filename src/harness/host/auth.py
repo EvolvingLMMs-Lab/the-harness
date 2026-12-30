@@ -69,6 +69,9 @@ DELIVERY_MODES: frozenset[str] = frozenset({"normal", "silent"})
 PARTICIPANT_STATUSES: frozenset[str] = frozenset({"active", "disabled"})
 TOKEN_KINDS: frozenset[str] = frozenset({"bootstrap", "bearer", "ed25519_session"})
 
+# Default local bootstrap participant ID (configurable; carries zero hardcoded privileges).
+DEFAULT_BOOTSTRAP_ADMIN_ID: str = "owner"
+
 # Caller-supplied identity fields that must never be trusted over the authenticated Principal.
 SPOOF_FIELDS: frozenset[str] = frozenset({
     "actor_id",
@@ -352,8 +355,12 @@ def require_any_permission(
     )
 
 
-def active_actor_id(server: Any = None, *, fallback: str = "local") -> str:
-    """Return the authenticated participant_id, never trusting request-body spoofing."""
+def active_actor_id(server: Any = None, *, fallback: str | None = None) -> str:
+    """Return the authenticated participant_id, never trusting request-body spoofing.
+
+    Outside HTTP (direct in-process calls against stub servers without an `auth` store),
+    falls back to `fallback` or the configured bootstrap participant ID.
+    """
     principal = _CURRENT_PRINCIPAL.get()
     if principal is not None:
         return principal.participant_id
@@ -362,7 +369,9 @@ def active_actor_id(server: Any = None, *, fallback: str = "local") -> str:
             "authentication required",
             next_action="provide a valid participant token",
         )
-    return fallback
+    if fallback is not None:
+        return fallback
+    return str(getattr(server, "bootstrap_admin_id", None) or DEFAULT_BOOTSTRAP_ADMIN_ID)
 
 
 def sanitize_caller_fields(data: dict[str, Any]) -> dict[str, Any]:
@@ -472,7 +481,7 @@ class AuthStore:
         self,
         db_path: Path,
         *,
-        bootstrap_admin_id: str = "owner",
+        bootstrap_admin_id: str = DEFAULT_BOOTSTRAP_ADMIN_ID,
         bootstrap_admin_name: str = "Owner",
         clock=None,
     ):
@@ -1122,6 +1131,7 @@ __all__ = [
     "AuthError",
     "AuthStore",
     "ConflictError",
+    "DEFAULT_BOOTSTRAP_ADMIN_ID",
     "DEFAULT_PARTICIPANT_PERMISSIONS",
     "DELIVERY_MODES",
     "GoneError",

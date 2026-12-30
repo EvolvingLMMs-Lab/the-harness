@@ -624,10 +624,11 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
             pub = self.store.publish("astra", text="调好明暗主题了")
             mid = pub["moment_id"]
 
-            # Owner clicks open_dm then cancels without sending: 0 messages, 0 ref edges.
+            # Participant clicks open_dm then cancels without sending: 0 messages, 0 ref edges.
+            # Per A1.1 contract, open_dm resolves uniformly to dm:<lo>:<hi> for every participant.
             dm_route = self.store.dispatch({"op": "open_dm", "actor_id": "owner", "moment_id": mid})
             self.assertTrue(dm_route["ok"])
-            self.assertEqual(dm_route["chat_id"], "main")
+            self.assertEqual(dm_route["chat_id"], "dm:astra:owner")
             self.assertEqual(dm_route["peer_id"], "astra")
             self.assertEqual(dm_route["source_moment_id"], mid)
             self.assertEqual(chats.read("main"), [])
@@ -1062,24 +1063,41 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
                 agent_host.commons(self.server, unauthorized_mgmt)
             self.assertEqual(ctx.exception.code, "forbidden")
 
-        # Creator carbon adds opus, owner removes astra and unbinds workspace via "".
+        # Creator carbon adds opus. Under A1.1, literal "owner" without manage permission/ACL
+        # cannot manage carbon's room; a principal granted participant.manage can remove astra
+        # and unbind workspace via "".
+        from harness.sdk import Principal, current_principal_scope
+
         added = agent_host.commons(
             self.server,
             {"action": "add_room_member", "room": "w2-review", "member_id": "opus", "actor_id": "carbon"},
         )
         self.assertEqual(added["members"], ["carbon", "astra", "opus"])
 
-        removed = agent_host.commons(
-            self.server,
-            {"action": "remove_room_member", "room": "w2-review", "member_id": "astra", "actor_id": "owner"},
-        )
-        self.assertEqual(removed["members"], ["carbon", "opus"])
+        with self.assertRaises(Problem) as unpriv_ctx:
+            agent_host.commons(
+                self.server,
+                {"action": "remove_room_member", "room": "w2-review", "member_id": "astra", "actor_id": "owner"},
+            )
+        self.assertEqual(unpriv_ctx.exception.code, "forbidden")
 
-        unbound = agent_host.commons(
-            self.server,
-            {"action": "set_room_workspace", "room": "w2-review", "workspace": "   ", "actor_id": "owner"},
+        manager_principal = Principal(
+            participant_id="owner",
+            display_name="Owner",
+            permissions=frozenset({"talk.use", "participant.manage"}),
         )
-        self.assertIsNone(unbound["workspace"])
+        with current_principal_scope(manager_principal):
+            removed = agent_host.commons(
+                self.server,
+                {"action": "remove_room_member", "room": "w2-review", "member_id": "astra"},
+            )
+            self.assertEqual(removed["members"], ["carbon", "opus"])
+
+            unbound = agent_host.commons(
+                self.server,
+                {"action": "set_room_workspace", "room": "w2-review", "workspace": "   "},
+            )
+            self.assertIsNone(unbound["workspace"])
 
         # Global resident directory must remain completely untouched by single-room edits.
         self.assertEqual([m["id"] for m in self.space.members()], initial_global_ids)
@@ -1144,9 +1162,12 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
             with self.assertRaises(CommonsAccessError):
                 self.space.ensure_room("peers", actor_id=empty_actor)
 
-        # Owner has management rights (can_manage=True) but is NOT in explicit members:
-        # can_read MUST be False and 100% of message activity MUST be redacted to 0-message defaults!
-        owner_rooms = self.space.list_rooms(actor_id="owner")
+        # Non-member participant WITHOUT manage override cannot see peers at all (zero "owner" bypass).
+        self.assertNotIn("peers", [r["id"] for r in self.space.list_rooms(actor_id="owner")])
+
+        # Participant WITH explicit management rights (can_manage=True via permission/ACL) who is NOT
+        # in explicit members: can_read MUST be False and 100% of message activity MUST be redacted!
+        owner_rooms = self.space.list_rooms(actor_id="owner", has_manage_override=True)
         lounge_row = next(r for r in owner_rooms if r["id"] == "lounge")
         peers_row = next(r for r in owner_rooms if r["id"] == "peers")
         self.assertTrue(lounge_row["can_read"])
@@ -1161,7 +1182,7 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
         self.assertNotIn("high_seq", peers_row)
         self.assertNotIn("TOP_SECRET_PEER_SUMMARY", json.dumps(owner_rooms))
 
-        owner_info = self.space.room_info("peers", actor_id="owner")
+        owner_info = self.space.room_info("peers", actor_id="owner", has_manage_override=True)
         self.assertTrue(owner_info["can_manage"])
         self.assertFalse(owner_info["can_read"])
         self.assertNotIn("high_seq", owner_info)
@@ -1174,50 +1195,61 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
         )
         self.space.delete_message("peers", doomed["message"]["id"], actor_id="reed")
         self.assertGreater(self.space.room_info("peers", actor_id="reed").get("high_seq", 0), 0)
-        self.assertNotIn("high_seq", self.space.room_info("peers", actor_id="owner"))
-        self.assertNotIn("high_seq", next(r for r in self.space.list_rooms(actor_id="owner") if r["id"] == "peers"))
+        self.assertNotIn("high_seq", self.space.room_info("peers", actor_id="owner", has_manage_override=True))
+        self.assertNotIn(
+            "high_seq",
+            next(r for r in self.space.list_rooms(actor_id="owner", has_manage_override=True) if r["id"] == "peers"),
+        )
         self.assertEqual(
             self.space.room_relay_state("peers", identity_id="owner"),
             {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""},
         )
 
-        # Host GET without room selects readable #lounge while listing redacted peers;
-        # explicit GET ?room=peers for non-member owner raises forbidden!
-        owner_overview = agent_host.commons(self.server, {"actor_id": "owner"})
-        self.assertEqual(owner_overview["room"]["id"], "lounge")
-        overview_peers = next(r for r in owner_overview["rooms"] if r["id"] == "peers")
-        self.assertFalse(overview_peers["can_read"])
-        self.assertEqual(overview_peers["last_preview"], "")
-        with self.assertRaises(Problem) as ctx_forbid:
-            agent_host.commons(self.server, {"room": "peers", "actor_id": "owner"})
-        self.assertEqual(ctx_forbid.exception.code, "forbidden")
+        # Host GET without room selects readable #lounge while listing redacted peers for an
+        # authenticated manager; explicit GET ?room=peers for non-member manager raises forbidden!
+        from harness.sdk import Principal, current_principal_scope
 
-        # Adding owner makes can_read=True and reveals activity; removing owner redacts again!
-        added_owner = agent_host.commons(
-            self.server,
-            {"action": "add_room_member", "room": "peers", "member_id": "owner", "actor_id": "owner"},
+        manager_principal = Principal(
+            participant_id="owner",
+            display_name="Owner",
+            permissions=frozenset({"talk.use", "participant.manage"}),
         )
-        self.assertTrue(added_owner["can_manage"])
-        self.assertTrue(added_owner["can_read"])
-        peers_readable = next(r for r in added_owner["rooms"] if r["id"] == "peers")
-        self.assertTrue(peers_readable["can_read"])
-        self.assertEqual(peers_readable["message_count"], 1)
-        self.assertEqual(peers_readable["last_speaker"], "Reed")
-        self.assertEqual(peers_readable["last_preview"], "TOP_SECRET_PEER_SUMMARY")
-        self.assertEqual(peers_readable["last_at"], msg_ts)
+        with current_principal_scope(manager_principal):
+            owner_overview = agent_host.commons(self.server, {})
+            self.assertEqual(owner_overview["room"]["id"], "lounge")
+            overview_peers = next(r for r in owner_overview["rooms"] if r["id"] == "peers")
+            self.assertFalse(overview_peers["can_read"])
+            self.assertEqual(overview_peers["last_preview"], "")
+            with self.assertRaises(Problem) as ctx_forbid:
+                agent_host.commons(self.server, {"room": "peers"})
+            self.assertEqual(ctx_forbid.exception.code, "forbidden")
 
-        removed_owner = agent_host.commons(
-            self.server,
-            {"action": "remove_room_member", "room": "peers", "member_id": "owner", "actor_id": "owner"},
-        )
-        self.assertTrue(removed_owner["can_manage"])
-        self.assertFalse(removed_owner["can_read"])
-        peers_redacted_again = next(r for r in removed_owner["rooms"] if r["id"] == "peers")
-        self.assertFalse(peers_redacted_again["can_read"])
-        self.assertEqual(peers_redacted_again["message_count"], 0)
-        self.assertEqual(peers_redacted_again["last_at"], created_ts)
-        self.assertIsNone(peers_redacted_again["last_speaker"])
-        self.assertEqual(peers_redacted_again["last_preview"], "")
+            # Adding manager makes can_read=True and reveals activity; removing redacts again!
+            added_owner = agent_host.commons(
+                self.server,
+                {"action": "add_room_member", "room": "peers", "member_id": "owner"},
+            )
+            self.assertTrue(added_owner["can_manage"])
+            self.assertTrue(added_owner["can_read"])
+            peers_readable = next(r for r in added_owner["rooms"] if r["id"] == "peers")
+            self.assertTrue(peers_readable["can_read"])
+            self.assertEqual(peers_readable["message_count"], 1)
+            self.assertEqual(peers_readable["last_speaker"], "Reed")
+            self.assertEqual(peers_readable["last_preview"], "TOP_SECRET_PEER_SUMMARY")
+            self.assertEqual(peers_readable["last_at"], msg_ts)
+
+            removed_owner = agent_host.commons(
+                self.server,
+                {"action": "remove_room_member", "room": "peers", "member_id": "owner"},
+            )
+            self.assertTrue(removed_owner["can_manage"])
+            self.assertFalse(removed_owner["can_read"])
+            peers_redacted_again = next(r for r in removed_owner["rooms"] if r["id"] == "peers")
+            self.assertFalse(peers_redacted_again["can_read"])
+            self.assertEqual(peers_redacted_again["message_count"], 0)
+            self.assertEqual(peers_redacted_again["last_at"], created_ts)
+            self.assertIsNone(peers_redacted_again["last_speaker"])
+            self.assertEqual(peers_redacted_again["last_preview"], "")
 
     def test_same_life_instance_revocation_immediately_hides_room_and_denies_all_room_ops(
         self,
