@@ -115,6 +115,20 @@ class DesktopModeTests(unittest.TestCase):
                     worker.reset('free', 0)
                 self.assertEqual(needs, [('accessibility', 'screen_recording')])
 
+    def test_background_browser_needs_no_desktop_permissions(self):
+        from benches.browser.runtime import BrowserEnvironment
+
+        worker = BrowserEnvironment.__new__(BrowserEnvironment)
+        worker._workspace = 'apps'
+        worker._instruction = ''
+        for name in ('_cursor', '_step', '_privacy', '_presence', '_screen', '_desk', 'new_outcome'):
+            setattr(worker, name, mock.Mock())
+        worker._screenshot = mock.Mock(return_value={})
+        worker._state = mock.Mock(return_value={})
+        worker.reset('free', 0)
+        worker._desk.backend.require.assert_not_called()
+        worker._screenshot.assert_called_once()
+
     def test_apps_still_dispatches_window_actions(self):
         worker = ComputerEnvironment.__new__(ComputerEnvironment)
         worker._workspace = 'apps'
