@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -18,6 +19,18 @@ from harness_external_agents.acp import AcpSession
 
 
 class ExternalSessionIndexTests(unittest.TestCase):
+    def test_list_configured_terminal_and_cloud_agents(self):
+        from harness.sdk import connectors
+        from harness_external_agents import cli
+
+        saved = {"terminal:demo": {"argv": ["private-command"]}, "cloud:jules": {"project": "private-project"},
+                 "acp:custom/echo": {"argv": ["echo"]}}
+        with patch.object(cli.host, "configured", return_value=saved), patch.object(connectors, "agents", return_value=[]):
+            rows = cli._rows(False)
+        self.assertEqual({row["id"] for row in rows}, {"terminal:demo", "cloud:jules"})
+        self.assertNotIn("private-", json.dumps(rows))
+        self.assertTrue(all("configured" in line for line in cli._lines(rows)))
+
     def test_external_identity_persists_after_rename_and_host_exit(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
