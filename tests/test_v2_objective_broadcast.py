@@ -57,8 +57,6 @@ class Spec:  # the WorldObjectSpec shape from wave1_contracts.md section 1
     id: str
     kind: str
     declared_action_count: int
-    kappa_ext: int
-    kappa_write: int
 
 
 @dataclass(frozen=True)
@@ -77,8 +75,8 @@ class Event:  # the WorldEvent fields the field reads
 def seeded_field(rnd: random.Random, topo: RandomTopology, k: int = 8) -> ObjectiveBroadcastField:
     field = ObjectiveBroadcastField()
     for v in topo.nodes()[:k]:
-        field.register_prior(v, declared_action_count=rnd.randint(1, 32), kappa_ext=rnd.randint(0, 1),
-                             kappa_write=rnd.randint(0, 1), unprocessed=rnd.random() * 3)
+        field.register_prior(v, declared_action_count=rnd.randint(1, 32),
+                             unprocessed=rnd.random() * 3)
     return field
 
 
@@ -106,14 +104,12 @@ class EstimatorTests(unittest.TestCase):
     def test_static_prior_is_half_log2_of_declared_actions(self) -> None:
         field = ObjectiveBroadcastField()
         for count, prior in ((1, 0.0), (4, 1.0), (16, 2.0), (1024, 5.0)):
-            field.register_prior(f"o{count}", declared_action_count=count, kappa_ext=0, kappa_write=1)
+            field.register_prior(f"o{count}", declared_action_count=count)
             self.assertEqual(field.vector(f"o{count}")["empowerment"], prior)
-        spec = Spec("browser", "browser", declared_action_count=64, kappa_ext=1, kappa_write=0)
-        self.assertEqual(field.register_prior(spec), (3.0, 0.0, 1.0, 0.0, 0.0))
-        for bad in ({"declared_action_count": 0, "kappa_ext": 0, "kappa_write": 0},
-                    {"declared_action_count": 2, "kappa_ext": 2, "kappa_write": 0},
-                    {"declared_action_count": 2, "kappa_ext": 0, "kappa_write": True},
-                    {"declared_action_count": 2, "kappa_ext": 0, "kappa_write": 0, "unprocessed": -1.0}):
+        spec = Spec("browser", "browser", declared_action_count=64)
+        self.assertEqual(field.register_prior(spec), (3.0, 0.0, 0.0, 0.0))
+        for bad in ({"declared_action_count": 0},
+                    {"declared_action_count": 2, "unprocessed": -1.0}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 field.register_prior("x", **bad)
 
@@ -151,7 +147,7 @@ class DiffusionTheoremTests(unittest.TestCase):
                     if gamma == 0.35:
                         err = math.fsum(abs(three[v][c] - star[v][c]) for v in nodes for c in CHANNELS)
                         worst_field_error = max(worst_field_error, err / math.fsum(masses.values()))
-        self.assertLess(worst_field_error, 0.01)  # the whole five-channel field, K = 3, gamma = 0.35
+        self.assertLess(worst_field_error, 0.01)  # the whole field, K = 3, gamma = 0.35
 
     def test_each_step_contracts_by_gamma(self) -> None:
         rnd = random.Random(11)
@@ -167,8 +163,8 @@ class DiffusionTheoremTests(unittest.TestCase):
 
     def test_isolated_nodes_keep_their_mass_and_unknown_objects_join_as_isolated(self) -> None:
         field = ObjectiveBroadcastField()
-        field.register_prior("lonely", declared_action_count=16, kappa_ext=1, kappa_write=1, unprocessed=2.0)
-        field.register_prior("off_graph", declared_action_count=4, kappa_ext=0, kappa_write=0)
+        field.register_prior("lonely", declared_action_count=16, unprocessed=2.0)
+        field.register_prior("off_graph", declared_action_count=4)
         topo = FixedTopology({"lonely": {"lonely": 1.0}, "a": {"lonely": 1.0}})
         out = field.diffuse(topo, gamma=0.35, steps=3)
         self.assertEqual(out["lonely"], field.vector("lonely"))
@@ -179,7 +175,7 @@ class DiffusionTheoremTests(unittest.TestCase):
 
     def test_broadcast_spreads_along_edges_toward_neighbours(self) -> None:
         field = ObjectiveBroadcastField()
-        field.register_prior("terminal", declared_action_count=256, kappa_ext=0, kappa_write=1)
+        field.register_prior("terminal", declared_action_count=256)
         topo = FixedTopology({"terminal": {"script": 1.0}, "script": {"terminal": 0.5, "page": 0.5}, "page": {"page": 1.0}})
         out = field.diffuse(topo, gamma=0.35, steps=3)
         e = {v: out[v]["empowerment"] for v in ("terminal", "script", "page")}
@@ -189,7 +185,7 @@ class DiffusionTheoremTests(unittest.TestCase):
 
     def test_bad_topology_and_parameters_are_rejected(self) -> None:
         field = ObjectiveBroadcastField()
-        field.register_prior("a", declared_action_count=2, kappa_ext=0, kappa_write=0)
+        field.register_prior("a", declared_action_count=2)
         good = FixedTopology({"a": {"b": 1.0}, "b": {"a": 1.0}})
         for kwargs in ({"gamma": 0.0}, {"gamma": 1.0}, {"gamma": -0.2}, {"steps": 0}, {"steps": 1.5}, {"steps": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
@@ -230,10 +226,10 @@ class ArchetypeAndCalibrationTests(unittest.TestCase):
         self.rnd = random.Random(7)
         self.field = ObjectiveBroadcastField()
         f, rnd = self.field, self.rnd
-        f.register_prior(Spec("terminal", "terminal", 16, kappa_ext=0, kappa_write=1))
-        f.register_prior(Spec("browser", "browser", 4, kappa_ext=1, kappa_write=0))
-        f.register_prior(Spec("old_note", "file", 1, kappa_ext=0, kappa_write=0))
-        f.register_prior(Spec("noise_box", "diy", 16, kappa_ext=1, kappa_write=0))
+        f.register_prior(Spec("terminal", "terminal", 16))
+        f.register_prior(Spec("browser", "browser", 4))
+        f.register_prior(Spec("old_note", "file", 1))
+        f.register_prior(Spec("noise_box", "diy", 16))
         self.histories = {
             # Deterministic and fully controllable: every action its own outcome.
             "terminal": feed(f, rnd, "terminal", 16, lambda a: f"y{a}"),
@@ -258,8 +254,6 @@ class ArchetypeAndCalibrationTests(unittest.TestCase):
         self.assertGreater(v["browser"]["h_exo"], 4.0)
         self.assertEqual(v["terminal"]["h_exo"], 0.0)
         self.assertEqual(v["old_note"]["h_exo"], 0.0)
-        self.assertEqual((v["terminal"]["kappa_ext"], v["terminal"]["kappa_write"]), (0.0, 1.0))
-        self.assertEqual((v["browser"]["kappa_ext"], v["browser"]["kappa_write"]), (1.0, 0.0))
         # Without the Miller-Madow term the same noise box would look controllable.
         rnd = random.Random(3)
         noise = [(f"a{rnd.randrange(16)}", f"r{rnd.randrange(64)}") for _ in range(2048)]
@@ -278,7 +272,7 @@ class ArchetypeAndCalibrationTests(unittest.TestCase):
         self.assertEqual(history, sorted(history))  # monotone climb from the prior
 
     def test_hollow_sixteen_action_tool_collapses_below_0_05_within_five_windows(self) -> None:
-        self.field.register_prior("hollow", declared_action_count=16, kappa_ext=0, kappa_write=0)
+        self.field.register_prior("hollow", declared_action_count=16)
         history = feed(self.field, random.Random(5), "hollow", 16, lambda a: "constant")
         self.assertEqual(history[0], 2.0)
         self.assertLess(history[5], 0.05)
@@ -309,7 +303,7 @@ class SharedWorldOrthogonalityTests(unittest.TestCase):
 
     def build(self, actor_a: str, actor_b: str) -> ObjectiveBroadcastField:
         field = ObjectiveBroadcastField()
-        for spec in (Spec("terminal", "terminal", 64, 0, 1), Spec("browser", "browser", 8, 1, 0), Spec("app", "app", 6, 1, 1)):
+        for spec in (Spec("terminal", "terminal", 64), Spec("browser", "browser", 8), Spec("app", "app", 6)):
             field.register_prior(spec)
         for i, ev in enumerate(self.stream(actor_a, actor_b)):
             field.ingest_event(ev)
@@ -361,7 +355,7 @@ class EventAndPersistenceTests(unittest.TestCase):
         # control. Counted under the action name alone it measures nothing.
         keyed, named = ObjectiveBroadcastField(), ObjectiveBroadcastField()
         for f in (keyed, named):
-            f.register_prior("web", declared_action_count=6, kappa_ext=1, kappa_write=0)
+            f.register_prior("web", declared_action_count=6)
         for rep in range(8):
             for i in range(16):
                 data = {"action_key": f"open_url:https://site/{i}"}
@@ -390,7 +384,7 @@ class EventAndPersistenceTests(unittest.TestCase):
         # A producer that also fills `action` must not turn a push stream into empowerment.
         pushed, clean = ObjectiveBroadcastField(), ObjectiveBroadcastField()
         for f in (pushed, clean):
-            f.register_prior("web", declared_action_count=4, kappa_ext=1, kappa_write=0)
+            f.register_prior("web", declared_action_count=4)
         rnd = random.Random(3)
         for i in range(400):
             a, y = f"nav{i % 4}", f"p{rnd.randrange(64)}"
@@ -413,14 +407,14 @@ class EventAndPersistenceTests(unittest.TestCase):
     def test_observations_before_declaration_are_kept(self) -> None:
         field = ObjectiveBroadcastField()
         field.record_interaction("late", "a0", "y0")
-        field.register_prior("late", declared_action_count=16, kappa_ext=0, kappa_write=1)
+        field.register_prior("late", declared_action_count=16)
         self.assertEqual(field.vector("late")["empowerment"], 2.0)
         self.assertEqual(field.to_dict()["objects"]["late"]["window_actions"], [["a0", "y0"]])
         field.update_calibration("late")
         calibrated = field.vector("late")["empowerment"]
-        field.register_prior("late", declared_action_count=32, kappa_ext=1, kappa_write=1)  # re-declaration
+        field.register_prior("late", declared_action_count=32)  # re-declaration
         self.assertEqual(field.vector("late")["empowerment"], calibrated)
-        self.assertEqual(field.vector("late")["kappa_ext"], 1.0)
+        self.assertEqual(field.to_dict()["objects"]["late"]["declared_action_count"], 32)
 
     def test_save_and_load_restore_the_exact_state(self) -> None:
         field = SharedWorldOrthogonalityTests().build("alice", "bob")
@@ -434,7 +428,7 @@ class EventAndPersistenceTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), ob._canonical(field.to_dict()))
             raw = json.loads(path.read_text(encoding="utf-8"))
             for broken in ({**raw, "schema": "other"}, {**raw, "field": {"app": [1.0]}},
-                           {**raw, "objects": {"x": {**raw["objects"]["app"], "kappa_ext": 3}}}):
+                           {**raw, "objects": {"x": {**raw["objects"]["app"], "h_exo": -3}}}):
                 with self.subTest(broken=list(broken)), self.assertRaises(ValueError):
                     ObjectiveBroadcastField.from_dict(broken)
 

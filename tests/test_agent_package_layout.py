@@ -52,17 +52,19 @@ LIFE_MIXIN_MODULES: dict[str, str] = {
 }
 
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
-    "tree": frozenset({"reactions", "tree_git", "dynamics", "evolution", "settlement", "policy_compiler", "cdl_codec", "migration", "share"}),
+    "tree": frozenset({"reactions", "tree_git", "dynamics", "evolution", "settlement", "policy_compiler", "cdl_codec", "migration", "share",
+                       "subjective_drive"}),
     "runtime": frozenset(
-        {"life", "session", "worker", "maintenance", "recover", "scope", "world_loop", "world_runtime"}
+        {"life", "session", "worker", "maintenance", "recover", "scope", "world_loop", "world_runtime",
+         "core_driver", "core_life", "core_model", "core_world", "model_front"}
         | set(LIFE_MIXIN_MODULES)
     ),
-    "memory": frozenset({"state", "experience", "learning", "sources", "task_board"}),
+    "memory": frozenset({"state", "experience", "learning", "sources", "task_board", "thought_settlement", "thought_states", "learned_ways"}),
     "places": frozenset({
         "places", "chats", "commons", "channels", "feeds", "calendar", "showcase",
         "world_engine", "world_kernel", "open_objects", "seed_objects",
         "world_substrate", "event_topology", "objective_broadcast",
-        "moments", "app_object", "browser_object", "terminal_object",
+        "moments", "app_object", "browser_object", "terminal_object", "notebook_object",
     }),
     "safety": frozenset({"approvals", "keys", "contribute", "novelty"}),
     "identity": frozenset({"presets", "cards", "take", "commands", "titles", "optimize"}),
@@ -72,8 +74,10 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "dynamics", "evolution", "settlement", "novelty", "optimize", "share",
     "world_engine", "world_kernel", "open_objects", "seed_objects",
     "world_substrate", "event_topology", "objective_broadcast",
-    "moments", "app_object", "browser_object", "terminal_object",
+    "moments", "app_object", "browser_object", "terminal_object", "notebook_object",
     "world_loop", "world_runtime",
+    "core_driver", "core_life", "core_model", "core_world", "model_front",
+    "thought_settlement", "thought_states", "learned_ways", "subjective_drive",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {

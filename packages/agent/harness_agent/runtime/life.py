@@ -74,6 +74,7 @@ from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields,
 from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from harness_agent.places.feeds import FeedWatch
 from harness_agent.places.showcase import Showcase
+from harness_agent.runtime.core_life import CoreWorlds
 from harness_agent.runtime.life_chats import (
     CHAT_SPAWN_MAX_AGENT_ACTIVE,
     CHAT_SPAWN_MAX_AUTONOMOUS_ACTIVE,
@@ -3357,9 +3358,9 @@ class Life(
         daily unpriced call cap is exhausted (firing sleep_notice on rising edge in T_0) and
         exits asleep immediately whenever budget/calls replenish (day rollover, raising limit,
         or removing the limit)."""
-        budget_ok = self.identity.budget_available()
+        budget_ok = self.core is not None or self.identity.budget_available()
         try:
-            spent = self.identity.account().day()
+            spent = self._spent_today()
         except (ValueError, OSError):
             return
         budget_gone = bool(
@@ -3406,8 +3407,8 @@ class Life(
         solely on the Behavior Tree (never second-guessed behind the tree's back)."""
         if whose == "owner":
             return None
-        spent = self.identity.account().day()
-        budget_ok = self.identity.budget_available()
+        spent = self._spent_today()
+        budget_ok = self.core is not None or self.identity.budget_available()
         if budget_ok and spent["daily_budget"] > 0:
             left = spent["daily_budget"] - spent.get("reserve", 0) - spent["cost_usd"]
             if left <= 0:
@@ -5722,7 +5723,7 @@ ANSWER (for kind="leaf") is {"wake":True}, {"stop":True|{"place_kind":"desktop"}
 {"skill":"name"}, {"inject":{"providers":[...],"text":"...","memory":[...],"skills":[...]}}, or {"nothing":True}."""
 
 
-class Service:
+class Service(CoreWorlds):
     """The agent package's background service in the session host (extensions.background)."""
 
     def __init__(self, server):
@@ -5874,7 +5875,8 @@ class Service:
                 return {"error": "desktop app package is not installed in this host"}
             return agent_preview(self.server, op=op, identity=identity, chat=chat, **kwargs)
 
-        return Life(identity, connection=connection, model=chat_model,
+        life = self.life_class(Life, identity)(
+                    identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
@@ -5884,6 +5886,8 @@ class Service:
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler,
                     preview_handler=preview_handler)
+        self.give_core(life)
+        return life
 
     def start(self) -> None:
         from harness_agent.memory import sources as sources_mod
@@ -5971,6 +5975,7 @@ class Service:
             self._commons = None
         for name in names:
             self.close_life(name)
+        self.close_core_world()
         if commons is not None:
             try:
                 commons.close()

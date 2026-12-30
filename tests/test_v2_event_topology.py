@@ -249,6 +249,23 @@ class TestEventTopologyGraph(unittest.TestCase):
         self.assertEqual(bob_view, ["public_doc"])
         self.assertEqual(pred_view, ["public_doc"])
 
+    def test_a_record_fewer_can_see_does_not_hide_the_node_from_those_who_could_see_it(self) -> None:
+        graph = EventTopologyGraph()
+
+        def record(seq: int, source: str, target: str, vis: tuple[str, ...]) -> None:
+            graph.ingest_event(WorldEvent(seq=seq, ts=500.0, kind="object.invoked", actor_id="alice", source_id=source,
+                                          target_ids=(target,), vis=vis))
+
+        def seen_by(who: str) -> set[str]:
+            return {n.node_id for n in graph.expose_neighbors("hub", t=510.0, vis_filter=who)}
+
+        record(1, "post", "hub", ("*",))
+        record(2, "post", "hub", ("alice", "carol"))
+        record(3, "letter", "hub", ("alice",))
+        self.assertEqual((seen_by("alice"), seen_by("bob")), ({"post", "letter"}, {"post"}))
+        record(4, "letter", "hub", ("carol",))
+        self.assertEqual((seen_by("alice"), seen_by("carol")), ({"post", "letter"}, {"post", "letter"}))
+
     def test_atomic_save_and_load_round_trip_instance_and_classmethod(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp)

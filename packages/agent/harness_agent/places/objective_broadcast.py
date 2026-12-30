@@ -1,8 +1,8 @@
 """Ghost Bot v2 Wave 1 world kernel 3 of 3: the objective broadcast field (`ObjectiveBroadcastField`).
 
-Every world object broadcasts five objective numbers, whatever any agent thinks of it:
+Every world object broadcasts four objective numbers, whatever any agent thinks of it:
 
-    m(o) = (E_MM(o), H_exo(o), kappa_ext(o), kappa_write(o), u_o(t))
+    m(o) = (E_MM(o), H_exo(o), u_o(t), F(o))
 
 * ``E_MM``  controllable degrees of freedom: the Miller-Madow corrected mutual information
   between the action an actor takes and the outcome bucket it gets back,
@@ -13,8 +13,11 @@ Every world object broadcasts five objective numbers, whatever any agent thinks 
   observable state given the previous one when nobody acts on the object, calibrated the same
   way. A pure noise box keeps a high ``H_exo`` while its ``E_MM`` collapses; judging whether the
   noise is worth anything is left to the agents, never to the world.
-* ``kappa_ext`` / ``kappa_write`` the interface bits read from the object's declaration.
 * ``u_o`` the instantaneous unprocessed amount (unread, unclosed), always ``>= 0``.
+* ``F`` whether what is left there gets read: of the writes made at the object so far, the share
+  that got a follow-up, ``followed / writes`` in ``[0, 1]``. The two counts are measured from the
+  event records outside this module and reported with ``set_write_counts``. No window and no
+  constant: ``F`` is the share as last reported, and 0 until the object has a write.
 
 The field then spreads each channel over the event topology without any model call:
 ``S^{(k+1)} = (1 - gamma) M + gamma W~^T S^{(k)}`` starting from ``S^{(0)} = M``, where ``W~`` is the
@@ -23,7 +26,7 @@ every step keeps each channel's total mass exactly; the fixed point solves
 ``(I - gamma W~^T) S = (1 - gamma) M``.
 
 Objectivity is structural: this module reads only object declarations, interaction outcomes,
-exogenous state changes and the topology. It imports the standard library alone (the
+exogenous state changes, write counts and the topology. It imports the standard library alone (the
 ``TopologyPort`` and ``WorldObjectSpec`` shapes are used by duck typing), holds no reference to any
 agent, and ``snapshot_hash()`` is the byte-for-byte checkpoint two agents sharing a world compare.
 """
@@ -41,8 +44,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-CHANNELS: tuple[str, ...] = ("empowerment", "h_exo", "kappa_ext", "kappa_write", "unprocessed")
-SCHEMA = "objective-broadcast-v1"
+CHANNELS: tuple[str, ...] = ("empowerment", "h_exo", "unprocessed", "follow_up")
+SCHEMA = "objective-broadcast-v3"
 DEFAULT_ALPHA = 0.6
 DEFAULT_GAMMA = 0.35
 DEFAULT_STEPS = 3
@@ -101,6 +104,11 @@ def miller_madow_conditional_entropy(transitions: Iterable[tuple[str, str]]) -> 
     return max(0.0, h_joint - h_prev)
 
 
+def follow_up_share(writes: int, followed: int) -> float:
+    """The share of ``writes`` that got a follow-up; 0 without a write (no evidence that anything is read)."""
+    return followed / writes if writes else 0.0
+
+
 def static_prior(declared_action_count: int) -> float:
     """Cold-start empowerment prior ``0.5 * log2(max(1, |A_decl|))``."""
     return 0.5 * math.log2(max(1, int(declared_action_count)))
@@ -115,20 +123,18 @@ class _ObjectState:
     __slots__ = (
         "declared_action_count",
         "empowerment",
+        "followed",
         "h_exo",
-        "kappa_ext",
-        "kappa_write",
         "registered",
         "unprocessed",
         "window_actions",
         "window_exo",
         "windows",
+        "writes",
     )
 
     def __init__(self) -> None:
         self.declared_action_count = 1
-        self.kappa_ext = 0
-        self.kappa_write = 0
         self.unprocessed = 0.0
         self.empowerment = 0.0
         self.h_exo = 0.0
@@ -136,15 +142,15 @@ class _ObjectState:
         self.window_actions: list[tuple[str, str]] = []
         self.window_exo: list[tuple[str, str]] = []
         self.registered = False
+        self.writes = 0  # as last reported
+        self.followed = 0
 
     def vector(self) -> tuple[float, ...]:
-        return (self.empowerment, self.h_exo, float(self.kappa_ext), float(self.kappa_write), self.unprocessed)
+        return (self.empowerment, self.h_exo, self.unprocessed, follow_up_share(self.writes, self.followed))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "declared_action_count": self.declared_action_count,
-            "kappa_ext": self.kappa_ext,
-            "kappa_write": self.kappa_write,
             "unprocessed": self.unprocessed,
             "empowerment": self.empowerment,
             "h_exo": self.h_exo,
@@ -152,14 +158,14 @@ class _ObjectState:
             "window_actions": [list(p) for p in self.window_actions],
             "window_exo": [list(p) for p in self.window_exo],
             "registered": self.registered,
+            "writes": self.writes,
+            "followed": self.followed,
         }
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> _ObjectState:
         st = cls()
         st.declared_action_count = _positive_int(raw["declared_action_count"], "declared_action_count")
-        st.kappa_ext = _bit(raw["kappa_ext"], "kappa_ext")
-        st.kappa_write = _bit(raw["kappa_write"], "kappa_write")
         st.unprocessed = _non_negative(raw["unprocessed"], "unprocessed")
         st.empowerment = _non_negative(raw["empowerment"], "empowerment")
         st.h_exo = _non_negative(raw["h_exo"], "h_exo")
@@ -167,19 +173,23 @@ class _ObjectState:
         st.window_actions = [(str(a), str(y)) for a, y in raw.get("window_actions", [])]
         st.window_exo = [(str(p), str(q)) for p, q in raw.get("window_exo", [])]
         st.registered = bool(raw.get("registered", False))
+        st.writes, st.followed = _write_counts(raw["writes"], raw["followed"])
         return st
-
-
-def _bit(value: Any, name: str) -> int:
-    if isinstance(value, bool) or value not in (0, 1):
-        raise ValueError(f"{name} must be 0 or 1")
-    return int(value)
 
 
 def _positive_int(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be an integer >= 1")
     return value
+
+
+def _write_counts(writes: Any, followed: Any) -> tuple[int, int]:
+    for value in (writes, followed):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("writes and followed must be integers >= 0")
+    if followed > writes:
+        raise ValueError("followed must not exceed writes")
+    return writes, followed
 
 
 def _non_negative(value: Any, name: str) -> float:
@@ -200,7 +210,7 @@ def _object_id(value: Any) -> str:
 
 
 class ObjectiveBroadcastField:
-    """Objective five-channel broadcast per object and its spread over the event topology."""
+    """Objective six-channel broadcast per object and its spread over the event topology."""
 
     def __init__(self, *, alpha: float = DEFAULT_ALPHA) -> None:
         if not 0.0 < alpha <= 1.0:
@@ -212,8 +222,8 @@ class ObjectiveBroadcastField:
 
     # -- registration and observations ------------------------------------
 
-    def register_prior(self, spec_or_id: Any, *, declared_action_count: int | None = None, kappa_ext: int | None = None,
-                       kappa_write: int | None = None, unprocessed: float = 0.0) -> tuple[float, ...]:
+    def register_prior(self, spec_or_id: Any, *, declared_action_count: int | None = None,
+                       unprocessed: float = 0.0) -> tuple[float, ...]:
         """Register (or re-declare) an object from its interface. Accepts a ``WorldObjectSpec``-shaped object or an id.
 
         Re-declaring keeps the observation windows and the calibrated estimates; only a first
@@ -224,19 +234,16 @@ class ObjectiveBroadcastField:
         else:
             obj_id = _object_id(getattr(spec_or_id, "id", None))
             declared_action_count = spec_or_id.declared_action_count if declared_action_count is None else declared_action_count
-            kappa_ext = spec_or_id.kappa_ext if kappa_ext is None else kappa_ext
-            kappa_write = spec_or_id.kappa_write if kappa_write is None else kappa_write
-        if declared_action_count is None or kappa_ext is None or kappa_write is None:
-            raise ValueError("register_prior needs declared_action_count, kappa_ext and kappa_write")
+        if declared_action_count is None:
+            raise ValueError("register_prior needs declared_action_count")
         count = _positive_int(declared_action_count, "declared_action_count")
-        ext, write = _bit(kappa_ext, "kappa_ext"), _bit(kappa_write, "kappa_write")
         u = _non_negative(unprocessed, "unprocessed")
         with self._lock:
             st = self._objects.get(obj_id)
             fresh = st is None or not st.registered
             if st is None:
                 st = self._objects[obj_id] = _ObjectState()
-            st.declared_action_count, st.kappa_ext, st.kappa_write, st.unprocessed = count, ext, write, u
+            st.declared_action_count, st.unprocessed = count, u
             if fresh and st.windows == 0:
                 st.empowerment = static_prior(count)
             st.registered = True
@@ -262,6 +269,16 @@ class ObjectiveBroadcastField:
     def set_unprocessed(self, obj_id: str, u_o: float) -> None:
         with self._lock:
             self._state(obj_id).unprocessed = _non_negative(u_o, "unprocessed")
+
+    def set_write_counts(self, obj_id: str, writes: int, followed: int) -> None:
+        """How many writes were made at the object so far and how many of them have a follow-up.
+
+        Both are totals measured from the event records; reporting the same totals again changes nothing.
+        """
+        counts = _write_counts(writes, followed)
+        with self._lock:
+            st = self._state(obj_id)
+            st.writes, st.followed = counts
 
     def ingest_event(self, ev: Any) -> bool:
         """Fold a ``WorldEvent``-shaped event in. Returns whether it touched the field.
@@ -310,6 +327,12 @@ class ObjectiveBroadcastField:
         return touched
 
     # -- calibration -------------------------------------------------------
+
+    def window_sizes(self, obj_id: str) -> tuple[int, int]:
+        """How many interactions and how many exogenous changes the object's current window holds."""
+        with self._lock:
+            st = self._objects.get(obj_id)
+            return (len(st.window_actions), len(st.window_exo)) if st else (0, 0)
 
     def update_calibration(self, obj_id: str) -> tuple[float, ...]:
         """Close the current observation window and slide ``E`` and ``H_exo`` toward its estimates."""

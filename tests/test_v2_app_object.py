@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ for _rel in ("src", "packages/agent", "packages/avatar"):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from declared_action_checks import check_calls, check_form
 from harness_agent import host as agent_host
 from harness_agent.memory import state
 from harness_agent.places.app_object import (
@@ -36,10 +38,16 @@ from harness_agent.places.commons import CommonsAccessError, CommonsSpace
 from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.moments import MAX_MOMENT_IMAGE_BYTES, MomentsStore
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
+from harness_agent.places.open_objects import is_visible_to
 from harness_agent.places.world_substrate import (
     BoundaryViolationError,
+    DeclaresActions,
     SharedSubstrate,
     WorldEvent,
+    declared_write,
+    follow_ups,
+    world_writes,
+    write_follow_up_counts,
 )
 from harness_agent.runtime.session import (
     Session,
@@ -114,8 +122,6 @@ class _ReadOnlyPreviewStub:
         message_id: str | None = None,
         uri: str | None = None,
     ) -> dict[str, Any]:
-        from harness_agent.places.open_objects import is_visible_to
-
         source_kind, source_id = ("moment", moment_id) if moment_id else ("message", message_id)
         if not source_id and not uri:
             return {"ok": False, "error": "a moment_id, message_id or uri is required"}
@@ -204,8 +210,6 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         self.obf.register_prior(
             spec.id,
             declared_action_count=spec.declared_action_count,
-            kappa_ext=spec.kappa_ext,
-            kappa_write=spec.kappa_write,
         )
 
     def tearDown(self) -> None:
@@ -232,8 +236,6 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         self.assertEqual(spec.id, "app")
         self.assertEqual(spec.kind, "app")
         self.assertEqual(spec.declared_action_count, len(DECLARED_ACTIONS))
-        self.assertEqual(spec.kappa_ext, 1)
-        self.assertEqual(spec.kappa_write, 1)
 
         before_events = len(self.substrate.events_since(0))
         before_msgs = len(self.app_obj.read_chat_messages("main"))
@@ -421,6 +423,493 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         finally:
             self.chats = reopened_chats
 
+    def _act(self, actor: str, action: str, args: dict[str, Any], wake: str) -> tuple[Any, WorldEvent]:
+        """Invoke the app and return the receipt with the event `invoke_object` recorded for it."""
+        receipt = self.substrate.invoke_object(
+            actor, "app", action, args, caused_by={"kind": "wake", "ref_id": wake}
+        )
+        recorded = [
+            ev
+            for ev in self.substrate.events_since(0)
+            if ev.kind == "object.invoked" and ev.action == action
+        ][-1]
+        return receipt, recorded
+
+    def test_actions_that_leave_something_declare_what_and_where_and_the_rest_declare_nothing(self) -> None:
+        burst, burst_ev = self._act(
+            "carbon", "send_burst", {"chat_id": "main", "bubbles": ["one", "two", "three"]}, "w-1"
+        )
+        ids = [b["id"] for b in burst.data["bubbles"]]
+        self.assertEqual(declared_write(burst_ev), (tuple(ids), "chat:main"))
+        per_bubble = [ev for ev in self.substrate.events_since(0) if ev.action == "send_bubble"]
+        self.assertEqual([declared_write(ev) for ev in per_bubble], [None, None])  # the receipt declared all three
+
+        one, one_ev = self._act("carbon", "send_message", {"chat_id": "dm:astra:carbon", "text": "hi"}, "w-1")
+        self.assertEqual(declared_write(one_ev), ((one.data["id"],), "chat:dm:astra:carbon"))
+
+        _, react_ev = self._act(
+            "astra", "react", {"chat_id": "main", "target_message_id": ids[0], "reaction": "ok"}, "w-2"
+        )
+        self.assertEqual(declared_write(react_ev), ((f"reaction:{ids[0]}:astra:ok",), "chat:main"))
+
+        pub, pub_ev = self._act("carbon", "publish_moment", {"text": "late night"}, "w-1")
+        mid = pub.data["moment_id"]
+        self.assertEqual(declared_write(pub_ev), ((mid,), ""))
+        _, like_ev = self._act("astra", "like_moment", {"moment_id": mid}, "w-2")
+        self.assertEqual(declared_write(like_ev), ((f"like:{mid}:astra",), mid))
+        _, relike_ev = self._act("astra", "like_moment", {"moment_id": mid}, "w-2")
+        self.assertIsNone(declared_write(relike_ev))  # already liked: nothing new is left
+        _, unlike_ev = self._act("astra", "like_moment", {"moment_id": mid, "liked": False}, "w-2")
+        self.assertIsNone(declared_write(unlike_ev))
+        cmt, cmt_ev = self._act("astra", "comment_moment", {"moment_id": mid, "text": "nice"}, "w-2")
+        self.assertEqual(declared_write(cmt_ev), ((cmt.data["comment"]["id"],), mid))
+
+        _, room_ev = self._act(
+            "carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1"
+        )
+        self.assertEqual(declared_write(room_ev), (("room:lab", "chat:room:lab"), ""))
+        # However the caller spells the room, the place is the one name every record of it carries.
+        said, in_room = self._act("astra", "send_message", {"chat_id": "room:Lab", "text": "here"}, "w-2")
+        self.assertEqual(declared_write(in_room), ((said.data["id"],), "chat:room:lab"))
+        landed = self.commons.read_room("lab", actor_id="carbon")["messages"]
+        self.assertEqual([(m["id"], m["text"]) for m in landed], [(said.data["id"], "here")])
+        self.assertEqual(follow_ups(self.substrate.events_since(0), room_ev), (in_room,))
+        _, answer = self._act("carbon", "send_message", {"chat_id": "room:lab", "text": "hello"}, "w-3")
+        self.assertEqual(follow_ups(self.substrate.events_since(0), in_room), (answer,))
+
+        # A reaction is declared when it was not there yet; repeating or removing one leaves nothing new.
+        on_said = {"chat_id": "room:lab", "target_message_id": said.data["id"], "reaction": "ok"}
+        _, added = self._act("carbon", "react", on_said, "w-3")
+        self.assertEqual(declared_write(added), ((f"reaction:{said.data['id']}:carbon:ok",), "chat:room:lab"))
+        _, repeated = self._act("carbon", "react", on_said, "w-4")
+        self.assertIsNone(declared_write(repeated))
+        _, removed = self._act("carbon", "react", {**on_said, "active": False}, "w-4")
+        self.assertIsNone(declared_write(removed))
+        _, added_again = self._act("carbon", "react", on_said, "w-5")
+        self.assertEqual(declared_write(added_again), declared_write(added))
+        _, other_token = self._act("carbon", "react", {**on_said, "reaction": "+1"}, "w-5")
+        self.assertIsNotNone(declared_write(other_token))
+
+        for action, args in (
+            ("mark_moments_read", {"moment_id": mid}),
+            ("open_dm", {"moment_id": mid}),
+            ("room_info", {"room": "lab"}),
+            ("set_room_workspace", {"room": "lab", "workspace": None}),
+            ("remove_room_member", {"room": "lab", "member_id": "astra"}),
+            ("add_room_member", {"room": "lab", "member_id": "astra"}),
+        ):
+            with self.subTest(action=action):
+                self.assertIsNone(declared_write(self._act("carbon", action, args, "w-1")[1]))
+
+        incoming = self.app_obj.ingest_incoming_message(sender_id="owner", text="got it", chat_id="main")
+        self.assertEqual(declared_write(incoming), ((incoming.payload["message_id"],), "chat:main"))
+        moment_in = self.app_obj.ingest_incoming_moment(sender_id="astra", text="from outside")
+        self.assertEqual(declared_write(moment_in), ((moment_in.payload["moment_id"],), ""))
+
+    def test_use_is_declared_for_what_a_message_moment_or_comment_cites_and_for_nothing_else(self) -> None:
+        shared = self.personal_root / "sketch.txt"
+        shared.write_text("a sketch", encoding="utf-8")
+        shared_uri = self.substrate.resolve_uri(shared).as_uri()
+        pub, _ = self._act(
+            "carbon", "publish_moment", {"text": "a sketch", "source_ref": str(shared), "target_ids": ["thought-1"]},
+            "w-1",
+        )
+        mid = pub.data["moment_id"]
+        self.assertEqual(pub.data["used"], ["thought-1", shared_uri])
+        plain, _ = self._act("carbon", "publish_moment", {"text": "nothing cited"}, "w-1")
+        self.assertNotIn("used", plain.data)
+
+        sent, _ = self._act(
+            "astra",
+            "send_message",
+            {"chat_id": "main", "text": "saw it", "source_moment_id": mid, "target_ids": ["thought-2"],
+             "uris": [str(shared)]},
+            "w-2",
+        )
+        self.assertEqual(sent.data["used"], [mid, "thought-2", shared_uri])
+        bare, _ = self._act("astra", "send_burst", {"chat_id": "main", "bubbles": ["one", "two"]}, "w-2")
+        self.assertNotIn("used", bare.data)
+
+        cmt, _ = self._act(
+            "astra", "comment_moment", {"moment_id": mid, "text": "like the other one", "target_ids": [plain.data["moment_id"]]}, "w-2"
+        )
+        self.assertEqual(cmt.data["used"], [plain.data["moment_id"]])  # what it cites, not the moment it sits under
+        uncited, _ = self._act("astra", "comment_moment", {"moment_id": mid, "text": "nice"}, "w-2")
+        self.assertNotIn("used", uncited.data)
+        answer, _ = self._act(
+            "carbon", "comment_moment", {"moment_id": mid, "text": "thanks", "reply_to_id": uncited.data["comment"]["id"]},
+            "w-3",
+        )
+        self.assertEqual(answer.data["used"], [uncited.data["comment"]["id"]])  # a reply cites what it replies to
+
+        self._act("carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1")
+        on_sent = {"chat_id": "main", "target_message_id": sent.data["id"], "reaction": "ok"}
+        note, _ = self._act("astra", "send_message", {"chat_id": "room:lab", "text": "here"}, "w-2")
+        in_room = {"chat_id": "room:lab", "target_message_id": note.data["id"], "reaction": "ok"}
+        for action, args in (  # acting on a thing is not using it
+            ("like_moment", {"moment_id": mid}),
+            ("like_moment", {"moment_id": mid, "liked": False}),
+            ("react", on_sent),
+            ("react", {**in_room, "active": True}),
+            ("react", {**in_room, "active": False}),
+            ("mark_moments_read", {"moment_id": mid}),
+            ("open_dm", {"moment_id": mid}),
+            ("set_presence", {"presence_text": "busy"}),
+            ("room_info", {"room": "lab"}),
+            ("add_room_member", {"room": "lab", "member_id": "astra"}),
+        ):
+            with self.subTest(action=action, args=args):
+                self.assertNotIn("used", self._act("carbon", action, args, "w-3")[0].data)
+
+    def test_creating_a_room_that_already_exists_declares_nothing(self) -> None:
+        room = {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}
+        first, first_ev = self._act("carbon", "create_room", room, "w-1")
+        self.assertEqual(first.data["wrote"], ["room:lab", "chat:room:lab"])
+        for actor, args in (("carbon", room), ("carbon", {"room": "Lab"}), ("astra", {"room": "lab"}),
+                            ("carbon", {**room, "members": ["carbon", "astra", "luna"]})):
+            with self.subTest(actor=actor, args=args):
+                again, again_ev = self._act(actor, "create_room", args, "w-2")
+                self.assertTrue(again.ok)
+                self.assertEqual(again.data["room"], "lab")
+                self.assertEqual(again.outcome_key, first.outcome_key)
+                self.assertIsNone(declared_write(again_ev))
+        self.assertEqual(write_follow_up_counts(self.substrate.events_since(0))["app"][0], 1)
+        self.commons.delete_room("lab", actor_id="carbon")
+        _, anew = self._act("carbon", "create_room", room, "w-3")  # gone, so creating it leaves a room again
+        self.assertEqual(declared_write(anew), declared_write(first_ev))
+
+    def _room_message(self) -> str:
+        self._act("carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1")
+        return self._act("carbon", "send_message", {"chat_id": "room:lab", "text": "hi"}, "w-1")[0].data["id"]
+
+    def _app_with_its_own_store(self) -> AppWorldObject:
+        """An app with no chats store: it keeps the messages and reactions of private chats itself."""
+        app = AppWorldObject(object_id="app-2", substrate=self.substrate, moments=self.moments, commons=self.commons,
+                             primary_agent_id="carbon", clock=self.clock)
+        self.substrate.register_object(app)
+        return app
+
+    def test_removing_a_reaction_that_was_never_there_declares_nothing(self) -> None:
+        on_said = {"chat_id": "room:lab", "target_message_id": self._room_message(), "reaction": "ok"}
+        receipt, removed = self._act("astra", "react", {**on_said, "active": False}, "w-2")
+        self.assertTrue(receipt.ok)
+        self.assertIsNone(declared_write(removed))
+        _, added = self._act("astra", "react", on_said, "w-3")  # and it was indeed not there
+        self.assertIsNotNone(declared_write(added))
+
+    def test_whether_a_reaction_is_new_is_the_stores_answer_however_the_message_is_addressed(self) -> None:
+        in_room = self._room_message()
+        self.commons.create_room("notes", "Lab Notes", creator_id="carbon", members=["carbon", "astra"])
+        titled = self._act("carbon", "send_message", {"chat_id": "room:notes", "text": "hi"}, "w-1")[0].data["id"]
+        in_main = self._act("carbon", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")[0].data["id"]
+        in_dm = self._act("carbon", "send_message", {"chat_id": "dm:astra:carbon", "text": "hi"}, "w-1")[0].data["id"]
+        for names, mid in ((("room:lab", "room:Lab", "room: LAB "), in_room), (("room:notes", "room:Lab Notes"), titled),
+                           (("main",), in_main), (("dm:astra:carbon",), in_dm)):
+            ways = [{"chat_id": name, **how} for name in names
+                    for how in ({"target_seq": 1}, {"target_message_id": mid}, {"target_message_id": "seq:1"})]
+            for first in ways:  # each way is new once, under a token of its own, and then nothing else is
+                token = f"t{ways.index(first)}"
+                with self.subTest(first=first):
+                    declared = [declared_write(self._act("astra", "react", {**way, "reaction": token}, "w-2")[1])
+                                for way in (first, *ways)]
+                    place = f"chat:{names[0]}"
+                    self.assertEqual(declared, [((f"reaction:{mid}:astra:{token}",), place)] + [None] * len(ways))
+        kept = {m["id"]: m["reactions"] for m in self.commons.read_room("lab", actor_id="carbon")["messages"]}
+        self.assertEqual(len(kept[in_room]), 9)
+
+    def test_a_reaction_changed_in_the_store_by_someone_else_is_judged_as_the_store_has_it(self) -> None:
+        mid = self._room_message()
+        on_said = {"chat_id": "room:lab", "target_message_id": mid, "reaction": "ok"}
+
+        def in_store(active: bool) -> None:  # past the app: another window of the same agent
+            self.commons.set_reaction("lab", "ok", active=active, sender_id="astra", sender_name="astra", message_id=mid)
+
+        in_store(True)
+        self.assertIsNone(declared_write(self._act("astra", "react", on_said, "w-2")[1]))
+        in_store(False)
+        _, again = self._act("astra", "react", on_said, "w-3")
+        self.assertEqual(declared_write(again), ((f"reaction:{mid}:astra:ok",), "chat:room:lab"))
+
+    def test_a_reaction_someone_else_already_put_is_still_new_from_me(self) -> None:
+        in_room = self._room_message()
+        in_main = self._act("carbon", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")[0].data["id"]
+        self._app_with_its_own_store()
+        own = self.substrate.invoke_object("carbon", "app-2", "send_message", {"chat_id": "main", "text": "hi"})
+        for obj, chat, mid in (("app", "room:lab", in_room), ("app", "main", in_main), ("app-2", "main", own.data["id"])):
+            for person in ("carbon", "astra"):
+                with self.subTest(obj=obj, chat=chat, person=person):
+                    receipt = self.substrate.invoke_object(
+                        person, obj, "react", {"chat_id": chat, "target_message_id": mid, "reaction": "ok"})
+                    self.assertEqual(receipt.data["wrote"], [f"reaction:{mid}:{person}:ok"])
+
+    def test_the_apps_own_store_answers_whether_a_reaction_is_new(self) -> None:
+        self._app_with_its_own_store()
+
+        def act(action: str, **args: Any) -> Any:
+            return self.substrate.invoke_object("carbon", "app-2", action, {"chat_id": "dm:carbon:astra", **args})
+
+        mid = act("send_message", text="hi").data["id"]
+        by_id, by_seq = {"target_message_id": mid, "reaction": "ok"}, {"target_seq": 1, "reaction": "ok"}
+        steps = ((by_seq, True), (by_id, False), ({**by_id, "active": False}, False), ({**by_seq, "active": False}, False),
+                 (by_id, True), (by_seq, False))
+        for n, (args, new) in enumerate(steps):
+            with self.subTest(step=n):
+                self.assertEqual("wrote" in act("react", **args).data, new)
+        for missing in ({"target_message_id": "msg-none"}, {"target_seq": 9}):
+            with self.assertRaises(ValueError):
+                act("react", reaction="ok", **missing)
+
+    def test_reacting_to_a_message_that_does_not_exist_leaves_nothing(self) -> None:
+        in_room = self._room_message()
+        self._act("carbon", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")
+        before = len(self.substrate.events_since(0))
+        for chat, target in (("main", {"target_message_id": "msg-none"}), ("main", {"target_seq": 99}),
+                             ("main", {"target_message_id": in_room}),  # a message of another conversation
+                             ("room:lab", {"target_message_id": "msg-none"}), ("room:lab", {"target_seq": 99}),
+                             ("dm:astra:carbon", {"target_message_id": "msg-none"})):
+            with self.subTest(chat=chat, target=target), self.assertRaises(ValueError):
+                self._act("astra", "react", {"chat_id": chat, "reaction": "ok", **target}, "w-2")
+        self.assertEqual(len(self.substrate.events_since(0)), before)
+        self.assertFalse([r for r in self.chats.read("main", limit=50) if r.get("event") == "msg_reaction"])
+
+    def test_withdrawing_a_reaction_that_was_not_there_leaves_nothing_and_adds_none(self) -> None:
+        mid = self._act("carbon", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")[0].data["id"]
+        _, taken_back = self._act("astra", "react", {"target_message_id": mid, "reaction": "ok", "active": False}, "w-2")
+        self.assertIsNone(declared_write(taken_back))
+        (row,) = [r for r in self.chats.read("main", limit=50) if r.get("id") == mid]
+        self.assertFalse(row.get("reactions"))
+
+    def test_repeating_a_reaction_in_a_direct_conversation_declares_nothing_and_the_store_keeps_its_way(self) -> None:
+        chat = "dm:astra:carbon"
+        mid = self._act("carbon", "send_message", {"chat_id": chat, "text": "hi"}, "w-1")[0].data["id"]
+        # The store has it from another window of the same agent: the app never saw it.
+        self.chats.react("dm-astra-carbon", "seen", target_seq=1, sender="astra")
+        # The same name used by the owner is the owner's, and one from someone else is theirs.
+        self.chats.react("dm-astra-carbon", "ok", target_seq=1, sender="astra", from_owner=True)
+        self.chats.react("dm-astra-carbon", "ok", target_seq=1, sender="carbon")
+        on_said = {"chat_id": chat, "target_message_id": mid}
+        for reaction, new in (("seen", False), ("ok", True), ("ok", False)):
+            _, reacted = self._act("astra", "react", {**on_said, "reaction": reaction}, "w-2")
+            self.assertEqual(declared_write(reacted),
+                             ((f"reaction:{mid}:astra:{reaction}",), f"chat:{chat}") if new else None)
+        # The store shows one of each sender and reaction, however often it was recorded.
+        (row,) = [r for r in self.chats.read("dm-astra-carbon", limit=50) if r.get("id") == mid]
+        mine = [r["reaction"] for r in row["reactions"] if r["sender"] == "astra" and not r["from_owner"]]
+        self.assertEqual(mine, ["seen", "ok"])
+        # Taken back, it leaves nothing; given again, it is new.
+        for active, new in ((False, False), (True, True)):
+            _, reacted = self._act("astra", "react", {**on_said, "reaction": "ok", "active": active}, "w-3")
+            self.assertTrue(reacted.payload["ok"])
+            self.assertEqual(declared_write(reacted) is not None, new)
+
+    def test_the_place_of_a_direct_conversation_is_the_one_its_store_keeps_it_under(self) -> None:
+        _, one = self._act("carbon", "send_message", {"chat_id": "dm:carbon:astra", "text": "hi"}, "w-1")
+        _, other = self._act("astra", "send_message", {"chat_id": "dm:astra:carbon", "text": "yes"}, "w-2")
+        self.assertEqual([declared_write(e)[1] for e in (one, other)], ["chat:dm:carbon:astra", "chat:dm:astra:carbon"])
+        for storage in ("dm-carbon-astra", "dm-astra-carbon"):  # two conversations there
+            self.assertEqual(len([r for r in self.chats.read(storage, limit=50) if r.get("event") == "reply"]), 1)
+
+    def test_a_burst_that_fails_part_way_declares_the_bubbles_already_stored(self) -> None:
+        self._room_message()
+        for chat, store, method in (("main", self.chats, "record"), ("room:lab", self.commons, "post_message")):
+            real, calls = getattr(store, method), []
+
+            def failing(*args: Any, real: Any = real, calls: list[int] = calls, **kwargs: Any) -> Any:
+                calls.append(1)
+                if len(calls) == 3:
+                    raise OSError("disk full")
+                return real(*args, **kwargs)
+
+            with self.subTest(chat=chat), mock.patch.object(store, method, failing):
+                burst, burst_ev = self._act(
+                    "carbon", "send_burst", {"chat_id": chat, "bubbles": ["one", "two", "three"]}, "w-2")
+                self.assertFalse(burst.ok)
+                self.assertEqual(burst.error, "disk full")
+                stored = [m["id"] for m in self.app_obj.read_chat_messages(chat) if m["burst_id"] == burst.data["burst_id"]]
+                self.assertEqual(len(stored), 2)
+                self.assertEqual(declared_write(burst_ev), (tuple(stored), f"chat:{chat}"))
+                self.assertIs(burst_ev.payload["ok"], False)
+                self.assertIn(burst_ev, [x.event for x in world_writes(self.substrate.events_since(0))])
+        before = len(self.substrate.events_since(0))
+        with mock.patch.object(self.chats, "record", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self._act("carbon", "send_burst", {"bubbles": ["one", "two"]}, "w-3")  # nothing was stored: as before
+        self.assertEqual(len(self.substrate.events_since(0)), before)
+
+    def test_input_that_would_spoil_a_declaration_is_rejected_before_anything_is_stored(self) -> None:
+        in_room = self._room_message()
+        mid = self._act("carbon", "publish_moment", {"text": "late night"}, "w-1")[0].data["moment_id"]
+        in_main = self._act("carbon", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")[0].data["id"]
+
+        def stored() -> tuple[Any, ...]:
+            return (self.moments.get_moment(mid, viewer="owner"), len(self.moments.list_moments(viewer="owner")["moments"]),
+                    self.chats.read("main", limit=50), self.commons.read_room("lab", actor_id="carbon")["messages"],
+                    self.app_obj.read_chat_messages("main"), len(self.substrate.events_since(0)))
+
+        before, bad = stored(), "x\x00y"
+        for actor, action, args in (
+            ("astra", "comment_moment", {"moment_id": mid, "text": "nice", "reply_to_id": bad}),
+            ("astra", "comment_moment", {"moment_id": mid, "text": "nice", "target_ids": [bad]}),
+            ("astra", "like_moment", {"moment_id": mid, "target_ids": [bad]}),
+            ("astra", "publish_moment", {"text": "a", "target_ids": [bad]}),
+            ("astra", "publish_moment", {"text": "a", "source_ref": f"https://example.org/{bad}"}),
+            ("astra", "send_message", {"text": "a", "target_ids": [bad]}),
+            ("astra", "send_message", {"text": "a", "source_ref": f"https://example.org/{bad}"}),
+            ("astra", "send_message", {"text": "a", "chat_id": f"dm:{bad}"}),
+            ("astra", "react", {"target_message_id": in_main, "reaction": bad}),
+            ("astra", "react", {"target_message_id": in_main, "reaction": "ok", "target_ids": [bad]}),
+            ("astra", "react", {"chat_id": "room:lab", "target_message_id": in_room, "reaction": bad}),
+            ("astra", "react", {"chat_id": "room:lab", "target_message_id": in_room, "reaction": "ok", "participants": [bad]}),
+            (bad, "react", {"target_message_id": in_main, "reaction": "ok"}),
+        ):
+            with self.subTest(action=action, args=args), self.assertRaises(ValueError):
+                self.substrate.invoke_object(actor, "app", action, args)
+            self.assertEqual(stored(), before, (action, args))
+        for args in ({"message_id": bad}, {"chat_id": bad}, {"target_ids": [bad]}):
+            with self.subTest(incoming=args), self.assertRaises(ValueError):
+                self.app_obj.ingest_incoming_message(sender_id="owner", text="hey", **args)
+            self.assertEqual(stored(), before, args)
+
+    def test_un_liking_a_moment_never_liked_declares_nothing(self) -> None:
+        mid = self._act("carbon", "publish_moment", {"text": "late night"}, "w-1")[0].data["moment_id"]
+        receipt, unliked = self._act("astra", "like_moment", {"moment_id": mid, "liked": False}, "w-2")
+        self.assertTrue(receipt.ok)
+        self.assertIsNone(declared_write(unliked))
+
+    def test_a_reaction_in_a_room_and_an_arriving_room_message_declare_the_canonical_place(self) -> None:
+        self._act("carbon", "create_room", {"room": "lab", "title": "Lab", "members": ["carbon", "astra"]}, "w-1")
+        said, said_ev = self._act("carbon", "send_message", {"chat_id": "room:lab", "text": "hi"}, "w-1")
+        _, reacted = self._act(
+            "astra", "react", {"chat_id": "room:Lab", "target_message_id": said.data["id"], "reaction": "ok"}, "w-2"
+        )
+        self.assertEqual(declared_write(reacted), ((f"reaction:{said.data['id']}:astra:ok",), "chat:room:lab"))
+        arrived = self.app_obj.ingest_incoming_message(
+            sender_id="owner", text="hello", chat_id="room:Lab", persist_chat=False
+        )
+        self.assertEqual(declared_write(arrived), ((arrived.payload["message_id"],), "chat:room:lab"))
+        self.assertEqual(follow_ups(self.substrate.events_since(0), said_ev), (reacted, arrived))
+
+    def test_the_media_file_of_a_moment_is_declared_as_used(self) -> None:
+        picture = self.personal_root / "sketch.png"
+        picture.write_bytes(_make_png_bytes())
+        uri = self.substrate.resolve_uri(picture).as_uri()
+        pub, pub_ev = self._act(
+            "carbon", "publish_moment", {"text": "look", "media": [{"kind": "link", "uri": str(picture)}]}, "w-1"
+        )
+        self.assertEqual(pub.data["used"], [uri])
+        self.assertEqual(declared_write(pub_ev), ((pub.data["moment_id"],), ""))
+
+    def test_each_persons_first_like_of_the_same_moment_is_declared(self) -> None:
+        pub, _ = self._act("carbon", "publish_moment", {"text": "late night"}, "w-1")
+        mid = pub.data["moment_id"]
+        for n, person in enumerate(("astra", "luna", "neon")):
+            _, liked = self._act(person, "like_moment", {"moment_id": mid}, f"w-{n + 2}")
+            self.assertEqual(declared_write(liked), ((f"like:{mid}:{person}",), mid))
+
+    def test_a_presence_text_is_not_a_write(self) -> None:
+        # Nothing later can point at a presence line, so declaring it would count it as never read.
+        for text in ("reading", ""):
+            receipt, recorded = self._act("carbon", "set_presence", {"presence_text": text}, "w-1")
+            self.assertTrue(receipt.ok)
+            self.assertNotIn("wrote", receipt.data)
+            self.assertIsNone(declared_write(recorded))
+        self.assertEqual(self.app_obj.view("astra")["contacts"]["carbon"]["presence"], "")
+        self._act("carbon", "set_presence", {"presence_text": "back"}, "w-2")
+        self.assertEqual(self.app_obj.view("astra")["contacts"]["carbon"]["presence"], "back")
+        self.assertEqual(write_follow_up_counts(self.substrate.events_since(0)), {})
+
+    def test_follow_ups_of_messages_and_moments_come_from_others_or_from_a_later_burst(self) -> None:
+        def events() -> list[WorldEvent]:
+            return self.substrate.events_since(0)
+
+        said, said_ev = self._act("carbon", "send_message", {"chat_id": "main", "text": "are you there?"}, "w-1")
+        self._act("carbon", "send_message", {"chat_id": "main", "text": "hello?"}, "w-2")  # the same writer again
+        self.assertEqual(follow_ups(events(), said_ev), ())
+        self.assertEqual(write_follow_up_counts(events()), {"app": (2, 0)})
+
+        reply = self.app_obj.ingest_incoming_message(sender_id="owner", text="yes", chat_id="main")
+        self.assertEqual([ev.event_id for ev in follow_ups(events(), said_ev)], [reply.event_id])
+        self.assertEqual(write_follow_up_counts(events()), {"app": (2, 2)})  # the arrival itself is not counted
+
+        pub, pub_ev = self._act("carbon", "publish_moment", {"text": "built a thing"}, "w-3")
+        mid = pub.data["moment_id"]
+        _, own_like = self._act("carbon", "like_moment", {"moment_id": mid}, "w-3")  # her own next step
+        self.assertEqual(follow_ups(events(), pub_ev), ())
+        _, read_ev = self._act("astra", "mark_moments_read", {"moment_id": mid}, "w-4")
+        _, cmt_ev = self._act("astra", "comment_moment", {"moment_id": mid, "text": "show me"}, "w-4")
+        self.assertEqual(
+            [ev.event_id for ev in follow_ups(events(), pub_ev)], [read_ev.event_id, cmt_ev.event_id]
+        )
+        # Astra's comment under the moment is content from someone else where Carbon's like sits.
+        self.assertEqual([ev.event_id for ev in follow_ups(events(), own_like)], [cmt_ev.event_id])
+        self._act("carbon", "create_room", {"room": "den", "title": "Den", "members": ["carbon", "astra"]}, "w-5")
+        note, note_ev = self._act("carbon", "send_message", {"chat_id": "room:den", "text": "look"}, "w-5")
+        _, react_ev = self._act(
+            "astra", "react", {"chat_id": "room:den", "target_message_id": note.data["id"], "reaction": "ok"}, "w-6"
+        )
+        self.assertEqual([ev.event_id for ev in follow_ups(events(), note_ev)], [react_ev.event_id])
+
+    def test_the_writers_own_later_additions_to_what_it_left_are_not_follow_ups(self) -> None:
+        def events() -> list[WorldEvent]:
+            return self.substrate.events_since(0)
+
+        pub, pub_ev = self._act("carbon", "publish_moment", {"text": "built a thing"}, "w-1")
+        mid = pub.data["moment_id"]
+        _, room_ev = self._act(
+            "carbon", "create_room", {"room": "den", "title": "Den", "members": ["carbon", "astra"]}, "w-1"
+        )
+        note, note_ev = self._act("carbon", "send_message", {"chat_id": "room:den", "text": "look"}, "w-1")
+        on_note = {"chat_id": "room:den", "target_message_id": note.data["id"], "reaction": "ok"}
+        # Later wakes of the same writer: liking, un-liking and liking its own moment again, commenting
+        # on it, marking it read; reacting to its own message, repeating and withdrawing the reaction;
+        # posting again into the room it created. None of these uses what it left.
+        for n, (action, args) in enumerate((
+            ("like_moment", {"moment_id": mid}),
+            ("like_moment", {"moment_id": mid, "liked": False}),
+            ("like_moment", {"moment_id": mid}),
+            ("like_moment", {"moment_id": mid}),
+            ("comment_moment", {"moment_id": mid, "text": "more soon"}),
+            ("mark_moments_read", {"moment_id": mid}),
+            ("react", on_note),
+            ("react", on_note),
+            ("react", {**on_note, "active": False}),
+            ("react", on_note),
+            ("send_message", {"chat_id": "room:den", "text": "anyone?"}),
+        )):
+            receipt, _ = self._act("carbon", action, args, f"w-{n + 2}")
+            self.assertNotIn("used", receipt.data)
+        self.assertEqual(follow_ups(events(), pub_ev), ())
+        self.assertEqual(follow_ups(events(), note_ev), ())
+        self.assertEqual(follow_ups(events(), room_ev), ())
+        self.assertEqual({w.first_follow_up for w in world_writes(events())}, {None})
+        # Citing the moment and the message from somewhere else, in another wake, is using them; it
+        # counts from the moment someone else follows what that wake left.
+        cited, cited_ev = self._act(
+            "carbon",
+            "publish_moment",
+            {"text": "more on that", "target_ids": [mid, note.data["id"]]},
+            "w-20",
+        )
+        self.assertEqual(cited.data["used"], [mid, note.data["id"]])
+        own_reply, _ = self._act(  # replying to its own comment, like citing itself, grounds nothing
+            "carbon", "comment_moment", {"moment_id": mid, "text": "and more", "target_ids": [mid]}, "w-22"
+        )
+        self.assertEqual(own_reply.data["used"], [mid])
+        self.assertEqual(follow_ups(events(), pub_ev), ())
+        self.assertEqual(follow_ups(events(), note_ev), ())
+        self.assertEqual({w.followed_since for w in world_writes(events())}, {None})
+        _, liked_ev = self._act("astra", "like_moment", {"moment_id": cited.data["moment_id"]}, "w-23")
+        self.assertEqual(follow_ups(events(), cited_ev), (liked_ev,))
+        self.assertEqual(follow_ups(events(), pub_ev), (cited_ev,))
+        self.assertEqual(follow_ups(events(), note_ev), (cited_ev,))
+        self.assertEqual(follow_ups(events(), room_ev), ())
+        # The same citation in the wake that wrote them is not, even when it is picked up.
+        fresh, fresh_ev = self._act("carbon", "publish_moment", {"text": "fresh"}, "w-24")
+        above, _ = self._act(
+            "carbon", "publish_moment", {"text": "see above", "target_ids": [fresh.data["moment_id"]]}, "w-24"
+        )
+        self._act("astra", "like_moment", {"moment_id": above.data["moment_id"]}, "w-25")
+        self.assertEqual(follow_ups(events(), fresh_ev), ())
+
     def test_contact_dm_and_moments_struct_links_persist_and_survive_decay(self) -> None:
         pub = self.substrate.invoke_object(
             "carbon",
@@ -486,15 +975,15 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
 
         snap = self.app_obj.view("carbon")
         self.assertEqual(snap["schema"], APP_OBJECT_SCHEMA)
-        self.assertEqual(snap["contacts"]["owner"]["unread_dm_count"], 1)
-        self.assertIn("帮我看下这段日志", snap["contacts"]["owner"]["last_message_excerpt"])
+        self.assertEqual(snap["contacts"]["owner"]["direct"]["unread_dm_count"], 1)
+        self.assertIn("帮我看下这段日志", snap["contacts"]["owner"]["direct"]["last_message_excerpt"])
         self.assertEqual(snap["contacts"]["astra"]["unread_moments_count"], 1)
         self.assertEqual(snap["contacts"]["astra"]["latest_moment_id"], mid)
-        self.assertIn("core-dev", snap["contacts"]["owner"]["channel_bounds"]["shared_explicit_rooms"])
-        self.assertNotIn(
-            "core-dev",
-            snap["contacts"]["astra"]["channel_bounds"]["shared_explicit_rooms"],
+        self.assertEqual(
+            snap["contacts"]["owner"]["channel_bounds"]["shared_explicit_rooms"],
+            [{"room": "core-dev", "vis": ["owner", "carbon"]}],
         )
+        self.assertEqual(snap["contacts"]["astra"]["channel_bounds"]["shared_explicit_rooms"], [])
 
         self.substrate.invoke_object(
             "carbon",
@@ -506,6 +995,176 @@ class AppWorldObjectSubstrateAndTopologyTests(unittest.TestCase):
         snap_after = self.app_obj.view("carbon")
         self.assertEqual(snap_after["contacts"]["astra"]["unread_moments_count"], 0)
         self.assertEqual(snap_after["moments"]["watermark"], mid)
+
+    def _new_records(self, seen: int) -> list[tuple[str, str, tuple[str, ...]]]:
+        return [(ev.kind, ev.action, tuple(sorted(ev.vis))) for ev in self.substrate.events_since(seen)]
+
+    def _last_seq(self) -> int:
+        return self.substrate.events_since(0)[-1].seq
+
+    def test_a_private_conversation_is_visible_to_its_two_participants_and_to_nobody_else(self) -> None:
+        mid = self.moments.publish("carbon", text="a public post")["moment"]["id"]
+        start, dm, both = self._last_seq(), "dm:astra:luna", ("astra", "luna")
+        sent, _ = self._act(
+            "astra", "send_burst", {"chat_id": dm, "bubbles": ["SECRET-1", "SECRET-2"], "source_moment_id": mid}, "w-1"
+        )
+        self._act("luna", "react", {"chat_id": dm, "target_message_id": sent.data["id"], "reaction": "ok"}, "w-2")
+        self._act("luna", "send_message", {"chat_id": dm, "text": "SECRET-3", "participants": ["reed"]}, "w-2")
+        self.app_obj.ingest_incoming_message(sender_id="luna", text="SECRET-4", chat_id=dm, source_moment_id=mid)
+        self.assertCountEqual(self._new_records(start), [
+            ("object.invoked", "send_burst", both), ("object.invoked", "send_bubble", both), ("object.reference", "", both),
+            ("object.invoked", "react", both), ("object.invoked", "send_message", both),
+            ("object.exogenous", "", both), ("object.reference", "", both),
+        ])
+        for other in ("carbon", "owner", "reed"):  # this app's own agent and the owner are not in it either
+            self.assertEqual([ev for ev in self.substrate.events_since(start) if is_visible_to(other, vis=ev.vis)], [])
+            self.assertEqual(self.substrate.events_since(start, actor_id=other), [])
+        for other in ("carbon", "owner", "reed", ""):
+            shown = json.dumps(self.app_obj.view(other))
+            self.assertNotIn("SECRET", shown)
+            self.assertNotIn("luna", shown)  # not even that she is there: nothing public says so
+        for one, peer in (both, both[::-1]):
+            contacts = self.app_obj.view(one)["contacts"]
+            block = contacts[peer]["direct"]
+            self.assertEqual((block["last_message_excerpt"], sorted(block["vis"])), ("SECRET-4", list(both)))
+            # Astra is a member of the space, luna is known from this conversation alone.
+            self.assertEqual(contacts[peer].get("vis"), {"luna": ["astra", "luna"]}.get(peer))
+            self.assertNotIn("SECRET", json.dumps({**contacts[peer], "direct": None}))
+            self.assertNotIn("SECRET", json.dumps({c: v for c, v in contacts.items() if c != peer}))
+        # The moment it was written from is still everyone's.
+        self.assertIn(mid, [n.node_id for n in self.topology.expose_neighbors("app", k=9, vis_filter="reed")])
+
+    def test_the_owners_conversation_is_visible_to_the_owner_and_its_agent_only(self) -> None:
+        start = self._last_seq()
+        self.app_obj.ingest_incoming_message(sender_id="owner", text="SECRET-1", chat_id="main")
+        self._act("carbon", "send_message", {"text": "SECRET-2"}, "w-1")
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("carbon", "owner")})
+        for one, peer in (("carbon", "owner"), ("owner", "carbon")):
+            block = self.app_obj.view(one)["contacts"][peer]["direct"]
+            self.assertEqual((block["last_message_excerpt"], sorted(block["vis"])), ("SECRET-2", ["carbon", "owner"]))
+        for other in ("astra", ""):
+            self.assertNotIn("SECRET", json.dumps(self.app_obj.view(other)))
+        # What is recorded for everyone when the object is mounted again holds none of it.
+        self.substrate.register_object(self.app_obj)
+        mounted = self.substrate.events_since(0)[-1]
+        self.assertEqual((mounted.kind, mounted.vis), ("object.registered", ("*",)))
+        self.assertNotIn("SECRET", json.dumps(mounted.to_dict()))
+
+    def test_a_message_the_host_says_is_between_the_owner_and_another_agent_stays_between_them(self) -> None:
+        start = self._last_seq()
+        arrived = self.app_obj.ingest_incoming_message(
+            sender_id="owner", text="SECRET", chat_id="main", participants=["owner", "astra"]
+        )
+        self._act("astra", "react", {"target_message_id": arrived.payload["message_id"], "reaction": "ok"}, "w-1")
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("astra", "owner")})
+        self.assertNotIn("SECRET", json.dumps(self.app_obj.view("carbon")))
+        self.assertEqual(self.app_obj.view("astra")["contacts"]["owner"]["direct"]["last_message_excerpt"], "SECRET")
+
+    def test_what_is_in_a_room_is_visible_to_those_the_room_store_lets_read_it(self) -> None:
+        start = self._last_seq()
+        self._act("astra", "create_room", {"room": "lab", "title": "Lab", "members": ["astra", "luna"]}, "w-1")
+        said, _ = self._act("astra", "send_message", {"chat_id": "room:Lab", "text": "SECRET", "participants": ["reed"]}, "w-1")
+        self._act("luna", "react", {"chat_id": "room:lab", "target_message_id": said.data["id"], "reaction": "ok"}, "w-2")
+        self._act("luna", "room_info", {"room": "lab"}, "w-2")
+        self._act("astra", "set_room_workspace", {"room": "lab", "workspace": "ws"}, "w-2")
+        self.app_obj.ingest_incoming_message(sender_id="luna", text="SECRET", chat_id="room:lab", persist_chat=False)
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("astra", "luna")})
+        for other in ("carbon", "reed", ""):
+            self.assertNotIn("lab", json.dumps(self.app_obj.view(other)))
+        view = self.app_obj.view("luna")
+        self.assertEqual([r["vis"] for r in view["rooms"] if r["room"] == "lab"], [["astra", "luna"]])
+        self.assertEqual(view["contacts"]["astra"]["channel_bounds"]["shared_explicit_rooms"],
+                         [{"room": "lab", "vis": ["astra", "luna"]}])
+
+        start = self._last_seq()  # a record is visible to the members there are when it is made
+        self._act("astra", "add_room_member", {"room": "lab", "member_id": "reed"}, "w-3")
+        self._act("astra", "remove_room_member", {"room": "lab", "member_id": "luna"}, "w-3")
+        self.assertEqual([vis for _, _, vis in self._new_records(start)],
+                         [("astra", "luna", "reed"), ("astra", "reed")])
+
+        start = self._last_seq()  # a room without a member list can be read by everyone, and so can its records
+        self._act("astra", "create_room", {"room": "square", "title": "Square"}, "w-4")
+        self._act("astra", "send_message", {"chat_id": "room:square", "text": "hello all"}, "w-4")
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("*",)})
+        square = next(r for r in self.app_obj.view("reed")["rooms"] if r["room"] == "square")
+        self.assertNotIn("vis", square)
+
+    def test_moments_and_presence_are_visible_to_everyone_and_reading_marks_to_the_reader(self) -> None:
+        start = self._last_seq()
+        mid = self._act("carbon", "publish_moment", {"text": "a public post"}, "w-1")[0].data["moment_id"]
+        self._act("astra", "comment_moment", {"moment_id": mid, "text": "nice"}, "w-2")
+        self._act("astra", "like_moment", {"moment_id": mid}, "w-2")
+        self._act("astra", "set_presence", {"presence_text": "busy"}, "w-2")
+        self.app_obj.ingest_incoming_moment(sender_id="luna", text="another")
+        records = self._new_records(start)
+        self.assertEqual(len(records), 6)  # with the structural one of the moment
+        self.assertEqual({vis for _, _, vis in records}, {("*",)})
+        start = self._last_seq()
+        self._act("astra", "mark_moments_read", {"moment_ids": [mid]}, "w-3")
+        self._act("astra", "open_dm", {"moment_id": mid}, "w-3")
+        self.assertEqual({vis for _, _, vis in self._new_records(start)}, {("astra",)})
+
+    def test_a_private_reply_is_a_follow_up_and_counts_in_the_reading_though_others_cannot_see_it(self) -> None:
+        dm = "dm:astra:luna"
+        _, said = self._act("astra", "send_message", {"chat_id": dm, "text": "are you there?"}, "w-1")
+        _, reply = self._act("luna", "send_message", {"chat_id": dm, "text": "yes"}, "w-2")
+        events = self.substrate.events_since(0)
+        self.assertEqual(follow_ups(events, said), (reply,))
+        counts = write_follow_up_counts(events)
+        self.assertEqual(counts, {"app": (2, 1)})
+        as_public = [replace(ev, vis=("*",)) for ev in events]
+        self.assertEqual(write_follow_up_counts(as_public), counts)
+        readings = []
+        for records in (events, as_public):
+            field = ObjectiveBroadcastField()
+            field.register_prior(self.app_obj.spec())
+            for ev in records:
+                field.ingest_event(ev)
+            field.set_write_counts("app", *write_follow_up_counts(records)["app"])
+            field.update_calibration("app")
+            readings.append(field.vector("app"))
+        self.assertEqual(readings[0], readings[1])
+        self.assertEqual(readings[0]["follow_up"], 0.5)
+
+    def test_every_action_is_declared_and_every_declaration_is_accepted(self) -> None:
+        self.assertIsInstance(self.app_obj, DeclaresActions)
+        parameters = check_form(self, self.app_obj.declared_actions("carbon"))
+        self.assertEqual(set(parameters), set(DECLARED_ACTIONS))
+        self.assertEqual(len(parameters), self.app_obj.spec().declared_action_count)
+        with self.assertRaises(ValueError):
+            self.substrate.invoke_object("carbon", "app", "fly", {})
+        page, cites = "https://example.org/a", ["thought-1"]
+        mid = self._act("astra", "publish_moment", {"text": "a post"}, "w-1")[0].data["moment_id"]
+        cmt = self._act("astra", "comment_moment", {"moment_id": mid, "text": "more"}, "w-1")[0].data["comment"]["id"]
+        note = self._act("astra", "send_message", {"chat_id": "main", "text": "hi"}, "w-1")[0].data["id"]
+        sending = {"chat_id": "main", "source_moment_id": mid, "source_ref": page, "uris": [page], "target_ids": cites}
+        media = [{"kind": "link", "uri": page, "title": "A", "mime": "text/html"}]
+        calls = [
+            ("send_burst", {**sending, "bubbles": ["one", "two"], "pacing_s": [0, 1.5]}),
+            ("send_message", {**sending, "text": "one", "pacing_s": 1}),
+            ("react", {"chat_id": "main", "target_message_id": note, "reaction": "ok", "active": True, "target_ids": cites}),
+            ("react", {"chat_id": "main", "target_seq": 1, "reaction": "+1"}),
+            ("set_presence", {"presence_text": "busy", "target_ids": cites}),
+            ("publish_moment", {"text": "a", "media": media, "source_ref": page, "uris": [page], "target_ids": cites}),
+            ("like_moment", {"moment_id": mid, "liked": True, "target_ids": cites}),
+            ("comment_moment", {"moment_id": mid, "text": "nice", "reply_to_id": cmt, "target_ids": cites}),
+            ("mark_moments_read", {"moment_ids": [mid]}),
+            ("open_dm", {"moment_id": mid, "chat_id": "main"}),
+            ("create_room", {"room": "lab", "title": "Lab", "members": ["carbon"], "workspace": "ws"}),
+            ("room_info", {"room": "lab"}),
+            ("add_room_member", {"room": "lab", "member_id": "astra"}),
+            ("remove_room_member", {"room": "lab", "member_id": "astra"}),
+            ("set_room_workspace", {"room": "lab", "workspace": None}),
+        ]
+        check_calls(self, parameters, calls)
+        for action, args in calls:
+            with self.subTest(action=action):
+                self.assertTrue(self._act("carbon", action, args, "w-2")[0].ok)
+            for name in parameters[action].get("required", ()):
+                # These three do something else without it: a title names the room, nothing is marked, a workspace is unbound.
+                if action not in ("create_room", "mark_moments_read", "set_room_workspace"):
+                    with self.subTest(action=action, without=name), self.assertRaises((TypeError, ValueError, KeyError)):
+                        self._act("carbon", action, {k: v for k, v in args.items() if k != name}, "w-2")
 
 
 class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):

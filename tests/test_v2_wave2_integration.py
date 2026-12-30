@@ -46,7 +46,11 @@ from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.moments import MomentsStore
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
 from harness_agent.places.terminal_object import TerminalWorldObject
-from harness_agent.places.world_substrate import BoundaryViolationError, SharedSubstrate
+from harness_agent.places.world_substrate import (
+    BoundaryViolationError,
+    SharedSubstrate,
+    write_follow_up_counts,
+)
 
 T0 = 1_800_000_000.0
 WAKE = {"kind": "wake", "ref_id": "wake-w2-tier3"}
@@ -413,6 +417,55 @@ class TestWave2CrossObjectIntegration(unittest.TestCase):
         self.assertEqual(obf_exo_only.to_dict()["objects"]["app"]["window_actions"], [])
         self.assertEqual(obf_exo_only.vector("app")["empowerment"], prior_app_emp)
         self.assertGreater(obf_exo_only.vector("app")["h_exo"], 1.0)
+
+    def test_what_is_left_and_later_read_across_real_objects_sets_the_follow_up_reading(self) -> None:
+        objects = ("terminal", "browser", "app")
+
+        def measure() -> dict[str, float]:
+            for oid, (writes, followed) in write_follow_up_counts(self.substrate.events_since(0)).items():
+                self.obf.set_write_counts(oid, writes, followed)
+            for oid in objects:
+                self.obf.update_calibration(oid)
+            return {oid: self.obf.vector(oid)["follow_up"] for oid in objects}
+
+        note = self.workspace / "note.html"
+        made = self.terminal.act(
+            "neon",
+            "write_file",
+            {"path": str(note), "content": "<html><body><p>A note worth reading.</p></body></html>"},
+            caused_by=WAKE,
+        )
+        self.assertEqual(made.data["wrote"], [self.substrate.resolve_uri(note).as_uri()])
+        # Looking at it and announcing it in the burst that wrote it says nothing about being read.
+        self.assertTrue(self.browser.act("neon", "open_local", {"path": str(note)}, caused_by=WAKE).ok)
+        self.substrate.invoke_object(
+            "neon", "app", "send_message", {"chat_id": "main", "text": "wrote a note"}, caused_by=WAKE
+        )
+        self.assertEqual(
+            write_follow_up_counts(self.substrate.events_since(0)), {"terminal": (1, 0), "app": (1, 0)}
+        )
+        self.assertEqual(measure(), {"terminal": 0.0, "browser": 0.0, "app": 0.0})
+
+        # In a later, separately caused burst the writer opens the file and says what it found. Its own
+        # use counts for nothing until someone else follows what that burst left.
+        self.clock.advance(600.0)
+        later = {"kind": "wake", "ref_id": "wake-w2-later"}
+        opened = self.browser.act("neon", "open_local", {"path": str(note)}, caused_by=later)
+        self.assertEqual(opened.data["used"], made.data["wrote"])
+        self.substrate.invoke_object(
+            "neon", "app", "send_message", {"chat_id": "main", "text": "the note holds up"}, caused_by=later
+        )
+        self.assertEqual(
+            write_follow_up_counts(self.substrate.events_since(0)), {"terminal": (1, 0), "app": (2, 0)}
+        )
+        self.assertEqual(measure(), {"terminal": 0.0, "browser": 0.0, "app": 0.0})
+        # The owner answers in the same conversation: both messages are followed, and with them the note.
+        self.clock.advance(60.0)
+        self.app.ingest_incoming_message(sender_id="owner", text="read it, nice", chat_id="main")
+        self.assertEqual(
+            write_follow_up_counts(self.substrate.events_since(0)), {"terminal": (1, 1), "app": (2, 2)}
+        )
+        self.assertEqual(measure(), {"terminal": 1.0, "browser": 0.0, "app": 1.0})
 
 
 if __name__ == "__main__":
