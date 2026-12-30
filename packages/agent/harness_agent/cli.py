@@ -113,6 +113,12 @@ def interactive() -> bool:
     return sys.stdin.isatty() and sys.stderr.isatty()
 
 
+def identity_option(name):
+    if not name.strip():
+        raise argparse.ArgumentTypeError("give an identity ID or leave out --identity")
+    return name
+
+
 def open_identity(name=None) -> Identity:
     """The identity a command acts on (state.resolve): a terminal is asked, a script fails."""
     return Identity(state.resolve(name, ask=state.terminal_choice if interactive() else None), create=False)
@@ -121,7 +127,7 @@ def open_identity(name=None) -> Identity:
 def _parser(prog: str = "the-harness ghost"):
     def options(default):
         given = argparse.ArgumentParser(add_help=False)
-        given.add_argument("--identity", default=default,
+        given.add_argument("--identity", type=identity_option, default=default,
                            help=f"the Ghost Bot identity (default: the current one, {prog} use)")
         given.add_argument("--json", action="store_true", default=default or False, help="print JSON")
         return given
@@ -1048,7 +1054,7 @@ def usage(arguments=None):
     """harness usage: what an identity's model calls cost today and this week, and its limits."""
     parser = argparse.ArgumentParser(prog="the-harness usage", description="What an agent identity spent on model calls "
                                      "today (reset at 0:00), by conversation and task, and its daily limits")
-    parser.add_argument("--identity", help="the identity (default: the current one, the-harness agent use)")
+    parser.add_argument("--identity", type=identity_option, help="the identity (default: the current one, the-harness agent use)")
     parser.add_argument("--range", choices=["today", "week", "month"], help="the stretch: today (default), week "
                         "(the last 7 days) or month (the last 30)")
     parser.add_argument("--from", dest="start", metavar="DAY", help="from this day (YYYY-MM-DD) instead of a range")
@@ -1148,7 +1154,7 @@ def cdl_main(arguments=None, *, prog: str = "the-harness cdl") -> int:
 
     p_imp = sub.add_parser("import", parents=[common], help="import a .cdl file into Harness skills and Behavior Tree")
     p_imp.add_argument("file", type=Path, help="path to .cdl file")
-    p_imp.add_argument("--identity", "--agent", dest="identity", help="target identity id")
+    p_imp.add_argument("--identity", "--agent", type=identity_option, dest="identity", help="target identity id")
     p_imp.add_argument("--dir", dest="output_dir", type=Path, help="standalone output directory instead of an identity")
     p_imp.add_argument("--dry-run", action="store_true", help="validate and compile without writing files")
     p_imp.add_argument("--no-bt", action="store_true", help="skip mounting the compiled Behavior Tree subtree")
@@ -1157,7 +1163,7 @@ def cdl_main(arguments=None, *, prog: str = "the-harness cdl") -> int:
     p_imp.add_argument("--domain", help="override domain name")
 
     p_exp = sub.add_parser("export", parents=[common], help="export Harness skills and custom Behavior Tree subtrees to .cdl")
-    p_exp.add_argument("--identity", "--agent", dest="identity", help="source identity id")
+    p_exp.add_argument("--identity", "--agent", type=identity_option, dest="identity", help="source identity id")
     p_exp.add_argument("--dir", dest="source_dir", type=Path, help="standalone directory holding skills/ instead of an identity")
     p_exp.add_argument("-o", "--output", type=Path, help="write exported .cdl to this file")
     p_exp.add_argument("--domain", help="domain name in exported .cdl")

@@ -209,9 +209,11 @@ def _iso(value):
 # -- the command line ------------------------------------------------------------------------
 
 def _common(default=argparse.SUPPRESS):
+    from harness_agent.cli import identity_option
+
     # Only the top parser supplies defaults. Subcommands keep the options given before them.
     given = argparse.ArgumentParser(add_help=False, argument_default=default)
-    given.add_argument("--identity", help="the identity (default: the current one, the-harness agent use)")
+    given.add_argument("--identity", type=identity_option, help="the identity (default: the current one, the-harness agent use)")
     given.add_argument("--json", action="store_true", help="print JSON")
     return given
 
