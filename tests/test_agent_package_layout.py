@@ -71,6 +71,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
         "clock", "quota", "model", "app_client", "app_objects", "agent_objects", "runtime",
         "signal_types", "signal_policy", "signal_field",
         "oracle_context", "blackboard", "tree_object", "memory_objects",
+        "adaptation_types", "adaptation_policy",
     }),
 }
 
@@ -83,6 +84,7 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "clock", "quota", "model", "app_client", "app_objects", "agent_objects", "runtime",
     "signal_types", "signal_policy", "signal_field",
     "oracle_context", "blackboard", "tree_object", "memory_objects",
+    "adaptation_types", "adaptation_policy",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {

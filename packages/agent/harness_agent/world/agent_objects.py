@@ -9,14 +9,21 @@ ordinary contained child objects under /Agent governed by object permissions.
 from __future__ import annotations
 
 import copy
+import math
+import threading
 from typing import Any, Callable, Mapping, Sequence
 
 from harness_agent.tree.reactions import Tree
+from harness_agent.world.adaptation_types import (
+    AdaptationStrategy,
+    ExecutionTraceRecord,
+    validate_dynamics_snapshot,
+)
 from harness_agent.world.blackboard import (
     BLACKBOARD_OBJECT_NAME,
     build_blackboard_spec,
 )
-from harness_agent.world.errors import ContextSlotError, PathError, ProgramError
+from harness_agent.world.errors import ContextSlotError, PathError, ProgramError, WorldError
 from harness_agent.world.execution import ExecutionContext, ProgramHandler
 from harness_agent.world.memory_objects import (
     MEMORY_OBJECT_NAME,
@@ -184,13 +191,78 @@ def build_agent_specs(
     return specs
 
 
+def _internal_agent_component_ids(ctx: ExecutionContext) -> set[str]:
+    ids: set[str] = set()
+    for comp_name in (BLACKBOARD_OBJECT_NAME, BEHAVIOR_TREE_OBJECT_NAME, MEMORY_OBJECT_NAME):
+        comp_path = f"/Agent/{comp_name}"
+        if _child_exists(ctx, comp_path):
+            cid = ctx.resolve_path(comp_path)
+            if cid is not None:
+                ids.add(cid)
+    return ids
+
+
+def _external_local_field_dict(ctx: ExecutionContext, raw_field: Mapping[str, Any]) -> dict[str, Any]:
+    """Exclude /Agent itself and its internal components so self-storage never self-excites dynamics."""
+    excluded = _internal_agent_component_ids(ctx)
+    excluded.add(ctx.object_id)
+    entries = raw_field.get("entries")
+    if not isinstance(entries, Mapping):
+        return {"location": raw_field.get("location"), "entries": {}}
+    filtered = {
+        str(sid): copy.deepcopy(item)
+        for sid, item in entries.items()
+        if str(sid) not in excluded
+    }
+    return {
+        "location": raw_field.get("location"),
+        "entries": filtered,
+    }
+
+
+def _taken_node_names(taken: Sequence[Any]) -> list[str]:
+    names: list[str] = []
+    for item in taken:
+        if isinstance(item, str) and item.strip():
+            names.append(item.strip())
+        elif isinstance(item, Mapping):
+            raw = item.get("node") or item.get("name")
+            if isinstance(raw, str) and raw.strip():
+                names.append(raw.strip())
+    return names
+
+
+def _max_field_strength(local_field: Mapping[str, Any]) -> float:
+    entries = local_field.get("entries")
+    if not isinstance(entries, Mapping) or not entries:
+        return 0.0
+    peak = 0.0
+    for item in entries.values():
+        if not isinstance(item, Mapping):
+            continue
+        raw = item.get("received_strength", 0.0)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        val = float(raw)
+        if math.isfinite(val) and val > peak:
+            peak = val
+    return peak
+
+
 def build_agent_handlers(
     *,
     get_oracle_slots: Callable[[], OracleSlotManager | None] | None = None,
     get_host_metrics: Callable[[], dict[str, Any]] | None = None,
     get_tree_handle: Callable[[], Tree | None] | None = None,
+    get_adaptation: Callable[[], AdaptationStrategy | None] | None = None,
+    schedule_flip_timer: Callable[[float, Mapping[str, Any] | None], str] | None = None,
+    cancel_flip_timer: Callable[[], bool] | None = None,
+    get_world_state_version: Callable[[], int] | None = None,
 ) -> dict[str, ProgramHandler]:
     """Build isolated handler functions for /Agent and its appearance components."""
+    trace_lock = threading.RLock()
+    self_echo_lock = threading.RLock()
+    self_echo_state: dict[str, int | None] = {"last_decide_version": None}
 
     def agent_boot(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         wid = ctx.register_wait("clock", "on_clock")
@@ -228,6 +300,24 @@ def build_agent_handlers(
             step_res = ctx.call(ctx.self_path, "on_clock_step", {"clock": payload_dict, "ticks": ticks})
             results.append(step_res)
 
+        timers = payload_dict.get("timers")
+        if isinstance(timers, Sequence) and not isinstance(timers, (str, bytes)):
+            for item in timers:
+                if not isinstance(item, Mapping):
+                    continue
+                tpayload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+                if tpayload.get("kind") == "dynamics_flip":
+                    flip_trigger = {
+                        "kind": "dynamics_flip",
+                        "source": "host_metric",
+                        "timer_id": item.get("timer_id"),
+                        "fire_at": item.get("fire_at"),
+                        "target_at": tpayload.get("target_at"),
+                        "now": payload_dict.get("now"),
+                    }
+                    flip_res = ctx.call(ctx.self_path, "决策", {"trigger": flip_trigger})
+                    results.append(flip_res)
+
         if results:
             ctx.write_data("last_clock_results", results)
         return {"clock_ticks": ticks, "clock": payload_dict, "results": results}
@@ -237,9 +327,15 @@ def build_agent_handlers(
         payload_dict = copy.deepcopy(dict(payload)) if isinstance(payload, Mapping) else {}
         delta = payload_dict.get("delta") if isinstance(payload_dict.get("delta"), Mapping) else {}
 
-        # Avoid self-echo when only /Agent's own internal components (/Agent/黑板, /Agent/行为树)
-        # changed without movement.
+        # Avoid self-echo when only /Agent's own internal components or its just-completed
+        # decision mutations produced a cascade delta without movement.
         if not bool(delta.get("moved", False)):
+            if get_world_state_version is not None:
+                cur_ver = get_world_state_version()
+                with self_echo_lock:
+                    if self_echo_state["last_decide_version"] == cur_ver:
+                        self_echo_state["last_decide_version"] = None
+                        return {"ignored": True, "reason": "self_decision_echo"}
             changed_ids: set[str] = set()
             for bucket in ("added", "updated"):
                 items = delta.get(bucket)
@@ -253,13 +349,7 @@ def build_agent_handlers(
                     if isinstance(sid, str):
                         changed_ids.add(sid)
             if changed_ids:
-                internal_ids: set[str] = set()
-                for comp_name in (BLACKBOARD_OBJECT_NAME, BEHAVIOR_TREE_OBJECT_NAME):
-                    comp_path = f"/Agent/{comp_name}"
-                    if _child_exists(ctx, comp_path):
-                        cid = ctx.resolve_path(comp_path)
-                        if cid is not None:
-                            internal_ids.add(cid)
+                internal_ids = _internal_agent_component_ids(ctx)
                 if internal_ids and changed_ids.issubset(internal_ids):
                     return {"ignored": True, "reason": "internal_component_delta"}
 
@@ -276,24 +366,56 @@ def build_agent_handlers(
     def agent_decide(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         # 1. Strictly local spatial-field observation (clause 5.4).
         local_field = ctx.observe_local_field()
+        local_field_dict = local_field.to_dict()
         metrics = get_host_metrics() if get_host_metrics is not None else {}
+        now = float((metrics.get("clock") or {}).get("now", 0.0))
+        quota_snapshot = dict(metrics.get("quota") or {})
+        oracle_configured = bool((metrics.get("oracle") or {}).get("configured", False))
 
-        # 2. Sync transparent blackboard via object call & permissions (clause 8.4).
+        # 2. Verify read permission on /Agent/行为树 strictly through object permissions (clauses 7.1, 8.2).
+        ctx.call(f"/Agent/{BEHAVIOR_TREE_OBJECT_NAME}", "读树", {})
+        tree = get_tree_handle() if get_tree_handle is not None else None
+        tree_nodes = list(tree.data.get("nodes", ())) if tree is not None else []
+
+        # 3. Evaluate pluggable generic dynamics policy transparently (clauses 9.1, 9.2, 9.5).
+        adaptation = get_adaptation() if get_adaptation is not None else None
+        raw_tensions = args.get("tensions")
+        tensions: Sequence[Mapping[str, Any]] = (
+            raw_tensions
+            if isinstance(raw_tensions, Sequence) and not isinstance(raw_tensions, (str, bytes))
+            else ()
+        )
+        external_field = _external_local_field_dict(ctx, local_field_dict)
+        dynamics_snapshot = None
+        if adaptation is not None:
+            dynamics_snapshot = adaptation.dynamics.evaluate(
+                now=now,
+                nodes=tree_nodes,
+                local_field=external_field,
+                quota_snapshot=quota_snapshot,
+                oracle_configured=oracle_configured,
+                tensions=tensions,
+            )
+            validate_dynamics_snapshot(
+                dynamics_snapshot,
+                max_local_field_strength=_max_field_strength(external_field),
+            )
+
+        # 4. Sync transparent blackboard via object call & permissions (clauses 8.4, 9.2).
         sync_args: dict[str, Any] = {
-            "local_field": local_field.to_dict(),
+            "local_field": local_field_dict,
             "location_path": ctx.current_location_path,
             "host_metrics": metrics,
         }
+        if dynamics_snapshot is not None:
+            sync_args["dynamics"] = dynamics_snapshot.to_dict()
+            sync_args["dynamics_policy"] = adaptation.dynamics.name
         if args.get("trigger") is not None:
             sync_args["trigger"] = copy.deepcopy(args["trigger"])
         if args.get("app_event") is not None:
             sync_args["app_event"] = copy.deepcopy(args["app_event"])
         bb_res = ctx.call(f"/Agent/{BLACKBOARD_OBJECT_NAME}", "同步观测", sync_args)
 
-        # 3. Verify read permission on /Agent/行为树 strictly through object permissions (clause 7.1, 8.2).
-        ctx.call(f"/Agent/{BEHAVIOR_TREE_OBJECT_NAME}", "读树", {})
-
-        tree = get_tree_handle() if get_tree_handle is not None else None
         if tree is None:
             return {
                 "status": "FAILURE",
@@ -306,6 +428,12 @@ def build_agent_handlers(
                 "skill_results": [],
                 "reminders": [],
                 "last_error": None,
+                "dynamics": dynamics_snapshot.to_dict() if dynamics_snapshot is not None else None,
+                "wake_effective": None,
+                "substantive_world_change": False,
+                "tree_evolved_by_oracle": False,
+                "wake_feedback": [],
+                "next_flip_at": dynamics_snapshot.next_flip_at if dynamics_snapshot is not None else None,
             }
 
         slots = get_oracle_slots() if get_oracle_slots is not None else None
@@ -351,7 +479,136 @@ def build_agent_handlers(
                 for sid in list(slot_state.get("allocated_slots", ())):
                     slots.clear_slot(sid, holder_object_id=ctx.object_id)
 
+        # 5. Feedback fired leaves and effective/redundant wake outcomes to dynamics (clauses 9.1-9.3).
+        taken_nodes = _taken_node_names(tick_res.taken)
+        invocations = list(slot_state.get("invocations", ()))
+        wake_taken_nodes: list[str] = []
+        for tname in taken_nodes:
+            tnode = tree.node(tname)
+            if isinstance(tnode, Mapping) and isinstance(tnode.get("do"), Mapping) and "wake" in tnode["do"]:
+                wake_taken_nodes.append(tname)
+
+        if adaptation is not None:
+            for tname in taken_nodes:
+                tnode = tree.node(tname)
+                if not isinstance(tnode, Mapping):
+                    continue
+                tdo = tnode.get("do")
+                if not isinstance(tdo, Mapping) or "nothing" in tdo or "inject" in tdo:
+                    continue
+                dec = tnode.get("decorator") if isinstance(tnode.get("decorator"), Mapping) else {}
+                ref_raw = dec.get("refractory")
+                ref_s = (
+                    float(ref_raw)
+                    if isinstance(ref_raw, (int, float)) and not isinstance(ref_raw, bool) and float(ref_raw) > 0.0
+                    else None
+                )
+                adaptation.dynamics.record_fire(tname, now=now, refractory_seconds=ref_s)
+
+        wake_node: str | None = None
+        wake_effective: bool | None = None
+        substantive_world_change = False
+        tree_evolved_by_oracle = False
+        wake_feedback: list[dict[str, Any]] = []
+        if invocations:
+            substantive_world_change = any(bool(inv.get("substantive_world_change", False)) for inv in invocations)
+            tree_evolved_by_oracle = any(bool(inv.get("tree_evolved_by_oracle", False)) for inv in invocations)
+            wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
+            wake_node = wake_taken_nodes[-1] if wake_taken_nodes else None
+            if adaptation is not None:
+                for idx, inv in enumerate(invocations):
+                    wnode = wake_taken_nodes[idx] if idx < len(wake_taken_nodes) else (wake_node or "wake")
+                    inv_eff = bool(inv.get("wake_effective", False))
+                    precursors = [
+                        n
+                        for n in taken_nodes
+                        if n != wnode
+                        and isinstance(tree.node(n), Mapping)
+                        and isinstance(tree.node(n).get("do"), Mapping)
+                        and "nothing" not in tree.node(n)["do"]
+                        and "inject" not in tree.node(n)["do"]
+                    ]
+                    fb = adaptation.dynamics.record_wake_outcome(
+                        wnode,
+                        now=now,
+                        effective=inv_eff,
+                        precursors=precursors,
+                    )
+                    wake_feedback.append(fb)
+
+        # 6. Append objective execution trace to /Agent/记忆 strictly AFTER 9.3 judgment (clauses 9.3, 9.4).
+        trigger_dict = args.get("trigger") if isinstance(args.get("trigger"), Mapping) else {}
+        trigger_kind = str(trigger_dict.get("kind") or "manual")
+        trace_record = ExecutionTraceRecord(
+            record_id=f"trace_{ctx.action_id}",
+            timestamp=now,
+            trigger_kind=trigger_kind,
+            location_path=ctx.current_location_path,
+            taken_nodes=tuple(taken_nodes),
+            status=str(tick_res.status),
+            woke_oracle=bool(invocations),
+            wake_node=wake_node,
+            wake_effective=wake_effective,
+            substantive_world_change=substantive_world_change,
+            tree_evolved_by_oracle=tree_evolved_by_oracle,
+            error=copy.deepcopy(slot_state.get("last_error"))
+            if isinstance(slot_state.get("last_error"), Mapping)
+            else None,
+        )
+        if _child_exists(ctx, f"/Agent/{MEMORY_OBJECT_NAME}"):
+            with trace_lock:
+                try:
+                    prev_res = ctx.call(f"/Agent/{MEMORY_OBJECT_NAME}", "读记录", {"key": "execution_traces"})
+                    existing = prev_res.get("value") if isinstance(prev_res, Mapping) and prev_res.get("found") else []
+                    records_list = list(existing) if isinstance(existing, list) else []
+                    records_list.append(trace_record.to_dict())
+                    if adaptation is not None:
+                        records_list = adaptation.retention.prune(records_list)
+                    ctx.call(
+                        f"/Agent/{MEMORY_OBJECT_NAME}",
+                        "写记录",
+                        {"key": "execution_traces", "value": records_list},
+                    )
+                except WorldError:
+                    pass
+
+        # 7. Re-evaluate post-decision dynamics and schedule/cancel exact one-shot flip timer (clauses 9.2, 9.3).
+        post_dynamics = None
+        if adaptation is not None:
+            post_metrics = get_host_metrics() if get_host_metrics is not None else metrics
+            post_now = float((post_metrics.get("clock") or {}).get("now", now))
+            post_quota = dict(post_metrics.get("quota") or {})
+            post_oracle = bool((post_metrics.get("oracle") or {}).get("configured", False))
+            post_nodes = list(tree.data.get("nodes", ()))
+            post_field = _external_local_field_dict(ctx, ctx.observe_local_field().to_dict())
+            post_dynamics = adaptation.dynamics.evaluate(
+                now=post_now,
+                nodes=post_nodes,
+                local_field=post_field,
+                quota_snapshot=post_quota,
+                oracle_configured=post_oracle,
+                tensions=tensions,
+            )
+            validate_dynamics_snapshot(
+                post_dynamics,
+                max_local_field_strength=_max_field_strength(post_field),
+            )
+            if post_dynamics.next_flip_at is not None and post_dynamics.next_flip_at > post_now:
+                if schedule_flip_timer is not None:
+                    schedule_flip_timer(
+                        post_dynamics.next_flip_at,
+                        {"kind": "dynamics_flip", "target_at": post_dynamics.next_flip_at},
+                    )
+            else:
+                if cancel_flip_timer is not None:
+                    cancel_flip_timer()
+
+        if get_world_state_version is not None:
+            with self_echo_lock:
+                self_echo_state["last_decide_version"] = get_world_state_version()
+
         halted = list(dict.fromkeys([*tick_res.halted, *extra_halted, *slot_state.get("stopped_nodes", ())]))
+        final_dyn = post_dynamics if post_dynamics is not None else dynamics_snapshot
         return {
             "status": tick_res.status,
             "taken": copy.deepcopy(tick_res.taken),
@@ -360,10 +617,17 @@ def build_agent_handlers(
             "lit_paths": copy.deepcopy(tick_res.lit_paths),
             "next_cooldown_at": tick_res.next_cooldown_at,
             "allocated_slots": list(slot_state.get("allocated_slots", ())),
-            "invocations": copy.deepcopy(slot_state.get("invocations", ())),
+            "invocations": copy.deepcopy(invocations),
             "skill_results": copy.deepcopy(slot_state.get("skill_results", ())),
             "reminders": copy.deepcopy(slot_state.get("reminders", ())),
             "last_error": copy.deepcopy(slot_state.get("last_error")),
+            "dynamics": final_dyn.to_dict() if final_dyn is not None else None,
+            "wake_effective": wake_effective,
+            "substantive_world_change": substantive_world_change,
+            "tree_evolved_by_oracle": tree_evolved_by_oracle,
+            "wake_feedback": copy.deepcopy(wake_feedback),
+            "trace": trace_record.to_dict(),
+            "next_flip_at": final_dyn.next_flip_at if final_dyn is not None else None,
         }
 
     def agent_write_context(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -400,6 +664,12 @@ def build_agent_handlers(
             estimated_cost=estimated_cost,
         )
 
+        # Strictly bracket only ModelOutput.calls to evaluate clause 9.3 effective/redundant wake
+        # (never counting automatic trace logging written afterwards by agent_decide).
+        tree = get_tree_handle() if get_tree_handle is not None else None
+        ver_before = get_world_state_version() if get_world_state_version is not None else None
+        head_before = str(tree.git_status().get("head") or "") if tree is not None else ""
+
         # Every ModelOutput.call takes effect strictly via world path calls & object permissions (clause 7.3).
         call_results: list[dict[str, Any]] = []
         for mcall in output.calls:
@@ -412,6 +682,19 @@ def build_agent_handlers(
                 }
             )
 
+        if not output.calls:
+            substantive_world_change = False
+            tree_evolved_by_oracle = False
+        else:
+            ver_after = get_world_state_version() if get_world_state_version is not None else None
+            head_after = str(tree.git_status().get("head") or "") if tree is not None else ""
+            substantive_world_change = (
+                ver_before is not None and ver_after is not None and ver_after > ver_before
+            )
+            tree_evolved_by_oracle = bool(tree is not None and head_after != head_before)
+
+        wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
+
         return {
             "invocation_id": inv_rec.invocation_id,
             "slot_id": slot_id,
@@ -420,6 +703,9 @@ def build_agent_handlers(
             "metadata": copy.deepcopy(output.metadata),
             "calls": call_results,
             "cleared_after": inv_rec.cleared_after,
+            "substantive_world_change": substantive_world_change,
+            "tree_evolved_by_oracle": tree_evolved_by_oracle,
+            "wake_effective": wake_effective,
         }
 
     def agent_move(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:

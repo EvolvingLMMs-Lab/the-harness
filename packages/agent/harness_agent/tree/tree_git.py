@@ -1545,6 +1545,16 @@ V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "do": {"inject": {"key": "host_metrics", "bb_keys": ["clock", "quota"]}},
     },
     {
+        "name": "inject_dynamics",
+        "parent": "context_assembly",
+        "order": 30.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "local field or dynamics flip -> inject transparent dynamics snapshot",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
+        "do": {"inject": {"key": "dynamics", "bb_keys": ["dynamics"]}},
+    },
+    {
         "name": "dispatch",
         "parent": "root",
         "order": 30.0,
@@ -1561,12 +1571,23 @@ V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 100.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "local field changed with oracle configured and quota available -> wake oracle",
+        "about": "local field changed or dynamics flip gate open with oracle configured and quota available -> wake oracle",
         "when": {
             "all": [
-                {"fact": "trigger.kind", "is": "local_field_changed"},
                 {"fact": "oracle.configured", "is": True},
                 {"fact": "quota.available", "is": True},
+                {
+                    "any": [
+                        {"fact": "trigger.kind", "is": "local_field_changed"},
+                        {
+                            "all": [
+                                {"fact": "trigger.kind", "is": "dynamics_flip"},
+                                {"fact": "dynamics.nodes.wake_on_local_field.gate_open", "is": True},
+                                {"fact": "dynamics.nodes.wake_on_local_field.refractory_ok", "is": True},
+                            ]
+                        },
+                    ]
+                },
             ]
         },
         "do": {"wake": True},
