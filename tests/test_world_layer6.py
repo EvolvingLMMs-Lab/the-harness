@@ -1071,11 +1071,12 @@ class TestWorldLayer6(unittest.TestCase):
 
         # Phase 2: Switch to NullTaskPolicy and DELETE EVERY task on HostServer, then prune/sync world.
         srv.platform.set_task_policy("null")
+        tok_by_assignee = {"p_agent": tok_agent, "p_peer": tok_peer}
         all_raw_tasks = srv.platform.tasks.list_raw(limit=500)
         for task in all_raw_tasks:
             tid = task["task_id"]
-            # Delete as the task's assignee (or admin if unassigned).
-            del_tok = tok_agent if task["assignee_id"] == "p_agent" else self.admin_token
+            # Each participant deletes their own assigned task (proving app:task_policy does not grant admin override).
+            del_tok = tok_by_assignee.get(str(task["assignee_id"] or ""), self.admin_token)
             st, del_r, _ = _http_json(self.base_url, "DELETE", f"/api/tasks/{tid}", token=del_tok)
             self.assertEqual(st, 200, del_r)
 
