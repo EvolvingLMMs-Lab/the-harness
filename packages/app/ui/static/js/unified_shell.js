@@ -127,6 +127,8 @@ export function mountUnifiedShell(app, first = 'messages') {
     app.shell = {
         show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, inbox: rail.inbox,
         syncApprovals: rail.sync,
+        onEvent: rail.onEvent,
+        refreshMe: rail.refreshMe,
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
         openWork, screenshot: talk.screenshot,
@@ -145,7 +147,7 @@ export function mountUnifiedShell(app, first = 'messages') {
             feed.dispose()
             talk.pause()
             closeAgentPicker()
-            rail.close()
+            rail.dispose()
         },
     }
     sync()

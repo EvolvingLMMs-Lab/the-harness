@@ -132,6 +132,33 @@ export async function me(force = false, opts = {}) {
 }
 export function resetMeCache() { cachedMe = null }
 
+export async function updateMe(body, opts = {}) {
+    const res = await patch('/api/me', body, opts)
+    if (res.ok && res.data && typeof res.data === 'object' && res.data.participant_id) cachedMe = res.data
+    return res
+}
+
+export const approvals = (status = 'pending', opts = {}) => get('/api/approvals', status ? { status } : {}, opts)
+
+export function decideApproval(approvalId, body = {}, idempotencyKey = '', opts = {}) {
+    const key = idempotencyKey
+        || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `apr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`)
+    return post(`/api/approvals/${encodeURIComponent(approvalId)}/decide`, body, {
+        ...opts,
+        headers: { ...(opts.headers || {}), 'Idempotency-Key': key },
+    })
+}
+
+export function eventsStream({ after, topics } = {}) {
+    const query = {}
+    if (after !== undefined && after !== null && after !== '') query.after = after
+    if (topics) query.topics = Array.isArray(topics) ? topics.join(',') : topics
+    if (token) query.token = token
+    return new EventSource(url('/api/events/stream', query))
+}
+
 export const sessionKey = () => token
 
 // ── The chat's own requests, one function each, as the host's API gives them ──
