@@ -59,7 +59,10 @@ it runs, each a tree of agents (host/sessions.py):
   POST /api/sessions/approve             {id, agent, accept, reason}: the verdict on what waits
 """
 
+import base64
 from contextlib import suppress
+from email.parser import BytesParser
+from email.policy import default as _EMAIL_POLICY
 from functools import partial
 from html import escape
 from http import HTTPStatus
@@ -72,9 +75,11 @@ import sys
 import threading
 import time
 import traceback
+from typing import Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .. import __version__
+from ..app_services import AppPlatform
 from ..problems import Problem, explain
 from ..settings import ChoiceRequired
 from .acl import AclStore, ApprovalStore
@@ -276,12 +281,29 @@ class Server(OwnPort, ThreadingHTTPServer):
         self._bootstrap_token_id = boot["token_id"]
         self._idem_guard = threading.Lock()
         self._idem_locks: dict[tuple[str, str, str, str], threading.Lock] = {}
+        # Optional read-only telemetry providers voluntarily registered by runtime packages.
+        self.telemetry_providers: dict[str, Callable] = {}
+        # Unified App platform capabilities & event bus (<data>/app/platform.sqlite3).
+        self.platform = AppPlatform(
+            self.root,
+            auth=self.auth,
+            acl=self.acl,
+            approvals=self.approvals,
+            bootstrap_admin_id=self.bootstrap_admin_id,
+        )
         # The deploy experiments are resolved against (default $HARNESS_DEPLOY).
         self.deploy = deploy
         # The conversations this server runs, by run, as sessions (host/sessions.py).
         self.conversations = Sessions()
         self._starting = threading.Lock()
         super().__init__(address, self.handler_class or Handler)
+
+    def register_telemetry_provider(self, name: str, provider: Callable) -> None:
+        """Register an optional read-only telemetry provider without creating reverse imports."""
+        self.telemetry_providers[str(name)] = provider
+
+    def unregister_telemetry_provider(self, name: str) -> None:
+        self.telemetry_providers.pop(str(name), None)
 
     @property
     def token(self) -> str:
@@ -299,6 +321,9 @@ class Server(OwnPort, ThreadingHTTPServer):
 
     def server_close(self) -> None:
         try:
+            if getattr(self, "platform", None) is not None:
+                with suppress(Exception):
+                    self.platform.close()
             super().server_close()
         finally:
             for store in (getattr(self, "approvals", None), getattr(self, "acl", None), getattr(self, "auth", None)):
@@ -642,6 +667,10 @@ class Handler(BaseHTTPRequestHandler):
         profile = self.server.auth.get_participant(principal.participant_id, include_permissions=True)
         if profile is None:
             raise UnauthorizedError("participant record not found")
+        if getattr(self.server, "platform", None) is not None:
+            profile["presence"] = self.server.platform.events.effective_presence(
+                principal.participant_id, profile.get("presence")
+            )
         profile["permissions"] = sorted(principal.permissions)
         self._json(profile)
 
@@ -653,6 +682,16 @@ class Handler(BaseHTTPRequestHandler):
             avatar=body.get("avatar"),
             presence=body.get("presence"),
         )
+        if body.get("presence") is not None and getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "presence",
+                "presence.updated",
+                principal.participant_id,
+                "participant",
+                principal.participant_id,
+                {"presence": updated.get("presence")},
+                audience=None,
+            )
         updated["permissions"] = sorted(principal.permissions)
         self._json(updated)
 
@@ -836,7 +875,521 @@ class Handler(BaseHTTPRequestHandler):
             reason=str(body.get("reason") or ""),
             remember_scope=body.get("remember_scope"),
         )
+        if getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "approval",
+                "approval.decided",
+                self.principal.participant_id,
+                "approval",
+                approval_id,
+                {"approval_id": approval_id, "status": row.get("status"), "decision": decision},
+                audience={"participants": [row.get("requester_id"), self.principal.participant_id], "perm": "approval.decide"},
+            )
         self._json({"ok": True, "approval": row})
+
+    # ── App Platform Capability Handlers (Capabilities 1-8, Partners, Search, Events) ──
+
+    @staticmethod
+    def _q1(query: dict, key: str, default=None):
+        vals = query.get(key)
+        return vals[0] if vals else default
+
+    def _read_binary_upload(self, max_bytes: int) -> dict:
+        """Parse raw binary, multipart/form-data, or JSON base64 upload within `max_bytes`."""
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            size = -1
+        ct_full = self.headers.get("Content-Type") or ""
+        ct = ct_full.split(";", 1)[0].strip().lower()
+        if ct == "application/json":
+            raw_json = self._body()
+            b64 = raw_json.get("data_b64") or raw_json.get("data") or ""
+            try:
+                blob = base64.b64decode(str(b64), validate=True)
+            except Exception as exc:
+                raise ValueError("invalid base64 payload") from exc
+            if len(blob) > max_bytes:
+                raise Problem(f"upload exceeds {max_bytes / 1024 / 1024:g} MB limit", "send something smaller", code="too_large")
+            return {
+                "data": blob,
+                "filename": str(raw_json.get("filename") or "upload.bin"),
+                "mime": str(raw_json.get("mime") or ""),
+                "scope_kind": str(raw_json.get("scope_kind") or "general"),
+                "scope_id": str(raw_json.get("scope_id") or ""),
+            }
+        # Allow a modest framing cushion over max_bytes so service-level limit checks produce crisp 400s.
+        transport_cap = max_bytes + 512 * 1024
+        if not 0 <= size <= transport_cap:
+            self._discard_body()
+            raise Problem(
+                f"the upload is larger than the {max_bytes / 1024 / 1024:g} MB this route takes",
+                "send something smaller",
+                code="too_large",
+            )
+        self._body_read = True
+        raw_bytes = self.rfile.read(size) if size > 0 else b""
+        if ct == "multipart/form-data":
+            header_block = f"Content-Type: {ct_full}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1", errors="ignore")
+            msg = BytesParser(policy=_EMAIL_POLICY).parsebytes(header_block + raw_bytes)
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    filename = part.get_filename()
+                    payload = part.get_payload(decode=True)
+                    if payload is not None and (filename or part.get_content_disposition() == "form-data"):
+                        return {
+                            "data": payload,
+                            "filename": filename or "upload.bin",
+                            "mime": part.get_content_type() or "",
+                            "scope_kind": "general",
+                            "scope_id": "",
+                        }
+            raise ValueError("multipart body contained no file part")
+        filename = (self.headers.get("X-Filename") or "upload.bin").strip()
+        return {
+            "data": raw_bytes,
+            "filename": filename,
+            "mime": ct,
+            "scope_kind": (self.headers.get("X-Scope-Kind") or "general").strip(),
+            "scope_id": (self.headers.get("X-Scope-Id") or "").strip(),
+        }
+
+    @staticmethod
+    def _binary_upload_limit(method: str, path: str) -> int | None:
+        if method == "POST" and path == "/api/moments/media":
+            return 4 * 1024 * 1024
+        if method == "POST" and path == "/api/app/attachments":
+            return 20 * 1024 * 1024
+        if method == "PUT" and re.fullmatch(r"/api/partners/[^/]+/avatar", path):
+            return 8 * 1024 * 1024
+        return None
+
+    # Talk (Capabilities 1 & 2)
+    def get_talk_threads(self, query):
+        res = self.server.platform.talk.list_threads(
+            self.principal,
+            thread_type=str(self._q1(query, "type", "all")),
+            include_hidden=str(self._q1(query, "include_hidden", "")).lower() in ("1", "true", "yes"),
+            cursor=self._q1(query, "cursor"),
+            limit=int(self._q1(query, "limit", "50")),
+        )
+        self._json(res)
+
+    def get_talk_thread_messages(self, thread_id: str, query: dict):
+        res = self.server.platform.talk.get_messages(
+            self.principal,
+            thread_id,
+            before=self._q1(query, "before"),
+            after=self._q1(query, "after"),
+            limit=int(self._q1(query, "limit", "50")),
+        )
+        self._json(res)
+
+    def get_talk_search(self, query):
+        tid = str(self._q1(query, "thread_id", "") or "").strip()
+        if not tid:
+            raise ValueError("thread_id is required")
+        res = self.server.platform.talk.search_messages(
+            self.principal,
+            tid,
+            q=str(self._q1(query, "q", "") or ""),
+            kind=str(self._q1(query, "kind", "all") or "all"),
+            cursor=self._q1(query, "cursor"),
+            limit=int(self._q1(query, "limit", "50")),
+        )
+        self._json(res)
+
+    def post_talk_dm(self, body):
+        res = self.server.platform.talk.get_or_create_dm(self.principal, str(body.get("peer_id") or ""))
+        self._json(res)
+
+    def post_talk_create_group(self, body):
+        res = self.server.platform.talk.create_group(
+            self.principal,
+            str(body.get("title") or ""),
+            body.get("members") if isinstance(body.get("members"), list) else [],
+        )
+        self._json(res, HTTPStatus.CREATED)
+
+    def post_talk_send(self, body):
+        res = self.server.platform.talk.send_message(self.principal, body)
+        self._json(res, HTTPStatus.CREATED)
+
+    def post_talk_msg_act(self, body):
+        res = self.server.platform.talk.message_action(self.principal, body)
+        self._json(res)
+
+    def post_talk_thread_act(self, body):
+        res = self.server.platform.talk.thread_action(self.principal, body)
+        self._json(res)
+
+    def post_talk_read(self, body):
+        res = self.server.platform.talk.mark_read(self.principal, body)
+        self._json(res)
+
+    # Moments (Capability 3)
+    def get_moments_feed(self, query):
+        res = self.server.platform.moments.feed(
+            self.principal,
+            author_id=self._q1(query, "author_id"),
+            cursor=self._q1(query, "cursor"),
+            limit=int(self._q1(query, "limit", "50")),
+        )
+        self._json(res)
+
+    def get_moments_media_item(self, media_id: str, query: dict):
+        require_permission("moments.use", target=f"moment_media:{media_id}", server=self.server)
+        found = self.server.platform.moments.read_media(media_id)
+        if found is None:
+            return self._error_envelope(HTTPStatus.NOT_FOUND, "not_found", f"media {media_id!r} not found")
+        blob, mime = found
+        self._send_bytes(
+            blob,
+            mime,
+            [("X-Content-Type-Options", "nosniff"), ("Cache-Control", "private, max-age=31536000, immutable")],
+        )
+
+    def post_moments_publish(self, body):
+        res = self.server.platform.moments.publish(self.principal, body)
+        self._json(res, HTTPStatus.CREATED)
+
+    def post_moments_delete(self, body):
+        res = self.server.platform.moments.delete(self.principal, str(body.get("moment_id") or ""))
+        self._json(res)
+
+    def post_moments_like(self, body):
+        explicit = body["liked"] if "liked" in body and isinstance(body["liked"], bool) else None
+        res = self.server.platform.moments.toggle_like(self.principal, str(body.get("moment_id") or ""), explicit=explicit)
+        self._json(res)
+
+    def post_moments_comment(self, body):
+        res = self.server.platform.moments.comment(
+            self.principal,
+            str(body.get("moment_id") or ""),
+            str(body.get("text") or ""),
+            reply_to=body.get("reply_to"),
+        )
+        self._json(res, HTTPStatus.CREATED)
+
+    def post_moments_delete_comment(self, body):
+        res = self.server.platform.moments.delete_comment(
+            self.principal,
+            str(body.get("moment_id") or ""),
+            str(body.get("comment_id") or ""),
+        )
+        self._json(res)
+
+    def post_moments_read(self, body):
+        res = self.server.platform.moments.mark_read(self.principal, body)
+        self._json(res)
+
+    def post_moments_media(self, body):
+        res = self.server.platform.moments.upload_media(
+            self.principal,
+            bytes(body.get("data") or b""),
+            filename=str(body.get("filename") or ""),
+        )
+        self._json(res, HTTPStatus.CREATED)
+
+    # Calendar (Capability 4)
+    def get_calendar_events(self, query):
+        res = self.server.platform.calendar.list_events(
+            self.principal,
+            scope=str(self._q1(query, "scope", "self") or "self"),
+            from_raw=self._q1(query, "from"),
+            to_raw=self._q1(query, "to"),
+            tz=self._q1(query, "tz"),
+            q=self._q1(query, "q"),
+        )
+        self._json(res)
+
+    def post_calendar_events(self, body):
+        res = self.server.platform.calendar.create_event(self.principal, body)
+        self._json(res, HTTPStatus.CREATED)
+
+    def patch_calendar_event(self, event_id: str, body: dict):
+        res = self.server.platform.calendar.update_event(self.principal, event_id, body)
+        self._json(res)
+
+    def delete_calendar_event(self, event_id: str, body: dict):
+        res = self.server.platform.calendar.delete_event(self.principal, event_id)
+        self._json(res)
+
+    def post_calendar_event_restore(self, event_id: str, body: dict):
+        res = self.server.platform.calendar.restore_event(self.principal, event_id)
+        self._json(res)
+
+    # Browser (Capability 5)
+    def get_browser_pages(self, query):
+        res = self.server.platform.browser.list_pages(
+            self.principal,
+            cursor=self._q1(query, "cursor"),
+            limit=int(self._q1(query, "limit", "50")),
+        )
+        self._json(res)
+
+    def get_browser_page(self, page_id: str, query: dict):
+        res = self.server.platform.browser.get_page(
+            self.principal,
+            page_id,
+            offset=int(self._q1(query, "offset", "0")),
+            limit=int(self._q1(query, "limit", "4000")),
+            fmt=str(self._q1(query, "format", "text") or "text"),
+        )
+        self._json(res)
+
+    def post_browser_open(self, body):
+        res = self.server.platform.browser.open_url(self.principal, str(body.get("url") or ""))
+        self._json(res, HTTPStatus.CREATED)
+
+    def delete_browser_page(self, page_id: str, body: dict):
+        res = self.server.platform.browser.close_page(self.principal, page_id)
+        self._json(res)
+
+    def post_browser_search(self, body):
+        res = self.server.platform.browser.search(
+            self.principal,
+            str(body.get("query") or ""),
+            limit=int(body.get("limit") or 10),
+        )
+        self._json(res)
+
+    def get_browser_subscriptions(self, query):
+        res = self.server.platform.browser.list_subscriptions(
+            self.principal,
+            cursor=self._q1(query, "cursor"),
+            limit=int(self._q1(query, "limit", "50")),
+        )
+        self._json(res)
+
+    def post_browser_subscriptions(self, body):
+        res = self.server.platform.browser.add_subscription(
+            self.principal,
+            str(body.get("url") or ""),
+            title=body.get("title"),
+        )
+        self._json(res, HTTPStatus.CREATED)
+
+    def post_browser_subscription_poll(self, sub_id: str, body: dict):
+        res = self.server.platform.browser.poll_subscription(self.principal, sub_id)
+        self._json(res)
+
+    def delete_browser_subscription(self, sub_id: str, body: dict):
+        res = self.server.platform.browser.delete_subscription(self.principal, sub_id)
+        self._json(res)
+
+    # Terminal (Capability 6)
+    def post_terminal_exec(self, body):
+        res = self.server.platform.terminal.exec_command(self.principal, body)
+        self._json(res)
+
+    def get_terminal_exec_item(self, exec_id: str, query: dict):
+        res = self.server.platform.terminal.get_exec(self.principal, exec_id)
+        self._json(res)
+
+    def post_terminal_exec_cancel(self, exec_id: str, body: dict):
+        res = self.server.platform.terminal.cancel_exec(self.principal, exec_id)
+        self._json(res)
+
+    # Showcase (Capability 7)
+    def get_showcase_items(self, query):
+        res = self.server.platform.showcase.list_items(
+            self.principal,
+            kind=str(self._q1(query, "kind", "all") or "all"),
+            author_id=self._q1(query, "author_id"),
+            tag=self._q1(query, "tag"),
+            cursor=self._q1(query, "cursor"),
+            limit=int(self._q1(query, "limit", "50")),
+        )
+        self._json(res)
+
+    def get_showcase_item(self, item_id: str, query: dict):
+        res = self.server.platform.showcase.get_item(self.principal, item_id)
+        self._json(res)
+
+    def post_showcase_items(self, body):
+        res = self.server.platform.showcase.publish_item(self.principal, body)
+        self._json(res, HTTPStatus.CREATED)
+
+    def delete_showcase_item(self, item_id: str, body: dict):
+        res = self.server.platform.showcase.delete_item(self.principal, item_id)
+        self._json(res)
+
+    def post_showcase_item_comments(self, item_id: str, body: dict):
+        res = self.server.platform.showcase.add_comment(
+            self.principal,
+            item_id,
+            str(body.get("text") or ""),
+            reply_to=body.get("reply_to"),
+        )
+        self._json(res, HTTPStatus.CREATED)
+
+    def post_showcase_catalog_materialize(self, entry_id: str, body: dict):
+        res = self.server.platform.showcase.materialize_catalog(
+            self.principal,
+            entry_id,
+            action=str(body.get("action") or "open"),
+        )
+        self._json(res, HTTPStatus.CREATED)
+
+    # Tasks Bulletin Board (Capability 8)
+    def get_tasks(self, query):
+        res = self.server.platform.tasks.list_tasks(
+            self.principal,
+            status=self._q1(query, "status"),
+            assignee_id=self._q1(query, "assignee_id"),
+            creator_id=self._q1(query, "creator_id"),
+            cursor=self._q1(query, "cursor"),
+            limit=int(self._q1(query, "limit", "50")),
+        )
+        self._json(res)
+
+    def get_task_item(self, task_id: str, query: dict):
+        res = self.server.platform.tasks.get_task(self.principal, task_id)
+        self._json(res)
+
+    def post_tasks(self, body):
+        res = self.server.platform.tasks.create(self.principal, body)
+        self._json(res, HTTPStatus.CREATED)
+
+    def post_task_claim(self, task_id: str, body: dict):
+        res = self.server.platform.tasks.claim(self.principal, task_id)
+        self._json(res)
+
+    def patch_task_item(self, task_id: str, body: dict):
+        res = self.server.platform.tasks.update(self.principal, task_id, body)
+        self._json(res)
+
+    def delete_task_item(self, task_id: str, body: dict):
+        res = self.server.platform.tasks.delete(self.principal, task_id)
+        self._json(res)
+
+    # Partners Directory
+    def get_partners(self, query):
+        res = self.server.platform.partners.list_partners(self.principal)
+        self._json(res)
+
+    def get_partner_item(self, partner_id: str, query: dict):
+        res = self.server.platform.partners.get_partner(self.principal, partner_id)
+        self._json(res)
+
+    def post_partners(self, body):
+        res = self.server.platform.partners.create_partner(self.principal, body)
+        self._json(res, HTTPStatus.CREATED)
+
+    def patch_partner_item(self, partner_id: str, body: dict):
+        res = self.server.platform.partners.update_partner(self.principal, partner_id, body)
+        self._json(res)
+
+    def delete_partner_item(self, partner_id: str, body: dict):
+        res = self.server.platform.partners.delete_partner(self.principal, partner_id)
+        self._json(res)
+
+    def get_partner_avatar(self, partner_id: str, query: dict):
+        found = self.server.platform.partners.get_avatar(partner_id)
+        if found is None:
+            return self._error_envelope(HTTPStatus.NOT_FOUND, "not_found", f"avatar for {partner_id!r} not found")
+        blob, mime = found
+        self._send_bytes(blob, mime, [("X-Content-Type-Options", "nosniff")])
+
+    def put_partner_avatar(self, partner_id: str, body: dict):
+        res = self.server.platform.partners.put_avatar(self.principal, partner_id, bytes(body.get("data") or b""))
+        self._json(res)
+
+    def get_partner_appearance(self, partner_id: str, query: dict):
+        res = self.server.platform.partners.get_appearance(self.principal, partner_id)
+        self._json(res)
+
+    def put_partner_appearance(self, partner_id: str, body: dict):
+        appearance = body.get("appearance") if isinstance(body.get("appearance"), dict) else body
+        res = self.server.platform.partners.put_appearance(self.principal, partner_id, appearance)
+        self._json(res)
+
+    # Global Search & Events Stream & App Attachments Upload
+    def get_search(self, query):
+        res = self.server.platform.search.search(
+            self.principal,
+            str(self._q1(query, "q", "") or ""),
+            scopes=self._q1(query, "scopes"),
+            limit=int(self._q1(query, "limit", "20")),
+        )
+        self._json(res)
+
+    def get_events_stream(self, query):
+        last_id = (self.headers.get("Last-Event-ID") or "").strip()
+        if last_id:
+            try:
+                after = int(last_id)
+            except ValueError:
+                after = 0
+        else:
+            try:
+                after = int(self._q1(query, "after", "0") or 0)
+            except ValueError:
+                after = 0
+        topics = self._q1(query, "topics")
+        self.server.platform.events.stream_sse(
+            self,
+            self.principal,
+            after=after,
+            topics=topics,
+            heartbeat_sec=KEEPALIVE_SECONDS,
+        )
+
+    def post_app_attachments_upload(self, body):
+        res = self.server.platform.save_attachment(
+            self.principal,
+            bytes(body.get("data") or b""),
+            filename=str(body.get("filename") or "attachment.bin"),
+            mime=str(body.get("mime") or "") or None,
+            scope_kind=str(body.get("scope_kind") or "general"),
+            scope_id=str(body.get("scope_id") or ""),
+        )
+        self._json(res, HTTPStatus.CREATED)
+
+    def _match_get_route(self, path: str):
+        """Resolve REST GET routes (including parameterized paths)."""
+        if path == "/api/events/stream":
+            return self.get_events_stream
+        m = re.fullmatch(r"/api/talk/threads/([^/]+)/messages", path)
+        if m:
+            tid = unquote(m.group(1))
+            return lambda query: self.get_talk_thread_messages(tid, query)
+        m = re.fullmatch(r"/api/moments/media/([^/]+)", path)
+        if m:
+            mid = unquote(m.group(1))
+            return lambda query: self.get_moments_media_item(mid, query)
+        m = re.fullmatch(r"/api/browser/pages/([^/]+)", path)
+        if m:
+            pid = unquote(m.group(1))
+            return lambda query: self.get_browser_page(pid, query)
+        m = re.fullmatch(r"/api/terminal/exec/([^/]+)", path)
+        if m:
+            eid = unquote(m.group(1))
+            return lambda query: self.get_terminal_exec_item(eid, query)
+        m = re.fullmatch(r"/api/showcase/items/([^/]+)", path)
+        if m:
+            iid = unquote(m.group(1))
+            return lambda query: self.get_showcase_item(iid, query)
+        m = re.fullmatch(r"/api/tasks/([^/]+)", path)
+        if m:
+            tid = unquote(m.group(1))
+            return lambda query: self.get_task_item(tid, query)
+        m = re.fullmatch(r"/api/partners/([^/]+)/avatar", path)
+        if m:
+            pid = unquote(m.group(1))
+            return lambda query: self.get_partner_avatar(pid, query)
+        m = re.fullmatch(r"/api/partners/([^/]+)/appearance", path)
+        if m:
+            pid = unquote(m.group(1))
+            return lambda query: self.get_partner_appearance(pid, query)
+        m = re.fullmatch(r"/api/partners/([^/]+)", path)
+        if m:
+            pid = unquote(m.group(1))
+            return lambda query: self.get_partner_item(pid, query)
+        if path.startswith("/api/"):
+            return getattr(self, "get_" + path.removeprefix("/api/").replace("/", "_"), None)
+        return None
 
     def _match_write_route(self, method: str, path: str):
         """Resolve REST write routes (including parameterized paths) for POST/PATCH/PUT/DELETE."""
@@ -847,10 +1400,30 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 pid = unquote(m.group(1))
                 return lambda body: self.patch_participant_permissions(pid, body)
+            m = re.fullmatch(r"/api/calendar/events/([^/]+)", path)
+            if m:
+                eid = unquote(m.group(1))
+                return lambda body: self.patch_calendar_event(eid, body)
+            m = re.fullmatch(r"/api/tasks/([^/]+)", path)
+            if m:
+                tid = unquote(m.group(1))
+                return lambda body: self.patch_task_item(tid, body)
+            m = re.fullmatch(r"/api/partners/([^/]+)", path)
+            if m:
+                pid = unquote(m.group(1))
+                return lambda body: self.patch_partner_item(pid, body)
             return None
         if method == "PUT":
             if path == "/api/acl":
                 return self.put_acl
+            m = re.fullmatch(r"/api/partners/([^/]+)/avatar", path)
+            if m:
+                pid = unquote(m.group(1))
+                return lambda body: self.put_partner_avatar(pid, body)
+            m = re.fullmatch(r"/api/partners/([^/]+)/appearance", path)
+            if m:
+                pid = unquote(m.group(1))
+                return lambda body: self.put_partner_appearance(pid, body)
             return None
         if method == "DELETE":
             if path == "/api/acl":
@@ -859,8 +1432,34 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 pid, tid = unquote(m.group(1)), unquote(m.group(2))
                 return lambda body: self.delete_participant_token(pid, tid, body)
+            m = re.fullmatch(r"/api/calendar/events/([^/]+)", path)
+            if m:
+                eid = unquote(m.group(1))
+                return lambda body: self.delete_calendar_event(eid, body)
+            m = re.fullmatch(r"/api/browser/pages/([^/]+)", path)
+            if m:
+                pid = unquote(m.group(1))
+                return lambda body: self.delete_browser_page(pid, body)
+            m = re.fullmatch(r"/api/browser/subscriptions/([^/]+)", path)
+            if m:
+                sid = unquote(m.group(1))
+                return lambda body: self.delete_browser_subscription(sid, body)
+            m = re.fullmatch(r"/api/showcase/items/([^/]+)", path)
+            if m:
+                iid = unquote(m.group(1))
+                return lambda body: self.delete_showcase_item(iid, body)
+            m = re.fullmatch(r"/api/tasks/([^/]+)", path)
+            if m:
+                tid = unquote(m.group(1))
+                return lambda body: self.delete_task_item(tid, body)
+            m = re.fullmatch(r"/api/partners/([^/]+)", path)
+            if m:
+                pid = unquote(m.group(1))
+                return lambda body: self.delete_partner_item(pid, body)
             return None
         if method == "POST":
+            if path == "/api/app/attachments":
+                return self.post_app_attachments_upload
             m = re.fullmatch(r"/api/participants/([^/]+)/tokens", path)
             if m:
                 pid = unquote(m.group(1))
@@ -869,10 +1468,36 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 aid = unquote(m.group(1))
                 return lambda body: self.post_approval_decide(aid, body)
+            m = re.fullmatch(r"/api/calendar/events/([^/]+)/restore", path)
+            if m:
+                eid = unquote(m.group(1))
+                return lambda body: self.post_calendar_event_restore(eid, body)
+            m = re.fullmatch(r"/api/browser/subscriptions/([^/]+)/poll", path)
+            if m:
+                sid = unquote(m.group(1))
+                return lambda body: self.post_browser_subscription_poll(sid, body)
+            m = re.fullmatch(r"/api/terminal/exec/([^/]+)/cancel", path)
+            if m:
+                eid = unquote(m.group(1))
+                return lambda body: self.post_terminal_exec_cancel(eid, body)
+            m = re.fullmatch(r"/api/showcase/items/([^/]+)/comments", path)
+            if m:
+                iid = unquote(m.group(1))
+                return lambda body: self.post_showcase_item_comments(iid, body)
+            m = re.fullmatch(r"/api/showcase/catalog/([^/]+)/materialize", path)
+            if m:
+                eid = unquote(m.group(1))
+                return lambda body: self.post_showcase_catalog_materialize(eid, body)
+            m = re.fullmatch(r"/api/tasks/([^/]+)/claim", path)
+            if m:
+                tid = unquote(m.group(1))
+                return lambda body: self.post_task_claim(tid, body)
             if path == "/api/acl/check":
                 return self.post_acl_check
             if path == "/api/participants":
                 return self.post_participants
+            if path == "/api/partners":
+                return self.post_partners
             route = getattr(self, "post_" + path.removeprefix("/api/").replace("/", "_"), None)
             if path.startswith("/api/") and route is not None:
                 return route
@@ -907,8 +1532,19 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path in found:
                     folder, page = found[url.path]
                     return self._page(query, page or self.server.page, folder, diagnose=url.path == "/")
-                route = getattr(self, "get_" + url.path.removeprefix("/api/").replace("/", "_"), None)
+                route = self._match_get_route(url.path)
                 if not url.path.startswith("/api/") or route is None:
+                    if url.path.startswith("/api/app/attachments/"):
+                        raw_att_id = unquote(url.path[len("/api/app/attachments/"):])
+                        if getattr(self.server, "platform", None) is not None:
+                            found_att = self.server.platform.read_attachment(self.principal, raw_att_id)
+                            if found_att is not None:
+                                blob, mime, _fname = found_att
+                                return self._send_bytes(
+                                    blob,
+                                    mime,
+                                    [("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "default-src 'none'; sandbox")],
+                                )
                     handler = package_api(url.path)
                     extra = {}
                     if handler is None and url.path.startswith("/api/app/attachments/"):
@@ -974,8 +1610,13 @@ class Handler(BaseHTTPRequestHandler):
 
         idem_key = (self.headers.get("Idempotency-Key") or "").strip()
         try:
-            raw_body = self._optional_body() if method == "DELETE" else self._body()
-            clean_body = sanitize_caller_fields(raw_body)
+            upload_limit = self._binary_upload_limit(method, url.path)
+            if upload_limit is not None:
+                raw_body = self._read_binary_upload(upload_limit)
+                clean_body = raw_body
+            else:
+                raw_body = self._optional_body() if method == "DELETE" else self._body()
+                clean_body = sanitize_caller_fields(raw_body)
             with current_principal_scope(self.principal):
                 if idem_key:
                     idem_tuple = (self.principal.participant_id, method, url.path, idem_key)
@@ -1251,10 +1892,16 @@ class Handler(BaseHTTPRequestHandler):
                                     if path.is_file() and path.suffix in runs.MEDIA_TYPES)})
 
     def get_events(self, query):
-        after = int((query.get("after") or ["-1"])[0])
-        names = {}  # filled from the records before `after` too
-        self._json([{**record, "view": view} for record in runs.read_records(self._run(query))
-                    for view in [items(record, names, True)] if record.get("seq", -1) > after])
+        if query.get("run"):
+            after = int((query.get("after") or ["-1"])[0])
+            names = {}  # filled from the records before `after` too
+            self._json([{**record, "view": view} for record in runs.read_records(self._run(query))
+                        for view in [items(record, names, True)] if record.get("seq", -1) > after])
+            return
+        after = int((query.get("after") or ["0"])[0])
+        limit = int((query.get("limit") or ["100"])[0])
+        topics = (query.get("topics") or [None])[0]
+        self._json(self.server.platform.events.poll(self.principal, after=after, limit=limit, topics=topics))
 
     def get_lanes(self, query):
         self._json(lanes_of(self._run(query)))

@@ -2099,6 +2099,14 @@ class TaskHandler(Handler):
         self._json({"ok": True, "detail": f"answered in {tried['seconds']} s", **tried})
 
     def post_tasks(self, body):
+        if (
+            "title" in body
+            and not any(k in body for k in ("workspace", "model_entry", "experiment"))
+            and getattr(self.server, "platform", None) is not None
+        ):
+            res = self.server.platform.tasks.create(self.principal, body)
+            self._json(res, HTTPStatus.CREATED)
+            return
         confirmation = {"always": "always", "never": "never"}.get(body.get("confirmation"))
         self._json({"run": self.server.app.start(self.server, body.get("text"), body.get("model"), confirmation,
                                                  body.get("workspace") or None, body.get("runtime") or None,

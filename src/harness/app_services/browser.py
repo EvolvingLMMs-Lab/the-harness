@@ -1,0 +1,856 @@
+"""Capability 5: Browser & Subscriptions Service (`/api/browser/*`).
+
+Pure Python 3.11 standard library implementation:
+- SSRF-hardened default HTTP(S) fetcher (blocks non-http(s), localhost, loopback,
+  private, link-local, CGNAT, and reserved IP ranges across redirects).
+- Injectable `fetcher` and `search_provider` for deterministic offline testing.
+- HTML title, readable text, and link extraction (never executes HTML/JS).
+- RSS 2.0, Atom 1.0, JSON Feed 1.0/1.1, and webpage SHA-256 delta subscription parser.
+- Persists open pages (`browser_pages`) and subscriptions (`browser_subscriptions`)
+  in `platform.sqlite3` with strict per-owner isolation.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+import hashlib
+from html.parser import HTMLParser
+import http.client
+import ipaddress
+import json
+import re
+import secrets
+import socket
+import ssl
+from typing import Any
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+from ..host.acl import AclStore, ApprovalStore
+from ..host.auth import NotFoundError, PermissionDeniedError, Principal
+from .db import PlatformDB, clamp_limit, decode_cursor, encode_cursor
+from .events import EventBus
+
+MAX_URL_CHARS = 8192
+MAX_FETCH_BYTES = 512 * 1024
+MAX_REDIRECTS = 3
+FETCH_TIMEOUT_SEC = 10.0
+MAX_STORED_TEXT = 100_000
+MAX_SUB_ITEMS = 50
+
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_THIS_NET = ipaddress.ip_network("0.0.0.0/8")
+_SKIP_TAGS = frozenset({"script", "style", "noscript", "template", "svg"})
+_BLOCK_TAGS = frozenset({"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "article", "section", "blockquote", "pre"})
+_WS_RE = re.compile(r"[ \t\r\f\v]+")
+_BLANK_LINES_RE = re.compile(r"\n{3,}")
+
+Fetcher = Callable[[str], Mapping[str, Any]]
+SearchProvider = Callable[[str, int], list[dict[str, Any]]]
+
+
+def _require_cap(principal: Principal, perm: str, target: str) -> None:
+    if not principal.has_permission(perm):
+        raise PermissionDeniedError(
+            f"missing required permission: {perm}",
+            permission=perm,
+            target=target,
+        )
+
+
+def _is_forbidden_ip(ip_text: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_text)
+    except ValueError:
+        return True
+    if getattr(addr, "ipv4_mapped", None) is not None:
+        addr = addr.ipv4_mapped
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
+        return True
+    if isinstance(addr, ipaddress.IPv4Address):
+        if addr in _CGNAT_NET or addr in _THIS_NET:
+            return True
+    return False
+
+
+def validate_web_url(url: Any) -> urllib.parse.SplitResult:
+    """Validate syntactic http(s) URL (no file://, no credentials, no control chars)."""
+    if not isinstance(url, str) or not (0 < len(url.strip()) <= MAX_URL_CHARS):
+        raise ValueError("url must be a non-empty http(s) URL")
+    clean = url.strip()
+    if any(ch.isspace() or ord(ch) < 32 for ch in clean):
+        raise ValueError("url must not contain whitespace or control characters")
+    parsed = urllib.parse.urlsplit(clean)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme {parsed.scheme!r}; only http and https are allowed")
+    if not parsed.hostname:
+        raise ValueError("url must include a host")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("url must not contain embedded credentials")
+    return parsed
+
+
+def _resolve_public_ip(hostname: str, port: int) -> str:
+    host_low = hostname.strip().lower().rstrip(".")
+    if not host_low or host_low == "localhost" or host_low.endswith(".localhost"):
+        raise ValueError(f"access to local host {hostname!r} is blocked (SSRF protection)")
+    try:
+        literal = ipaddress.ip_address(host_low.strip("[]"))
+        if _is_forbidden_ip(str(literal)):
+            raise ValueError(f"access to private/loopback IP {literal} is blocked (SSRF protection)")
+        return str(literal)
+    except ValueError as exc:
+        if "blocked (SSRF protection)" in str(exc):
+            raise
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"could not resolve host {hostname!r}: {exc}") from exc
+    if not infos:
+        raise ValueError(f"no DNS addresses for host {hostname!r}")
+    chosen: str | None = None
+    for family, _stype, _proto, _canon, sockaddr in infos:
+        ip_str = str(sockaddr[0])
+        if _is_forbidden_ip(ip_str):
+            raise ValueError(f"host {hostname!r} resolved to blocked address {ip_str} (SSRF protection)")
+        if chosen is None:
+            chosen = ip_str
+    if chosen is None:
+        raise ValueError(f"no usable public IP for host {hostname!r}")
+    return chosen
+
+
+def default_ssrf_safe_fetch(url: str) -> dict[str, Any]:
+    """Fetch an http(s) URL after pinning a validated public IP (with redirect SSRF checks)."""
+    current_url = url.strip()
+    for _hop in range(MAX_REDIRECTS + 1):
+        parsed = validate_web_url(current_url)
+        scheme = parsed.scheme.lower()
+        hostname = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        pinned_ip = _resolve_public_ip(hostname, port)
+
+        path_query = parsed.path or "/"
+        if parsed.query:
+            path_query = f"{path_query}?{parsed.query}"
+        host_header = hostname if parsed.port is None else f"{hostname}:{port}"
+
+        conn: http.client.HTTPConnection
+        if scheme == "https":
+            ctx = ssl.create_default_context()
+            raw_sock = socket.create_connection((pinned_ip, port), timeout=FETCH_TIMEOUT_SEC)
+            try:
+                tls_sock = ctx.wrap_socket(raw_sock, server_hostname=hostname)
+            except BaseException:
+                raw_sock.close()
+                raise
+            conn = http.client.HTTPSConnection(hostname, port=port, timeout=FETCH_TIMEOUT_SEC)
+            conn.sock = tls_sock
+        else:
+            conn = http.client.HTTPConnection(pinned_ip, port=port, timeout=FETCH_TIMEOUT_SEC)
+
+        try:
+            conn.request(
+                "GET",
+                path_query,
+                headers={
+                    "Host": host_header,
+                    "User-Agent": "GhostBot-AppBrowser/2.0",
+                    "Accept": "text/html,application/xhtml+xml,application/xml,application/rss+xml,application/atom+xml,application/json,text/plain;q=0.9",
+                    "Connection": "close",
+                },
+            )
+            resp = conn.getresponse()
+            status = int(resp.status)
+            if status in (301, 302, 303, 307, 308):
+                loc = resp.getheader("Location")
+                resp.read(1024)
+                if not loc:
+                    raise ValueError(f"redirect {status} missing Location header")
+                current_url = urllib.parse.urljoin(current_url, loc.strip())
+                continue
+            raw_body = resp.read(MAX_FETCH_BYTES + 1)
+            if len(raw_body) > MAX_FETCH_BYTES:
+                raw_body = raw_body[:MAX_FETCH_BYTES]
+            ct = resp.getheader("Content-Type") or "text/plain"
+            mime = ct.split(";", 1)[0].strip().lower() or "text/plain"
+            charset = "utf-8"
+            m = re.search(r"charset=([A-Za-z0-9._-]+)", ct, re.IGNORECASE)
+            if m:
+                charset = m.group(1)
+            return {
+                "url": url,
+                "final_url": current_url,
+                "status": status,
+                "mime": mime,
+                "charset": charset,
+                "body": raw_body,
+            }
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    raise ValueError("too many redirects")
+
+
+class _HtmlExtractor(HTMLParser):
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self._skip_depth = 0
+        self._in_title = False
+        self._in_a = False
+        self._cur_href: str | None = None
+        self._cur_a_text: list[str] = []
+        self.title_parts: list[str] = []
+        self.text_parts: list[str] = []
+        self.links: list[dict[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "title":
+            self._in_title = True
+        if t in _BLOCK_TAGS:
+            self.text_parts.append("\n")
+        if t == "a":
+            href = dict(attrs).get("href")
+            if href and len(self.links) < 200:
+                resolved = urllib.parse.urljoin(self.base_url, href.strip())
+                if resolved.startswith(("http://", "https://")):
+                    self._in_a = True
+                    self._cur_href = resolved
+                    self._cur_a_text = []
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if t == "title":
+            self._in_title = False
+        if t == "a" and self._in_a:
+            label = " ".join("".join(self._cur_a_text).split())[:200]
+            if self._cur_href:
+                self.links.append({"href": self._cur_href, "text": label})
+            self._in_a = False
+            self._cur_href = None
+            self._cur_a_text = []
+        if t in _BLOCK_TAGS:
+            self.text_parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        if self._in_title:
+            self.title_parts.append(data)
+            return
+        if self._in_a:
+            self._cur_a_text.append(data)
+        self.text_parts.append(data)
+
+
+def extract_page_document(raw: bytes | str, mime: str, base_url: str, charset: str = "utf-8") -> dict[str, Any]:
+    clean_mime = (mime or "text/plain").split(";", 1)[0].strip().lower()
+    if isinstance(raw, bytes):
+        text_raw = raw.decode(charset or "utf-8", errors="replace")
+    else:
+        text_raw = str(raw)
+
+    if clean_mime in ("text/html", "application/xhtml+xml"):
+        parser = _HtmlExtractor(base_url)
+        try:
+            parser.feed(text_raw)
+            parser.close()
+        except Exception:
+            pass
+        title = " ".join("".join(parser.title_parts).split())[:300]
+        raw_text = "".join(parser.text_parts)
+        lines = [_WS_RE.sub(" ", ln).strip() for ln in raw_text.splitlines()]
+        body = _BLANK_LINES_RE.sub("\n\n", "\n".join(lines)).strip()[:MAX_STORED_TEXT]
+        return {"title": title, "text": body, "links": parser.links, "mime": clean_mime}
+
+    body = text_raw.strip()[:MAX_STORED_TEXT]
+    first_line = body.splitlines()[0][:200] if body else ""
+    return {"title": first_line, "text": body, "links": [], "mime": clean_mime}
+
+
+def _xml_text(elem: ET.Element | None) -> str:
+    if elem is None:
+        return ""
+    return " ".join("".join(elem.itertext()).split()).strip()
+
+
+def _strip_ns(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+
+def parse_subscription_document(raw: bytes | str, mime: str, url: str, charset: str = "utf-8") -> dict[str, Any]:
+    """Parse RSS 2.0, Atom 1.0, JSON Feed 1.0/1.1, or fallback to webpage SHA-256 delta."""
+    blob = raw if isinstance(raw, bytes) else str(raw).encode("utf-8")
+    text = blob.decode(charset or "utf-8", errors="replace")
+    clean_mime = (mime or "text/plain").split(";", 1)[0].strip().lower()
+    content_hash = hashlib.sha256(blob).hexdigest()
+
+    # 1. JSON Feed 1.0/1.1
+    stripped = text.lstrip()
+    if clean_mime in ("application/json", "application/feed+json") or stripped.startswith("{"):
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict) and isinstance(data.get("items"), list):
+                title = str(data.get("title") or url)[:200]
+                items: list[dict[str, Any]] = []
+                for it in data["items"][:MAX_SUB_ITEMS]:
+                    if not isinstance(it, dict):
+                        continue
+                    item_url = str(it.get("url") or it.get("external_url") or url).strip()
+                    item_title = str(it.get("title") or item_url)[:300]
+                    item_id = str(it.get("id") or item_url or hashlib.sha256(item_title.encode("utf-8")).hexdigest()[:16])
+                    summary = str(it.get("summary") or it.get("content_text") or "")[:500]
+                    items.append({"id": item_id, "title": item_title, "url": item_url, "summary": summary})
+                return {"kind": "json_feed", "title": title, "hash": content_hash, "items": items}
+        except ValueError:
+            pass
+
+    # 2. RSS 2.0 or Atom 1.0 XML
+    if clean_mime in ("application/xml", "text/xml", "application/rss+xml", "application/atom+xml") or stripped.startswith("<"):
+        try:
+            root = ET.fromstring(text)
+            root_tag = _strip_ns(root.tag)
+            if root_tag == "rss":
+                channel = next((c for c in root if _strip_ns(c.tag) == "channel"), None)
+                if channel is not None:
+                    title = ""
+                    items = []
+                    for child in channel:
+                        ctag = _strip_ns(child.tag)
+                        if ctag == "title" and not title:
+                            title = _xml_text(child)[:200]
+                        elif ctag == "item" and len(items) < MAX_SUB_ITEMS:
+                            it_title = ""
+                            it_link = ""
+                            it_guid = ""
+                            it_desc = ""
+                            for sub in child:
+                                stag = _strip_ns(sub.tag)
+                                if stag == "title":
+                                    it_title = _xml_text(sub)[:300]
+                                elif stag == "link":
+                                    it_link = _xml_text(sub)
+                                elif stag == "guid":
+                                    it_guid = _xml_text(sub)
+                                elif stag == "description":
+                                    it_desc = _xml_text(sub)[:500]
+                            item_id = it_guid or it_link or hashlib.sha256(f"{it_title}\0{it_desc}".encode("utf-8")).hexdigest()[:16]
+                            items.append({"id": item_id, "title": it_title or it_link, "url": it_link or url, "summary": it_desc})
+                    return {"kind": "rss", "title": title or url, "hash": content_hash, "items": items}
+            if root_tag == "feed":
+                title = ""
+                items = []
+                for child in root:
+                    ctag = _strip_ns(child.tag)
+                    if ctag == "title" and not title:
+                        title = _xml_text(child)[:200]
+                    elif ctag == "entry" and len(items) < MAX_SUB_ITEMS:
+                        it_title = ""
+                        it_link = ""
+                        it_id = ""
+                        it_summary = ""
+                        for sub in child:
+                            stag = _strip_ns(sub.tag)
+                            if stag == "title":
+                                it_title = _xml_text(sub)[:300]
+                            elif stag == "id":
+                                it_id = _xml_text(sub)
+                            elif stag == "link":
+                                href = sub.attrib.get("href")
+                                if href and (not it_link or sub.attrib.get("rel", "alternate") == "alternate"):
+                                    it_link = href.strip()
+                            elif stag in ("summary", "content") and not it_summary:
+                                it_summary = _xml_text(sub)[:500]
+                        item_id = it_id or it_link or hashlib.sha256(f"{it_title}\0{it_summary}".encode("utf-8")).hexdigest()[:16]
+                        items.append({"id": item_id, "title": it_title or it_link, "url": it_link or url, "summary": it_summary})
+                return {"kind": "atom", "title": title or url, "hash": content_hash, "items": items}
+        except ET.ParseError:
+            pass
+
+    # 3. Webpage content hash delta fallback
+    doc = extract_page_document(blob, clean_mime, url, charset=charset)
+    page_hash = hashlib.sha256(doc["text"].encode("utf-8")).hexdigest()
+    item = {
+        "id": f"hash:{page_hash[:16]}",
+        "title": doc["title"] or url,
+        "url": url,
+        "summary": doc["text"][:300],
+    }
+    return {"kind": "webpage", "title": doc["title"] or url, "hash": page_hash, "items": [item]}
+
+
+class BrowserService:
+    """App Browser & Subscriptions service."""
+
+    def __init__(
+        self,
+        db: PlatformDB,
+        events: EventBus,
+        *,
+        acl: AclStore,
+        approvals: ApprovalStore,
+        moments=None,
+        talk=None,
+        fetcher: Fetcher | None = None,
+        search_provider: SearchProvider | None = None,
+    ) -> None:
+        self.db = db
+        self.events = events
+        self.acl = acl
+        self.approvals = approvals
+        self.moments = moments
+        self.talk = talk
+        self._fetcher: Fetcher | None = fetcher
+        self._search_provider: SearchProvider | None = search_provider
+
+    def set_fetcher(self, fetcher: Fetcher | None) -> None:
+        self._fetcher = fetcher
+
+    def set_search_provider(self, provider: SearchProvider | None) -> None:
+        self._search_provider = provider
+
+    def _fetch(self, url: str) -> dict[str, Any]:
+        validate_web_url(url)
+        if self._fetcher is not None:
+            got = dict(self._fetcher(url))
+            got.setdefault("url", url)
+            got.setdefault("final_url", url)
+            got.setdefault("mime", "text/html")
+            got.setdefault("charset", "utf-8")
+            got.setdefault("body", b"")
+            return got
+        return default_ssrf_safe_fetch(url)
+
+    def _enforce_browser_acl(self, principal: Principal, action: str, summary: str) -> None:
+        self.acl.enforce(
+            "browser",
+            "default",
+            principal,
+            action,
+            default="allow",
+            approval_store=self.approvals,
+            scope_summary=summary,
+        )
+
+    @staticmethod
+    def _format_page(row, *, include_body: bool = False) -> dict[str, Any]:
+        try:
+            links = json.loads(row["links_json"]) if row["links_json"] else []
+        except ValueError:
+            links = []
+        body = str(row["text_body"] or "")
+        out = {
+            "id": str(row["page_id"]),
+            "page_id": str(row["page_id"]),
+            "owner_id": str(row["owner_id"]),
+            "url": str(row["url"]),
+            "final_url": str(row["final_url"]),
+            "title": str(row["title"] or ""),
+            "mime": str(row["mime"] or "text/plain"),
+            "excerpt": body[:500],
+            "text_length": len(body),
+            "link_count": len(links),
+            "fetched_at": float(row["fetched_at"]),
+            "closed_at": float(row["closed_at"]) if row["closed_at"] is not None else None,
+        }
+        if include_body:
+            out["text"] = body
+            out["links"] = links
+        return out
+
+    @staticmethod
+    def _format_sub(row) -> dict[str, Any]:
+        try:
+            items = json.loads(row["items_json"]) if row["items_json"] else []
+        except ValueError:
+            items = []
+        return {
+            "id": str(row["sub_id"]),
+            "sub_id": str(row["sub_id"]),
+            "owner_id": str(row["owner_id"]),
+            "url": str(row["url"]),
+            "title": str(row["title"] or ""),
+            "last_hash": str(row["last_hash"] or ""),
+            "items": items if isinstance(items, list) else [],
+            "item_count": len(items) if isinstance(items, list) else 0,
+            "created_at": float(row["created_at"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def list_pages(self, principal: Principal, *, cursor: str | None = None, limit: int = 50) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", "browser:pages")
+        page_limit = clamp_limit(limit, default=50, maximum=200)
+        offset = max(0, int((decode_cursor(cursor) or {}).get("offset") or 0))
+        with self.db.lock() as conn:
+            rows = conn.execute(
+                "SELECT * FROM browser_pages WHERE owner_id = ? AND closed_at IS NULL "
+                "ORDER BY fetched_at DESC, page_id DESC LIMIT ? OFFSET ?",
+                (principal.participant_id, page_limit + 1, offset),
+            ).fetchall()
+        has_more = len(rows) > page_limit
+        items = [self._format_page(r) for r in rows[:page_limit]]
+        next_cursor = encode_cursor({"offset": offset + page_limit}) if has_more else None
+        return {"ok": True, "items": items, "pages": items, "next_cursor": next_cursor, "has_more": has_more}
+
+    def open_url(self, principal: Principal, url: str) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", "browser:open")
+        clean_url = str(url or "").strip()
+        self._enforce_browser_acl(principal, "read", f"open url: {clean_url[:120]}")
+        fetched = self._fetch(clean_url)
+        final_url = str(fetched.get("final_url") or clean_url)
+        doc = extract_page_document(
+            fetched.get("body", b""),
+            str(fetched.get("mime") or "text/html"),
+            final_url,
+            charset=str(fetched.get("charset") or "utf-8"),
+        )
+        now = self.db.now()
+        page_id = f"pg_{secrets.token_hex(10)}"
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO browser_pages "
+                "(page_id, owner_id, url, final_url, title, text_body, links_json, mime, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    page_id,
+                    principal.participant_id,
+                    clean_url,
+                    final_url,
+                    doc["title"],
+                    doc["text"],
+                    json.dumps(doc["links"], ensure_ascii=False),
+                    doc["mime"],
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM browser_pages WHERE page_id = ?", (page_id,)).fetchone()
+            page = self._format_page(row)
+
+        self.events.emit(
+            "browser",
+            "browser.page.opened",
+            principal.participant_id,
+            "browser_page",
+            page_id,
+            {"url": clean_url, "final_url": final_url, "title": doc["title"]},
+            audience=[principal.participant_id],
+        )
+        return {"ok": True, "page": page}
+
+    def get_page(
+        self,
+        principal: Principal,
+        page_id: str,
+        *,
+        offset: int = 0,
+        limit: int = 4000,
+        fmt: str = "text",
+    ) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", f"browser_page:{page_id}")
+        pid = str(page_id or "").strip()
+        with self.db.lock() as conn:
+            row = conn.execute("SELECT * FROM browser_pages WHERE page_id = ? AND closed_at IS NULL", (pid,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"browser page {pid!r} not found", target=f"browser_page:{pid}")
+        if str(row["owner_id"]) != principal.participant_id:
+            raise PermissionDeniedError(
+                "not authorized to read another participant's browser page",
+                permission="browser.use",
+                target=f"browser_page:{pid}",
+            )
+        mode = str(fmt or "text").strip().lower()
+        if mode not in ("text", "links", "meta"):
+            raise ValueError("format must be text, links, or meta")
+        base = self._format_page(row, include_body=False)
+        if mode == "meta":
+            return {"ok": True, "page": base}
+        if mode == "links":
+            try:
+                links = json.loads(row["links_json"]) if row["links_json"] else []
+            except ValueError:
+                links = []
+            start = max(0, int(offset))
+            lim = clamp_limit(limit, default=100, maximum=200)
+            return {"ok": True, "page": base, "links": links[start:start + lim], "total_links": len(links)}
+        body = str(row["text_body"] or "")
+        start = max(0, int(offset))
+        lim = max(1, min(int(limit or 4000), 50000))
+        chunk = body[start:start + lim]
+        return {
+            "ok": True,
+            "page": base,
+            "text": chunk,
+            "offset": start,
+            "has_more": start + lim < len(body),
+            "total_length": len(body),
+        }
+
+    def close_page(self, principal: Principal, page_id: str) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", f"browser_page:{page_id}")
+        pid = str(page_id or "").strip()
+        now = self.db.now()
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM browser_pages WHERE page_id = ? AND closed_at IS NULL", (pid,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"browser page {pid!r} not found", target=f"browser_page:{pid}")
+            if str(row["owner_id"]) != principal.participant_id:
+                raise PermissionDeniedError(
+                    "not authorized to close another participant's browser page",
+                    permission="browser.use",
+                    target=f"browser_page:{pid}",
+                )
+            conn.execute("UPDATE browser_pages SET closed_at = ? WHERE page_id = ?", (now, pid))
+        return {"ok": True, "page_id": pid, "closed": True}
+
+    def search(self, principal: Principal, query: str, *, limit: int = 10) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", "browser:search")
+        q = str(query or "").strip()
+        if not q:
+            raise ValueError("search query is required")
+        lim = clamp_limit(limit, default=10, maximum=50)
+        self._enforce_browser_acl(principal, "read", f"web search: {q[:120]}")
+
+        if self._search_provider is not None:
+            results = list(self._search_provider(q, lim))[:lim]
+            return {"ok": True, "query": q, "results": results}
+
+        # Search participant's opened pages and subscription items first (always works offline).
+        needle = q.casefold()
+        results: list[dict[str, Any]] = []
+        with self.db.lock() as conn:
+            pages = conn.execute(
+                "SELECT * FROM browser_pages WHERE owner_id = ? AND closed_at IS NULL ORDER BY fetched_at DESC LIMIT 100",
+                (principal.participant_id,),
+            ).fetchall()
+            for r in pages:
+                title = str(r["title"] or "")
+                body = str(r["text_body"] or "")
+                if needle in title.casefold() or needle in body.casefold() or needle in str(r["url"]).casefold():
+                    results.append({
+                        "title": title or str(r["url"]),
+                        "url": str(r["final_url"] or r["url"]),
+                        "snippet": body[:240],
+                        "source": "open_page",
+                    })
+                    if len(results) >= lim:
+                        break
+            if len(results) < lim:
+                subs = conn.execute(
+                    "SELECT * FROM browser_subscriptions WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100",
+                    (principal.participant_id,),
+                ).fetchall()
+                for s in subs:
+                    try:
+                        items = json.loads(s["items_json"]) if s["items_json"] else []
+                    except ValueError:
+                        items = []
+                    for it in items:
+                        if not isinstance(it, dict):
+                            continue
+                        it_t = str(it.get("title") or "")
+                        it_s = str(it.get("summary") or "")
+                        if needle in it_t.casefold() or needle in it_s.casefold():
+                            results.append({
+                                "title": it_t,
+                                "url": str(it.get("url") or s["url"]),
+                                "snippet": it_s[:240],
+                                "source": "subscription",
+                            })
+                            if len(results) >= lim:
+                                break
+                    if len(results) >= lim:
+                        break
+        return {"ok": True, "query": q, "results": results[:lim]}
+
+    def list_subscriptions(self, principal: Principal, *, cursor: str | None = None, limit: int = 50) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", "browser:subscriptions")
+        page_limit = clamp_limit(limit, default=50, maximum=200)
+        offset = max(0, int((decode_cursor(cursor) or {}).get("offset") or 0))
+        with self.db.lock() as conn:
+            rows = conn.execute(
+                "SELECT * FROM browser_subscriptions WHERE owner_id = ? "
+                "ORDER BY updated_at DESC, sub_id DESC LIMIT ? OFFSET ?",
+                (principal.participant_id, page_limit + 1, offset),
+            ).fetchall()
+        has_more = len(rows) > page_limit
+        items = [self._format_sub(r) for r in rows[:page_limit]]
+        next_cursor = encode_cursor({"offset": offset + page_limit}) if has_more else None
+        return {"ok": True, "items": items, "subscriptions": items, "next_cursor": next_cursor, "has_more": has_more}
+
+    def add_subscription(self, principal: Principal, url: str, *, title: str | None = None) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", "browser:subscriptions")
+        clean_url = str(url or "").strip()
+        self._enforce_browser_acl(principal, "write", f"add subscription: {clean_url[:120]}")
+        fetched = self._fetch(clean_url)
+        parsed = parse_subscription_document(
+            fetched.get("body", b""),
+            str(fetched.get("mime") or "application/xml"),
+            str(fetched.get("final_url") or clean_url),
+            charset=str(fetched.get("charset") or "utf-8"),
+        )
+        sub_title = str(title or "").strip()[:200] or parsed["title"]
+        items = parsed["items"][:MAX_SUB_ITEMS]
+        seen_ids = [str(it["id"]) for it in items if it.get("id")]
+        now = self.db.now()
+        sub_id = f"sub_{secrets.token_hex(10)}"
+
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO browser_subscriptions "
+                "(sub_id, owner_id, url, title, last_hash, seen_ids_json, items_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    sub_id,
+                    principal.participant_id,
+                    clean_url,
+                    sub_title,
+                    parsed["hash"],
+                    json.dumps(seen_ids, ensure_ascii=False),
+                    json.dumps(items, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM browser_subscriptions WHERE sub_id = ?", (sub_id,)).fetchone()
+            sub = self._format_sub(row)
+
+        if items:
+            self.events.emit(
+                "browser",
+                "browser.subscription.updated",
+                principal.participant_id,
+                "browser_subscription",
+                sub_id,
+                {"sub_id": sub_id, "url": clean_url, "title": sub_title, "new_items": items[:10]},
+                audience=[principal.participant_id],
+            )
+        return {"ok": True, "subscription": sub, "new_items": items}
+
+    def poll_subscription(self, principal: Principal, sub_id: str) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", f"browser_subscription:{sub_id}")
+        sid = str(sub_id or "").strip()
+        with self.db.lock() as conn:
+            row = conn.execute("SELECT * FROM browser_subscriptions WHERE sub_id = ?", (sid,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"subscription {sid!r} not found", target=f"browser_subscription:{sid}")
+        if str(row["owner_id"]) != principal.participant_id:
+            raise PermissionDeniedError(
+                "not authorized to poll another participant's subscription",
+                permission="browser.use",
+                target=f"browser_subscription:{sid}",
+            )
+        self._enforce_browser_acl(principal, "read", f"poll subscription: {row['url'][:120]}")
+        fetched = self._fetch(str(row["url"]))
+        parsed = parse_subscription_document(
+            fetched.get("body", b""),
+            str(fetched.get("mime") or "application/xml"),
+            str(fetched.get("final_url") or row["url"]),
+            charset=str(fetched.get("charset") or "utf-8"),
+        )
+        try:
+            seen_prev = set(json.loads(row["seen_ids_json"]) if row["seen_ids_json"] else [])
+        except ValueError:
+            seen_prev = set()
+
+        new_items = [it for it in parsed["items"] if str(it.get("id") or "") not in seen_prev]
+        merged_seen = list(seen_prev | {str(it["id"]) for it in parsed["items"] if it.get("id")})[-300:]
+        now = self.db.now()
+
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE browser_subscriptions SET last_hash = ?, seen_ids_json = ?, items_json = ?, updated_at = ? "
+                "WHERE sub_id = ?",
+                (
+                    parsed["hash"],
+                    json.dumps(merged_seen, ensure_ascii=False),
+                    json.dumps(parsed["items"][:MAX_SUB_ITEMS], ensure_ascii=False),
+                    now,
+                    sid,
+                ),
+            )
+            updated = self._format_sub(conn.execute("SELECT * FROM browser_subscriptions WHERE sub_id = ?", (sid,)).fetchone())
+
+        if new_items:
+            self.events.emit(
+                "browser",
+                "browser.subscription.updated",
+                principal.participant_id,
+                "browser_subscription",
+                sid,
+                {"sub_id": sid, "url": updated["url"], "title": updated["title"], "new_items": new_items[:10]},
+                audience=[principal.participant_id],
+            )
+        return {"ok": True, "subscription": updated, "new_items": new_items}
+
+    def delete_subscription(self, principal: Principal, sub_id: str) -> dict[str, Any]:
+        _require_cap(principal, "browser.use", f"browser_subscription:{sub_id}")
+        sid = str(sub_id or "").strip()
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM browser_subscriptions WHERE sub_id = ?", (sid,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"subscription {sid!r} not found", target=f"browser_subscription:{sid}")
+            if str(row["owner_id"]) != principal.participant_id:
+                raise PermissionDeniedError(
+                    "not authorized to delete another participant's subscription",
+                    permission="browser.use",
+                    target=f"browser_subscription:{sid}",
+                )
+            conn.execute("DELETE FROM browser_subscriptions WHERE sub_id = ?", (sid,))
+        return {"ok": True, "sub_id": sid, "deleted": True}
+
+    def get_shared_preview(
+        self,
+        principal: Principal,
+        *,
+        moment_id: str | None = None,
+        message_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Safe read-only text preview for a shared moment or message (no local URIs, no raw HTML)."""
+        if moment_id:
+            mom = self.moments.get_moment(principal, moment_id) if self.moments is not None else None
+            if mom is None:
+                return {"ok": False}
+            return {
+                "ok": True,
+                "source_kind": "moment",
+                "source_id": moment_id,
+                "title": (mom.get("text") or "")[:120],
+                "text_excerpt": str(mom.get("text") or "")[:2000],
+                "opened_by_agent": False,
+                "mime": "text/plain",
+                "captured_at": mom.get("created_at"),
+            }
+        if message_id:
+            msg = self.talk.can_view_message(principal, message_id) if self.talk is not None else None
+            if msg is None:
+                return {"ok": False}
+            return {
+                "ok": True,
+                "source_kind": "message",
+                "source_id": message_id,
+                "title": (msg.get("text") or "")[:120],
+                "text_excerpt": str(msg.get("text") or "")[:2000],
+                "opened_by_agent": False,
+                "mime": "text/plain",
+                "captured_at": msg.get("created_at"),
+            }
+        return {"ok": False}

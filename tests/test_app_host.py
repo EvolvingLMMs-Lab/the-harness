@@ -18,8 +18,21 @@ from harness_app import cli, host  # noqa: E402
 
 
 def server_with(identities, lives=None):
-    service = SimpleNamespace(life=lambda identity: (lives or {})[identity])
-    return SimpleNamespace(background={"agent": service}, identities=identities)
+    def _telemetry(op, **kwargs):
+        ident = kwargs.get("identity")
+        life = (lives or {}).get(ident)
+        if life is None:
+            return None
+        if op == "places":
+            return {
+                pid: dict(getattr(pobj, "row", None) or {})
+                for pid, pobj in (getattr(life, "places", None) or {}).items()
+            }
+        if op == "chat_meta":
+            return dict(life.chats.meta(kwargs.get("chat")) or {})
+        return None
+
+    return SimpleNamespace(telemetry_providers={"agent": _telemetry}, identities=identities)
 
 
 class AppHostSdkBoundaryTests(TestCase):
@@ -39,12 +52,9 @@ class AppHostTests(TestCase):
         self.identity = self.root / "agents" / "default"
         self.identity.mkdir(parents=True)
         (self.identity / "SOUL.md").write_text("Keep it short.\n", encoding="utf-8")
-        rows = [{"id": "default", "name": "Yu", "folder": str(self.identity), "current": True}]
-        self.agent = mock.patch.object(host, "_agent", lambda name: (lambda server, body: rows) if name == "identities" else None)
-        self.agent.start()
+        self.rows = [{"id": "default", "name": "Yu", "folder": str(self.identity), "current": True}]
 
     def tearDown(self):
-        self.agent.stop()
         self.folder.cleanup()
 
     def test_the_page_is_the_app(self):
@@ -81,7 +91,7 @@ class AppHostTests(TestCase):
             self.assertEqual(shell.find(), exe)
 
     def test_persona_reads_and_writes_only_the_persona_files(self):
-        server = server_with([])
+        server = server_with(self.rows)
         found = host.persona(server, {"identity": "default"})
         self.assertEqual([f["name"] for f in found["files"]], list(host.PERSONA))
         self.assertEqual(found["files"][1]["text"], "Keep it short.\n")
@@ -103,7 +113,7 @@ class AppHostTests(TestCase):
         places = {"project": SimpleNamespace(kind="folder", row={"kind": "folder", "folder": str(project)}),
                   "qq": SimpleNamespace(kind="space", row={"kind": "space", "address": "ws://x"}, folder=str(self.identity))}
         life = SimpleNamespace(chats=SimpleNamespace(meta=lambda chat: metas.get(chat, {"kind": "main"})), places=places)
-        server = server_with([], {"default": life})
+        server = server_with(self.rows, {"default": life})
         found = host.place(server, {"identity": "default", "chat": "place-project"})
         self.assertEqual(found["folder"], "project")
         self.assertIn("+    return []", found["diff"])
@@ -123,7 +133,7 @@ class AppHostTests(TestCase):
         places = {"project": SimpleNamespace(kind="folder", row={"kind": "folder", "folder": str(project)})}
         life = SimpleNamespace(chats=SimpleNamespace(meta=lambda chat: metas.get(chat, {"kind": "main"})), places=places)
         # the files and changes on the right are those of the copy the chat works in
-        self.assertEqual(host.place(server_with([], {"default": life}), {"identity": "default", "chat": "chat-1"})["folder"], "copy")
+        self.assertEqual(host.place(server_with(self.rows, {"default": life}), {"identity": "default", "chat": "chat-1"})["folder"], "copy")
         # "Open folder": the folders inside one, without the hidden ones, and where a repository starts
         found = host.folders(None, {"path": [str(self.root)]})
         self.assertEqual([(row["name"], row["git"]) for row in found["folders"]], [("agents", False), ("copy", False), ("project", True)])

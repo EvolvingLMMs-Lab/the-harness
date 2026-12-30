@@ -81,10 +81,145 @@ def bring_over(kind: str) -> dict:
     return import_from(str(kind))
 
 
+def _make_agent_telemetry_provider(service):
+    """Voluntary read-only telemetry callback registered on `server.telemetry_providers["agent"]`."""
+    from contextlib import nullcontext
+
+    def _provider(op: str, **kwargs):
+        lives = getattr(service, "lives", None) or {}
+        if op == "busy":
+            rows = []
+            for name, life in list(lives.items()):
+                if not getattr(life, "alive", True):
+                    continue
+                lock = getattr(life, "_lock", None)
+                guard = lock if (lock is not None and hasattr(lock, "__enter__") and hasattr(lock, "__exit__")) else nullcontext()
+                chats: set[str] = set()
+                with guard:
+                    for chat in list(getattr(life, "busy", ()) or ()):
+                        if chat:
+                            chats.add(str(chat))
+                    for chat in list(getattr(life, "_settling", ()) or ()):
+                        if chat:
+                            chats.add(str(chat))
+                    current = getattr(life, "current", None)
+                    if isinstance(current, dict):
+                        for chat in list(current.keys()):
+                            if chat:
+                                chats.add(str(chat))
+                    queued = getattr(life, "_queued", None)
+                    if isinstance(queued, dict):
+                        for row in list(queued.values()):
+                            if isinstance(row, dict) and row.get("started") and row.get("chat"):
+                                chats.add(str(row["chat"]))
+                rows += [{"identity": name, "chat": chat} for chat in sorted(chats)]
+            return rows
+        if op == "owner_active":
+            now = kwargs.get("now")
+            try:
+                from harness.sdk import authority as safety
+
+                owner_seconds = float(getattr(safety, "OWNER_SECONDS", 2.0))
+            except Exception:
+                owner_seconds = 2.0
+            for life in list(lives.values()):
+                if not getattr(life, "alive", True):
+                    continue
+                facts = getattr(life, "facts", None)
+                if not isinstance(facts, dict) or not facts.get("owner_active"):
+                    continue
+                desktop_seen = facts.get("desktop_input_seen")
+                if desktop_seen is not None:
+                    clock = getattr(life, "clock", None)
+                    t = float(now) if now is not None else (float(clock()) if callable(clock) else time.time())
+                    if t - float(desktop_seen) >= owner_seconds:
+                        continue
+                return True
+            return False
+        ident = kwargs.get("identity")
+        life = None
+        if ident:
+            try:
+                life = service.life(ident)
+            except Exception:
+                life = lives.get(ident)
+        if life is None:
+            return None
+        chat_id = str(kwargs.get("chat") or "main")
+        if op == "places":
+            out = {}
+            for pid, pobj in (getattr(life, "places", None) or {}).items():
+                prow = getattr(pobj, "row", None)
+                if isinstance(prow, dict):
+                    out[str(pid)] = dict(prow)
+            return out
+        if op == "chat_meta":
+            try:
+                return dict(life.chats.meta(chat_id) or {})
+            except Exception:
+                return {}
+        if op == "background_tasks":
+            tasks = []
+            seen: set[str] = set()
+            if callable(getattr(life, "queue", None)):
+                try:
+                    q = life.queue(chat_id)
+                except ValueError:
+                    q = None
+                if isinstance(q, dict):
+                    running = q.get("running")
+                    if isinstance(running, dict):
+                        tid = str(running.get("id") or f"run-{chat_id}")
+                        seen.add(tid)
+                        tasks.append({"id": tid, "title": str(running.get("text") or "Running turn")[:100], "status": "running", "kind": "turn"})
+                    for item in q.get("queued") or ():
+                        if isinstance(item, dict):
+                            tid = str(item.get("id") or "")
+                            if tid and tid not in seen:
+                                seen.add(tid)
+                                tasks.append({"id": tid, "title": str(item.get("text") or "Queued message")[:100], "status": "queued", "kind": "queue"})
+            sessions_map = getattr(life, "sessions", None)
+            if isinstance(sessions_map, dict):
+                session = sessions_map.get(chat_id)
+                state = getattr(session, "state", None) if session is not None else None
+                pending = state.get("pending") if isinstance(state, dict) else None
+                if isinstance(pending, dict) and pending.get("run"):
+                    tid = str(pending["run"])
+                    if tid not in seen:
+                        seen.add(tid)
+                        tasks.append({"id": tid, "title": str(pending.get("goal") or pending.get("send") or pending.get("title") or tid)[:100], "status": "running", "kind": "task"})
+            return tasks
+        if op == "goals":
+            goals = []
+            for item in getattr(life, "intentions", None) or ():
+                if not isinstance(item, dict):
+                    continue
+                if item.get("chat") not in (None, chat_id) or item.get("done") or item.get("cancelled"):
+                    continue
+                text = str(item.get("what") or "").strip()
+                if text:
+                    goals.append({"text": text[:140], "done": False, "source": "intention"})
+            return goals
+        if op == "context_summary":
+            if callable(getattr(life, "context_summary", None)):
+                try:
+                    return life.context_summary(chat_id) or {}
+                except ValueError:
+                    return {}
+            return {}
+        return None
+
+    return _provider
+
+
 def background(server):
     from harness_agent.runtime.life import Service
 
-    return Service(server)
+    service = Service(server)
+    reg = getattr(server, "register_telemetry_provider", None)
+    if callable(reg):
+        reg("agent", _make_agent_telemetry_provider(service))
+    return service
 
 
 def _life(server, body):
@@ -1873,21 +2008,77 @@ def notifications(server, body):
     return {"notifications": sorted(rows, key=lambda row: row["time"])}
 
 
-def calendar(server, body):
-    """GET {from, to, q}: the planned and the done entries between two times (this week by
-    default; any stretch: a day, a month, a year); `q`: only those whose title or note holds
-    that text (without from and to: a year back to a year ahead). POST {action: add | update | move | remove |
-    restore | pause_own | resume_own, ...}: the same stretch after it, and `result`: the
-    entry it made, changed, removed or put back.
+def _principal_for_platform(server):
+    principal = current_principal()
+    if principal is not None:
+        return principal
+    from harness.sdk import PERMISSIONS, Principal
 
-        add      {title, at, until, kind, repeat, note}
-        update   {id, and any of title, at, until, kind, repeat, note}: what is given
-                 changes (until: null takes the end away); dragging and resizing an entry
-        move     {id, at, until}: update of its times
-        remove   {id}
-        restore  {id}: put back an entry that was removed (no id: the last one removed)"""
-    found = _life(server, body)
+    return Principal(
+        participant_id=_caller_actor(server),
+        permissions=frozenset(PERMISSIONS),
+        token_id="legacy",
+        token_kind="bootstrap",
+    )
+
+
+def _legacy_cal_entry(ev: dict) -> dict:
+    return {
+        **ev,
+        "at": ev.get("start"),
+        "until": ev.get("end"),
+        "by": ev.get("created_by"),
+        "note": ev.get("notes", ""),
+    }
+
+
+def calendar(server, body):
+    """[DEPRECATED: use /api/calendar/*] Delegates to `server.platform.calendar` to prevent
+    split-brain persistence while preserving legacy response keys (`entries`, `result`)."""
     action = _one(body.get("action"))
+    plat = getattr(server, "platform", None)
+    if plat is not None and action not in ("pause_own", "resume_own"):
+        principal = _principal_for_platform(server)
+        ident_raw = _one(body.get("identity"))
+        owner_id = str(ident_raw).strip() if ident_raw else principal.participant_id
+        result = None
+        if action == "add":
+            created = plat.calendar.create_event(principal, {
+                "owner_id": owner_id,
+                "title": body.get("title"),
+                "start": body.get("at") if "at" in body else body.get("start"),
+                "end": body.get("until") if "until" in body else body.get("end"),
+                "rrule": body.get("repeat") if "repeat" in body else body.get("rrule"),
+                "notes": body.get("note") if "note" in body else (body.get("notes") or ""),
+            })["event"]
+            result = _legacy_cal_entry(created)
+        elif action in ("update", "move"):
+            updated = plat.calendar.update_event(principal, str(body.get("id") or ""), {
+                key: body[key] for key in ("title", "at", "until", "start", "end", "repeat", "rrule", "note", "notes")
+                if key in body
+            })["event"]
+            result = _legacy_cal_entry(updated)
+        elif action == "remove":
+            deleted = plat.calendar.delete_event(principal, str(body.get("id") or ""))["event"]
+            result = _legacy_cal_entry(deleted)
+        elif action == "restore":
+            restored = plat.calendar.restore_event(principal, str(body.get("id") or ""))["event"]
+            result = _legacy_cal_entry(restored)
+        elif action:
+            raise Problem(f"no calendar action {action!r}", "the actions are add, update, move, remove, restore, "
+                          "pause_own and resume_own", code="no_action")
+        scope = "self" if owner_id == principal.participant_id else f"participant:{owner_id}"
+        listed = plat.calendar.list_events(
+            principal,
+            scope=scope,
+            from_raw=_one(body.get("from")),
+            to_raw=_one(body.get("to")),
+            q=_one(body.get("q")) if not action else None,
+        )
+        entries = [_legacy_cal_entry(ev) for ev in listed.get("items") or ()]
+        return {"entries": entries, "done": [], **({"result": result} if result is not None else {})}
+
+    found = _life(server, body)
     principal = current_principal()
     if principal is not None:
         target_cal = f"calendar:{found.identity.id}"
@@ -2723,11 +2914,25 @@ def commons(server, body):
 
 
 def showcase(server, body):
-    """GET {identity, id?}: list passive showcase items or read one item's full content.
-    POST {identity, action: publish | remove, ...}: publish or remove a showcase work."""
-    found = _life(server, body)
+    """[DEPRECATED: use /api/showcase/*] Delegates to `server.platform.showcase` for single-store persistence."""
+    plat = getattr(server, "platform", None)
     action = str(_one(body.get("action")) or "").strip().lower()
     item_id = _one(body.get("id"))
+    if plat is not None:
+        principal = _principal_for_platform(server)
+        if not action:
+            if item_id:
+                return plat.showcase.get_item(principal, str(item_id))
+            author = _one(body.get("identity"))
+            listed = plat.showcase.list_items(principal, author_id=str(author) if author else None)
+            return {"identity": author, "items": listed["items"]}
+        if action == "publish":
+            return plat.showcase.publish_item(principal, body)
+        if action == "remove":
+            return plat.showcase.delete_item(principal, str(item_id or ""))
+        raise Problem(f"unknown showcase action {action!r}", "use publish or remove", code="no_action")
+
+    found = _life(server, body)
     if not action:
         if item_id:
             try:
@@ -3169,14 +3374,24 @@ def _resolve_browser_world_object(server, found=None):
 
 
 def moments(server, body):
-    """GET {identity?, before?, limit?}: shared bidirectional Moments timeline.
-    POST {op: publish | like | comment | delete | delete_comment | mark_read | open_dm, ...}: Moments actions."""
+    """[DEPRECATED: use /api/moments/*] Delegates to `server.platform.moments` for single-store persistence."""
     require_permission("moments.use", target="moments", server=server)
-    store = _moments_store(server)
+    plat = getattr(server, "platform", None)
     req = dict(body or {})
     req.pop("_write", None)
-    principal = current_principal()
     op = str(req.get("op") or "").strip()
+    if plat is not None:
+        principal = _principal_for_platform(server)
+        try:
+            result = plat.moments.legacy_dispatch(principal, req)
+        except KeyError as err:
+            raise Problem(str(err), "refresh Moments and pick an existing post", code="no_moment") from None
+        except (TypeError, ValueError) as err:
+            raise Problem(str(err), "check the Moments operation and parameters", code="bad_moment") from None
+        return result
+
+    store = _moments_store(server)
+    principal = current_principal()
     if principal is not None:
         if op:
             req["actor_id"] = principal.participant_id
@@ -3257,8 +3472,10 @@ def find(server, body):
 
 
 def moment_media(server, body):
-    """GET {name}: the picture of a post, at an address of its own. A post's picture never changes."""
-    found = _moments_store(server).read_media(str(_one(body.get("name")) or ""))
+    """[DEPRECATED: use /api/moments/media/{id}] Delegates to `server.platform.moments.read_media`."""
+    plat = getattr(server, "platform", None)
+    name = str(_one(body.get("name")) or "")
+    found = plat.moments.read_media(name) if plat is not None else _moments_store(server).read_media(name)
     if found is None:
         raise Problem("no such picture", "refresh Moments", code="no_moment_media")
     return (*found, [("X-Content-Type-Options", "nosniff"),

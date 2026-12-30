@@ -1,0 +1,228 @@
+"""AppPlatform unified facade: owns `<data>/app/platform.sqlite3`, all 8 App capabilities,
+EventBus, PartnerService, SearchService, and App-owned attachment storage.
+
+Pure Python 3.11 standard library. Zero imports of `packages/agent`.
+"""
+
+from __future__ import annotations
+
+import mimetypes
+from pathlib import Path
+import re
+import secrets
+from typing import Any
+
+from ..host.acl import AclStore, ApprovalStore
+from ..host.auth import AuthStore, NotFoundError, PermissionDeniedError, Principal
+from .browser import BrowserService
+from .calendar import CalendarService
+from .db import PlatformDB
+from .events import EventBus
+from .legacy_chats import LegacyChatsDbAdapter
+from .moments import MomentsService
+from .partners import PartnerService
+from .search import SearchService
+from .showcase import ShowcaseService
+from .talk import TalkService
+from .tasks_board import TasksBoardService
+from .terminal import TerminalExecService
+
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+_SAFE_ATT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+class AppPlatform:
+    """Unified platform facade mounted on `HostServer.platform`."""
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        auth: AuthStore,
+        acl: AclStore,
+        approvals: ApprovalStore,
+        bootstrap_admin_id: str = "owner",
+        clock=None,
+    ) -> None:
+        self.root = Path(root).resolve()
+        self.auth = auth
+        self.acl = acl
+        self.approvals = approvals
+        self.bootstrap_admin_id = str(bootstrap_admin_id)
+
+        self.db_path = self.root / "app" / "platform.sqlite3"
+        self.media_root = self.root / "app" / "media"
+        self.attachments_dir = self.media_root / "attachments"
+        self.db = PlatformDB(self.db_path, clock=clock)
+
+        self.events = EventBus(self.db, auth=auth)
+        self.legacy_chats = LegacyChatsDbAdapter(
+            self.root,
+            self.db,
+            bootstrap_admin_id=self.bootstrap_admin_id,
+        )
+        self.talk = TalkService(
+            self.db,
+            self.events,
+            acl=acl,
+            auth=auth,
+            legacy=self.legacy_chats,
+        )
+        self.moments = MomentsService(
+            self.root,
+            self.db,
+            self.events,
+            acl=acl,
+            talk=self.talk,
+        )
+        self.calendar = CalendarService(
+            self.root,
+            self.db,
+            self.events,
+            acl=acl,
+        )
+        self.browser = BrowserService(
+            self.db,
+            self.events,
+            acl=acl,
+            approvals=approvals,
+            moments=self.moments,
+            talk=self.talk,
+        )
+        self.terminal = TerminalExecService(
+            self.root,
+            self.db,
+            self.events,
+            acl=acl,
+            approvals=approvals,
+        )
+        self.showcase = ShowcaseService(
+            self.root,
+            self.db,
+            self.events,
+            acl=acl,
+            approvals=approvals,
+        )
+        self.tasks = TasksBoardService(
+            self.db,
+            self.events,
+            acl=acl,
+        )
+        self.partners = PartnerService(
+            self.root,
+            self.db,
+            self.events,
+            auth=auth,
+        )
+        self.search = SearchService(
+            self.db,
+            talk=self.talk,
+            moments=self.moments,
+            calendar=self.calendar,
+            showcase=self.showcase,
+            tasks=self.tasks,
+            partners=self.partners,
+        )
+
+    def save_attachment(
+        self,
+        principal: Principal,
+        data: bytes,
+        *,
+        filename: str = "attachment.bin",
+        mime: str | None = None,
+        scope_kind: str = "general",
+        scope_id: str = "",
+    ) -> dict[str, Any]:
+        if not data:
+            raise ValueError("attachment body is empty")
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise ValueError(f"attachment exceeds {MAX_ATTACHMENT_BYTES} bytes limit")
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(str(filename or "attachment.bin")).name)[:120] or "attachment.bin"
+        ext = Path(safe_name).suffix.lower()
+        att_id = f"att_{secrets.token_hex(10)}"
+        stored_name = f"{att_id}{ext}" if re.fullmatch(r"\.[a-z0-9]{1,10}", ext) else att_id
+        self.attachments_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.attachments_dir / stored_name
+        dest.write_bytes(data)
+
+        detected_mime = str(mime or "").split(";", 1)[0].strip().lower()
+        if not detected_mime:
+            detected_mime = (mimetypes.guess_type(safe_name)[0] or "application/octet-stream").lower()
+
+        now = self.db.now()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO app_attachments "
+                "(attachment_id, owner_id, scope_kind, scope_id, filename, stored_path, mime, size_bytes, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (att_id, principal.participant_id, str(scope_kind), str(scope_id), safe_name, stored_name, detected_mime, len(data), now),
+            )
+        return {
+            "ok": True,
+            "attachment_id": att_id,
+            "id": att_id,
+            "url": f"/api/app/attachments/{att_id}",
+            "filename": safe_name,
+            "mime": detected_mime,
+            "size_bytes": len(data),
+        }
+
+    def read_attachment(self, principal: Principal, attachment_id: str) -> tuple[bytes, str, str] | None:
+        aid = str(attachment_id or "").strip()
+        if not _SAFE_ATT_ID_RE.fullmatch(aid):
+            return None
+        with self.db.lock() as conn:
+            row = conn.execute("SELECT * FROM app_attachments WHERE attachment_id = ?", (aid,)).fetchone()
+        if row is None:
+            return None
+        scope_kind = str(row["scope_kind"] or "general")
+        scope_id = str(row["scope_id"] or "")
+        owner_id = str(row["owner_id"])
+        # Object visibility check for scoped attachments (e.g. thread attachments).
+        if scope_kind == "thread" and scope_id:
+            with self.db.lock() as conn:
+                mem = conn.execute(
+                    "SELECT 1 FROM talk_members WHERE thread_id = ? AND participant_id = ? AND left_at IS NULL",
+                    (scope_id, principal.participant_id),
+                ).fetchone()
+            if mem is None:
+                raise PermissionDeniedError(
+                    "not authorized to access attachment for this thread",
+                    permission="talk.use",
+                    target=f"attachment:{aid}",
+                )
+        elif scope_kind == "private" and owner_id != principal.participant_id:
+            raise PermissionDeniedError(
+                "not authorized to access this private attachment",
+                target=f"attachment:{aid}",
+            )
+        path = self.attachments_dir / str(row["stored_path"])
+        if not path.is_file() or path.is_symlink():
+            raise NotFoundError(f"attachment {aid!r} file missing", target=f"attachment:{aid}")
+        resolved = path.resolve()
+        if self.attachments_dir.resolve() not in resolved.parents:
+            raise PermissionDeniedError("invalid attachment path", target=f"attachment:{aid}")
+        return resolved.read_bytes(), str(row["mime"]), str(row["filename"])
+
+    def close(self) -> None:
+        self.events.close()
+        self.terminal.close()
+        self.db.close()
+
+
+__all__ = [
+    "AppPlatform",
+    "BrowserService",
+    "CalendarService",
+    "EventBus",
+    "LegacyChatsDbAdapter",
+    "MomentsService",
+    "PartnerService",
+    "PlatformDB",
+    "SearchService",
+    "ShowcaseService",
+    "TalkService",
+    "TasksBoardService",
+    "TerminalExecService",
+]

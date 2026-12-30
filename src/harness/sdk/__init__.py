@@ -297,6 +297,8 @@ _NAMES = {
     "AuthStore": "harness.host.auth:AuthStore",
     "AclStore": "harness.host.acl:AclStore",
     "ApprovalStore": "harness.host.acl:ApprovalStore",
+    "AppPlatform": "harness.app_services:AppPlatform",
+    "EventBus": "harness.app_services.events:EventBus",
     "UnauthorizedError": "harness.host.auth:UnauthorizedError",
     "PermissionDeniedError": "harness.host.auth:PermissionDeniedError",
     "ApprovalRequiredError": "harness.host.auth:ApprovalRequiredError",
