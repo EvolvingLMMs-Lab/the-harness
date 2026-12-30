@@ -1,38 +1,50 @@
-"""Single-Agent isolated world runtime container and operator control surface (rules 1.6, 1.7, 3.4, 3.5, 3.7, 3.8).
+"""Single-Agent isolated world runtime container and operator control surface (rules 1.6, 1.7, 3.4, 3.5, 3.7, 3.8, 6.3, 7.1-7.3, 8.1-8.4).
 
 Each AgentWorldRuntime owns a completely isolated World, WorldClock, QuotaController,
-optional WorldModel, and optional external AppClient, with zero shared state across worlds.
-Operator controls sit outside the world, do not pass through App, do not mutate any world
-object's content, and do not distinguish who caused an execution.
+OracleSlotManager, optional WorldModel, optional external AppClient, and a v2 Git-backed
+Behavior Tree engine (`harness_agent.tree.reactions.Tree`), with zero shared state across
+worlds. Operator controls sit outside the world, do not pass through App, do not mutate
+any world object's content, and do not distinguish who caused an execution.
 """
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 import threading
 from typing import Any, Callable, Mapping, Sequence
 
+from harness_agent.tree.reactions import Tree
 from harness_agent.world.agent_objects import build_agent_handlers, build_agent_specs
 from harness_agent.world.app_client import AppClient
 from harness_agent.world.app_objects import build_app_handlers, build_app_specs
+from harness_agent.world.blackboard import build_blackboard_handlers
 from harness_agent.world.clock import WorldClock
 from harness_agent.world.errors import (
     AppDisconnectedError,
+    BehaviorTreeError,
+    BlackboardError,
     ModelError,
     WorldError,
     WorldStoppedError,
 )
 from harness_agent.world.execution import ExecutionRecord, ProgramHandler
+from harness_agent.world.memory_objects import build_memory_handlers
 from harness_agent.world.model import ModelBackend, ModelOutput, WorldModel
 from harness_agent.world.object import ObjectView, ProgramSpec
+from harness_agent.world.oracle_context import OracleSlotManager
 from harness_agent.world.permissions import PermissionPolicy
 from harness_agent.world.quota import QuotaController, QuotaPolicy, QuotaSnapshot
 from harness_agent.world.signal_types import SignalFieldStrategy
+from harness_agent.world.tree_object import (
+    build_tree_object_handlers,
+    extract_tree_initial_meta,
+)
 from harness_agent.world.world import BootCall, DispatchResult, World
 
 
 class AgentWorldRuntime:
-    """Isolated single-Agent world runtime wiring Layer 2 initial world state."""
+    """Isolated single-Agent world runtime wiring Layers 1-4."""
 
     def __init__(
         self,
@@ -53,6 +65,7 @@ class AgentWorldRuntime:
         extra_handlers: Mapping[str, ProgramHandler] | None = None,
         extra_agent_programs: Mapping[str, ProgramSpec | dict[str, Any]] | None = None,
         signal_strategy: SignalFieldStrategy | None = None,
+        initial_tree_nodes: Sequence[Mapping[str, Any]] | None = None,
     ) -> None:
         if not isinstance(participant_id, str) or not participant_id.strip():
             raise WorldError("participant_id must be a non-empty string", code="invalid_participant_id")
@@ -73,9 +86,43 @@ class AgentWorldRuntime:
         self._started: bool = False
         self._stopped: bool = False
 
+        # Host-level isolated Behavior Tree repo (telemetry outside Git repo keeps worktree clean).
+        tree_base = self.root_dir / ".world" / "agent_tree"
+        try:
+            self.behavior_tree: Tree = Tree(
+                identity=None,
+                profile="v2",
+                repo_dir=tree_base / "repo",
+                stats_path=tree_base / "tree-stats.json",
+                seed_nodes=initial_tree_nodes,
+                use_dynamics=False,
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise BehaviorTreeError(str(exc), code="invalid_behavior_tree") from exc
+
+        # Host-level Oracle pure-function context slot manager (not a world object).
+        self.oracle_slots: OracleSlotManager = OracleSlotManager(
+            get_model=lambda: self.model,
+            is_stopped=lambda: self.stopped,
+        )
+
         handlers: dict[str, ProgramHandler] = {}
         handlers.update(build_app_handlers(lambda: self.app_client))
-        handlers.update(build_agent_handlers())
+        handlers.update(
+            build_agent_handlers(
+                get_oracle_slots=lambda: self.oracle_slots,
+                get_host_metrics=self._host_metrics_snapshot,
+                get_tree_handle=lambda: self.behavior_tree,
+            )
+        )
+        handlers.update(build_tree_object_handlers(lambda: self.behavior_tree))
+        handlers.update(
+            build_blackboard_handlers(
+                verify_local_field=self._verify_blackboard_local_field,
+                get_host_metrics=self._host_metrics_snapshot,
+            )
+        )
+        handlers.update(build_memory_handlers())
         if extra_handlers:
             handlers.update(extra_handlers)
 
@@ -104,6 +151,44 @@ class AgentWorldRuntime:
             if model_backend is not None
             else None
         )
+
+    def _host_metrics_snapshot(self) -> dict[str, Any]:
+        snap = self.quota.snapshot()
+        return {
+            "clock": {"now": float(self.clock.now())},
+            "quota": {
+                "unit": snap.unit,
+                "limit": snap.limit,
+                "used": snap.used,
+                "remaining": snap.remaining,
+                "window_seconds": snap.window_seconds,
+                "available": bool(self.quota.can_execute(0.0)),
+            },
+            "oracle": {"configured": self.model is not None},
+        }
+
+    def _verify_blackboard_local_field(
+        self,
+        caller_id: str | None,
+        reported_location: str | None,
+        reported_source_ids: Sequence[str],
+    ) -> None:
+        """Truthfulness-only validator ensuring /Agent/黑板 never accepts non-local signals."""
+        observer_id = caller_id if caller_id is not None else self.world.resolve_path("/Agent")
+        if observer_id is None:
+            raise BlackboardError("Observer object does not exist for local field verification", code="non_local_signal")
+        actual = self.world.observe_local_field(observer_id)
+        if reported_location != actual.location:
+            raise BlackboardError(
+                f"Reported location {reported_location!r} does not match observer's current location {actual.location!r}",
+                code="non_local_signal",
+            )
+        for sid in reported_source_ids:
+            if sid not in actual.entries:
+                raise BlackboardError(
+                    f"Signal source {sid!r} is not observable at observer's current location",
+                    code="non_local_signal",
+                )
 
     @property
     def started(self) -> bool:
@@ -137,6 +222,7 @@ class AgentWorldRuntime:
                     permissions=self._agent_permissions,
                     extra_programs=self._extra_agent_programs,
                     clock_action=self._agent_clock_action,
+                    tree_initial_meta=extract_tree_initial_meta(self.behavior_tree),
                 ),
             ]
             records = self.world.boot(
@@ -161,8 +247,44 @@ class AgentWorldRuntime:
         self.world.dispatch_event("app_external", envelope)
 
     # ------------------------------------------------------------------
-    # Clock & Model operations
+    # Clock, Agent Tick & Model operations
     # ------------------------------------------------------------------
+
+    def tick_agent(
+        self,
+        *,
+        trigger: Mapping[str, Any] | None = None,
+        app_event: Mapping[str, Any] | None = None,
+        raise_on_error: bool = False,
+    ) -> dict[str, Any]:
+        """Drive one /Agent:决策 tick strictly through world execution & object permissions."""
+        self._ensure_not_stopped()
+        agent_id = self.world.resolve_path("/Agent")
+        if agent_id is None:
+            raise WorldError("/Agent does not exist in this world", code="agent_missing")
+        call_args: dict[str, Any] = {}
+        if trigger is not None:
+            call_args["trigger"] = copy.deepcopy(dict(trigger))
+        if app_event is not None:
+            call_args["app_event"] = copy.deepcopy(dict(app_event))
+        rec, exc = self.world._execute_action(
+            target_id=agent_id,
+            program_name="决策",
+            args=call_args,
+            reason="call",
+            cause_id="runtime_tick",
+            event_category=None,
+            caller_id=agent_id,
+            depth=0,
+        )
+        if exc is not None and raise_on_error:
+            raise exc
+        payload = copy.deepcopy(dict(rec.result)) if isinstance(rec.result, Mapping) else {}
+        payload["action_id"] = rec.action_id
+        payload["record_status"] = rec.status
+        if rec.error is not None:
+            payload["error"] = copy.deepcopy(rec.error)
+        return payload
 
     def advance_clock(self, delta_seconds: float, *, raise_on_error: bool = False) -> DispatchResult:
         """Advance the world clock by delta_seconds and dispatch the resulting 'clock' event."""
