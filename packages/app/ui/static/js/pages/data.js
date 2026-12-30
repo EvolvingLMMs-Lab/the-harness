@@ -5,7 +5,7 @@
 // say what goes and ask first.
 import { esc, tt, usd } from '../i18n.js'
 import { post, get } from '../api.js'
-import { $$, on, dialog, closeDialog, press, toast, row, mark, lock } from '../ui.js'
+import { $$, on, dialog, closeDialog, confirm, press, toast, said, row, mark, lock } from '../ui.js'
 import { importDialog } from '../onboarding.js'
 
 export const identity = true
@@ -95,14 +95,27 @@ function share() {
     })
 }
 
+async function saveFile(d, fields) {
+    const path = d.querySelector('[data-path]'), body = { identity: c.id, path: path.value, ...fields }
+    let r = await post('/api/agent/take', body)
+    if (!d.isConnected) return
+    if (r.code === 'file_exists') {
+        if (path.value !== body.path || !await confirm({ title: tt('覆盖已有文件？', 'Overwrite existing file?'),
+            text: body.path, yes: tt('覆盖', 'Overwrite'), danger: true })) return
+        r = await post('/api/agent/take', { ...body, replace: true })
+        if (!r.ok) return said(r)
+    } else if (!r.ok) return failedIn(d, r)
+    else closeDialog()
+    return r.data
+}
+
 async function card() {
     const d = dialog(`<h5>${tt('导出角色卡', 'Export a character card')}</h5><p class="note">${tt('.json：纯文字的卡；.png：放进头像图片里（要先有头像）', '.json: a card of text; .png: inside the avatar picture (it needs an avatar)')}</p>
 <label><span>${tt('存到', 'Save to')}</span><input class="field" data-path spellcheck="false" value="${esc(await saveTo(`${c.id}.card.json`))}"></label>` + buttons(tt('导出', 'Export')))
     d.querySelector('[data-no]').onclick = closeDialog
     press(d.querySelector('[data-default]'), async () => {
-        const r = await post('/api/agent/take', { identity: c.id, action: 'card', path: d.querySelector('[data-path]').value })
-        if (!r.ok) return failedIn(d, r)
-        closeDialog(); toast(tt(`已导出到 ${r.data.sent || r.data.path || ''}`, `Exported to ${r.data.sent || r.data.path || ''}`))
+        const saved = await saveFile(d, { action: 'card' })
+        if (saved) toast(tt(`已导出到 ${saved.sent}`, `Exported to ${saved.sent}`))
     })
 }
 
@@ -117,9 +130,8 @@ async function backup() {
         const pass = d.querySelector('[data-pass]').value
         if (!pass) return failedIn(d, { error: tt('先填口令。', 'Give a passphrase first.') })
         if (pass !== d.querySelector('[data-again]').value) return failedIn(d, { error: tt('两次输入的口令不一样。', 'The two passphrases differ.') })
-        const r = await post('/api/agent/take', { identity: c.id, action: 'backup', path: d.querySelector('[data-path]').value, passphrase: pass, with_keys: d.querySelector('[data-keys]').checked })
-        if (!r.ok) return failedIn(d, r)
-        closeDialog(); toast(tt('已备份。在新电脑上恢复后要重新登录渠道。', 'Backed up. After restoring on the new computer, log in to channels again.'))
+        const saved = await saveFile(d, { action: 'backup', passphrase: pass, with_keys: d.querySelector('[data-keys]').checked })
+        if (saved) toast(tt('已备份。在新电脑上恢复后要重新登录渠道。', 'Backed up. After restoring on the new computer, log in to channels again.'))
     })
 }
 

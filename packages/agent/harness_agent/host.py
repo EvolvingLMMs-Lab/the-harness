@@ -14,6 +14,8 @@ these by name, harness/extensions.py, and imports nothing of this package):
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
 import hashlib
 import json
+import os
+from pathlib import Path
 import time
 
 from harness.sdk import (
@@ -2497,10 +2499,15 @@ def take(server, body):
         if body.get("preview"):
             return taking.preview_of(identity.id, taking.collect(identity, with_memory=bool(body.get("with_memory"))))
         return taking.share(identity, body["to"], with_memory=bool(body.get("with_memory")), confirm=lambda *_: True)
-    if action == "card":
-        return taking.share_card(identity, body["path"], confirm=lambda *_: True)
-    if action == "backup":
-        return taking.backup(identity, body["path"], body["passphrase"], with_keys=bool(body.get("with_keys")))
+    if action in ("card", "backup"):
+        path = Path(body["path"])
+        if path.is_dir():
+            raise Problem("the destination is a folder", "give a file name", code="no_path")
+        if os.path.lexists(path) and body.get("replace") is not True:
+            raise Problem(f"{path} already exists", "choose another name or overwrite it", code="file_exists")
+        if action == "card":
+            return taking.share_card(identity, path, confirm=lambda *_: True)
+        return taking.backup(identity, path, body["passphrase"], with_keys=bool(body.get("with_keys")))
     raise Problem(f"no action {action!r} for taking an identity along", "the actions are share, card, backup, "
                   "restore, adopt, retire and unretire", code="no_action")
 

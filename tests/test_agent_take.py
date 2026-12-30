@@ -258,6 +258,28 @@ class Take(TestCase):
         self.assertTrue(res["was_retired"])
         self.assertEqual(Agent("yu").id, "yu")
 
+    def test_the_host_needs_consent_to_replace_a_card_or_backup(self):
+        from types import SimpleNamespace
+        from harness.sdk import Problem
+        from harness_agent import host
+
+        identity, _ = self.identity()
+        service = SimpleNamespace(life=lambda name: SimpleNamespace(identity=identity))
+        server = SimpleNamespace(background={"agent": service})
+        for action, name in (("card", "yu.json"), ("card", "yu.png"), ("backup", "yu.harness-backup")):
+            path = self.root / name
+            body = {"identity": "yu", "action": action, "path": str(path), "passphrase": "for the test only"}
+            key = "sent" if action == "card" else "backup"
+            self.assertEqual(host.take(server, body)[key], str(path.resolve()))
+            path.write_bytes(b"earlier")
+            path.chmod(0o600)
+            with self.assertRaises(Problem) as refused:
+                host.take(server, body | {"replace": "false"})
+            self.assertEqual(refused.exception.code, "file_exists")
+            self.assertEqual(path.read_bytes(), b"earlier")
+            host.take(server, body | {"replace": True})
+            self.assertNotEqual(path.read_bytes(), b"earlier")
+
     def test_host_take_retire_and_unretire_lifecycle(self):
         from types import SimpleNamespace
         from harness_agent import host
