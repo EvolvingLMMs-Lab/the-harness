@@ -49,3 +49,23 @@ def timestamp(when) -> str:
         return (moment.astimezone() if moment.tzinfo else moment).strftime("%Y-%m-%d %H:%M")
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
+
+
+def feed_label(feed: dict) -> str:
+    """The feed's title, with the reason when it could not be read (not the raw exception)."""
+    title = feed.get("title") or feed.get("url", "")
+    error = feed.get("last_error")
+    if not error:
+        return title
+    from http.client import responses
+    import re
+
+    if match := re.fullmatch(r"feed fetch got HTTP ([0-9]{3})", error):
+        reason = f"HTTP {match[1]} {responses.get(int(match[1]), '')}".rstrip()
+    elif "timed out" in error.lower():
+        reason = "connection timed out"
+    elif "connection refused" in error.lower():
+        reason = "connection refused"
+    else:
+        reason = "check the address and connection"
+    return f"{title} · could not read feed ({reason})"

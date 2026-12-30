@@ -2380,7 +2380,7 @@ class Commands:
                 title = " ".join(parts[2:])
                 res = await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "subscribe", "url": url, "title": title}))
                 sub = (res or {}).get("subscribed") or {}
-                self.note(f"Subscribed {sub.get('id', '')} {sub.get('title') or url}")
+                self.note(f"Subscribed {sub.get('id', '')} {formats.feed_label(sub) or url}")
                 return
             if parts and parts[0] == "remove" and len(parts) >= 2:
                 await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "unsubscribe", "id": parts[1]}))
@@ -2394,7 +2394,7 @@ class Commands:
             res = await asyncio.to_thread(lambda: host.get(f"/api/agent/feeds?identity={ident}"))
             feeds = (res or {}).get("feeds") or []
             items = (res or {}).get("items") or []
-            flines = [f"{f['id']} · {f.get('title') or f['url']} ({f.get('item_count', 0)} items) · {f['url']}" for f in feeds] or ["(empty)"]
+            flines = [f"{f['id']} · {formats.feed_label(f)} ({f.get('item_count', 0)} items) · {f['url']}" for f in feeds] or ["(empty)"]
             ilines = [f"[{it.get('feed_title', '')}] {it.get('title', '')} — {it.get('link', '')}" for it in items[:25]] or ["(empty)"]
             await self._view(views.tabs(f"Feeds · {ident}", [("feeds", flines), ("items", ilines)]))
 

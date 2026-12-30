@@ -1021,6 +1021,8 @@ def showcase_main(arguments=None) -> int:
 
 def feeds_main(arguments=None) -> int:
     """the-harness feeds list | subscribe URL | unsubscribe ID | poll [ID] | read [ID]."""
+    from harness.sdk import format as formats
+
     common = _common()
     parser = argparse.ArgumentParser(prog="the-harness feeds", parents=[_common(None)],
                                      description="Zero-domain-prior world subscriptions")
@@ -1042,11 +1044,11 @@ def feeds_main(arguments=None) -> int:
         what = args.what or "list"
         if what == "list":
             res = client.get("feeds")
-            lines = [f"{f['id']} · {f.get('title') or f['url']} ({f.get('item_count', 0)} items)" for f in (res.get("feeds") or [])]
+            lines = [f"{f['id']} · {formats.feed_label(f)} ({f.get('item_count', 0)} items)" for f in (res.get("feeds") or [])]
             _print(args, res, lines or ["(empty)"])
         elif what == "subscribe":
             res = client.post("feeds", {"action": "subscribe", "url": args.url, "title": args.title})
-            _print(args, res, [f"subscribed {res['subscribed']['id']}: {res['subscribed']['title']}"])
+            _print(args, res, [f"subscribed {res['subscribed']['id']}: {formats.feed_label(res['subscribed'])}"])
         elif what == "unsubscribe":
             res = client.post("feeds", {"action": "unsubscribe", "id": args.id})
             _print(args, res, [f"unsubscribed {args.id}"])
