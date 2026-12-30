@@ -112,10 +112,10 @@ the-harness doctor          # inspect local environment readiness
 <summary>더 많은 CLI 명령(RPC, 패키지, 학습 라이브러리, 재생, MCP/ACP)</summary>
 
 ```bash
-the-harness run rpc         # drive a conversation over JSON lines
+the-harness run rpc --workspace none  # drive a conversation over JSON lines
 the-harness install <name>  # install packages (also: list, remove, --update)
 the-harness library         # inspect learned skills and reaction rules
-the-harness replay          # replay a recorded run in the terminal
+the-harness replay RUN      # replay a recorded run in the terminal
 the-harness mcp             # run The Harness as an MCP server
 the-harness acp             # run The Harness as an ACP agent for editors such as Zed
 ```

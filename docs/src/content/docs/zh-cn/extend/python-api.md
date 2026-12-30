@@ -13,35 +13,45 @@ app 和 CLI 能做的一切都可以在 Python 中完成。有三个入口：
 
 ## 会话
 
+这个驱动只在首轮成功后追问一次。内置 agent 的成功标志是 `answer`，外部 ACP agent 的是 `end_turn`。驱动等到会话进入 `IDLE` 才发送追问。如果本轮失败、被取消或需要用户输入，驱动会显示原因并退出。
+
 ```python
 from harness.host import Host
 
-host = Host.connect()                        # starts the session host when it does not run
-conversation = host.start(
-    experiment="computer",
-    workspace="browser",
-    instruction="Find the opening hours of the city library.",
-)
-
-for record in conversation.records():        # the trace's records, as they are written
-    if record["event"] == "agent_message":
-        print("agent:", record["text"])
-    if record["event"] == "turn_result":     # the turn is over: an answer, a limit or an error
-        break
-
-conversation.send_message("And on Sundays?")   # the same conversation goes on
-conversation.close()
+host = Host.connect()
+conversation = host.task("What is 6 times 7?", workspace="none")
+follow_up = "Double that number."
+answered = False
+try:
+    for r in conversation.records():
+        event = r["event"]
+        if event == "agent_message":
+            print("agent:", r["text"])
+        elif event in ("turn_result", "external_turn_end"):
+            reason = r.get("reason") or r.get("stop_reason")
+            if reason not in ("answer", "end_turn"):
+                raise SystemExit(reason)
+            answered = True
+        elif event == "error" or (event == "state" and r["status"] not in ("RUNNING", "IDLE")):
+            raise SystemExit(r.get("message") or r.get("reason") or r["status"])
+        elif event == "state" and r["status"] == "IDLE" and answered:
+            if not follow_up:
+                break
+            conversation.send_message(follow_up)
+            follow_up, answered = None, False
+finally:
+    conversation.close()
 ```
 
-`host.start` 接受 `experiment`、`task`、`seed`、`model`、`workspace`、`instruction`、`confirmation`（每个程序运行前询问）、`sets`（`--set`
+运行实验时，所选工作区要能运行该实验的 bench。`host.start` 接受 `experiment`、`task`、`seed`、`model`、`workspace`、`instruction`、`confirmation`（每个程序运行前询问）、`sets`（`--set`
 项）和 `title`。它返回一个对话，具有：
 
 | 方法 | |
 |---|---|
-| `send_message(text)` | 给 agent 的一条消息，agent 会立即收到；一轮结束之后，它开始下一轮 |
+| `send_message(text)` | 在两轮之间发消息开始下一轮。外部 ACP agent 在一轮进行中会拒绝消息 |
 | `cancel()` | 结束正在进行的这一轮；对话等待下一条消息 |
-| `pause()`、`resume()` | 在下一步停下，继续 |
-| `confirm(accept, reason="", remember=None)` | 回答它正在等待的内容：一个程序，或鼠标和键盘（`remember`：`once`、`app`、`session`、`always`） |
+| `pause()`、`resume()` | 在下一步停下，继续。外部 ACP agent 暂停时会取消这一轮，需发新消息继续 |
+| `confirm(accept, reason="", remember=None, *, request_id=None)` | 回答等待中的请求。敏感步骤和外部 ACP 请求须带上等待记录里的 `request.id`。内置 agent 使用鼠标和键盘时，`remember` 可取 `once`、`app`、`session` 或 `always` |
 | `close()` | 结束对话 |
 | `records()` | trace 的记录，先给出旧的，然后在新记录到来时给出 |
 | `describe()` | 它的会话：状态、它在等待什么、它的 agent |

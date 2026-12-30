@@ -67,21 +67,21 @@ and no terminal to ask in), and 130 on Ctrl-C.
 | `-p`, `--print` | print only the agent's answer |
 | `--json` | print every record of the run's trace as a JSON line, as it is written |
 | `--continue`, `--session ID` | the task is one more turn of the session you last messaged or resumed, or of the one named, with its messages and facts ([Turns, and going on later](/docs/use/sessions/#turns-and-going-on-later)) |
-| `--workspace none\|project\|browser\|desktop\|apps\|display` | where it works: `none` is conversation only (the model and your connected tools, nothing started); `project` works in `--folder`. Without it and without `--folder`, the setting `session.environment` decides: in a terminal it asks on stderr, with your last choice highlighted, also when the answer goes to a pipe (`answer=$(the-harness run "task" -p)`); without a terminal, or with `--json`, `ask` is an error that names this option, and nothing is chosen for you |
+| `--workspace none\|project\|browser\|desktop\|apps\|display` | where it works: `none` is conversation only (the model and your connected tools, nothing started); `project` works in `--folder`. Without it and without `--folder`, the setting `session.environment` decides: in a terminal it asks on stderr, with your last choice highlighted, also when the answer goes to a pipe (`answer=$(the-harness run "task" -p)`); without a terminal, or with `--json`, `ask` names this option and exits with status 2, and nothing is chosen for you |
 | `--folder PATH` | the folder of a project task |
 | `--space ADDRESS` | work in the space at this address (a `ws://` or `http://` URL of any space that speaks the Agent Space Protocol; `--workspace space`): the agent acts through its vocabulary ([Spaces](/docs/concepts/spaces/)) |
 | `--agents` | sub-agents on for this conversation (they are off unless `session.agents` is `on`) |
 
 ```bash
-version=$(the-harness run "What is the newest stable Python release? Answer with the version only." -p)
-the-harness run "Summarize the open issues of github.com/EvolvingLMMs-Lab/the-harness." --json > events.jsonl
+answer=$(the-harness run "What is 6 times 7? Answer with the number only." --workspace none -p)
+the-harness run "Explain why a leap year has 366 days." --workspace none --json > events.jsonl
 ```
 
 Each JSON line is a trace record, with `seq`, `time`, `event` and the fields of its kind:
 the model's requests and replies, each program and its result, each skill call, the
 agent's messages, the state changes. [Events and traces](/docs/reference/traces/) lists
 them all. The run is kept like any conversation, under `~/.harness/conversations/`, so
-`the-harness replay` can show it again.
+`the-harness replay RUN` can show it again.
 
 When a step waits for you (a sensitive step, your mouse and keyboard, or every program
 under `approvals.ask = "programs"`), `the-harness run` asks in the terminal, `Allow it?
@@ -94,7 +94,7 @@ The model must be set up first: run `the-harness` once in a terminal (or `the-ha
 RPC starts a new conversation and rejects `--continue` and `--session`; use the single-task `the-harness run` form to continue an existing one. Background events do not change the implicit continuation target; scripts can select it explicitly with `--session ID`.
 
 ```bash
-the-harness run rpc
+the-harness run rpc --workspace none
 ```
 
 `the-harness run rpc` runs one conversation driven by JSON lines on its standard input, and
@@ -103,18 +103,18 @@ or the conversation ends.
 
 | In (one JSON object a line) | |
 |---|---|
-| `{"type": "prompt", "text": "...", "files": ["..."]}` | the first starts the conversation; later ones are messages to it (after a turn's `turn_result` record, a message starts its next turn); `files` (optional): paths it attaches |
-| `{"type": "message", "text": "...", "files": ["..."]}` | a message for the agent, which gets it at once |
-| `{"type": "pause"}`, `{"type": "continue"}` | stop at the next step, go on |
-| `{"type": "approve", "remember": "app"}` | approve what it waits for; for your mouse and keyboard, `remember` (optional) keeps the answer: `once`, `app`, `session` or `always` |
-| `{"type": "reject", "reason": "..."}` | reject it, saying why (optional) |
-| `{"type": "confirm", "accept": true, "reason": "", "remember": "app"}` | approve or reject, as above |
+| `{"type": "prompt", "text": "...", "files": ["..."]}` | the first starts the conversation; later ones are messages to it (between turns, a message starts the next one); `files` (optional): paths it attaches |
+| `{"type": "message", "text": "...", "files": ["..."]}` | a message for the agent. An external ACP agent rejects it while a turn is in progress |
+| `{"type": "pause"}`, `{"type": "continue"}` | stop at the next step, go on. For an external ACP agent, `pause` cancels the turn. Send a new message once it stops |
+| `{"type": "approve", "request_id": "..."}` | approve what it waits for; for your mouse and keyboard, `remember` (optional) keeps the answer: `once`, `app`, `session` or `always` |
+| `{"type": "reject", "request_id": "...", "reason": "..."}` | reject it, saying why (optional) |
+| `{"type": "confirm", "accept": true, "request_id": "..."}` | approve or reject, as above |
 | `{"type": "end"}`, `{"type": "stop"}` | end the conversation |
 
 These are the commands of the terminal chat (`/pause`, `/continue`, `/approve [app | session | always]`,
 `/reject [why]`, `/end`), and do the same.
 
-A sub-agent approval includes an `agent` and a `request_id`. Copy both fields into its `approve`, `reject` or `confirm` reply. A main-agent reply can also carry the request ID from its waiting state record.
+A sub-agent approval includes an `agent` and a `request_id`. Copy both fields into its `approve`, `reject` or `confirm` reply. For the main agent, copy `record.request.id` from the waiting state into `request_id`. Sensitive steps and external ACP approvals require an exact match. An ACP approval applies only once.
 
 | Out | |
 |---|---|
@@ -123,24 +123,32 @@ A sub-agent approval includes an `agent` and a `request_id`. Copy both fields in
 | `{"type": "record", "record": {...}}` | a record of its trace |
 | `{"type": "error", "message": "..."}` | a line it could not take |
 
-A small driver in Python:
+The built-in agent reports `turn_result` and an external ACP agent reports `external_turn_end`. This driver prints the stop reason and exits if it encounters an error or needs user input.
 
 ```python
 import json
 import subprocess
 
-agent = subprocess.Popen(["harness", "run", "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-agent.stdin.write(json.dumps({"type": "prompt", "text": "Find the opening hours of the city library."}) + "\n")
-agent.stdin.flush()
-for line in agent.stdout:
-    message = json.loads(line)
-    record = message.get("record", {})
-    if record.get("event") == "agent_message":
-        print(record["text"])
-    if record.get("event") == "turn_result":      # the turn is over; another prompt would go on
-        break
-agent.stdin.write(json.dumps({"type": "stop"}) + "\n")
-agent.stdin.close()
+cmd = ["harness", "run", "rpc", "--workspace", "none"]
+agent = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+try:
+    prompt = {"type": "prompt", "text": "What is 6 times 7?"}
+    print(json.dumps(prompt), file=agent.stdin, flush=True)
+    for line in agent.stdout:
+        msg = json.loads(line)
+        if msg["type"] in ("error", "waiting"):
+            raise SystemExit(msg.get("message") or msg.get("what"))
+        r = msg.get("record", {})
+        event = r.get("event")
+        if event == "agent_message":
+            print(r["text"])
+        elif event in ("turn_result", "external_turn_end"):
+            print(r.get("reason") or r.get("stop_reason"))
+            break
+        elif event == "error" or (event == "state" and r["status"] not in ("RUNNING", "IDLE")):
+            raise SystemExit(r.get("message") or r.get("reason") or r["status"])
+finally:
+    agent.communicate()
 ```
 
 To start and steer several sessions, or follow conversations the app and the terminal

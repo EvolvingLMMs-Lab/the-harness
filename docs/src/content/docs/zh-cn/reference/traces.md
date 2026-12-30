@@ -3,7 +3,7 @@ title: "事件和 trace"
 description: "一次运行留下的文件，以及其 trace 中的每一种记录。"
 ---
 
-每次对话和每个 episode 都会留下一个目录：配置了什么（`manifest.json`），按顺序发生的每件事（`events.jsonl`，即
+每次对话和每个 episode 都会留下一个目录：配置了什么（`manifest.json`，独立的外部 ACP 会话没有这个文件），按顺序发生的每件事（`events.jsonl`，即
 trace），以及如何结束（`summary.json`）。[`the-harness replay`](/docs/zh-cn/use/replay/)、app 和终端对话读取这些文件；
 事后跟踪一次运行不需要其他任何东西。
 
@@ -81,7 +81,7 @@ app 把它的对话保存在 `~/.harness/conversations/`（或 `$HARNESS_DATA` �
 | `user_message` | user | *展示。* `text`，用于模型的下一次调用；由父 agent 发送时还有 `sender` |
 | `agent_message` | agent | *展示。* `text`：不带程序块的回复，即模型的回答，它结束这一轮 |
 | `spending_limit` | harness | 对话计费的花费账户今天不再允许调用模型；`reason`：哪个上限、已经花了多少。这一轮结束（`spending`）；正在运行的程序和反应规则继续 |
-| `turn_result` | harness | 一轮的结束。`reason`：`answer`、`budget`（这一轮的模型调用次数）、`wall_time`（这一轮的时间）、`cost`（对话的上限）、`spending`（对话计费的花费账户当天的额度或调用次数上限，即 agent 身份的额度）、`error`、`interrupted`、`episode_ended`，对话在这一轮进行中被结束时为 `closed`；`turn`（第几轮）、`session`、`model_calls`（这一轮内）、`cost_usd`（对话至今）、`seconds`、`result`（回答）、`error` |
+| `turn_result` | harness | 内置 agent 一轮的结束（外部 ACP 的轮结果记为 `external_turn_end`，请求失败记为 `error`）。`reason`：`answer`、`budget`（这一轮的模型调用次数）、`wall_time`（这一轮的时间）、`cost`（对话的上限）、`spending`（对话计费的花费账户当天的额度或调用次数上限，即 agent 身份的额度）、`error`、`interrupted`、`episode_ended`，对话在这一轮进行中被结束时为 `closed`；`turn`（第几轮）、`session`、`model_calls`（这一轮内）、`cost_usd`（对话至今）、`seconds`、`result`（回答）、`error` |
 | `resumed` | harness | *展示。* 对话在新进程里继续：恢复的 `messages` 条数、恢复的 `facts`、随旧进程消失的 `units` |
 | `confirmation_request` | harness | `code`：一个程序在等待用户批准 |
 | `confirmation` | user | *展示。* `accepted`、`reason`：用户批准或拒绝了等待中的程序 |
@@ -148,7 +148,7 @@ app 把它的对话保存在 `~/.harness/conversations/`（或 `$HARNESS_DATA` �
 | `web_search` | harness | `query` 和 `results`（条数），或 `error`：程序的一次 `search()` |
 | `private_paths` | harness | `paths`：worker 的私有文件（它的 profile 中的 `private_paths`，例如游戏实例）；`guarded`：kernel 从启动起就拒绝程序访问的根目录 |
 | `file_access` | program | `operation`（`open`、`os.listdir` 等）、`path`：程序试图打开或列出 worker 的某个私有文件；已被拒绝 |
-| `modules` | harness | `loaded`：kernel 导入的 `skills` 和 `benches` 包中的模块，先是启动时导入的，之后是每个程序之后新导入的；`harness audit-run` 读取它们 |
+| `modules` | harness | `loaded`：kernel 导入的 `skills` 和 `benches` 包中的模块，先是启动时导入的，之后是每个程序之后新导入的 |
 | `kernel_died` | harness | `message`：kernel 进程死了 |
 
 ### 环境和输入
