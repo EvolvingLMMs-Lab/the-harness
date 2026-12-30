@@ -145,6 +145,7 @@ def default_ssrf_safe_fetch(url: str) -> dict[str, Any]:
         conn: http.client.HTTPConnection
         if scheme == "https":
             ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             raw_sock = socket.create_connection((pinned_ip, port), timeout=FETCH_TIMEOUT_SEC)
             try:
                 tls_sock = ctx.wrap_socket(raw_sock, server_hostname=hostname)

@@ -29,7 +29,7 @@ MAX_MOMENT_TEXT_CHARS = 4000
 MAX_COMMENT_TEXT_CHARS = 1000
 _SAFE_MEDIA_ID_RE = re.compile(r"^[A-Za-z0-9._-]{4,120}$")
 _DATA_IMAGE_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$", re.IGNORECASE | re.DOTALL)
-_UNSAFE_URI_RE = re.compile(r"^\s*(?:javascript|vbscript|data\s*:\s*text/html)\b", re.IGNORECASE)
+_UNSAFE_URI_RE = re.compile(r"^(?:javascript|vbscript|data\s*:\s*text/html)\b", re.IGNORECASE)
 _EXT_TO_MIME = {
     ".png": "image/png",
     ".jpg": "image/jpeg",

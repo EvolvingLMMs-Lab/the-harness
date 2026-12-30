@@ -41,37 +41,27 @@ class MultiProjectRulesTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _make_server(self, *, proj_a: Path, proj_b: Path, active_chat: str | None = "chat-a", chat_metas=None):
+        import json
         from harness_agent.memory.state import Identity
 
         ident = Identity("default", root=self.data_dir / "agents", create=True)
-        places = {
-            "place-a": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-a", "kind": "folder", "folder": str(proj_a), "title": "folder · Alpha"},
-            ),
-            "place-b": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-b", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta"},
-            ),
-            "place-dup": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-dup", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta Dup"},
-            ),
-            "place-channel": SimpleNamespace(
-                kind="telegram",
-                row={"id": "place-channel", "kind": "telegram", "title": "Telegram"},
-            ),
-        }
+        place_rows = [
+            {"id": "place-a", "kind": "folder", "folder": str(proj_a), "title": "folder · Alpha"},
+            {"id": "place-b", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta"},
+            {"id": "place-dup", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta Dup"},
+            {"id": "place-channel", "kind": "telegram", "title": "Telegram"},
+        ]
+        (ident.directory / "places.json").write_text(json.dumps(place_rows), encoding="utf-8")
+
         metas = {"chat-a": {"place": "place-a"}} if active_chat else {}
         if chat_metas:
             metas.update(chat_metas)
-        life = SimpleNamespace(identity=ident, places=places, chats=_FakeChats(metas))
-        agent_svc = SimpleNamespace(
-            life=lambda _id=None: life if (_id in (None, "default")) else None,
-            list=lambda: [{"id": "default", "folder": str(ident.directory), "name": "Ghost", "current": True}],
-        )
+        for cid, meta in metas.items():
+            chat_dir = ident.directory / "sessions" / cid
+            chat_dir.mkdir(parents=True, exist_ok=True)
+            (chat_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
         return SimpleNamespace(
-            background={"agent": agent_svc},
             app=SimpleNamespace(directory=self.data_dir),
         )
 

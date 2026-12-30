@@ -474,8 +474,15 @@ class Handler(BaseHTTPRequestHandler):
         has_accept = any(str(k).lower() == "accept-ranges" for k, _ in extra)
         if not has_accept:
             extra.append(("Accept-Ranges", "bytes"))
-        asked = re.fullmatch(r"\s*bytes=(\d*)-(\d*)\s*", self.headers.get("Range") or "")
-        first, last, size = *(asked.groups() if asked else ("", "")), len(data)
+        raw_range = (self.headers.get("Range") or "").strip()
+        first, last = "", ""
+        if raw_range.startswith("bytes="):
+            spec = raw_range[6:]
+            if spec.count("-") == 1:
+                lhs, rhs = spec.split("-", 1)
+                if (not lhs or (lhs.isascii() and lhs.isdigit())) and (not rhs or (rhs.isascii() and rhs.isdigit())):
+                    first, last = lhs, rhs
+        size = len(data)
         if not first and not last:
             return self._send(HTTPStatus.OK, data, content_type, extra)
         if size == 0:
