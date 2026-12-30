@@ -90,8 +90,9 @@ class FakeHost:
         self.main.play(*self.script)
         return {"run": run}
 
-    def task(self, text, workspace="auto", confirmation=None, runtime=None, timeout=600):
+    def task(self, text, workspace="auto", confirmation=None, runtime=None, timeout=600, *, folder=None):
         """As Host.task: POST /api/app/conversations, the conversation it started."""
+        self.folder = folder
         return self.conversation(self.post("/api/tasks", {"text": text, "workspace": workspace})["run"])
 
     def conversation(self, identifier):
@@ -237,6 +238,21 @@ class AcpTest(unittest.TestCase):
         first, second = self.session(client), self.session(client)
         self.assertTrue(first and second and first != second)
         self.assertEqual(host.posts, [])
+
+    def test_editor_folder(self):
+        cwd = os.getcwd()
+        for workspace, setting, directory, expected in (
+                ("auto", "ask", cwd, cwd), ("project", "none", cwd, cwd),
+                ("none", "ask", cwd, None), ("auto", "none", cwd, None),
+                ("auto", "ask", os.path.join(cwd, "missing-folder"), None), ("auto", "ask", "", None)):
+            with self.subTest(workspace=workspace, setting=setting, directory=directory):
+                host = FakeHost(answer("ok"))
+                host.get = lambda path: {"setting": setting, "options": [{"value": "project", "folder": True}]}
+                client = self.client(host)
+                client.agent.workspace = workspace
+                session = client.call("session/new", {"cwd": directory})["result"]["sessionId"]
+                client.call("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": "hi"}]})
+                self.assertEqual(host.folder, expected)
 
     def test_prompt_streams_message_and_program(self):
         host = FakeHost([{"event": "state", "status": "RUNNING"}, *program(), *answer("There is 1 file.")],

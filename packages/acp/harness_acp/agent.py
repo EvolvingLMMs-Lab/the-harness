@@ -17,6 +17,7 @@ any other request is answered with -32601.
 
 import itertools
 import json
+import os
 import sys
 import threading
 import uuid
@@ -336,7 +337,18 @@ class Session:
 
     def _start(self, text: str, turn: Turn) -> None:
         host = self.agent.host()
-        conversation = host.task(text, self.agent.workspace)
+        workspace, folder = self.agent.workspace, None
+        if workspace != "none" and os.path.isabs(self.cwd) and os.path.isdir(self.cwd):
+            offered = host.get("/api/app/environments")
+            kind = offered["setting"] if workspace == "auto" else workspace
+            if kind == "last":
+                kind = offered.get("selected")
+            # A folder alone names a project when the host would otherwise ask.
+            if workspace == "auto" and kind in ("ask", None):
+                folder = self.cwd
+            elif any(row["value"] == kind and row.get("folder") for row in offered["options"]):
+                workspace, folder = kind, self.cwd
+        conversation = host.task(text, workspace, folder=folder)
         with self.lock:
             if turn.cancelled:
                 cancelled = True
