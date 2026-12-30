@@ -1571,6 +1571,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             if not _child_exists(ctx, t_path):
                 seed_payload = copy.deepcopy(task_dict)
                 seed_payload["_skip_link"] = True
+                seed_payload["_authoritative"] = True
                 _call_locked(
                     ctx,
                     "/App/任务",
@@ -1690,14 +1691,39 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 names = [n for n in names if n != name]
                 ctx.write_data("task_names", names)
 
+        def _record_deleted_task_name(name: str) -> None:
+            raw = ctx.read_data("deleted_task_names", [])
+            names = list(raw) if isinstance(raw, list) else []
+            if name not in names:
+                names.append(name)
+                if len(names) > 512:
+                    names = names[-512:]
+                ctx.write_data("deleted_task_names", names)
+
+        def _clear_deleted_task_name(name: str) -> None:
+            raw = ctx.read_data("deleted_task_names", [])
+            names = list(raw) if isinstance(raw, list) else []
+            if name in names:
+                ctx.write_data("deleted_task_names", [n for n in names if n != name])
+
+        def _is_deleted_task_name(name: str) -> bool:
+            raw = ctx.read_data("deleted_task_names", [])
+            return isinstance(raw, list) and name in raw
+
         if event_type == "tasks.task.deleted":
             if _child_exists(ctx, t_path):
                 ctx.remove_child(t_name)
             _forget_task_name(t_name)
+            _record_deleted_task_name(t_name)
             return {"synced": True, "removed": t_name}
 
         task_dict = copy.deepcopy(dict(inner))
         skip_link = bool(task_dict.pop("_skip_link", False))
+        authoritative = bool(task_dict.pop("_authoritative", False))
+        if authoritative:
+            _clear_deleted_task_name(t_name)
+        elif _is_deleted_task_name(t_name):
+            return {"synced": False, "stale_deleted": t_name}
         task_dict["id"] = task_id
         has_links = (task_dict.get("target_ref") is not None) or bool(_iter_extra_target_refs(task_dict))
         if not _child_exists(ctx, t_path):
