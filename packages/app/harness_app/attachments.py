@@ -161,11 +161,31 @@ def _resolve_contained(files_dir: Path, filename: str) -> Path:
 
 def serve_attachment(server, body):
     """GET /api/app/attachments/<id> or /api/app/attachments?id=<id>."""
+    from harness import sdk
     from . import host as app_host
 
     raw_id = str(_one(body, "_raw_id") or _one(body, "id") or "")
     if not _valid_id(raw_id):
         return _send_json_error(HTTPStatus.FORBIDDEN, "invalid attachment id")
+
+    principal = sdk.current_principal()
+    plat = getattr(server, "platform", None)
+    if plat is not None and principal is not None:
+        try:
+            found_att = plat.read_attachment(principal, raw_id)
+        except sdk.PermissionDeniedError as exc:
+            return _send_json_error(HTTPStatus.FORBIDDEN, str(exc))
+        except sdk.NotFoundError as exc:
+            return _send_json_error(HTTPStatus.NOT_FOUND, str(exc))
+        if found_att is not None:
+            blob, mime, filename = found_att
+            download = mime in _FORCE_TEXT_TYPES or mime in _FORCE_ATTACHMENT_TYPES
+            if mime in _FORCE_TEXT_TYPES:
+                mime = "text/plain; charset=utf-8"
+            return file_response(blob, mime, filename, download=download)
+
+    if principal is not None and not principal.has_permission("talk.use"):
+        return _send_json_error(HTTPStatus.FORBIDDEN, "missing required permission: talk.use")
 
     chat_raw = _one(body, "chat")
     chat_id = str(chat_raw).strip() if chat_raw is not None and str(chat_raw).strip() else None

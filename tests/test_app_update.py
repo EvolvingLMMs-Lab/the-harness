@@ -23,7 +23,13 @@ class FakeServer:
     def __init__(self, directory, busy=(), running=False):
         self.app = SimpleNamespace(directory=Path(directory), settings=Settings(directory))
         self.life = SimpleNamespace(alive=True, busy=set(busy))
-        self.background = {"agent": SimpleNamespace(lives={"default": self.life})}
+
+        def _telemetry(op, **kwargs):
+            if op == "busy" and self.life.alive:
+                return [{"identity": "default", "chat": chat} for chat in sorted(self.life.busy)]
+            return None
+
+        self.telemetry_providers = {"agent": _telemetry}
         self._running = running
 
     def running(self):

@@ -41,37 +41,27 @@ class MultiProjectRulesTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _make_server(self, *, proj_a: Path, proj_b: Path, active_chat: str | None = "chat-a", chat_metas=None):
+        import json
         from harness_agent.memory.state import Identity
 
         ident = Identity("default", root=self.data_dir / "agents", create=True)
-        places = {
-            "place-a": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-a", "kind": "folder", "folder": str(proj_a), "title": "folder · Alpha"},
-            ),
-            "place-b": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-b", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta"},
-            ),
-            "place-dup": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-dup", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta Dup"},
-            ),
-            "place-channel": SimpleNamespace(
-                kind="telegram",
-                row={"id": "place-channel", "kind": "telegram", "title": "Telegram"},
-            ),
-        }
+        place_rows = [
+            {"id": "place-a", "kind": "folder", "folder": str(proj_a), "title": "folder · Alpha"},
+            {"id": "place-b", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta"},
+            {"id": "place-dup", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta Dup"},
+            {"id": "place-channel", "kind": "telegram", "title": "Telegram"},
+        ]
+        (ident.directory / "places.json").write_text(json.dumps(place_rows), encoding="utf-8")
+
         metas = {"chat-a": {"place": "place-a"}} if active_chat else {}
         if chat_metas:
             metas.update(chat_metas)
-        life = SimpleNamespace(identity=ident, places=places, chats=_FakeChats(metas))
-        agent_svc = SimpleNamespace(
-            life=lambda _id=None: life if (_id in (None, "default")) else None,
-            list=lambda: [{"id": "default", "folder": str(ident.directory), "name": "Ghost", "current": True}],
-        )
+        for cid, meta in metas.items():
+            chat_dir = ident.directory / "sessions" / cid
+            chat_dir.mkdir(parents=True, exist_ok=True)
+            (chat_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
         return SimpleNamespace(
-            background={"agent": agent_svc},
             app=SimpleNamespace(directory=self.data_dir),
         )
 
@@ -107,6 +97,7 @@ class MultiProjectRulesTests(unittest.TestCase):
         self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Alpha rules\n")
 
     def test_rejects_unknown_place_and_symlink_escape_on_write(self):
+        from unittest.mock import patch
         from harness_app import host as app_host
 
         proj_a = self.root / "alpha"
@@ -116,7 +107,13 @@ class MultiProjectRulesTests(unittest.TestCase):
         proj_b.mkdir()
         outside.write_text("original\n", encoding="utf-8")
         (proj_a / "AGENTS.md").write_text("# Alpha\n", encoding="utf-8")
-        (proj_b / "AGENTS.md").symlink_to(outside)
+        symlink_target = proj_b / "AGENTS.md"
+        try:
+            symlink_target.symlink_to(outside)
+            real_symlink = True
+        except (OSError, NotImplementedError):
+            real_symlink = False
+            symlink_target.write_text("# placeholder\n", encoding="utf-8")
 
         srv = self._make_server(proj_a=proj_a, proj_b=proj_b)
 
@@ -131,14 +128,32 @@ class MultiProjectRulesTests(unittest.TestCase):
             })
         self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Alpha\n")
 
-        with self.assertRaisesRegex(ValueError, "outside project folder"):
-            app_host.rules(srv, {
-                "identity": "default",
-                "place": "place-b",
-                "scope": "project",
-                "file": "AGENTS.md",
-                "text": "# Symlink escape\n",
-            })
+        if real_symlink:
+            with self.assertRaisesRegex(ValueError, "outside project folder"):
+                app_host.rules(srv, {
+                    "identity": "default",
+                    "place": "place-b",
+                    "scope": "project",
+                    "file": "AGENTS.md",
+                    "text": "# Symlink escape\n",
+                })
+        else:
+            orig_is_symlink = Path.is_symlink
+
+            def _fake_is_symlink(p):
+                if p == symlink_target:
+                    return True
+                return orig_is_symlink(p)
+
+            with patch.object(Path, "is_symlink", _fake_is_symlink):
+                with self.assertRaisesRegex(ValueError, "outside project folder"):
+                    app_host.rules(srv, {
+                        "identity": "default",
+                        "place": "place-b",
+                        "scope": "project",
+                        "file": "AGENTS.md",
+                        "text": "# Symlink escape\n",
+                    })
         self.assertEqual(outside.read_text(encoding="utf-8"), "original\n")
 
     def test_isolated_worktree_preserves_distinct_rule_keys_and_write_targets(self):

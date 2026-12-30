@@ -118,34 +118,35 @@ def language(server) -> str:
     return value if value in ("zh", "en") else "system"
 
 
+def _telemetry(server, op: str, **kwargs):
+    providers = getattr(server, "telemetry_providers", None)
+    fn = providers.get("agent") if isinstance(providers, dict) else None
+    if callable(fn):
+        try:
+            return fn(op, **kwargs)
+        except Exception:
+            return None
+    return None
+
+
+def _emit_system_event(server, event_type: str, payload: dict) -> None:
+    plat = getattr(server, "platform", None)
+    events = getattr(plat, "events", None) if plat is not None else None
+    if events is not None and callable(getattr(events, "emit", None)):
+        try:
+            events.emit("system", event_type, "system", "host", "update", payload, audience=None)
+        except Exception:
+            pass
+
+
 def busy(server) -> list:
-    """What is at work: each identity's active/settling/started chats, and sessions running in the host."""
+    """What is at work: optional registered runtime busy items, and sessions running in the host."""
     rows = []
-    service = (getattr(server, "background", None) or {}).get("agent")
-    for name, life in list((getattr(service, "lives", None) or {}).items()):
-        if not getattr(life, "alive", True):
-            continue
-        lock = getattr(life, "_lock", None)
-        guard = lock if (lock is not None and hasattr(lock, "__enter__") and hasattr(lock, "__exit__")) else nullcontext()
-        chats: set[str] = set()
-        with guard:
-            for chat in list(getattr(life, "busy", ()) or ()):
-                if chat:
-                    chats.add(str(chat))
-            for chat in list(getattr(life, "_settling", ()) or ()):
-                if chat:
-                    chats.add(str(chat))
-            current = getattr(life, "current", None)
-            if isinstance(current, dict):
-                for chat in list(current.keys()):
-                    if chat:
-                        chats.add(str(chat))
-            queued = getattr(life, "_queued", None)
-            if isinstance(queued, dict):
-                for row in list(queued.values()):
-                    if isinstance(row, dict) and row.get("started") and row.get("chat"):
-                        chats.add(str(row["chat"]))
-        rows += [{"identity": name, "chat": chat} for chat in sorted(chats)]
+    tele_busy = _telemetry(server, "busy")
+    if isinstance(tele_busy, list):
+        for item in tele_busy:
+            if isinstance(item, dict):
+                rows.append(dict(item))
     running = getattr(server, "running", None)
     if callable(running) and running():
         rows.append({"session": True})
@@ -153,28 +154,9 @@ def busy(server) -> list:
 
 
 def owner_active(server, now: float | None = None) -> bool:
-    """True when any live identity currently observes active physical owner input."""
-    try:
-        from harness.sdk import authority as safety
-
-        owner_seconds = float(getattr(safety, "OWNER_SECONDS", 2.0))
-    except Exception:
-        owner_seconds = 2.0
-    service = (getattr(server, "background", None) or {}).get("agent")
-    for life in list((getattr(service, "lives", None) or {}).values()):
-        if not getattr(life, "alive", True):
-            continue
-        facts = getattr(life, "facts", None)
-        if not isinstance(facts, dict) or not facts.get("owner_active"):
-            continue
-        desktop_seen = facts.get("desktop_input_seen")
-        if desktop_seen is not None:
-            clock = getattr(life, "clock", None)
-            t = float(now) if now is not None else (float(clock()) if callable(clock) else time.time())
-            if t - float(desktop_seen) >= owner_seconds:
-                continue
-        return True
-    return False
+    """True when an optional registered telemetry provider reports active physical user input."""
+    got = _telemetry(server, "owner_active", now=now)
+    return bool(got)
 
 
 def _build_number(pre: str) -> int | None:
@@ -253,21 +235,8 @@ def _clear_guard(server) -> None:
         pass
 
 
-def _find_life(server, identity: str | None = None):
-    service = (getattr(server, "background", None) or {}).get("agent")
-    lives = getattr(service, "lives", None)
-    if not isinstance(lives, dict) or not lives:
-        return None
-    if identity and identity in lives and getattr(lives[identity], "alive", True):
-        return lives[identity]
-    for life in lives.values():
-        if getattr(life, "alive", True):
-            return life
-    return None
-
-
 def _trip_circuit_breaker(server, guard: dict, running_version: str) -> dict:
-    """Auto-disable `app.agent_self_update`, clear guard, and notify the owner in main chat."""
+    """Auto-disable `app.agent_self_update`, clear guard, and emit a host update event."""
     target = str(guard.get("target_version") or "")
     attempts = int(guard.get("attempts") or 0)
     identity = guard.get("identity")
@@ -283,32 +252,23 @@ def _trip_circuit_breaker(server, guard: dict, running_version: str) -> dict:
         "chat": chat,
         "reason": str(guard.get("reason") or ""),
     }
-    life = _find_life(server, identity)
-    if life is not None:
-        fn = getattr(life, "notify_self_update_tripped", None)
-        if callable(fn):
-            try:
-                fn(info)
-            except Exception:
-                pass
+    _emit_system_event(server, "host.update.available", info)
     return info
 
 
 def reconcile_self_update_guard(server, *, current_version: str | None = None, force: bool = False) -> dict | None:
     """Inspect `self-update-guard.json` after a restart.
 
-    - If the running version reached `target_version`, clears the guard and wakes the initiating
-      chat with a `resumed_after_restart` (`self_update=True`) event.
+    - If the running version reached `target_version`, clears the guard and emits a standard
+      `host.update.available` system event.
     - If `target_version` was NOT reached after `MAX_FAILED_ATTEMPTS` restarts, trips the L4
-      circuit breaker: sets `app.agent_self_update = false`, clears the guard, and notifies the
-      owner in `main`.
+      circuit breaker: sets `app.agent_self_update = false`, clears the guard, and emits an event.
     """
     path = _guard_path(server)
     if path is None:
         return None
     key = str(path.resolve())
     succeeded_info: dict | None = None
-    succeeded_life = None
     trip_guard: dict | None = None
     trip_running = ""
 
@@ -332,14 +292,7 @@ def reconcile_self_update_guard(server, *, current_version: str | None = None, f
             # Wait until the desktop shell reports its current version on boot.
             return None
 
-        # If the agent background service exists in this host, wait until the initiating identity's
-        # Life has started so the post-restart wakeup or owner alert is never dropped during boot.
-        service = (getattr(server, "background", None) or {}).get("agent")
         identity = guard.get("identity")
-        life = _find_life(server, identity)
-        if service is not None and life is None:
-            return None
-
         target = str(guard.get("target_version") or "")
         if _version_reached(running, target):
             _clear_guard(server)
@@ -353,7 +306,6 @@ def reconcile_self_update_guard(server, *, current_version: str | None = None, f
                 "chat": str(guard.get("chat") or "main"),
                 "reason": str(guard.get("reason") or ""),
             }
-            succeeded_life = life
         else:
             attempts = int(guard.get("attempts") or 0)
             if attempts >= MAX_FAILED_ATTEMPTS:
@@ -375,15 +327,9 @@ def reconcile_self_update_guard(server, *, current_version: str | None = None, f
                     "running_version": running,
                 }
 
-    # Invoke external callbacks strictly after releasing `_lock`.
+    # Emit event strictly after releasing `_lock`.
     if succeeded_info is not None:
-        if succeeded_life is not None:
-            fn = getattr(succeeded_life, "notify_self_update_resumed", None)
-            if callable(fn):
-                try:
-                    succeeded_info["woken"] = bool(fn(succeeded_info["chat"], succeeded_info))
-                except Exception:
-                    succeeded_info["woken"] = False
+        _emit_system_event(server, "host.update.available", succeeded_info)
         return succeeded_info
 
     if trip_guard is not None:
@@ -436,8 +382,17 @@ def shell_report(server, state) -> dict:
     global _pending
     state = state if isinstance(state, dict) else {}
     now = time.time()
+    prev_phase = None
     with _lock:
+        if isinstance(_shell.get("state"), dict):
+            prev_phase = _shell["state"].get("phase")
         _shell.update(state=state, seen=now)
+    if state.get("phase") == "ready" and prev_phase != "ready":
+        _emit_system_event(
+            server,
+            "host.update.available",
+            {"phase": "ready", "version": state.get("version"), "current": state.get("current")},
+        )
     # Reconcile any prior self-update guard on boot before deciding on a new restart.
     reconcile_self_update_guard(server, current_version=state.get("current"))
     at_work = busy(server)

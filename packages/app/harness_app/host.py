@@ -51,50 +51,190 @@ def _one(body, key, default=None):
     return value[0] if isinstance(value, list) else value
 
 
-def _agent(name):
-    """The agent package's API handler `name`, or None when that package is not here."""
-    for package, module in sdk.hosts():
-        if package.name == "agent":
-            return (getattr(module, "api", None) or {}).get(name)
+def _platform(server):
+    """Unified AppPlatform instance mounted on the session host, or None."""
+    return getattr(server, "platform", None)
+
+
+def _telemetry(server, name: str = "agent"):
+    """Optional read-only runtime telemetry provider voluntarily registered on the host."""
+    providers = getattr(server, "telemetry_providers", None)
+    if isinstance(providers, dict):
+        return providers.get(name)
     return None
 
 
-def _life(server, identity):
-    service = (getattr(server, "background", None) or {}).get("agent")
-    if service is None:
-        return None
-    try:
-        return service.life(identity)
-    except Exception:
-        return None
+def _effective_principal(server):
+    principal = sdk.current_principal()
+    if principal is not None:
+        return principal
+    actor_id = sdk.active_actor_id(server)
+    return sdk.Principal(
+        participant_id=actor_id,
+        display_name=actor_id,
+        permissions=frozenset(sdk.PERMISSIONS),
+        token_id="local",
+    )
+
+
+def _agents_root(server) -> Path:
+    plat = _platform(server)
+    if plat is not None:
+        return plat.partners.agents_dir()
+    app_obj = getattr(server, "app", None)
+    base = Path(getattr(app_obj, "directory", None) or getattr(server, "root", None) or sdk.data())
+    return base / "agents"
 
 
 def _identity_row(server, identity):
-    rows = (_agent("identities") or (lambda server, body: []))(server, {})
-    chosen = identity or next((row["id"] for row in rows if row.get("current")), None)
-    row = next((row for row in rows if row["id"] == chosen), None)
-    if row is None:
-        raise ValueError(f"no identity {chosen!r}")
-    return row
+    plat = _platform(server)
+    if plat is not None:
+        try:
+            return plat.partners.get_partner_row(identity)
+        except ValueError:
+            pass
+    # Lightweight test stubs may expose `server.identities` directly.
+    stub_rows = getattr(server, "identities", None)
+    if isinstance(stub_rows, list) and stub_rows:
+        chosen = identity or next((row["id"] for row in stub_rows if row.get("current")), stub_rows[0].get("id"))
+        row = next((row for row in stub_rows if row.get("id") == chosen), None)
+        if row is not None:
+            return row
+    # Pure stdlib disk fallback under `<root>/agents/<id>/`.
+    agents_dir = _agents_root(server)
+    if identity:
+        clean = str(identity).strip()
+        if clean and "/" not in clean and "\\" not in clean and ".." not in clean:
+            folder = agents_dir / clean
+            if folder.is_dir():
+                ident_json = {}
+                try:
+                    raw = json.loads((folder / "identity.json").read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        ident_json = raw
+                except (OSError, ValueError):
+                    pass
+                return {
+                    "id": clean,
+                    "partner_id": clean,
+                    "name": str(ident_json.get("name") or clean),
+                    "folder": str(folder),
+                    "avatar_preset": str(ident_json.get("avatar_preset") or "ghost-cyan"),
+                    "has_avatar": (folder / "avatar.png").is_file(),
+                    "avatar_mtime": float((folder / "avatar.png").stat().st_mtime) if (folder / "avatar.png").is_file() else 0.0,
+                }
+        raise ValueError(f"no identity {identity!r}")
+    if agents_dir.is_dir():
+        for entry in sorted(agents_dir.iterdir()):
+            if entry.is_dir() and not entry.name.startswith("."):
+                return _identity_row(server, entry.name)
+    raise ValueError(f"no identity {identity!r}")
 
 
-def _elsewhere() -> list:
+def _places_map(server, identity: str) -> dict[str, dict]:
+    """Read `<data>/agents/<identity>/places.json` (plus optional telemetry overlay)."""
+    plat = _platform(server)
+    out = plat.partners.read_places_map(identity) if plat is not None else {}
+    if not out:
+        try:
+            folder = Path(_identity_row(server, identity)["folder"])
+            pfile = folder / "places.json"
+            if pfile.is_file() and not pfile.is_symlink():
+                raw = json.loads(pfile.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    out = {str(e["id"]): dict(e) for e in raw if isinstance(e, dict) and e.get("id")}
+                elif isinstance(raw, dict):
+                    out = {str(k): {"id": str(k), **v} for k, v in raw.items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            out = {}
+    provider = _telemetry(server, "agent")
+    if callable(provider):
+        try:
+            snap = provider("places", identity=identity)
+            if isinstance(snap, dict):
+                for pid, prow in snap.items():
+                    if isinstance(prow, dict):
+                        out.setdefault(str(pid), dict(prow))
+        except Exception:
+            pass
+    return out
+
+
+def _chat_meta(server, identity: str, chat: str | None) -> dict:
+    if not chat:
+        return {}
+    plat = _platform(server)
+    if plat is not None:
+        meta = plat.partners.read_chat_meta(identity, chat)
+        if meta:
+            return meta
     try:
-        from harness_agent.identity.take import found_elsewhere
-    except ImportError:
-        return []
-    return found_elsewhere()
+        folder = Path(_identity_row(server, identity)["folder"])
+        if "/" not in chat and "\\" not in chat and ".." not in chat:
+            mfile = folder / "sessions" / str(chat) / "meta.json"
+            if mfile.is_file() and not mfile.is_symlink():
+                raw = json.loads(mfile.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return raw
+    except (OSError, ValueError):
+        pass
+    provider = _telemetry(server, "agent")
+    if callable(provider):
+        try:
+            snap = provider("chat_meta", identity=identity, chat=chat)
+            if isinstance(snap, dict):
+                return snap
+        except Exception:
+            pass
+    return {}
+
+
+def _workspace_dir_for(server, identity: str) -> Path | None:
+    plat = _platform(server)
+    if plat is not None:
+        ws = plat.partners.workspace_dir(identity)
+        if ws is not None:
+            return ws
+    try:
+        folder = Path(_identity_row(server, identity)["folder"])
+        for cand in (folder / "workspace", folder.parent.parent / "workspaces" / str(identity)):
+            if cand.is_dir():
+                return cand
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _elsewhere(server=None) -> list:
+    """Pure local directory probe for external agent profiles (or optional telemetry provider)."""
+    provider = _telemetry(server, "elsewhere") if server is not None else None
+    if callable(provider):
+        try:
+            found = provider("list")
+            if isinstance(found, list):
+                return found
+        except Exception:
+            pass
+    home = Path.home()
+    found = []
+    for kind, label, folder in (
+        ("openclaw", "OpenClaw", home / ".openclaw"),
+        ("hermes", "Hermes", home / ".hermes"),
+    ):
+        if folder.is_dir():
+            found.append({"kind": kind, "name": label, "folder": str(folder)})
+    return found
 
 
 def elsewhere(server, body):
-    """The OpenClaw and Hermes agents on this computer ("bring it over"); POST {kind}: a new
-    identity from one: persona, memory and skills, never its channel tokens or keys."""
+    """Detect external agent profiles on this computer; POST {kind}: import via optional provider."""
     kind = _one(body, "kind")
     if kind:
-        from harness_agent.identity.take import import_from
-
-        return import_from(str(kind))
-    return {"found": _elsewhere()}
+        provider = _telemetry(server, "elsewhere")
+        if callable(provider):
+            return provider("import", kind=str(kind))
+        raise ValueError(f"import provider for {kind!r} is not installed")
+    return {"found": _elsewhere(server)}
 
 
 def persona(server, body):
@@ -115,15 +255,30 @@ def persona(server, body):
 
 
 def avatar(server, body):
-    """Proxy GET/POST /api/app/avatar to the agent package's avatar SSOT handler."""
-    fn = _agent("avatar")
-    if fn is None:
-        raise ValueError("agent package is not available")
-    return fn(server, body)
+    """Serve or update a partner's avatar via AppPlatform PartnerService."""
+    plat = _platform(server)
+    if plat is None:
+        raise ValueError("partner service is not available")
+    partner_id = str(_one(body, "identity") or _one(body, "partner_id") or "").strip()
+    if not partner_id:
+        partner_id = _identity_row(server, None)["id"]
+    if body.get("data") is not None:
+        principal = _effective_principal(server)
+        raw = body["data"]
+        if isinstance(raw, str):
+            import base64
+
+            raw = base64.b64decode(raw)
+        return plat.partners.put_avatar(principal, partner_id, bytes(raw))
+    found = plat.partners.get_avatar(partner_id)
+    if found is None:
+        raise ValueError(f"no avatar for {partner_id!r}")
+    blob, mime = found
+    return file_response(blob, mime, f"{partner_id}.png")
 
 
 def moments(server, body):
-    """Pass authenticated participant requests to the moments service. GET supplies string parameters only."""
+    """Delegate authenticated participant requests to `server.platform.moments`."""
     sdk.require_permission("moments.use", target="moments", server=server)
     actor = sdk.active_actor_id(server)
     request = dict(body)
@@ -133,15 +288,16 @@ def moments(server, body):
             raise ValueError("unknown moments operation")
         request["actor_id"] = actor
     else:
-        if set(request) - {"viewer", "identity", "before", "limit"}:
+        if set(request) - {"viewer", "identity", "before", "limit", "author_id", "cursor"}:
             raise ValueError("use a JSON POST to change moments")
         request["viewer"] = actor
-    fn = _agent("moments")
-    if fn is None:
+    plat = _platform(server)
+    if plat is None:
         if writing:
             raise ValueError("moments service is unavailable")
         return {"available": False}
-    return _pictures_by_address(fn(server, request))
+    principal = _effective_principal(server)
+    return _pictures_by_address(plat.moments.legacy_dispatch(principal, request))
 
 
 def _pictures_by_address(answer):
@@ -165,16 +321,19 @@ def _pictures_by_address(answer):
 
 
 def moment_media(server, body):
-    fn = _agent("moment_media")
-    if fn is None:
+    plat = _platform(server)
+    if plat is None:
         raise ValueError("moments service is unavailable")
-    return fn(server, body)
+    found = plat.moments.read_media(str(_one(body, "name") or ""))
+    if found is None:
+        raise sdk.Problem("no such picture", "refresh Moments", code="no_moment_media")
+    return (*found, [("X-Content-Type-Options", "nosniff"),
+                     ("Cache-Control", "private, max-age=31536000, immutable")])
 
 
 def artifact_preview(server, body):
-    """Look up a share by its source ID only. Visibility and file authorization live in agent."""
+    """Look up a share by its source ID only via `server.platform.browser.get_shared_preview`."""
     sdk.require_any_permission(("moments.use", "talk.use"), target="artifact_preview", server=server)
-    viewer = sdk.active_actor_id(server)
     fields = set(body) - {"viewer"}
     if fields not in ({"moment_id"}, {"message_id"}):
         raise ValueError("expected one share source")
@@ -184,8 +343,9 @@ def artifact_preview(server, body):
             or not re.fullmatch(r"[\w-][\w.:-]{0,255}", ref)):
         raise ValueError("invalid share ID")
 
-    lookup = _agent("artifact_preview")
-    result = lookup(server, {"viewer": viewer, key: ref}) if lookup else None
+    plat = _platform(server)
+    principal = _effective_principal(server)
+    result = plat.browser.get_shared_preview(principal, **{key: ref}) if plat is not None else None
     # Keep local URIs, raw HTML, file bodies and internal error details out of the desktop response.
     data = {"ok": False}
     if not isinstance(result, dict) or result.get("error") == "browser_object_unavailable":
@@ -272,30 +432,24 @@ def skill(server, body):
 
 
 def _place_folder(server, identity, chat, *, place_id=None):
-    life = _life(server, identity)
-    if life is None:
-        return None
+    places = _places_map(server, identity)
     if chat:
-        meta = life.chats.meta(chat)
+        meta = _chat_meta(server, identity, chat)
         pid = meta.get("place")
-        copy_folder = (meta.get("copy") or {}).get("folder")
+        copy_folder = (meta.get("copy") or {}).get("folder") if isinstance(meta.get("copy"), dict) else None
     else:
         pid = place_id
         copy_folder = None
-    place = life.places.get(pid) if pid else None
-    row = getattr(place, "row", None) or {}
-    folder = row.get("folder") if row.get("kind") == "folder" else None
+    row = places.get(str(pid)) if pid else None
+    folder = row.get("folder") if isinstance(row, dict) and row.get("kind") == "folder" else None
     if folder and copy_folder:
         folder = copy_folder  # this chat works in an isolated copy of the project
-    if folder and Path(folder).is_dir():
-        return Path(folder)
+    if folder and Path(str(folder)).is_dir():
+        return Path(str(folder))
     if not pid and chat:
-        try:
-            ws = life.identity.workspace_dir(create=(chat == "main"))
-            if ws.is_dir():
-                return ws
-        except (OSError, ValueError):
-            return None
+        ws = _workspace_dir_for(server, identity)
+        if ws is not None and ws.is_dir():
+            return ws
     return None
 
 
@@ -414,12 +568,16 @@ def about(server, body):
     workspace = None
     workspaces_root = None
     try:
-        from harness_agent.memory.state import Identity
-
-        ident = Identity(row["id"], create=False)
-        fingerprint = ident.to_dict(verbose=True).get("fingerprint")
-        workspace = ident.workspace_snapshot()
-        workspaces_root = str((ident.root.parent / "workspaces").resolve())
+        folder = Path(row["folder"])
+        ident_file = folder / "identity.json"
+        if ident_file.is_file():
+            ident_data = json.loads(ident_file.read_text(encoding="utf-8"))
+            if isinstance(ident_data, dict):
+                fingerprint = ident_data.get("fingerprint")
+        ws = _workspace_dir_for(server, row["id"])
+        if ws is not None:
+            workspace = {"path": str(ws.resolve()), "exists": ws.is_dir()}
+        workspaces_root = str((folder.parent.parent / "workspaces").resolve())
     except Exception:
         fingerprint = None
         workspace = None
@@ -498,13 +656,10 @@ def _git_status_map(folder: Path) -> dict[str, str]:
 
 
 def _place_ssh(server, identity, chat, *, place_id=None) -> dict | None:
-    life = _life(server, identity)
-    if life is None:
-        return None
-    pid = life.chats.meta(chat).get("place") if chat else place_id
-    place = life.places.get(pid) if pid else None
-    row = getattr(place, "row", None) or {}
-    return dict(row) if row.get("kind") == "ssh" else None
+    places = _places_map(server, identity)
+    pid = _chat_meta(server, identity, chat).get("place") if chat else place_id
+    row = places.get(str(pid)) if pid else None
+    return dict(row) if isinstance(row, dict) and row.get("kind") == "ssh" else None
 
 
 def _ssh_client(ssh_row: dict):
@@ -554,13 +709,11 @@ def ssh_probe(server, body):
     recent: list[str] = []
     try:
         row = _identity_row(server, _one(body, "identity"))
-        life = _life(server, row["id"])
-        if life is not None:
-            for pl in (getattr(life, "places", None) or {}).values():
-                if getattr(pl, "kind", None) == "ssh" and pl.row.get("target") == spec["target"]:
-                    f = str(pl.row.get("folder") or "").strip()
-                    if f and f not in recent:
-                        recent.append(f)
+        for pl in _places_map(server, row["id"]).values():
+            if pl.get("kind") == "ssh" and pl.get("target") == spec["target"]:
+                f = str(pl.get("folder") or "").strip()
+                if f and f not in recent:
+                    recent.append(f)
     except Exception:
         pass
     return {"ok": True, "spec": spec, "recent_folders": recent, **info}
@@ -695,22 +848,16 @@ def _clean_local_ref(raw: str) -> tuple[str, bool]:
     return norm, is_abs
 
 
-def _is_private_chat_for_files(life, chat: str | None) -> bool:
-    if life is None or not chat:
+def _is_private_chat_for_files(server, identity: str, chat: str | None) -> bool:
+    if not chat:
         return True
-    try:
-        meta = life.chats.meta(chat) or {}
-    except Exception:
-        meta = {}
+    meta = _chat_meta(server, identity, chat)
     if meta.get("kind") == "room":
         return False
-    levels = getattr(life, "levels", None)
-    if isinstance(levels, dict) and levels.get(chat) == "other":
-        return False
     pid = meta.get("place")
-    place = (getattr(life, "places", None) or {}).get(pid) if pid else None
-    row = getattr(place, "row", None) or {}
-    if row.get("kind") == "space":
+    places = _places_map(server, identity)
+    row = places.get(str(pid)) if pid else None
+    if isinstance(row, dict) and row.get("kind") == "space":
         return False
     return True
 
@@ -718,8 +865,7 @@ def _is_private_chat_for_files(life, chat: str | None) -> bool:
 def _authorized_local_roots(server, identity: str, chat: str | None, *, place_id: str | None = None):
     """Return `(primary_root, secondary_roots)` where `secondary_roots` are `(kind, Path)` tuples."""
     primary = _place_folder(server, identity, chat, place_id=place_id)
-    life = _life(server, identity)
-    if not _is_private_chat_for_files(life, chat):
+    if not _is_private_chat_for_files(server, identity, chat):
         return primary, []
     seen = set()
     if primary is not None:
@@ -741,21 +887,15 @@ def _authorized_local_roots(server, identity: str, chat: str | None, *, place_id
         seen.add(resolved)
         secondary.append((kind, resolved))
 
-    if life is not None and getattr(life, "identity", None) is not None:
-        try:
-            _add("workspace", life.identity.workspace_dir(create=False))
-        except (OSError, ValueError):
-            pass
+    _add("workspace", _workspace_dir_for(server, identity))
     if chat:
         try:
             _add("artifacts", _artifacts_dir(server, identity, chat))
         except (OSError, ValueError):
             pass
-    if life is not None:
-        for pid, pobj in (getattr(life, "places", None) or {}).items():
-            row = getattr(pobj, "row", None) or {}
-            if row.get("kind") == "folder" and row.get("folder"):
-                _add(f"place:{pid}", Path(str(row["folder"])))
+    for pid, row in _places_map(server, identity).items():
+        if row.get("kind") == "folder" and row.get("folder"):
+            _add(f"place:{pid}", Path(str(row["folder"])))
     return primary, secondary
 
 
@@ -1192,14 +1332,15 @@ def place_changes(server, body):
                 pass
         files.append({"path": rel, "status": code, "added": added, "removed": removed, "diff": diff_text})
     worktree = {"is_worktree": False}
-    life = _life(server, identity)
-    if life is not None and chat:
-        try:
-            from harness_agent.places import places as agent_places
-
-            worktree = agent_places.worktree_status(life.chats.meta(chat))
-        except Exception:
-            pass
+    if chat:
+        meta = _chat_meta(server, identity, chat)
+        copy = meta.get("copy") if isinstance(meta.get("copy"), dict) else None
+        if copy and copy.get("folder"):
+            worktree = {
+                "is_worktree": True,
+                "folder": str(copy.get("folder")),
+                "branch": str(copy.get("branch") or ""),
+            }
     return {"folder": root.name, "root": str(root), "branch": branch, "files": files, "worktree": worktree}
 
 
@@ -1371,34 +1512,24 @@ def pick_file(server, body):
 def rules(server, body):
     """GET/POST {identity, chat?, scope?, file?, text?, action?, mem_scope?, place?}:
     read or edit Global, Project, Persona, and Scoped Memory files."""
-    from harness_agent.memory.state import Identity
-
     row = _identity_row(server, _one(body, "identity"))
     chat = _one(body, "chat") or None
     raw_place = _one(body, "place") or None
     identity_dir = Path(row["folder"])
     global_dir = sdk.home()
-    life = _life(server, row["id"])
-    places_map = getattr(life, "places", None) or {}
+    places_map = _places_map(server, row["id"])
     if chat:
-        meta = life.chats.meta(chat) if (life is not None and hasattr(life, "chats")) else {}
+        meta = _chat_meta(server, row["id"], chat)
         place_id = meta.get("place") if isinstance(meta, dict) else None
         project_dir = _place_folder(server, row["id"], chat)
     else:
         place_id = raw_place if raw_place in places_map else None
         project_dir = _place_folder(server, row["id"], None, place_id=place_id)
     place_titles = {}
-    for pid, pobj in places_map.items():
-        prow = getattr(pobj, "row", None) or {}
+    for pid, prow in places_map.items():
         raw_title = str(prow.get("title") or pid)
         place_titles[pid] = raw_title.split("·", 1)[1].strip() if raw_title.lower().startswith("folder") and "·" in raw_title else raw_title
     place_title = place_titles.get(place_id) or (project_dir.name if project_dir else place_id)
-    identity_obj = getattr(life, "identity", None) if life is not None else None
-    if identity_obj is None:
-        try:
-            identity_obj = Identity(row["id"], root=identity_dir.parent, create=False)
-        except Exception:
-            identity_obj = None
 
     all_projects = []
     seen_proj_dirs = set()
@@ -1410,14 +1541,13 @@ def rules(server, body):
             "folder": project_dir,
             "active": True,
         })
-    for pid, pobj in places_map.items():
-        if getattr(pobj, "kind", None) != "folder":
+    for pid, prow in places_map.items():
+        if prow.get("kind") != "folder":
             continue
-        prow = getattr(pobj, "row", None) or {}
         raw_f = prow.get("folder")
         if not raw_f:
             continue
-        pdir = Path(raw_f)
+        pdir = Path(str(raw_f))
         if not pdir.is_dir():
             continue
         resolved = str(pdir.resolve())
@@ -1451,28 +1581,25 @@ def rules(server, body):
         elif scope == "persona" and name in PERSONA:
             (identity_dir / name).write_text(str(body["text"]), encoding="utf-8")
         elif scope in ("memory", "memory_archive") and name.endswith(".md") and not name.startswith("."):
-            if identity_obj is None:
-                raise ValueError(f"identity {row['id']!r} is not initialized")
+            mem_root = identity_dir / "memory"
+            arch_root = mem_root / "archive"
             is_arch = (scope == "memory_archive") or bool(body.get("archived"))
+            src_folder = arch_root if is_arch else mem_root
+            target_mem = src_folder / name
             if action == "delete":
-                identity_obj.delete_memory_file(name, archived=is_arch)
+                if target_mem.is_file() and not target_mem.is_symlink():
+                    target_mem.unlink()
             elif action == "archive":
-                identity_obj.archive_memory(
-                    file=name,
-                    expected=identity_obj.memory()["revision"],
-                    reason=sdk.active_actor_id(server),
-                )
+                arch_root.mkdir(parents=True, exist_ok=True)
+                if (mem_root / name).is_file():
+                    shutil.move(str(mem_root / name), str(arch_root / name))
             elif action == "restore":
-                identity_obj.restore_memory(file=name, expected=identity_obj.memory()["revision"])
+                mem_root.mkdir(parents=True, exist_ok=True)
+                if (arch_root / name).is_file():
+                    shutil.move(str(arch_root / name), str(mem_root / name))
             else:
-                mem_scope = body.get("mem_scope")
-                mem_place = body.get("place") if mem_scope == "project" else None
-                if mem_scope == "project" and not mem_place:
-                    mem_place = place_id
-                mem_vis = body.get("visibility")
-                identity_obj.save_memory_file(
-                    name, str(body["text"]), scope=mem_scope, place=mem_place, visibility=mem_vis,
-                )
+                src_folder.mkdir(parents=True, exist_ok=True)
+                target_mem.write_text(str(body["text"]), encoding="utf-8")
         elif scope == "project" and name in ("AGENTS.md", "CLAUDE.md"):
             if is_worktree_copy and raw_place == active_place_id:
                 write_project_dir = project_dir
@@ -1528,74 +1655,32 @@ def rules(server, body):
 
     mem_dir = identity_dir / "memory"
     arch_dir = mem_dir / "archive"
-    mount_index: dict[str, list[dict]] = {}
-    try:
-        from harness_agent.tree.reactions import Tree
-        from harness_agent.memory.state import classify_memory_provenance
-
-        live_life = _life(server, row["id"])
-        live_tree = getattr(live_life, "tree", None) if live_life is not None else None
-        tree_obj = live_tree if (live_tree is not None and hasattr(live_tree, "memory_mount_index")) else Tree(identity_obj)
-        if hasattr(tree_obj, "memory_mount_index"):
-            mount_index = tree_obj.memory_mount_index()
-    except Exception:
-        classify_memory_provenance = None
-
     for archived_flag, scope_name, folder in ((False, "memory", mem_dir), (True, "memory_archive", arch_dir)):
         if not folder.is_dir():
             continue
-        parsed_rows = identity_obj._all_entries(archived=archived_flag) if hasattr(identity_obj, "_all_entries") else []
-        by_file = {r["file"]: r for r in parsed_rows}
         mem_rows = []
         for path in sorted(folder.glob("*.md")):
-            info = by_file.get(path.name) or {}
-            title = info.get("key") or path.stem
-            updated = float(info.get("updated") or path.stat().st_mtime)
-            mscope = info.get("scope", "private")
-            mvis = info.get("visibility", "shared")
-            mplace = info.get("place")
-            mchat = info.get("chat")
-            prov = (
-                classify_memory_provenance(
-                    {
-                        "key": title,
-                        "scope": mscope,
-                        "tier": "archive" if archived_flag else "core",
-                    },
-                    mount_index,
-                )
-                if callable(classify_memory_provenance)
-                else {"why_loaded": "archived" if archived_flag else f"always_hot:{'global' if mscope == 'private' else mscope}", "mounted_by": []}
-            )
+            updated = float(path.stat().st_mtime)
             extra = {
-                "mem_scope": mscope,
-                "visibility": mvis,
+                "mem_scope": "private",
+                "visibility": "shared",
                 "tier": "archive" if archived_flag else "core",
-                "why_loaded": prov["why_loaded"],
-                "mounted_by": prov["mounted_by"],
-                **({"place": mplace, "place_title": place_titles.get(mplace) or mplace} if mplace else {}),
-                **({"chat": mchat} if mchat else {}),
+                "why_loaded": "archived" if archived_flag else "always_hot:global",
+                "mounted_by": [],
                 **({"archived": True} if archived_flag else {}),
-                **({"archive_reason": info["archive_reason"]} if info.get("archive_reason") else {}),
                 "updated": updated,
             }
-            mem_rows.append((updated, _entry(scope_name, folder, path.name, title=title, readonly=archived_flag, extra=extra)))
+            mem_rows.append((updated, _entry(scope_name, folder, path.name, title=path.stem, readonly=archived_flag, extra=extra)))
         mem_rows.sort(key=lambda pair: -pair[0])
         items.extend(entry for _, entry in mem_rows)
 
-    mem_stats = {}
-    if hasattr(identity_obj, "memory_context"):
-        try:
-            mem_stats = identity_obj.memory_context(chat=chat or "main", place=place_id, private=True).get("stats") or {}
-        except Exception:
-            mem_stats = {}
     return {
         "identity": row["id"],
         "project": project_dir.name if project_dir else None,
         "place": place_id,
         "place_title": place_title,
         "projects": projects_payload,
-        "memory_stats": mem_stats,
+        "memory_stats": {},
         "files": items,
     }
 
@@ -1760,14 +1845,14 @@ def _resolve_preview_target(server, identity: str, chat: str | None, place_id: s
         rel_cand = "."
 
     # 1. Explicit workspace/ or artifacts/ prefix (works whether workspace is primary on `main` or secondary on project chats)
-    life = _life(server, identity)
     ws_root: Path | None = None
-    if life is not None and getattr(life, "identity", None) is not None:
+    cand_ws = _workspace_dir_for(server, identity)
+    if cand_ws is not None:
         try:
-            cand_ws = life.identity.workspace_dir(create=False).resolve()
-            if cand_ws.is_dir():
-                ws_root = cand_ws
-        except (OSError, ValueError):
+            resolved_ws = cand_ws.resolve()
+            if resolved_ws.is_dir():
+                ws_root = resolved_ws
+        except OSError:
             ws_root = None
 
     if ws_root is not None and (rel_cand == "workspace" or rel_cand.startswith("workspace/")):
