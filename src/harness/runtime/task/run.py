@@ -4309,7 +4309,7 @@ class TaskRun:
                         batch_errors.append(f"python: {note[:120]}")
                         self.reason = "rejected"
                         continue
-                if not self._approved(code):
+                if not self._approved(code, call_id=call_id):
                     _append_tool_result(call_id, name, "Program was not approved by the user; nothing ran.")
                     batch_errors.append("python: not approved")
                     self.reason = "rejected"
@@ -5152,7 +5152,7 @@ class TaskRun:
                 self.trace.emit("model_text", call=call, kind=kind, text=pending.pop(kind))
         return on_text
 
-    def _approved(self, program: str) -> bool:
+    def _approved(self, program: str, *, call_id: str = "") -> bool:
         """Under the confirmation policy always: wait for the user's verdict on the
         program; a rejection goes to the model as the user's answer and nothing runs."""
         if self.confirmation != "always":
@@ -5174,6 +5174,9 @@ class TaskRun:
             self._decision = None
         self.trace.emit("confirmation", id=identifier, accepted=accepted, reason=reason)
         if accepted:
+            if reason.strip():
+                step = f"tool call {call_id}" if call_id else "this program"
+                self._came_to(f"The user approved {step} with this note: {reason}")
             return True
         self._came_to("The user rejected this program, so nothing ran." + (f" Their reason: {reason}" if reason else ""))
         self.reason = "rejected"
