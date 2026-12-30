@@ -27,6 +27,7 @@ from harness_agent.world.model import ModelBackend, ModelOutput, WorldModel
 from harness_agent.world.object import ObjectView, ProgramSpec
 from harness_agent.world.permissions import PermissionPolicy
 from harness_agent.world.quota import QuotaController, QuotaPolicy, QuotaSnapshot
+from harness_agent.world.signal_types import SignalFieldStrategy
 from harness_agent.world.world import BootCall, DispatchResult, World
 
 
@@ -51,6 +52,7 @@ class AgentWorldRuntime:
         approval_decider: Callable[[str | None, ObjectView, str, dict[str, Any]], bool] | None = None,
         extra_handlers: Mapping[str, ProgramHandler] | None = None,
         extra_agent_programs: Mapping[str, ProgramSpec | dict[str, Any]] | None = None,
+        signal_strategy: SignalFieldStrategy | None = None,
     ) -> None:
         if not isinstance(participant_id, str) or not participant_id.strip():
             raise WorldError("participant_id must be a non-empty string", code="invalid_participant_id")
@@ -82,6 +84,7 @@ class AgentWorldRuntime:
             root_dir=self.root_dir,
             handlers=handlers,
             approval_decider=approval_decider,
+            signal_strategy=signal_strategy,
         )
         self.clock: WorldClock = WorldClock(
             self.world,

@@ -172,3 +172,9 @@ class WorldStoppedError(WorldError):
     """Raised when an operation is attempted after the world runtime has been stopped."""
 
     default_code = "world_stopped"
+
+
+class SignalPolicyError(WorldError):
+    """Raised when a signal field strategy violates kernel invariants or returns invalid values."""
+
+    default_code = "signal_policy_error"

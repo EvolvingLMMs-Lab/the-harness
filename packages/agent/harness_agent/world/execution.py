@@ -17,6 +17,7 @@ from harness_agent.world.errors import (
     PathError,
     PermissionDeniedError,
     ProgramError,
+    SignalPolicyError,
     WorldError,
 )
 from harness_agent.world.object import (
@@ -25,6 +26,7 @@ from harness_agent.world.object import (
     validate_json_value,
 )
 from harness_agent.world.permissions import PermissionPolicy
+from harness_agent.world.signal_types import LocalField
 
 EventCategory = Literal["app_external", "clock", "signal"]
 VALID_EVENT_CATEGORIES: frozenset[str] = frozenset({"app_external", "clock", "signal"})
@@ -246,6 +248,7 @@ _SAFE_BUILTINS: dict[str, Any] = {
     "ProgramError": ProgramError,
     "InvalidMoveError": InvalidMoveError,
     "EventCategoryError": EventCategoryError,
+    "SignalPolicyError": SignalPolicyError,
 }
 
 
@@ -516,6 +519,15 @@ class _ScriptContextProxy:
     def unregister_wait(self, waiter_id: str) -> bool:
         return self._ops["unregister_wait"](waiter_id)
 
+    def observe_local_field(self) -> LocalField:
+        return self._ops["observe_local_field"]()
+
+    def watch_local_field(self, program_name: str) -> str:
+        return self._ops["watch_local_field"](program_name)
+
+    def unwatch_local_field(self, waiter_id: str) -> bool:
+        return self._ops["unwatch_local_field"](waiter_id)
+
     def call(
         self,
         path: str,
@@ -555,6 +567,9 @@ def _make_script_context_proxy(ctx: ExecutionContext) -> _ScriptContextProxy:
             "create_top_level": ctx.create_top_level,
             "register_wait": ctx.register_wait,
             "unregister_wait": ctx.unregister_wait,
+            "observe_local_field": ctx.observe_local_field,
+            "watch_local_field": ctx.watch_local_field,
+            "unwatch_local_field": ctx.unwatch_local_field,
             "call": ctx.call,
         }
     )
@@ -759,6 +774,20 @@ class ExecutionContext:
         self._ensure_active()
         return self._callbacks["unregister_wait"](waiter_id)
 
+    # -- Strictly local spatial-field perception (clauses 5.4, 4.1) --
+
+    def observe_local_field(self) -> LocalField:
+        self._ensure_active()
+        return self._callbacks["observe_local_field"]()
+
+    def watch_local_field(self, program_name: str) -> str:
+        self._ensure_active()
+        return self._callbacks["watch_local_field"](program_name)
+
+    def unwatch_local_field(self, waiter_id: str) -> bool:
+        self._ensure_active()
+        return self._callbacks["unwatch_local_field"](waiter_id)
+
     # -- Cross-object call via path --
 
     def call(
@@ -912,6 +941,37 @@ def _std_unregister_wait(ctx: ExecutionContext, args: dict[str, Any]) -> bool:
     return ctx.unregister_wait(args["waiter_id"])
 
 
+_FORBIDDEN_LOCAL_FIELD_ARGS: frozenset[str] = frozenset(
+    {"location", "path", "target", "target_location"}
+)
+
+
+def _reject_cross_location_args(handler_name: str, args: dict[str, Any]) -> None:
+    forbidden = sorted(_FORBIDDEN_LOCAL_FIELD_ARGS.intersection(args.keys()))
+    if forbidden:
+        raise IsolationError(
+            f"{handler_name} is strictly bound to current_location and forbids cross-location arguments: {forbidden}"
+        )
+
+
+def _std_observe_local_field(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+    _reject_cross_location_args("std.observe_local_field", args)
+    return ctx.observe_local_field().to_dict()
+
+
+def _std_watch_local_field(ctx: ExecutionContext, args: dict[str, Any]) -> str:
+    _reject_cross_location_args("std.watch_local_field", args)
+    if "program" not in args:
+        raise ProgramError("std.watch_local_field requires 'program'", code="invalid_args")
+    return ctx.watch_local_field(args["program"])
+
+
+def _std_unwatch_local_field(ctx: ExecutionContext, args: dict[str, Any]) -> bool:
+    if "waiter_id" not in args:
+        raise ProgramError("std.unwatch_local_field requires 'waiter_id'", code="invalid_args")
+    return ctx.unwatch_local_field(args["waiter_id"])
+
+
 def _std_call(ctx: ExecutionContext, args: dict[str, Any]) -> Any:
     if "path" not in args or "program" not in args:
         raise ProgramError("std.call requires 'path' and 'program'", code="invalid_args")
@@ -940,6 +1000,9 @@ STANDARD_HANDLERS: dict[str, ProgramHandler] = {
     "std.remove_program": _std_remove_program,
     "std.register_wait": _std_register_wait,
     "std.unregister_wait": _std_unregister_wait,
+    "std.observe_local_field": _std_observe_local_field,
+    "std.watch_local_field": _std_watch_local_field,
+    "std.unwatch_local_field": _std_unwatch_local_field,
     "std.call": _std_call,
     "std.noop": _std_noop,
 }

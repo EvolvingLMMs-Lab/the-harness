@@ -56,6 +56,14 @@ from harness_agent.world.object import (
     validate_object_name,
 )
 from harness_agent.world.permissions import PermissionPolicy, default_permission_policy
+from harness_agent.world.signal_field import SignalFieldEngine
+from harness_agent.world.signal_policy import default_signal_field_strategy
+from harness_agent.world.signal_types import (
+    LOCAL_FIELD_CHANGED_EVENT,
+    LocalField,
+    SignalFieldStrategy,
+    validate_strategy,
+)
 
 WORLD_SCHEMA = "v2-world-layer1"
 _UNSET = object()
@@ -117,11 +125,21 @@ class World:
         approval_decider: Callable[[str | None, ObjectView, str, dict[str, Any]], bool] | None = None,
         max_call_depth: int = 64,
         script_max_steps: int = 10_000,
+        signal_strategy: SignalFieldStrategy | None = None,
+        max_field_cascade_depth: int = 16,
     ) -> None:
         if not isinstance(world_id, str) or not world_id.strip():
             raise WorldError("world_id must be a non-empty string", code="invalid_world_id")
         if max_call_depth < 1:
             raise WorldError("max_call_depth must be >= 1", code="invalid_config")
+        if max_field_cascade_depth < 1:
+            raise WorldError("max_field_cascade_depth must be >= 1", code="invalid_config")
+
+        resolved_strategy = (
+            default_signal_field_strategy()
+            if signal_strategy is None
+            else validate_strategy(signal_strategy)
+        )
 
         self.world_id: str = world_id
         self.root_dir: Path = Path(root_dir).resolve()
@@ -139,6 +157,12 @@ class World:
         self._approval_decider = approval_decider
         self._max_call_depth = int(max_call_depth)
         self._script_max_steps = int(script_max_steps)
+        self._signal_strategy: SignalFieldStrategy = resolved_strategy
+        self._max_field_cascade_depth: int = int(max_field_cascade_depth)
+        self._signal_engine: SignalFieldEngine = SignalFieldEngine(resolved_strategy)
+        self._field_check_pending: bool = False
+        self._draining_local_field: bool = False
+        self._field_callback_local = threading.local()
 
         self._objects: dict[str, WorldObjectRecord] = {}
         self._waiters: dict[str, EventWaiter] = {}
@@ -172,6 +196,14 @@ class World:
     def _set_in_observer(self, value: bool) -> bool:
         prev = self._is_in_observer()
         self._observer_local.active = value
+        return prev
+
+    def _is_in_local_field_callback(self) -> bool:
+        return bool(getattr(self._field_callback_local, "active", False))
+
+    def _set_in_local_field_callback(self, value: bool) -> bool:
+        prev = self._is_in_local_field_callback()
+        self._field_callback_local.active = value
         return prev
 
     # ------------------------------------------------------------------
@@ -227,6 +259,25 @@ class World:
     def state_version(self) -> int:
         with self._lock:
             return self._state_version
+
+    @property
+    def signal_strategy(self) -> SignalFieldStrategy:
+        return self._signal_strategy
+
+    def observe_local_field(self, object_id: str) -> LocalField:
+        """Host/test read-only inspection of the local field at object_id's current_location."""
+        with self._lock:
+            rec = self._objects.get(object_id)
+            if rec is None:
+                raise ObjectNotFoundError(f"Object {object_id!r} does not exist")
+            return self._signal_engine.local_field_at(rec.content.current_location)
+
+    def observe_field_at(self, location_id: str | None) -> LocalField:
+        """Host/test read-only inspection of objective Field(p) at any location vertex p."""
+        with self._lock:
+            if location_id is not None and location_id not in self._objects:
+                raise ObjectNotFoundError(f"Location {location_id!r} does not exist")
+            return self._signal_engine.local_field_at(location_id)
 
     def state_bytes(self) -> bytes:
         """Return canonical UTF-8 JSON bytes representing the exact persisted world state."""
@@ -450,6 +501,8 @@ class World:
             self._next_object_seq = next_obj_seq
             self._booted = True
             self._state_version = 0
+            self._signal_engine.rebuild(self._objects, waiters=self._waiters)
+            self._field_check_pending = False
             self._persist_state_unlocked()
 
             initial_views = [
@@ -789,6 +842,7 @@ class World:
         created_views: list[ObjectView] = []
         moved_info: tuple[ObjectView, str | None, str | None] | None = None
         mutated_views: list[ObjectView] = []
+        error_return: tuple[ExecutionRecord, Exception] | None = None
         try:
             # Release self._lock while running program bodies so concurrent executions can progress (rule 3.5).
             try:
@@ -824,43 +878,44 @@ class World:
                         status="failed",
                         error=wrapped,
                     )
-                return rec, wrapped
+                error_return = (rec, wrapped)
             finally:
                 ctx._deactivate()
 
-            # Commit staged mutations atomically under self._lock.
-            with self._lock:
-                try:
-                    rec, created_views, moved_info, mutated_views = self._commit_frame_unlocked(
-                        frame=frame,
-                        seq=seq,
-                        action_id=action_id,
-                        reason=reason,
-                        cause_id=cause_id,
-                        event_category=event_category,
-                        caller_id=caller_id,
-                        target_path=target_path,
-                        program_name=program_name,
-                        args=args,
-                        result=clean_result,
-                    )
-                except Exception as exc:
-                    wrapped = exc if isinstance(exc, WorldError) else WorldError(str(exc), code="commit_failed")
-                    rec = self._record_failure_unlocked(
-                        seq=seq,
-                        action_id=action_id,
-                        reason=reason,
-                        cause_id=cause_id,
-                        event_category=event_category,
-                        caller_id=caller_id,
-                        target_id=target_id,
-                        target_path=target_path,
-                        program_name=program_name,
-                        args=args,
-                        status="failed",
-                        error=wrapped,
-                    )
-                    return rec, wrapped
+            if error_return is None:
+                # Commit staged mutations atomically under self._lock.
+                with self._lock:
+                    try:
+                        rec, created_views, moved_info, mutated_views = self._commit_frame_unlocked(
+                            frame=frame,
+                            seq=seq,
+                            action_id=action_id,
+                            reason=reason,
+                            cause_id=cause_id,
+                            event_category=event_category,
+                            caller_id=caller_id,
+                            target_path=target_path,
+                            program_name=program_name,
+                            args=args,
+                            result=clean_result,
+                        )
+                    except Exception as exc:
+                        wrapped = exc if isinstance(exc, WorldError) else WorldError(str(exc), code="commit_failed")
+                        rec = self._record_failure_unlocked(
+                            seq=seq,
+                            action_id=action_id,
+                            reason=reason,
+                            cause_id=cause_id,
+                            event_category=event_category,
+                            caller_id=caller_id,
+                            target_id=target_id,
+                            target_path=target_path,
+                            program_name=program_name,
+                            args=args,
+                            status="failed",
+                            error=wrapped,
+                        )
+                        error_return = (rec, wrapped)
         finally:
             with self._lock:
                 if frame in self._all_active_frames:
@@ -871,6 +926,11 @@ class World:
             elif frame in thread_frames:
                 thread_frames.remove(frame)
 
+        if error_return is not None:
+            if depth == 0 and not self._is_in_local_field_callback():
+                self._drain_local_field_notifications()
+            return error_return
+
         # Notify read-only observers outside self._lock after atomic commit.
         for view in created_views:
             self._notify_created(view)
@@ -878,6 +938,10 @@ class World:
             self._notify_moved(*moved_info)
         for view in mutated_views:
             self._notify_mutated(view, rec)
+
+        # Drain edge-triggered local-field notifications iteratively outside self._lock.
+        if depth == 0 and not self._is_in_local_field_callback():
+            self._drain_local_field_notifications()
 
         return rec, None
 
@@ -1185,6 +1249,25 @@ class World:
                     frame.removed_waiter_ids.add(waiter_id)
                 return True
 
+        def _observe_local_field() -> LocalField:
+            with self._lock:
+                loc = _current_location()
+                has_staged = bool(frame.self_ops or frame.created_objects or frame.removed_ids)
+                if not has_staged:
+                    return self._signal_engine.local_field_at(loc)
+                objs = effective_objects_unlocked()
+                return SignalFieldEngine.compute_local_field_snapshot(
+                    self._signal_strategy,
+                    objs,
+                    loc,
+                )
+
+        def _watch_local_field(program_name: str) -> str:
+            return _register_wait("signal", program_name, event_type=LOCAL_FIELD_CHANGED_EVENT)
+
+        def _unwatch_local_field(waiter_id: str) -> bool:
+            return _unregister_wait(waiter_id)
+
         def _call(path: str, program_name: str, call_args: dict[str, Any]) -> Any:
             with self._lock:
                 target_id = resolve_path(
@@ -1239,6 +1322,9 @@ class World:
                 "create_top_level": _create_top_level,
                 "register_wait": _register_wait,
                 "unregister_wait": _unregister_wait,
+                "observe_local_field": _observe_local_field,
+                "watch_local_field": _watch_local_field,
+                "unwatch_local_field": _unwatch_local_field,
                 "call": _call,
             },
         )
@@ -1300,6 +1386,7 @@ class World:
         old_self = self._objects[frame.object_id]
         old_self_dict = old_self.to_dict()
         old_location = old_self.content.current_location
+        old_link_target = old_self.content.link_target
 
         new_self = old_self.clone()
         candidate_objects[frame.object_id] = new_self
@@ -1358,6 +1445,8 @@ class World:
 
         mutated_ids: set[str] = set()
         self_changed = new_self.to_dict() != old_self_dict
+        if self_changed:
+            new_self.revision = old_self.revision + 1
         waiters_changed = candidate_waiters != self._waiters
         if self_changed or waiters_changed:
             mutated_ids.add(frame.object_id)
@@ -1386,6 +1475,31 @@ class World:
             self._append_execution_record_unlocked(rec)
             return rec, [], None, []
 
+        moved_ids = {frame.object_id} if new_self.content.current_location != old_location else set()
+        link_changed = new_self.content.link_target != old_link_target
+        removed_parent_ids = {
+            self._objects[rid].parent_id for rid in actually_removed if rid in self._objects
+        }
+        added_local_waiters = [
+            w
+            for w in frame.added_waiters.values()
+            if w.category == "signal"
+            and w.event_type == LOCAL_FIELD_CHANGED_EVENT
+            and w.waiter_id in candidate_waiters
+        ]
+        removed_waiter_ids = [wid for wid in self._waiters if wid not in candidate_waiters]
+
+        prepared_field = self._signal_engine.prepare_commit(
+            old_objects=self._objects,
+            new_objects=candidate_objects,
+            created_ids=set(frame.created_objects.keys()),
+            removed_ids=actually_removed,
+            mutated_self_id=frame.object_id if self_changed else None,
+            moved_ids=moved_ids,
+            link_changed_id=frame.object_id if link_changed else None,
+            removed_parent_ids=removed_parent_ids,
+        )
+
         self._objects = candidate_objects
         self._waiters = candidate_waiters
         if frame.created_objects:
@@ -1394,6 +1508,15 @@ class World:
             self._next_waiter_seq = max(self._next_waiter_seq, frame.next_waiter_seq)
         self._state_version = v_before + 1
         self._persist_state_unlocked()
+
+        self._signal_engine.commit_prepared(
+            prepared_field,
+            added_waiters=added_local_waiters,
+            removed_waiter_ids=removed_waiter_ids,
+        )
+        if prepared_field.has_any_change:
+            if (not self._is_in_local_field_callback()) or prepared_field.is_salient:
+                self._field_check_pending = True
 
         rec = ExecutionRecord(
             seq=seq,
@@ -1475,6 +1598,103 @@ class World:
         )
         self._append_execution_record_unlocked(rec)
         return rec
+
+    # ------------------------------------------------------------------
+    # Edge-triggered local-field notification drain (clauses 5.4, 4.1, 4.2)
+    # ------------------------------------------------------------------
+
+    def _collect_local_field_deliveries_unlocked(
+        self,
+    ) -> list[tuple[str, EventWaiter, dict[str, Any]]]:
+        deliveries: list[tuple[str, EventWaiter, dict[str, Any]]] = []
+        for waiter in sorted(self._waiters.values(), key=lambda w: w.waiter_id):
+            if waiter.category != "signal" or waiter.event_type != LOCAL_FIELD_CHANGED_EVENT:
+                continue
+            if waiter.object_id not in self._objects:
+                continue
+            delta, full_field = self._signal_engine.consume_waiter_delta(waiter, self._objects)
+            if delta.is_empty():
+                continue
+
+            seq = self._next_event_seq
+            self._next_event_seq += 1
+            evt_id = f"evt_{seq}"
+            loc = full_field.location
+            loc_path = canonical_path(self._objects, loc)
+            evt_payload = {
+                "type": LOCAL_FIELD_CHANGED_EVENT,
+                "location": loc,
+                "location_path": loc_path,
+                "delta": delta.to_dict(),
+                "field": full_field.to_dict(),
+            }
+            self._append_event_record_unlocked(
+                {
+                    "seq": seq,
+                    "event_id": evt_id,
+                    "category": "signal",
+                    "target_location": loc,
+                    "has_target_location": True,
+                    "payload": copy.deepcopy(evt_payload),
+                }
+            )
+            event_args = {
+                "event_id": evt_id,
+                "category": "signal",
+                "target_location": loc,
+                "payload": evt_payload,
+            }
+            deliveries.append((evt_id, waiter, event_args))
+        return deliveries
+
+    def _drain_local_field_notifications(self) -> None:
+        """Iteratively dispatch edge-triggered local_field_changed notifications outside self._lock."""
+        with self._lock:
+            if self._draining_local_field or not self._field_check_pending:
+                return
+            self._draining_local_field = True
+
+        cascade_depth = 0
+        try:
+            while cascade_depth < self._max_field_cascade_depth:
+                with self._lock:
+                    if not self._field_check_pending:
+                        break
+                    self._field_check_pending = False
+                    deliveries = self._collect_local_field_deliveries_unlocked()
+                if not deliveries:
+                    break
+
+                cascade_depth += 1
+                prev_cb = self._set_in_local_field_callback(True)
+                try:
+                    for evt_id, waiter, event_args in deliveries:
+                        with self._lock:
+                            if waiter.object_id not in self._objects:
+                                continue
+                            if waiter.waiter_id not in self._waiters:
+                                continue
+                        self._execute_action(
+                            target_id=waiter.object_id,
+                            program_name=waiter.program_name,
+                            args=event_args,
+                            reason="event",
+                            cause_id=evt_id,
+                            event_category="signal",
+                            caller_id=None,
+                            depth=0,
+                        )
+                finally:
+                    self._set_in_local_field_callback(prev_cb)
+        finally:
+            recheck = False
+            with self._lock:
+                if cascade_depth >= self._max_field_cascade_depth:
+                    self._field_check_pending = False
+                self._draining_local_field = False
+                recheck = self._field_check_pending
+            if recheck:
+                self._drain_local_field_notifications()
 
     # ------------------------------------------------------------------
     # Read-only observer dispatch
@@ -1570,6 +1790,8 @@ class World:
         self._state_version = int(data.get("state_version", 0))
         self._next_object_seq = int(data.get("next_object_seq", 1))
         self._next_waiter_seq = int(data.get("next_waiter_seq", 1))
+        self._signal_engine.rebuild(self._objects, waiters=self._waiters)
+        self._field_check_pending = False
 
         # Recover monotonic log sequences without rewriting world.json.
         max_action_seq = 0

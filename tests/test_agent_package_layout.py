@@ -69,6 +69,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "world": frozenset({
         "errors", "permissions", "object", "location", "execution", "world",
         "clock", "quota", "model", "app_client", "app_objects", "agent_objects", "runtime",
+        "signal_types", "signal_policy", "signal_field",
     }),
 }
 
@@ -79,6 +80,7 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "moments", "browser_object",
     "errors", "permissions", "object", "location", "execution", "world",
     "clock", "quota", "model", "app_client", "app_objects", "agent_objects", "runtime",
+    "signal_types", "signal_policy", "signal_field",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {
