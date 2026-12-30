@@ -97,6 +97,7 @@ class MultiProjectRulesTests(unittest.TestCase):
         self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Alpha rules\n")
 
     def test_rejects_unknown_place_and_symlink_escape_on_write(self):
+        from unittest.mock import patch
         from harness_app import host as app_host
 
         proj_a = self.root / "alpha"
@@ -106,7 +107,13 @@ class MultiProjectRulesTests(unittest.TestCase):
         proj_b.mkdir()
         outside.write_text("original\n", encoding="utf-8")
         (proj_a / "AGENTS.md").write_text("# Alpha\n", encoding="utf-8")
-        (proj_b / "AGENTS.md").symlink_to(outside)
+        symlink_target = proj_b / "AGENTS.md"
+        try:
+            symlink_target.symlink_to(outside)
+            real_symlink = True
+        except (OSError, NotImplementedError):
+            real_symlink = False
+            symlink_target.write_text("# placeholder\n", encoding="utf-8")
 
         srv = self._make_server(proj_a=proj_a, proj_b=proj_b)
 
@@ -121,14 +128,32 @@ class MultiProjectRulesTests(unittest.TestCase):
             })
         self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Alpha\n")
 
-        with self.assertRaisesRegex(ValueError, "outside project folder"):
-            app_host.rules(srv, {
-                "identity": "default",
-                "place": "place-b",
-                "scope": "project",
-                "file": "AGENTS.md",
-                "text": "# Symlink escape\n",
-            })
+        if real_symlink:
+            with self.assertRaisesRegex(ValueError, "outside project folder"):
+                app_host.rules(srv, {
+                    "identity": "default",
+                    "place": "place-b",
+                    "scope": "project",
+                    "file": "AGENTS.md",
+                    "text": "# Symlink escape\n",
+                })
+        else:
+            orig_is_symlink = Path.is_symlink
+
+            def _fake_is_symlink(p):
+                if p == symlink_target:
+                    return True
+                return orig_is_symlink(p)
+
+            with patch.object(Path, "is_symlink", _fake_is_symlink):
+                with self.assertRaisesRegex(ValueError, "outside project folder"):
+                    app_host.rules(srv, {
+                        "identity": "default",
+                        "place": "place-b",
+                        "scope": "project",
+                        "file": "AGENTS.md",
+                        "text": "# Symlink escape\n",
+                    })
         self.assertEqual(outside.read_text(encoding="utf-8"), "original\n")
 
     def test_isolated_worktree_preserves_distinct_rule_keys_and_write_targets(self):
