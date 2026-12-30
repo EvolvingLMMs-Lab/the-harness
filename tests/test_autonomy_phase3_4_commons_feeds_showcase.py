@@ -1171,6 +1171,21 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
             srv_http.shutdown()
             srv_http.server_close()
 
+    def test_a_page_can_return_to_a_previous_state_without_a_new_item(self):
+        from harness_agent.places.feeds import FeedWatch
+
+        page = b"<p>In stock</p>"
+        watch = FeedWatch(Path(self.tmp.name), fetcher=lambda url: (page, "text/html"), scope="shared")
+        watch.subscribe("https://example.test/shop")
+        page = b"<p>Sold out</p>"
+        self.assertEqual(len(watch.poll()), 1)
+        page = b"<p>In stock</p>"
+        self.assertEqual(watch.poll(), [])
+        current, = watch.read_items()
+        self.assertEqual(current["summary"], "In stock")
+        self.assertEqual(watch.poll(), [])
+        self.assertEqual(watch.read_items(), [current])
+
     def test_16_html_feed_replaces_single_snapshot_and_normalizes_legacy_rows(self):
         from harness_agent.places.feeds import FeedWatch
 

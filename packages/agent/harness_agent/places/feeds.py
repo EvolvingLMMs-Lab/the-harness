@@ -1767,6 +1767,10 @@ class FeedWatch:
                     "scope": self.scope,
                     **stamped,
                 })
+        # A page can return to an earlier state. Refresh its snapshot without announcing it again.
+        if resolved_stype == "html" and parsed_items and not new_entries:
+            if not existing_items or existing_items[0].get("id") != parsed_items[0]["id"]:
+                new_entries.append({**parsed_items[0], "seen_at": now_ts})
         if new_entries:
             self._evict_article_cache_for_feed(str(row.get("id") or ""))
             if resolved_stype == "html":
