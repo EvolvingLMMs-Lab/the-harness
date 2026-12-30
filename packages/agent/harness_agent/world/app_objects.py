@@ -385,8 +385,8 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if not _child_exists(ctx, msg_path):
             ctx.create_child(msg_name, data=msg_dict)
             ctx.write_data("message_count", count + 1)
+            ctx.write_data("last_message_id", str(raw_id))
             created = True
-        ctx.write_data("last_message_id", str(raw_id))
         return {"message_path": msg_path, "created": created, "message": msg_dict}
 
     def conv_update_meta(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -648,6 +648,11 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             msg_dict.setdefault("text", args["text"])
 
         conv_path = _ensure_dm_conversation(ctx, peer_id, thread_id)
+        if thread_id and peer_id:
+            thread_peers = dict(ctx.read_data("thread_peers") or {})
+            if thread_peers.get(thread_id) != peer_id:
+                thread_peers[thread_id] = peer_id
+                ctx.write_data("thread_peers", thread_peers)
         raw_mid = msg_dict.get("id") or msg_dict.get("msg_id")
         exp_msg_path = f"{conv_path}/{_safe_child_name(raw_mid, 'msg')}" if raw_mid else None
         appended = _call_locked(
@@ -722,6 +727,11 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             thread_id = inner.get("thread_id") or target.get("id")
             if not peer_id:
                 return {"synced": False}
+            if thread_id:
+                thread_peers = dict(ctx.read_data("thread_peers") or {})
+                if thread_peers.get(str(thread_id)) != peer_id:
+                    thread_peers[str(thread_id)] = peer_id
+                    ctx.write_data("thread_peers", thread_peers)
             peer_name = _safe_child_name(peer_id, "peer")
             conv_path = f"/App/聊天/{peer_name}"
             if not _child_exists(ctx, conv_path):
@@ -733,13 +743,25 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             return {"synced": True, "conversation_path": conv_path}
 
         if event_type == "talk.message.created":
+            thread_id = str(inner.get("thread_id") or target.get("id") or "")
+            thread_peers = ctx.read_data("thread_peers") or {}
             if actor_id and actor_id != self_pid:
                 peer_id = actor_id
             else:
-                peer_id = str(inner.get("peer_id") or inner.get("recipient_id") or actor_id or target.get("id") or "").strip()
-            thread_id = str(inner.get("thread_id") or target.get("id") or "")
+                peer_id = str(
+                    inner.get("peer_id")
+                    or inner.get("recipient_id")
+                    or (thread_peers.get(thread_id) if isinstance(thread_peers, Mapping) and thread_id else "")
+                    or actor_id
+                    or target.get("id")
+                    or ""
+                ).strip()
             if not peer_id:
                 return {"synced": False}
+            if thread_id and (not isinstance(thread_peers, Mapping) or thread_peers.get(thread_id) != peer_id):
+                updated_peers = dict(thread_peers) if isinstance(thread_peers, Mapping) else {}
+                updated_peers[thread_id] = peer_id
+                ctx.write_data("thread_peers", updated_peers)
             conv_path = _ensure_dm_conversation(ctx, peer_id, thread_id or None)
             msg_dict = copy.deepcopy(dict(inner))
             if "id" not in msg_dict and msg_dict.get("msg_id"):

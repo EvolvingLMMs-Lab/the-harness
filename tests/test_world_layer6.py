@@ -1084,14 +1084,10 @@ class TestWorldLayer6(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(empty_res["items"], [])
 
-        # Drain SSE up through the final delete event, then prune/sync world /App/任务 and verify 0 child tasks remain.
-        delete_seq = srv.platform.events.latest_seq()
-        deadline_drain = time.monotonic() + 5.0
-        while time.monotonic() < deadline_drain:
-            if int(getattr(agent_client, "last_event_id", 0) or 0) >= delete_seq:
+        # Drain all pending App events visible to p_agent synchronously, then prune/sync world /App/任务.
+        for _ in range(10):
+            if agent_client.poll_once() == 0:
                 break
-            agent_client.poll_once()
-            time.sleep(0.02)
         _exec_as(rt, caller_path="/Agent", target_path="/App/任务", program_name="读", args={"prune": True})
         self.assertEqual(rt.world.adjacent_objects(tasks_obj_id), ())
 
