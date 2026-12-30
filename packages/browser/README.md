@@ -14,9 +14,13 @@ To record tiled browser windows (below), install ffmpeg as well.
 
 ## Use
 
-Every new conversation asks where it works: choose **Background browser** (beside the model in the app, in the opening choice of the terminal chat, `--workspace browser` on the command line). To stop the question, set `session.environment` to `browser` or `last` under `/settings`.
+Give the task with the command:
 
-Then type the task, for example: "Find the opening hours of the city library and the nearest bus stop."
+```bash
+harness run "Find the opening hours of the city library and the nearest bus stop." --workspace browser
+```
+
+Without `--workspace` or `--folder`, it asks in a terminal where the task works: choose **Background browser**. To stop the question, set `session.environment` to `browser` under `/settings`.
 
 The agent searches, opens URLs and reads the visible page text. The model reads the page text and links with `read_page()` and its controls with `elements()`, and sees the page when a program looks (`look()`). **Activity → Background browser** in the app previews the page without changing its viewport. Each new conversation starts with fresh cookies; follow-up messages in the same conversation keep its page. Use **Stop** and **Continue** to pause and resume; there is no foreground window to take over ([Interrupt and take over](https://harness.lmms-lab.com/docs/use/interrupt/)).
 
@@ -37,7 +41,7 @@ if page["next_offset"]:
 
 ### Several at once
 
-Background browsers run side by side. Each conversation works in a workspace of its own: a worker with its own context (cookies, storage and pages kept apart) in a headless Chrome the background browsers share. **Settings → Computer** sets how many conversations work at once and how many headless Chromes they share. Beyond that number, a new conversation ends the one that has waited longest for you, or waits until one ends; **Restart** stops the workspaces no conversation uses.
+Background browsers run side by side. Each conversation works in a workspace of its own: a worker with its own context (cookies, storage and pages kept apart) in a headless Chrome. By default, an idle Chrome is reused or a new one starts. **Settings › Safety & Defaults** sets how many browser, app, display and desktop workspaces work at once (**Workspace & Display defaults**) and how many headless Chromes they share (**Advanced**). At the workspace limit, a new conversation parks the one that has waited longest for you, or waits until one ends; **Restart** stops the workspaces no conversation uses.
 
 For a suite, an experiment with `bench = "browser"` runs its seeds in N such workspaces at once with `--workspaces N`:
 
@@ -63,17 +67,17 @@ On Linux, `browser_display` opens the tiled windows on another X display, such a
 
 ## Settings
 
-Set in the app under **Settings → Computer** or in the terminal chat under `/settings`.
+Set in the app under **Settings › Safety & Defaults** (**Workspace & Display defaults** and **Advanced**) or in the terminal chat under `/settings`.
 
 | Key | Default | |
 |---|---|---|
-| `mode` | `browser` | `browser` starts new conversations in a background browser |
-| `workspaces` | 4 | conversations of any kind that work at once |
-| `chromes` | 1 | headless Chromes the background browsers share; more use more memory, and a Chrome that crashes takes only its own conversations with it |
+| `mode` | `browser` | the kind the choice highlights before you have made one, once you have set it; `browser` is a background browser |
+| `workspaces` | 0 | browser, app, display and desktop workspaces that work at once (0: no total limit); project folders have `workspace.workers` |
+| `chromes` | 0 | headless Chromes the background browsers share (0: as many as needed); more use more memory, and a Chrome that crashes takes only its own conversations with it |
 | `browser_locale` | `system` | the language the browser asks websites for: a tag such as `en-US`, or `system` |
-| `browser_windows` | `off` | `off` (headless) or `tiled` (one window per conversation or agent, tiled on one screen) |
-| `browser_area` | `0,0,1920,1080` | tiled: `x,y,width,height` of the part of the screen they are tiled in |
-| `browser_display` | empty | tiled: the X display the windows open on; empty is this computer's own screen |
+| `browser_windows` | `off` | `off` (headless), or one window per conversation or agent: `tiled` in a grid or `cascade`, overlapping |
+| `browser_area` | `0,0,1920,1080` | tiled, cascade: `x,y,width,height` of the part of the screen they open in |
+| `browser_display` | empty | tiled, cascade: the X display the windows open on; empty is this computer's own screen |
 | `record_screen` | `off` | `on` with tiled windows: record the screen for each conversation, for `harness replay` (needs ffmpeg) |
 | `max_side` | 1920 | screenshots are scaled to at most this many pixels on the long side; the viewport is at most 1440 pixels wide |
 | `step_limit` | 300 | browser input steps a conversation may take |

@@ -20,8 +20,8 @@ reasoning_effort = "low"
 OPENROUTER_API_KEY = "sk-or-..."
 
 [limits]
-max_steps = 60                     # steps per task
-max_minutes = 120                  # minutes per conversation
+max_steps = 60                     # model calls per turn
+max_minutes = 120                  # minutes per turn
 
 [session]
 environment = "ask"                # ask where each new conversation works
@@ -46,7 +46,7 @@ auto_install = "official"          # install the packages a task needs, from the
 | `[keys]` | 你的 provider 和连接器的密钥，按其变量名存放；这个文件只有你能读取 |
 | `[packages]` | 首次使用时安装、registry、你安装的包（[包](/docs/zh-cn/configure/packages/)） |
 | `[general]` | 语言、主题、通知 |
-| `[limits]` | 每个对话的步数、分钟数和金额，sub-agent 层数，每一步之前是否询问 |
+| `[limits]` | 每轮的模型调用次数和分钟数，sub-agent 层数 |
 | `[session]` | 新对话在哪里工作，是否带子 agent |
 | `[environments]` | agent 什么时候可以在对话中取用另一个环境（[权限与隐私](/docs/zh-cn/configure/permissions/#取用另一个环境)） |
 | `[computer]` | 首先高亮的电脑环境、显示器、截图尺寸、同时工作的对话数 |
@@ -88,7 +88,7 @@ auto_install = "official"          # install the packages a task needs, from the
 
 ```toml
 [packages]
-computer = "^1.0"
+computer = "^0.10"
 mine = { source = "git:github.com/you/mine@v0.3", range = "^0.3" }
 ```
 

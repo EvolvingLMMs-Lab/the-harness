@@ -52,7 +52,7 @@ Every new conversation asks where it works: choose it in the app beside the mode
 harness run configs/experiments/computer.toml --workspace display --workspaces 4
 ```
 
-From Python, pass `workspace="display"` to `host.start(...)`. Where a kind cannot run (no Chrome, a Wayland session, no image for a virtual machine), the app hides it and **Settings → Computer** says what is missing.
+From Python, pass `workspace="display"` to `host.start(...)`. Where a kind cannot run (no Chrome, a Wayland session, no image for a virtual machine), the app hides it and **Settings › Safety & Defaults › Workspace & Display defaults** says what is missing.
 
 **Apps in the background** works one window at a time without your focus. The agent reads a window's accessibility tree and acts on its elements (press a button, set a field, check a box), sends clicks and keys to the window itself, and drives a Chrome or Electron app it launched over DevTools. Apps it starts open off your screens until it or you bring them on (`use_window(..., visible=True)`). Your own windows stay out of its sight unless a rule under "your windows" lets it see one ([Permissions](https://harness.lmms-lab.com/docs/configure/permissions/)); it then chooses one with `use_window`. On Linux this needs an X11 session: Tk, Qt and Motif apps take sent clicks and keys, GTK apps give their trees but not sent events.
 
@@ -85,7 +85,7 @@ The image is an x86-64 desktop as qcow2, vmdk, vhdx, vdi, raw or a live ISO, a V
 
 ## Settings
 
-Set in the app under **Settings → Computer** or in the terminal chat under `/settings`.
+Set in the app under **Settings › Safety & Defaults › Workspace & Display defaults** or in the terminal chat under `/settings`.
 
 | Key | Default | |
 |---|---|---|
@@ -93,7 +93,7 @@ Set in the app under **Settings → Computer** or in the terminal chat under `/s
 | `monitor` | 1 | the monitor it starts on (1 is the primary) |
 | `max_side` | 1920 | screenshots are scaled to at most this many pixels on the long side |
 | `step_limit` | 300 | input steps a conversation may take |
-| `workspaces` | 4 | workspaces of any kind that work at once |
+| `workspaces` | 0 | browser, app, display and desktop workspaces that work at once (0: no total limit); project folders have `workspace.workers` |
 | `displays` | 2 | displays of their own that run at once |
 | `display_backend` | `auto` | `auto` (Linux: a display server; elsewhere a virtual machine), `local`, `vm` (a virtual machine on Linux too, with KVM) |
 | `vm_image` | empty | the disk image a display workspace's virtual machine starts from |

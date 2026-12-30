@@ -77,17 +77,18 @@ Registry 列表区分目录、平台发行件和本机安装状态。ACP 操作�
 session 随进行随时写到磁盘上。已经结束的 session（host 停了、电脑重启了，或者你结束了它）在它自己的 session id 里继续：
 
 ```bash
-the-harness --continue              # the last user message or resume, in the terminal chat
-the-harness --resume 3f9a           # that session (the-harness sessions ls --all lists them)
+the-harness sessions ls --all                      # the ids
+the-harness sessions resume 3f9a                   # open it again
+the-harness sessions attach 3f9a                   # and talk to it in the terminal
 the-harness run --continue "And on Sundays?"       # one more turn, then it ends
 the-harness run --session 3f9a "And on Sundays?"
 ```
 
-对话里的 `/resume` 和 `the-harness sessions resume ID` 做同样的事。消息和 facts 会恢复，并启动一个新的 kernel。旧进程里的东西（程序的变量、规则、仍在运行的程序）没有了；agent 会随你的下一条消息得知这一点，并重新建立它需要的东西。
+消息和 facts 会恢复，并启动一个新的 kernel。旧进程里的东西（程序的变量、规则、仍在运行的程序）没有了；agent 会随你的下一条消息得知这一点，并重新建立它需要的东西。
 
 ## 并行运行
 
-每个会话在自己的工作区里工作。`config.toml` 中 `[computer]` 下的 `workspaces`（或 **设置 → 电脑**）设置同时工作的数量，默认四个；`displays` 设置其中最多几个可以是独立显示屏，默认两个。超过这个数量时，新会话会暂存等你最久的那个会话（它让出工作区，你给它的下一条消息让它继续），或者等到有会话结束。
+每个会话在自己的工作区里工作。`config.toml` 中 `[computer]` 下的 `workspaces`（或 **设置 › 权限与安全**）设置浏览器、应用、独立显示屏和桌面工作区同时工作的数量，默认 `0`，不限制总数；`displays` 设置其中最多几个可以是独立显示屏，默认两个。超过这个数量时，新会话会暂存等你最久的那个会话（它让出工作区，你给它的下一条消息让它继续），或者等到有会话结束。项目和 SSH 工作区的数量由 `[workspace]` 下的 `workers` 设置。
 
 后台浏览器和独立显示屏从不使用你的鼠标和键盘，所以可以自由地并行运行。需要真实鼠标和键盘的会话轮流使用它们，每次一步，你一碰它们就立即让出。每个 agent 只在它自己的窗口里工作：一个 agent 正在操作的窗口，其他 agent 不能使用。
 
@@ -112,7 +113,7 @@ agent 可以把任务的一部分交给同时工作的子 agent，每个子 agen
 - 对一个对话：命令行的 `--agents`、终端里的 `/agents`、app 输入框里的**子 agent** 开关、Python 里的 `runtime={"agents": True}`；
 - agent 提出时：它可以说明理由并请求打开，你同意后才加载。
 
-打开之后，**设置 → 权限与限额 → 子 agent 层数** 决定可以嵌套多深：0 表示不用子 agent，1（默认）表示对话的 agent 可以启动子 agent，但子 agent 不能再启动，2 表示子 agent 也可以再启动子 agent。
+打开之后，**设置 › 权限与安全 › 子 agent 的层数** 决定可以嵌套多深：0 表示不用子 agent，1 表示对话的 agent 可以启动子 agent，但子 agent 不能再启动，2（默认）表示子 agent 也可以再启动子 agent。
 
 agent 在它的程序里这样做：
 
@@ -129,8 +130,8 @@ agent 在它的程序里这样做：
 
 ## 预算
 
-一个会话对模型调用次数和分钟数有上限（**设置 → 权限与限额**）。实验的 `[budget]` 还可以限制金额（`max_cost_usd`），只在 provider 报告花费时（OpenRouter）计入。子 agent 的预算 `{"calls", "cost",
-"seconds"}` 最多是父 agent 剩下的额度，它花掉的部分会随时记到父 agent 头上，沿着树一直向上到会话。无论有多少个 agent，一个会话的花费都不会超过它的上限。
+每轮的模型调用次数和分钟数有上限（**设置 › 权限与安全**）。实验的 `[budget]` 还可以限制金额（`max_cost_usd`），只在 provider 报告花费时（OpenRouter）计入。子 agent 的预算 `{"calls", "cost",
+"seconds"}` 最多是父 agent 剩下的额度，它花掉的部分会随时记到父 agent 头上，沿着树一直向上到会话。无论有多少个 agent，它们都共用这些上限。
 
 ## 从 Python 使用
 

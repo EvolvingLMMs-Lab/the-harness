@@ -4,8 +4,7 @@ description: "agent 何时可以使用你真实的鼠标和键盘、它会了解
 ---
 
 在你自己电脑上工作的 agent 可以接触到你的应用、账户和文件。本页的设置决定它能走多远。每项设置都是分级的：一个适用于所有情况的级别，以及为某个应用、窗口、操作类型、会话或
-agent 另设级别的规则。它们保存在 `~/.harness/config.toml` 中；app 中它们位于 **Settings → Mouse and keyboard** 和 **Settings → Permissions
-and limits**。
+agent 另设级别的规则。它们保存在 `~/.harness/config.toml` 中；app 中它们位于 **设置 › 权限与安全**。
 
 首次运行桌面或后台应用任务前，需要明确选择真实键鼠权限和其他窗口信息范围，没有直接回车就接受的默认答案；取消则不启动任务。已有明确配置及本次任务参数继续生效。屏幕录像默认关闭，不在首次使用时询问；录制 demo 供回放时再显式开启。
 
@@ -180,8 +179,8 @@ Claude Code 和 Codex 子 agent 可以操作各自工作区中的文件，并继
 
 ## 限额
 
-**Settings → Permissions and limits** 限制一个对话能花费多少：每个任务的步数、每个对话的分钟数，以及它最多能启动几层子
-agent。没有金额上限：只有 OpenRouter 会报告一次调用的花费。子 agent 从父 agent 的预算中支出（[会话](/docs/zh-cn/use/sessions/#预算)）。
+**设置 › 权限与安全** 限制每轮的模型调用次数和分钟数，以及一个对话最多能启动几层子
+agent。这里没有金额上限：只有 OpenRouter 会报告一次调用的花费。子 agent 从父 agent 的预算中支出（[会话](/docs/zh-cn/use/sessions/#预算)）。
 
 ## 什么会离开你的电脑
 
