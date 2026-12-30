@@ -148,8 +148,9 @@ class World:
         self._next_waiter_seq: int = 1
         self._next_action_seq: int = 1
         self._next_event_seq: int = 1
-        self._active_frames: list[_StagingFrame] = []
-        self._in_observer: bool = False
+        self._active_frames_local = threading.local()
+        self._all_active_frames: list[_StagingFrame] = []
+        self._observer_local = threading.local()
 
         self._created_hooks: list[Callable[[ObjectView], None]] = []
         self._moved_hooks: list[Callable[[ObjectView, str | None, str | None], None]] = []
@@ -157,6 +158,21 @@ class World:
 
         if self._state_file.is_file():
             self._load_from_disk()
+
+    def _thread_frames(self) -> list[_StagingFrame]:
+        frames = getattr(self._active_frames_local, "frames", None)
+        if frames is None:
+            frames = []
+            self._active_frames_local.frames = frames
+        return frames
+
+    def _is_in_observer(self) -> bool:
+        return bool(getattr(self._observer_local, "active", False))
+
+    def _set_in_observer(self, value: bool) -> bool:
+        prev = self._is_in_observer()
+        self._observer_local.active = value
+        return prev
 
     # ------------------------------------------------------------------
     # Handler registry and read-only observer hooks
@@ -349,7 +365,7 @@ class World:
     ) -> tuple[ExecutionRecord, ...]:
         """Initialize the world once with initial_objects and execute boot_calls."""
         with self._lock:
-            if self._in_observer:
+            if self._is_in_observer():
                 raise IsolationError("Read-only observers cannot mutate world state")
             if self._booted:
                 raise WorldError("World has already been booted", code="already_booted")
@@ -427,6 +443,7 @@ class World:
                     )
 
             validate_containment_tree(objects)
+            normalized_calls = [self._normalize_boot_call(entry) for entry in boot_calls]
 
             self._objects = objects
             self._waiters = {}
@@ -439,29 +456,30 @@ class World:
                 rec.to_view(path=canonical_path(self._objects, rec.object_id))
                 for rec in self._objects.values()
             ]
-            for view in initial_views:
-                self._notify_created(view)
 
-            records: list[ExecutionRecord] = []
-            for entry in boot_calls:
-                call_spec = self._normalize_boot_call(entry)
+        for view in initial_views:
+            self._notify_created(view)
+
+        records: list[ExecutionRecord] = []
+        for call_spec in normalized_calls:
+            with self._lock:
                 target_id = resolve_path(self._objects, call_spec.target_path)
-                if target_id is None:
-                    raise PathError(f"Boot call target {call_spec.target_path!r} is not an object")
-                rec, exc = self._execute_action(
-                    target_id=target_id,
-                    program_name=call_spec.program_name,
-                    args=call_spec.args,
-                    reason="boot",
-                    cause_id="boot",
-                    event_category=None,
-                    caller_id=None,
-                    depth=0,
-                )
-                records.append(rec)
-                if exc is not None:
-                    raise exc
-            return tuple(records)
+            if target_id is None:
+                raise PathError(f"Boot call target {call_spec.target_path!r} is not an object")
+            rec, exc = self._execute_action(
+                target_id=target_id,
+                program_name=call_spec.program_name,
+                args=call_spec.args,
+                reason="boot",
+                cause_id="boot",
+                event_category=None,
+                caller_id=None,
+                depth=0,
+            )
+            records.append(rec)
+            if exc is not None:
+                raise exc
+        return tuple(records)
 
     def dispatch_event(
         self,
@@ -474,7 +492,7 @@ class World:
     ) -> DispatchResult:
         """Deliver one legal event into the world and run all matching waiters."""
         with self._lock:
-            if self._in_observer:
+            if self._is_in_observer():
                 raise IsolationError("Read-only observers cannot dispatch events")
             if not self._booted:
                 raise WorldError("World has not been booted", code="not_booted")
@@ -522,37 +540,38 @@ class World:
                     continue
                 matching.append(waiter)
 
-            records: list[ExecutionRecord] = []
-            for waiter in matching:
+        records: list[ExecutionRecord] = []
+        for waiter in matching:
+            with self._lock:
                 if waiter.object_id not in self._objects:
                     continue
-                event_args: dict[str, Any] = {
-                    "event_id": evt_id,
-                    "category": valid_cat,
-                    "payload": copy.deepcopy(clean_payload),
-                }
-                if has_target_loc:
-                    event_args["target_location"] = target_location
-                rec, exc = self._execute_action(
-                    target_id=waiter.object_id,
-                    program_name=waiter.program_name,
-                    args=event_args,
-                    reason="event",
-                    cause_id=evt_id,
-                    event_category=valid_cat,
-                    caller_id=None,
-                    depth=0,
-                )
-                records.append(rec)
-                if exc is not None and raise_on_error:
-                    raise exc
-
-            return DispatchResult(
-                event_id=evt_id,
-                category=valid_cat,
-                payload=copy.deepcopy(clean_payload),
-                records=tuple(records),
+            event_args: dict[str, Any] = {
+                "event_id": evt_id,
+                "category": valid_cat,
+                "payload": copy.deepcopy(clean_payload),
+            }
+            if has_target_loc:
+                event_args["target_location"] = target_location
+            rec, exc = self._execute_action(
+                target_id=waiter.object_id,
+                program_name=waiter.program_name,
+                args=event_args,
+                reason="event",
+                cause_id=evt_id,
+                event_category=valid_cat,
+                caller_id=None,
+                depth=0,
             )
+            records.append(rec)
+            if exc is not None and raise_on_error:
+                raise exc
+
+        return DispatchResult(
+            event_id=evt_id,
+            category=valid_cat,
+            payload=copy.deepcopy(clean_payload),
+            records=tuple(records),
+        )
 
     # ------------------------------------------------------------------
     # Internal execution engine (rules 3.1, 3.2, 3.3, 3.5, 3.6)
@@ -632,115 +651,146 @@ class World:
         caller_id: str | None,
         depth: int,
     ) -> tuple[ExecutionRecord, Exception | None]:
-        seq = self._next_action_seq
-        self._next_action_seq += 1
-        action_id = f"act_{seq}"
+        with self._lock:
+            seq = self._next_action_seq
+            self._next_action_seq += 1
+            action_id = f"act_{seq}"
 
-        target = self._objects.get(target_id)
-        if target is None:
-            err = ObjectNotFoundError(f"Target object {target_id!r} does not exist")
-            rec = self._record_failure_unlocked(
-                seq=seq,
+            target = self._objects.get(target_id)
+            if target is None:
+                err = ObjectNotFoundError(f"Target object {target_id!r} does not exist")
+                rec = self._record_failure_unlocked(
+                    seq=seq,
+                    action_id=action_id,
+                    reason=reason,
+                    cause_id=cause_id,
+                    event_category=event_category,
+                    caller_id=caller_id,
+                    target_id=target_id,
+                    target_path="<missing>",
+                    program_name=program_name,
+                    args=args,
+                    status="failed",
+                    error=err,
+                )
+                return rec, err
+
+            target_path = canonical_path(self._objects, target_id)
+
+            if depth > self._max_call_depth:
+                err = ProgramError(
+                    f"Maximum call depth ({self._max_call_depth}) exceeded calling {target_path}:{program_name}",
+                    code="max_call_depth",
+                )
+                rec = self._record_failure_unlocked(
+                    seq=seq,
+                    action_id=action_id,
+                    reason=reason,
+                    cause_id=cause_id,
+                    event_category=event_category,
+                    caller_id=caller_id,
+                    target_id=target_id,
+                    target_path=target_path,
+                    program_name=program_name,
+                    args=args,
+                    status="failed",
+                    error=err,
+                )
+                return rec, err
+
+            # Permission check for cross-object calls (rule 3.6).
+            try:
+                self._evaluate_permission_unlocked(
+                    operation="execute",
+                    target=target,
+                    caller_id=caller_id,
+                    program_name=program_name,
+                    args=args,
+                )
+            except PermissionDeniedError as exc:
+                rec = self._record_failure_unlocked(
+                    seq=seq,
+                    action_id=action_id,
+                    reason=reason,
+                    cause_id=cause_id,
+                    event_category=event_category,
+                    caller_id=caller_id,
+                    target_id=target_id,
+                    target_path=target_path,
+                    program_name=program_name,
+                    args=args,
+                    status="denied",
+                    error=exc,
+                )
+                return rec, exc
+
+            spec = target.content.programs.get(program_name)
+            if spec is None:
+                err = ProgramError(
+                    f"Object {target_path!r} has no program named {program_name!r}",
+                    code="program_not_found",
+                )
+                rec = self._record_failure_unlocked(
+                    seq=seq,
+                    action_id=action_id,
+                    reason=reason,
+                    cause_id=cause_id,
+                    event_category=event_category,
+                    caller_id=caller_id,
+                    target_id=target_id,
+                    target_path=target_path,
+                    program_name=program_name,
+                    args=args,
+                    status="failed",
+                    error=err,
+                )
+                return rec, err
+
+            handler: ProgramHandler | None = None
+            if spec.mode == "handler":
+                handler_name = spec.handler or ""
+                handler = self._handlers.get(handler_name)
+                if handler is None:
+                    err = ProgramError(
+                        f"Handler {handler_name!r} for program {program_name!r} is not registered",
+                        code="handler_not_found",
+                    )
+                    rec = self._record_failure_unlocked(
+                        seq=seq,
+                        action_id=action_id,
+                        reason=reason,
+                        cause_id=cause_id,
+                        event_category=event_category,
+                        caller_id=caller_id,
+                        target_id=target_id,
+                        target_path=target_path,
+                        program_name=program_name,
+                        args=args,
+                        status="failed",
+                        error=err,
+                    )
+                    return rec, err
+
+            frame = _StagingFrame(
+                target,
+                next_object_seq=self._next_object_seq,
+                next_waiter_seq=self._next_waiter_seq,
+            )
+            ctx = self._build_context(
+                frame=frame,
                 action_id=action_id,
                 reason=reason,
-                cause_id=cause_id,
-                event_category=event_category,
                 caller_id=caller_id,
-                target_id=target_id,
-                target_path="<missing>",
-                program_name=program_name,
-                args=args,
-                status="failed",
-                error=err,
+                depth=depth,
             )
-            return rec, err
+            self._all_active_frames.append(frame)
+            self._thread_frames().append(frame)
 
-        target_path = canonical_path(self._objects, target_id)
-
-        if depth > self._max_call_depth:
-            err = ProgramError(
-                f"Maximum call depth ({self._max_call_depth}) exceeded calling {target_path}:{program_name}",
-                code="max_call_depth",
-            )
-            rec = self._record_failure_unlocked(
-                seq=seq,
-                action_id=action_id,
-                reason=reason,
-                cause_id=cause_id,
-                event_category=event_category,
-                caller_id=caller_id,
-                target_id=target_id,
-                target_path=target_path,
-                program_name=program_name,
-                args=args,
-                status="failed",
-                error=err,
-            )
-            return rec, err
-
-        # Permission check for cross-object calls (rule 3.6).
+        created_views: list[ObjectView] = []
+        moved_info: tuple[ObjectView, str | None, str | None] | None = None
+        mutated_views: list[ObjectView] = []
         try:
-            self._evaluate_permission_unlocked(
-                operation="execute",
-                target=target,
-                caller_id=caller_id,
-                program_name=program_name,
-                args=args,
-            )
-        except PermissionDeniedError as exc:
-            rec = self._record_failure_unlocked(
-                seq=seq,
-                action_id=action_id,
-                reason=reason,
-                cause_id=cause_id,
-                event_category=event_category,
-                caller_id=caller_id,
-                target_id=target_id,
-                target_path=target_path,
-                program_name=program_name,
-                args=args,
-                status="denied",
-                error=exc,
-            )
-            return rec, exc
-
-        spec = target.content.programs.get(program_name)
-        if spec is None:
-            err = ProgramError(
-                f"Object {target_path!r} has no program named {program_name!r}",
-                code="program_not_found",
-            )
-            rec = self._record_failure_unlocked(
-                seq=seq,
-                action_id=action_id,
-                reason=reason,
-                cause_id=cause_id,
-                event_category=event_category,
-                caller_id=caller_id,
-                target_id=target_id,
-                target_path=target_path,
-                program_name=program_name,
-                args=args,
-                status="failed",
-                error=err,
-            )
-            return rec, err
-
-        frame = _StagingFrame(
-            target,
-            next_object_seq=self._next_object_seq,
-            next_waiter_seq=self._next_waiter_seq,
-        )
-        ctx = self._build_context(
-            frame=frame,
-            action_id=action_id,
-            reason=reason,
-            caller_id=caller_id,
-            depth=depth,
-        )
-
-        self._active_frames.append(frame)
-        try:
+            # Release self._lock while running program bodies so concurrent executions can progress (rule 3.5).
             try:
                 if spec.mode == "script":
                     raw_result = execute_script(
@@ -750,13 +800,7 @@ class World:
                         max_steps=self._script_max_steps,
                     )
                 else:
-                    handler_name = spec.handler or ""
-                    handler = self._handlers.get(handler_name)
-                    if handler is None:
-                        raise ProgramError(
-                            f"Handler {handler_name!r} for program {program_name!r} is not registered",
-                            code="handler_not_found",
-                        )
+                    assert handler is not None
                     raw_result = handler(ctx, copy.deepcopy(args))
                 clean_result = validate_json_value(raw_result, field_path="result")
             except Exception as exc:
@@ -765,58 +809,75 @@ class World:
                     f"Program {target_path}:{program_name} raised {type(exc).__name__}: {exc}",
                     code="program_runtime_error",
                 )
-                rec = self._record_failure_unlocked(
-                    seq=seq,
-                    action_id=action_id,
-                    reason=reason,
-                    cause_id=cause_id,
-                    event_category=event_category,
-                    caller_id=caller_id,
-                    target_id=target_id,
-                    target_path=target_path,
-                    program_name=program_name,
-                    args=args,
-                    status="failed",
-                    error=wrapped,
-                )
+                with self._lock:
+                    rec = self._record_failure_unlocked(
+                        seq=seq,
+                        action_id=action_id,
+                        reason=reason,
+                        cause_id=cause_id,
+                        event_category=event_category,
+                        caller_id=caller_id,
+                        target_id=target_id,
+                        target_path=target_path,
+                        program_name=program_name,
+                        args=args,
+                        status="failed",
+                        error=wrapped,
+                    )
                 return rec, wrapped
             finally:
                 ctx._deactivate()
 
-            # Commit staged mutations atomically.
-            try:
-                rec = self._commit_frame_unlocked(
-                    frame=frame,
-                    seq=seq,
-                    action_id=action_id,
-                    reason=reason,
-                    cause_id=cause_id,
-                    event_category=event_category,
-                    caller_id=caller_id,
-                    target_path=target_path,
-                    program_name=program_name,
-                    args=args,
-                    result=clean_result,
-                )
-            except Exception as exc:
-                wrapped = exc if isinstance(exc, WorldError) else WorldError(str(exc), code="commit_failed")
-                rec = self._record_failure_unlocked(
-                    seq=seq,
-                    action_id=action_id,
-                    reason=reason,
-                    cause_id=cause_id,
-                    event_category=event_category,
-                    caller_id=caller_id,
-                    target_id=target_id,
-                    target_path=target_path,
-                    program_name=program_name,
-                    args=args,
-                    status="failed",
-                    error=wrapped,
-                )
-                return rec, wrapped
+            # Commit staged mutations atomically under self._lock.
+            with self._lock:
+                try:
+                    rec, created_views, moved_info, mutated_views = self._commit_frame_unlocked(
+                        frame=frame,
+                        seq=seq,
+                        action_id=action_id,
+                        reason=reason,
+                        cause_id=cause_id,
+                        event_category=event_category,
+                        caller_id=caller_id,
+                        target_path=target_path,
+                        program_name=program_name,
+                        args=args,
+                        result=clean_result,
+                    )
+                except Exception as exc:
+                    wrapped = exc if isinstance(exc, WorldError) else WorldError(str(exc), code="commit_failed")
+                    rec = self._record_failure_unlocked(
+                        seq=seq,
+                        action_id=action_id,
+                        reason=reason,
+                        cause_id=cause_id,
+                        event_category=event_category,
+                        caller_id=caller_id,
+                        target_id=target_id,
+                        target_path=target_path,
+                        program_name=program_name,
+                        args=args,
+                        status="failed",
+                        error=wrapped,
+                    )
+                    return rec, wrapped
         finally:
-            self._active_frames.pop()
+            with self._lock:
+                if frame in self._all_active_frames:
+                    self._all_active_frames.remove(frame)
+            thread_frames = self._thread_frames()
+            if thread_frames and thread_frames[-1] is frame:
+                thread_frames.pop()
+            elif frame in thread_frames:
+                thread_frames.remove(frame)
+
+        # Notify read-only observers outside self._lock after atomic commit.
+        for view in created_views:
+            self._notify_created(view)
+        if moved_info is not None:
+            self._notify_moved(*moved_info)
+        for view in mutated_views:
+            self._notify_mutated(view, rec)
 
         return rec, None
 
@@ -829,7 +890,7 @@ class World:
         caller_id: str | None,
         depth: int,
     ) -> ExecutionContext:
-        def effective_objects() -> dict[str, WorldObjectRecord]:
+        def effective_objects_unlocked() -> dict[str, WorldObjectRecord]:
             merged: dict[str, WorldObjectRecord] = {
                 obj_id: rec
                 for obj_id, rec in self._objects.items()
@@ -839,7 +900,7 @@ class World:
             merged[frame.object_id] = frame.working_self
             return merged
 
-        def effective_waiters() -> dict[str, EventWaiter]:
+        def effective_waiters_unlocked() -> dict[str, EventWaiter]:
             merged = {
                 wid: w
                 for wid, w in self._waiters.items()
@@ -848,10 +909,10 @@ class World:
             merged.update(frame.added_waiters)
             return merged
 
-        def _alloc_object_id() -> str:
+        def _alloc_object_id_unlocked() -> str:
             existing = set(self._objects)
             seq = self._next_object_seq
-            for active in self._active_frames:
+            for active in self._all_active_frames:
                 existing.update(active.created_objects.keys())
                 if active.next_object_seq > seq:
                     seq = active.next_object_seq
@@ -862,10 +923,10 @@ class World:
                     frame.next_object_seq = seq
                     return candidate
 
-        def _alloc_waiter_id() -> str:
+        def _alloc_waiter_id_unlocked() -> str:
             existing = set(self._waiters)
             seq = self._next_waiter_seq
-            for active in self._active_frames:
+            for active in self._all_active_frames:
                 existing.update(active.added_waiters.keys())
                 if active.next_waiter_seq > seq:
                     seq = active.next_waiter_seq
@@ -880,14 +941,17 @@ class World:
             return frame.working_self.content.current_location
 
         def _canonical_path(obj_id: str | None) -> str:
-            return canonical_path(effective_objects(), obj_id)
+            with self._lock:
+                return canonical_path(effective_objects_unlocked(), obj_id)
 
         def _resolve_path(path: str) -> str | None:
-            return resolve_path(effective_objects(), path, from_location=_current_location())
+            with self._lock:
+                return resolve_path(effective_objects_unlocked(), path, from_location=_current_location())
 
         def _read_self() -> ObjectView:
-            objs = effective_objects()
-            return frame.working_self.to_view(path=canonical_path(objs, frame.object_id))
+            with self._lock:
+                objs = effective_objects_unlocked()
+                return frame.working_self.to_view(path=canonical_path(objs, frame.object_id))
 
         def _read_data(key: str, default: Any = None) -> Any:
             if key not in frame.working_self.content.data:
@@ -895,35 +959,38 @@ class World:
             return copy.deepcopy(frame.working_self.content.data[key])
 
         def _read_object(path: str) -> ObjectView:
-            objs = effective_objects()
-            target_id = resolve_path(objs, path, from_location=_current_location())
-            if target_id is None:
-                raise PathError("Top level '/' is a location, not an object")
-            target = objs[target_id]
-            self._evaluate_permission_unlocked(
-                operation="read",
-                target=target,
-                caller_id=frame.object_id,
-                program_name="*",
-                args={},
-            )
-            return target.to_view(path=canonical_path(objs, target_id))
+            with self._lock:
+                objs = effective_objects_unlocked()
+                target_id = resolve_path(objs, path, from_location=_current_location())
+                if target_id is None:
+                    raise PathError("Top level '/' is a location, not an object")
+                target = objs[target_id]
+                self._evaluate_permission_unlocked(
+                    operation="read",
+                    target=target,
+                    caller_id=frame.object_id,
+                    program_name="*",
+                    args={},
+                )
+                return target.to_view(path=canonical_path(objs, target_id))
 
         def _list_adjacent() -> tuple[ObjectView, ...]:
-            objs = effective_objects()
-            loc = _current_location()
-            return tuple(
-                rec.to_view(path=canonical_path(objs, rec.object_id))
-                for rec in children_of(objs, loc)
-            )
+            with self._lock:
+                objs = effective_objects_unlocked()
+                loc = _current_location()
+                return tuple(
+                    rec.to_view(path=canonical_path(objs, rec.object_id))
+                    for rec in children_of(objs, loc)
+                )
 
         def _distance(from_path: str | None = None, to_path: str | None = None) -> int:
-            objs = effective_objects()
-            if to_path is None:
-                raise PathError("distance() requires to_path")
-            src = _current_location() if from_path is None else resolve_path(objs, from_path, from_location=_current_location())
-            dst = resolve_path(objs, to_path, from_location=_current_location())
-            return distance(objs, src, dst)
+            with self._lock:
+                objs = effective_objects_unlocked()
+                if to_path is None:
+                    raise PathError("distance() requires to_path")
+                src = _current_location() if from_path is None else resolve_path(objs, from_path, from_location=_current_location())
+                dst = resolve_path(objs, to_path, from_location=_current_location())
+                return distance(objs, src, dst)
 
         def _list_programs(path: str | None = None) -> tuple[str, ...]:
             if path is None:
@@ -943,17 +1010,19 @@ class World:
             return existed
 
         def _move_step(target: str) -> str | None:
-            objs = effective_objects()
-            new_loc = next_step_location(objs, frame.working_self.content.current_location, target)
+            with self._lock:
+                objs = effective_objects_unlocked()
+                new_loc = next_step_location(objs, frame.working_self.content.current_location, target)
             frame.working_self.content.current_location = new_loc
             frame.self_ops.append(("move_step", target))
             return new_loc
 
         def _set_link_target(target_id: str | None) -> None:
             if target_id is not None:
-                objs = effective_objects()
-                if not isinstance(target_id, str) or target_id not in objs:
-                    raise ObjectNotFoundError(f"Link target {target_id!r} does not exist")
+                with self._lock:
+                    objs = effective_objects_unlocked()
+                    if not isinstance(target_id, str) or target_id not in objs:
+                        raise ObjectNotFoundError(f"Link target {target_id!r} does not exist")
             frame.working_self.content.link_target = target_id
             frame.self_ops.append(("set_link_target", target_id))
 
@@ -982,16 +1051,6 @@ class World:
             link_target: str | None,
         ) -> str:
             valid_name = validate_object_name(name)
-            objs = effective_objects()
-            for existing in objs.values():
-                if existing.parent_id == parent_id and existing.name == valid_name:
-                    raise ContainmentError(
-                        f"Object {valid_name!r} already exists under {canonical_path(objs, parent_id)!r}"
-                    )
-            if link_target is not None:
-                if not isinstance(link_target, str) or link_target not in objs:
-                    raise ObjectNotFoundError(f"Link target {link_target!r} does not exist")
-
             norm_programs = normalize_programs(programs)
             self._validate_program_specs(norm_programs.values())
 
@@ -1003,22 +1062,33 @@ class World:
                 clean_data = clean
 
             policy = PermissionPolicy.from_dict(permissions) if permissions is not None else default_permission_policy()
-            new_id = _alloc_object_id()
-            # Rule 4.3: newly created object starts at its containing object (or top level).
-            new_record = WorldObjectRecord(
-                object_id=new_id,
-                name=valid_name,
-                parent_id=parent_id,
-                content=ObjectContent(
-                    current_location=parent_id,
-                    link_target=link_target,
-                    programs=norm_programs,
-                    permissions=policy,
-                    data=clean_data,
-                ),
-            )
-            frame.created_objects[new_id] = new_record
-            return new_id
+            with self._lock:
+                objs = effective_objects_unlocked()
+                for existing in objs.values():
+                    if existing.parent_id == parent_id and existing.name == valid_name:
+                        raise ContainmentError(
+                            f"Object {valid_name!r} already exists under {canonical_path(objs, parent_id)!r}"
+                        )
+                if link_target is not None:
+                    if not isinstance(link_target, str) or link_target not in objs:
+                        raise ObjectNotFoundError(f"Link target {link_target!r} does not exist")
+
+                new_id = _alloc_object_id_unlocked()
+                # Rule 4.3: newly created object starts at its containing object (or top level).
+                new_record = WorldObjectRecord(
+                    object_id=new_id,
+                    name=valid_name,
+                    parent_id=parent_id,
+                    content=ObjectContent(
+                        current_location=parent_id,
+                        link_target=link_target,
+                        programs=norm_programs,
+                        permissions=policy,
+                        data=clean_data,
+                    ),
+                )
+                frame.created_objects[new_id] = new_record
+                return new_id
 
         def _create_child(
             name: str,
@@ -1055,23 +1125,24 @@ class World:
             )
 
         def _remove_child(target: str) -> tuple[str, ...]:
-            objs = effective_objects()
-            child_match: WorldObjectRecord | None = None
-            for rec in children_of(objs, frame.object_id):
-                if rec.name == target or rec.object_id == target:
-                    child_match = rec
-                    break
-            if child_match is None:
-                raise ObjectNotFoundError(
-                    f"Direct child {target!r} not found under {canonical_path(objs, frame.object_id)!r}"
-                )
-            to_remove = check_removable(objs, child_match.object_id)
-            for rid in to_remove:
-                if rid in frame.created_objects:
-                    del frame.created_objects[rid]
-                else:
-                    frame.removed_ids.add(rid)
-            return tuple(sorted(to_remove))
+            with self._lock:
+                objs = effective_objects_unlocked()
+                child_match: WorldObjectRecord | None = None
+                for rec in children_of(objs, frame.object_id):
+                    if rec.name == target or rec.object_id == target:
+                        child_match = rec
+                        break
+                if child_match is None:
+                    raise ObjectNotFoundError(
+                        f"Direct child {target!r} not found under {canonical_path(objs, frame.object_id)!r}"
+                    )
+                to_remove = check_removable(objs, child_match.object_id)
+                for rid in to_remove:
+                    if rid in frame.created_objects:
+                        del frame.created_objects[rid]
+                    else:
+                        frame.removed_ids.add(rid)
+                return tuple(sorted(to_remove))
 
         def _register_wait(
             category: EventCategory,
@@ -1085,45 +1156,48 @@ class World:
                     f"Cannot wait with undefined program {program_name!r}",
                     code="program_not_found",
                 )
-            wid = _alloc_waiter_id()
-            waiter = EventWaiter(
-                waiter_id=wid,
-                object_id=frame.object_id,
-                program_name=program_name,
-                category=valid_cat,
-                event_type=event_type,
-            )
-            frame.added_waiters[wid] = waiter
-            return wid
+            with self._lock:
+                wid = _alloc_waiter_id_unlocked()
+                waiter = EventWaiter(
+                    waiter_id=wid,
+                    object_id=frame.object_id,
+                    program_name=program_name,
+                    category=valid_cat,
+                    event_type=event_type,
+                )
+                frame.added_waiters[wid] = waiter
+                return wid
 
         def _unregister_wait(waiter_id: str) -> bool:
-            waiters = effective_waiters()
-            existing = waiters.get(waiter_id)
-            if existing is None:
-                return False
-            if existing.object_id != frame.object_id:
-                raise IsolationError(
-                    f"Object {frame.object_id!r} cannot unregister waiter {waiter_id!r} belonging to "
-                    f"{existing.object_id!r}"
-                )
-            if waiter_id in frame.added_waiters:
-                del frame.added_waiters[waiter_id]
-            else:
-                frame.removed_waiter_ids.add(waiter_id)
-            return True
+            with self._lock:
+                waiters = effective_waiters_unlocked()
+                existing = waiters.get(waiter_id)
+                if existing is None:
+                    return False
+                if existing.object_id != frame.object_id:
+                    raise IsolationError(
+                        f"Object {frame.object_id!r} cannot unregister waiter {waiter_id!r} belonging to "
+                        f"{existing.object_id!r}"
+                    )
+                if waiter_id in frame.added_waiters:
+                    del frame.added_waiters[waiter_id]
+                else:
+                    frame.removed_waiter_ids.add(waiter_id)
+                return True
 
         def _call(path: str, program_name: str, call_args: dict[str, Any]) -> Any:
-            target_id = resolve_path(
-                effective_objects(),
-                path,
-                from_location=_current_location(),
-            )
-            if target_id is None:
-                raise PathError(f"Path {path!r} resolves to top level '/', which has no programs")
-            if target_id not in self._objects:
-                raise IsolationError(
-                    f"Target object {path!r} has not committed yet and cannot be called within the same action"
+            with self._lock:
+                target_id = resolve_path(
+                    effective_objects_unlocked(),
+                    path,
+                    from_location=_current_location(),
                 )
+                if target_id is None:
+                    raise PathError(f"Path {path!r} resolves to top level '/', which has no programs")
+                if target_id not in self._objects:
+                    raise IsolationError(
+                        f"Target object {path!r} has not committed yet and cannot be called within the same action"
+                    )
             rec, exc = self._execute_action(
                 target_id=target_id,
                 program_name=program_name,
@@ -1183,7 +1257,12 @@ class World:
         program_name: str,
         args: dict[str, Any],
         result: Any,
-    ) -> ExecutionRecord:
+    ) -> tuple[
+        ExecutionRecord,
+        list[ObjectView],
+        tuple[ObjectView, str | None, str | None] | None,
+        list[ObjectView],
+    ]:
         v_before = self._state_version
         has_work = bool(
             frame.self_ops
@@ -1212,7 +1291,7 @@ class World:
                 state_version_after=v_before,
             )
             self._append_execution_record_unlocked(rec)
-            return rec
+            return rec, [], None, []
 
         candidate_objects: dict[str, WorldObjectRecord] = dict(self._objects)
         if frame.object_id not in candidate_objects:
@@ -1305,7 +1384,7 @@ class World:
                 state_version_after=v_before,
             )
             self._append_execution_record_unlocked(rec)
-            return rec
+            return rec, [], None, []
 
         self._objects = candidate_objects
         self._waiters = candidate_waiters
@@ -1336,27 +1415,28 @@ class World:
         )
         self._append_execution_record_unlocked(rec)
 
-        # Notify read-only observers after commit.
+        created_views: list[ObjectView] = []
         for created_id in sorted(frame.created_objects):
             if created_id in self._objects:
-                self._notify_created(
+                created_views.append(
                     self._objects[created_id].to_view(path=canonical_path(self._objects, created_id))
                 )
+        moved_info: tuple[ObjectView, str | None, str | None] | None = None
         new_location = self._objects[frame.object_id].content.current_location
         if new_location != old_location:
-            self._notify_moved(
+            moved_info = (
                 self._objects[frame.object_id].to_view(path=canonical_path(self._objects, frame.object_id)),
                 old_location,
                 new_location,
             )
+        mutated_views: list[ObjectView] = []
         for mid in rec.mutated_object_ids:
             if mid in self._objects:
-                self._notify_mutated(
-                    self._objects[mid].to_view(path=canonical_path(self._objects, mid)),
-                    rec,
+                mutated_views.append(
+                    self._objects[mid].to_view(path=canonical_path(self._objects, mid))
                 )
 
-        return rec
+        return rec, created_views, moved_info, mutated_views
 
     def _record_failure_unlocked(
         self,
@@ -1403,35 +1483,32 @@ class World:
     def _notify_created(self, view: ObjectView) -> None:
         if not self._created_hooks:
             return
-        prev = self._in_observer
-        self._in_observer = True
+        prev = self._set_in_observer(True)
         try:
             for cb in list(self._created_hooks):
                 cb(view)
         finally:
-            self._in_observer = prev
+            self._set_in_observer(prev)
 
     def _notify_moved(self, view: ObjectView, old_loc: str | None, new_loc: str | None) -> None:
         if not self._moved_hooks:
             return
-        prev = self._in_observer
-        self._in_observer = True
+        prev = self._set_in_observer(True)
         try:
             for cb in list(self._moved_hooks):
                 cb(view, old_loc, new_loc)
         finally:
-            self._in_observer = prev
+            self._set_in_observer(prev)
 
     def _notify_mutated(self, view: ObjectView, rec: ExecutionRecord) -> None:
         if not self._mutated_hooks:
             return
-        prev = self._in_observer
-        self._in_observer = True
+        prev = self._set_in_observer(True)
         try:
             for cb in list(self._mutated_hooks):
                 cb(view, rec)
         finally:
-            self._in_observer = prev
+            self._set_in_observer(prev)
 
     # ------------------------------------------------------------------
     # Atomic disk persistence
