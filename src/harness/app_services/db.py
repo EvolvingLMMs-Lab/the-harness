@@ -264,6 +264,20 @@ CREATE TABLE IF NOT EXISTS app_tasks (
     updated_at         REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_app_tasks_status ON app_tasks(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_app_tasks_status_assignee
+    ON app_tasks(status, assignee_id, updated_at DESC);
+
+-- Pluggable task policy private progress state (isolated from app_tasks)
+CREATE TABLE IF NOT EXISTS app_task_policy_state (
+    policy_id      TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    template_key   TEXT NOT NULL,
+    status         TEXT NOT NULL CHECK(status IN ('issued','completed','dismissed')),
+    task_id        TEXT,
+    metadata_json  TEXT NOT NULL DEFAULT '{}',
+    updated_at     REAL NOT NULL,
+    PRIMARY KEY(policy_id, participant_id, template_key)
+);
 
 -- Partners Directory
 CREATE TABLE IF NOT EXISTS partners (

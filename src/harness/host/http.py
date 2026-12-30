@@ -262,6 +262,8 @@ class Server(OwnPort, ThreadingHTTPServer):
         *,
         bootstrap_admin_id: str = "owner",
         bootstrap_admin_name: str = "Owner",
+        task_policy=None,
+        task_pack_path: Path | str | None = None,
     ):
         self.root = Path(root).resolve()
         auth_db = self.root / "app" / "auth.sqlite3"
@@ -290,6 +292,8 @@ class Server(OwnPort, ThreadingHTTPServer):
             acl=self.acl,
             approvals=self.approvals,
             bootstrap_admin_id=self.bootstrap_admin_id,
+            task_policy=task_policy,
+            task_pack_path=task_pack_path,
         )
         # The deploy experiments are resolved against (default $HARNESS_DEPLOY).
         self.deploy = deploy
@@ -719,6 +723,9 @@ class Handler(BaseHTTPRequestHandler):
             permissions=body.get("permissions"),
             granted_by=principal.participant_id,
         )
+        pid = str(created.get("participant_id") or "").strip()
+        if pid:
+            self.server.platform.notify_participant_ready(pid)
         self._json(created, HTTPStatus.CREATED)
 
     def patch_participant_permissions(self, participant_id: str, body: dict):

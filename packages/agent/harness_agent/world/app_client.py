@@ -847,3 +847,41 @@ class AppClient:
 
     def tasks_get(self, task_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/api/tasks/{quote(task_id, safe='')}")
+
+    def tasks_update(
+        self,
+        task_id: str,
+        *,
+        status: str | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        target_ref: dict[str, Any] | None = None,
+        condition: Any = None,
+        prerequisites: Any = None,
+        reward_spec: Any = None,
+        result: Any = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if status is not None:
+            body["status"] = status
+        if title is not None:
+            body["title"] = title
+        if description is not None:
+            body["description"] = description
+        if target_ref is not None:
+            body["target_ref"] = target_ref
+        if condition is not None:
+            body["condition"] = condition
+        if prerequisites is not None:
+            body["prerequisites"] = prerequisites
+        if reward_spec is not None:
+            body["reward_spec"] = reward_spec
+        if result is not None:
+            body["result"] = result
+        if metadata is not None:
+            body["metadata"] = metadata
+        return self.request_json("PATCH", f"/api/tasks/{quote(task_id, safe='')}", body=body)
+
+    def tasks_delete(self, task_id: str) -> dict[str, Any]:
+        return self.request_json("DELETE", f"/api/tasks/{quote(task_id, safe='')}")

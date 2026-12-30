@@ -62,25 +62,62 @@ def _child_exists(ctx: ExecutionContext, path: str) -> bool:
         return False
 
 
-def _resolve_target_ref_path(ctx: ExecutionContext, target_ref: Any) -> str | None:
+def _resolve_target_ref(ctx: ExecutionContext, target_ref: Any) -> tuple[str | None, str]:
+    """Two-level safe resolution for protocol-neutral target_ref descriptors.
+
+    Returns ``(resolved_path, binding_mode)`` where ``binding_mode`` is one of
+    ``"exact"``, ``"fallback"``, or ``"unresolved"``. Never raises on malformed input.
+    """
     if not isinstance(target_ref, Mapping):
-        return None
+        return None, "unresolved"
+    if "scheme" in target_ref and target_ref.get("scheme") is not None:
+        scheme = str(target_ref.get("scheme") or "").strip()
+        if scheme and scheme != "app":
+            return None, "unresolved"
+
     direct_path = target_ref.get("path")
     if isinstance(direct_path, str) and direct_path.startswith("/"):
         if _child_exists(ctx, direct_path):
-            return direct_path
+            return direct_path, "exact"
+
     capability = str(target_ref.get("capability") or "").strip()
     base = CAPABILITY_TO_PATH.get(capability)
-    if base is None:
-        return None
-    target_id = target_ref.get("target_id")
-    if target_id:
-        candidate = f"{base}/{_safe_child_name(target_id, 'target')}"
+    resource_id = target_ref.get("resource_id") or target_ref.get("target_id")
+    if base is not None and resource_id:
+        candidate = f"{base}/{_safe_child_name(resource_id, 'target')}"
         if _child_exists(ctx, candidate):
-            return candidate
-    if _child_exists(ctx, base):
-        return base
-    return None
+            return candidate, "exact"
+
+    fallback_cap = str(target_ref.get("fallback_capability") or capability).strip()
+    fallback_base = CAPABILITY_TO_PATH.get(fallback_cap)
+    if fallback_base is not None and _child_exists(ctx, fallback_base):
+        if resource_id:
+            return fallback_base, "fallback"
+        return fallback_base, "exact"
+    return None, "unresolved"
+
+
+def _resolve_target_ref_path(ctx: ExecutionContext, target_ref: Any) -> str | None:
+    path, _ = _resolve_target_ref(ctx, target_ref)
+    return path
+
+
+def _iter_extra_target_refs(task_data: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
+    meta = task_data.get("metadata")
+    if not isinstance(meta, Mapping):
+        return []
+    extra = meta.get("target_refs")
+    pairs: list[tuple[str, Mapping[str, Any]]] = []
+    if isinstance(extra, Mapping):
+        for role, ref in extra.items():
+            if isinstance(ref, Mapping):
+                pairs.append((str(role), ref))
+    elif isinstance(extra, list):
+        for idx, item in enumerate(extra):
+            if isinstance(item, Mapping):
+                role = str(item.get("role") or f"ref_{idx}")
+                pairs.append((role, item))
+    return pairs
 
 
 def _conversation_programs() -> dict[str, ProgramSpec]:
@@ -321,6 +358,8 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             return {"routed": False, "capability": capability, "type": event_type}
 
         result = _call_locked(ctx, target_path, "sync_event", {"event": copy.deepcopy(dict(envelope))})
+        if target_path != "/App/任务" and isinstance(result, Mapping) and result.get("synced"):
+            _rebind_fallback_task_links(ctx)
         return {"routed": True, "target": target_path, "result": result}
 
     # ------------------------------------------------------------------
@@ -452,20 +491,106 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
 
     def task_entry_set_target_link(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         target_path = str(args.get("target_path") or "").strip()
+        binding_mode = str(args.get("binding_mode") or "exact").strip() or "exact"
+        raw_link_name = str(args.get("link_name") or "").strip()
+        link_name = _safe_child_name(raw_link_name, TASK_LINK_CHILD_NAME) if raw_link_name else TASK_LINK_CHILD_NAME
+        is_primary = link_name == TASK_LINK_CHILD_NAME
+
         if not target_path:
-            return {"linked": False}
+            if is_primary:
+                ctx.write_data("link_binding", "unresolved")
+            return {"linked": False, "binding_mode": "unresolved"}
         target_id = ctx.resolve_path(target_path)
         if target_id is None:
-            return {"linked": False}
-        link_path = f"{ctx.self_path}/{TASK_LINK_CHILD_NAME}"
+            if is_primary:
+                ctx.write_data("link_binding", "unresolved")
+            return {"linked": False, "binding_mode": "unresolved"}
+        link_path = f"{ctx.self_path}/{link_name}"
         if _child_exists(ctx, link_path):
-            ctx.remove_child(TASK_LINK_CHILD_NAME)
+            ctx.remove_child(link_name)
         link_id = ctx.create_child(
-            TASK_LINK_CHILD_NAME,
-            data={"target_path": target_path},
+            link_name,
+            data={"target_path": target_path, "binding_mode": binding_mode},
             link_target=target_id,
         )
-        return {"linked": True, "link_id": link_id, "link_path": link_path, "target_id": target_id}
+        if is_primary:
+            ctx.write_data("link_binding", binding_mode)
+            ctx.write_data("target_path", target_path)
+        return {
+            "linked": True,
+            "link_id": link_id,
+            "link_path": link_path,
+            "target_id": target_id,
+            "binding_mode": binding_mode,
+        }
+
+    def _apply_task_links(ctx: ExecutionContext, task_path: str, task_dict: Mapping[str, Any]) -> None:
+        if "target_ref" in task_dict and task_dict.get("target_ref") is not None:
+            target_path, binding_mode = _resolve_target_ref(ctx, task_dict.get("target_ref"))
+            _call_locked(
+                ctx,
+                task_path,
+                "设置目标链接",
+                {"target_path": target_path or "", "binding_mode": binding_mode},
+            )
+        for role, ref in _iter_extra_target_refs(task_dict):
+            link_name = f"{TASK_LINK_CHILD_NAME}_{_safe_child_name(role, 'ref')}"
+            r_path, r_mode = _resolve_target_ref(ctx, ref)
+            if r_path is not None:
+                _call_locked(
+                    ctx,
+                    task_path,
+                    "设置目标链接",
+                    {"target_path": r_path, "binding_mode": r_mode, "link_name": link_name},
+                )
+
+    def _rebind_fallback_task_links(ctx: ExecutionContext) -> int:
+        try:
+            tasks_view = ctx.read_object("/App/任务")
+        except PathError:
+            return 0
+        raw_names = tasks_view.data.get("task_names")
+        if not isinstance(raw_names, (list, tuple)) or not raw_names:
+            return 0
+        rebound = 0
+        for t_name in raw_names:
+            t_path = f"/App/任务/{t_name}"
+            if not _child_exists(ctx, t_path):
+                continue
+            try:
+                t_view = ctx.read_object(t_path)
+            except PathError:
+                continue
+            if t_view.data.get("link_binding") in ("fallback", "unresolved") and t_view.data.get("target_ref") is not None:
+                resolved_path, resolved_mode = _resolve_target_ref(ctx, t_view.data.get("target_ref"))
+                if resolved_path is not None and resolved_mode == "exact":
+                    _call_locked(
+                        ctx,
+                        t_path,
+                        "设置目标链接",
+                        {"target_path": resolved_path, "binding_mode": "exact"},
+                    )
+                    rebound += 1
+            for role, ref in _iter_extra_target_refs(t_view.data):
+                link_name = f"{TASK_LINK_CHILD_NAME}_{_safe_child_name(role, 'ref')}"
+                link_path = f"{t_path}/{link_name}"
+                cur_mode = None
+                if _child_exists(ctx, link_path):
+                    try:
+                        cur_mode = ctx.read_object(link_path).data.get("binding_mode")
+                    except PathError:
+                        cur_mode = None
+                if cur_mode != "exact":
+                    r_path, r_mode = _resolve_target_ref(ctx, ref)
+                    if r_path is not None and r_mode == "exact":
+                        _call_locked(
+                            ctx,
+                            t_path,
+                            "设置目标链接",
+                            {"target_path": r_path, "binding_mode": "exact", "link_name": link_name},
+                        )
+                        rebound += 1
+        return rebound
 
     # ------------------------------------------------------------------
     # 1. /App/聊天
@@ -1456,9 +1581,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             else:
                 _call_locked(ctx, t_path, "更新任务", {"task": task_dict})
 
-            target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
-            if target_path is not None:
-                _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
+            _apply_task_links(ctx, t_path, task_dict)
         return t_path
 
     def tasks_create(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1516,9 +1639,29 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         items = resp.get("items", resp.get("tasks", []))
         if not isinstance(items, list):
             items = []
+        live_names: set[str] = set()
         for task in items:
             if isinstance(task, Mapping):
+                tid = str(task.get("id") or task.get("task_id") or "").strip()
+                if tid:
+                    live_names.add(_safe_child_name(tid, "task"))
                 _sync_task_object(ctx, task)
+        if bool(args.get("prune", False)):
+            pruned: list[str] = []
+            try:
+                tracked = list(ctx.read_object("/App/任务").data.get("task_names", ()))
+            except PathError:
+                tracked = []
+            for name in tracked:
+                if name not in live_names:
+                    _call_locked(
+                        ctx,
+                        "/App/任务",
+                        "sync_event",
+                        {"event": {"type": "tasks.task.deleted", "payload": {"id": name}}},
+                    )
+                    pruned.append(name)
+            return {"items": items, "pruned": pruned}
         return {"items": items}
 
     def tasks_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1532,17 +1675,35 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         t_name = _safe_child_name(task_id, "task")
         t_path = f"/App/任务/{t_name}"
 
+        def _record_task_name(name: str) -> None:
+            raw = ctx.read_data("task_names", [])
+            names = list(raw) if isinstance(raw, list) else []
+            if name not in names:
+                names.append(name)
+                names.sort()
+                ctx.write_data("task_names", names)
+
+        def _forget_task_name(name: str) -> None:
+            raw = ctx.read_data("task_names", [])
+            names = list(raw) if isinstance(raw, list) else []
+            if name in names:
+                names = [n for n in names if n != name]
+                ctx.write_data("task_names", names)
+
         if event_type == "tasks.task.deleted":
             if _child_exists(ctx, t_path):
                 ctx.remove_child(t_name)
+            _forget_task_name(t_name)
             return {"synced": True, "removed": t_name}
 
         task_dict = copy.deepcopy(dict(inner))
         skip_link = bool(task_dict.pop("_skip_link", False))
         task_dict["id"] = task_id
+        has_links = (task_dict.get("target_ref") is not None) or bool(_iter_extra_target_refs(task_dict))
         if not _child_exists(ctx, t_path):
-            if skip_link or not task_dict.get("target_ref"):
+            if skip_link or not has_links:
                 ctx.create_child(t_name, data=task_dict, programs=_task_entry_programs())
+                _record_task_name(t_name)
                 return {"synced": True, "task_path": t_path}
             seed_payload = copy.deepcopy(task_dict)
             seed_payload["_skip_link"] = True
@@ -1553,15 +1714,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 {"event": {"type": "tasks.task.created", "payload": seed_payload}},
                 expected_child_path=t_path,
             )
-            target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
-            if target_path is not None:
-                _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
+            _apply_task_links(ctx, t_path, task_dict)
             return {"synced": True, "task_path": t_path}
 
         _call_locked(ctx, t_path, "更新任务", {"task": task_dict})
-        target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
-        if target_path is not None:
-            _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
+        if has_links:
+            _apply_task_links(ctx, t_path, task_dict)
         return {"synced": True, "task_path": t_path}
 
     return {
