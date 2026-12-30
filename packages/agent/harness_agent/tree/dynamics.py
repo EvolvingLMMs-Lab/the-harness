@@ -1280,40 +1280,6 @@ class CognitiveDynamics:
                 self.persist(now=t)
             return self.equilibrium_state(t)
 
-    def sync_world_quota(
-        self,
-        now: float,
-        *,
-        quota_snapshot: Mapping[str, Any],
-        persist: bool = False,
-    ) -> dict[str, Any]:
-        """Derive physical sustainable wake-rate ceiling `lambda_cap` directly from the unified
-        Layer 2 world `QuotaSnapshot` (zero special-identity reserve)."""
-        with self._lock:
-            t = float(now)
-            self._materialize_eq_unlocked(t)
-            cap = self._cap
-            if cap.fixed_rate is None:
-                available = bool(quota_snapshot.get("available", True))
-                raw_limit = quota_snapshot.get("limit")
-                raw_remaining = quota_snapshot.get("remaining")
-                raw_window = quota_snapshot.get("window_seconds")
-                limit = float(raw_limit) if raw_limit is not None else 0.0
-                remaining = float(raw_remaining) if raw_remaining is not None else limit
-                window_s = float(raw_window) if raw_window is not None else 0.0
-                if not available or remaining <= 0.0:
-                    cap.calls_rate = MIN_CAPACITY_RATE
-                    cap.budget_rate = None
-                elif window_s > 0.0 and limit > 0.0:
-                    cap.calls_rate = max(MIN_CAPACITY_RATE, remaining / max(1.0, window_s))
-                    cap.budget_rate = None
-                else:
-                    cap.calls_rate = None
-                    cap.budget_rate = None
-            if persist:
-                self.persist(now=t)
-            return self.equilibrium_state(t)
-
     def record_congestion(
         self,
         now: float,
@@ -1362,40 +1328,6 @@ class CognitiveDynamics:
                 self.threshold_min,
                 self.threshold_max,
             )
-            if persist:
-                self.persist(now=t)
-            return self.equilibrium_state(t)
-
-    def sync_world_quota(
-        self,
-        now: float,
-        *,
-        quota_snapshot: Mapping[str, Any],
-        persist: bool = False,
-    ) -> dict[str, Any]:
-        """Derive physical sustainable wake-rate ceiling `lambda_cap` directly from the unified
-        Layer 2 world `QuotaSnapshot` (zero special-identity reserve)."""
-        with self._lock:
-            t = float(now)
-            self._materialize_eq_unlocked(t)
-            cap = self._cap
-            if cap.fixed_rate is None:
-                available = bool(quota_snapshot.get("available", True))
-                raw_limit = quota_snapshot.get("limit")
-                raw_remaining = quota_snapshot.get("remaining")
-                raw_window = quota_snapshot.get("window_seconds")
-                limit = float(raw_limit) if raw_limit is not None else 0.0
-                remaining = float(raw_remaining) if raw_remaining is not None else limit
-                window_s = float(raw_window) if raw_window is not None else 0.0
-                if not available or remaining <= 0.0:
-                    cap.calls_rate = MIN_CAPACITY_RATE
-                    cap.budget_rate = None
-                elif window_s > 0.0 and limit > 0.0:
-                    cap.calls_rate = max(MIN_CAPACITY_RATE, remaining / max(1.0, window_s))
-                    cap.budget_rate = None
-                else:
-                    cap.calls_rate = None
-                    cap.budget_rate = None
             if persist:
                 self.persist(now=t)
             return self.equilibrium_state(t)
