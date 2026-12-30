@@ -40,7 +40,7 @@ from ..interpreter import python_launch
 from ..paths import PACKAGE, data, python_path
 from .. import channel
 from ..problems import Problem, from_log, read_tail
-from .client import RemoteConversation, RemoteError, _call, _fetch, _get
+from .client import RemoteConversation, RemoteError, _call, _fetch, _get, _request
 
 IDLE_ENV = "HARNESS_HOST_IDLE"
 PORT_ENV = "HARNESS_HOST_PORT"
@@ -238,6 +238,22 @@ class Host:
     def post(self, path: str, body: dict, timeout: float | None = None) -> dict:
         """POST `body` to one of the host's routes: its JSON answer."""
         return _call(self.url, self.token, path, body, timeout or self.timeout)
+
+    def patch(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
+        """PATCH `body` to one of the host's routes: its JSON answer."""
+        return _request(self.url, self.token, "PATCH", path, body if body is not None else {}, timeout or self.timeout)
+
+    def put(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
+        """PUT `body` to one of the host's routes: its JSON answer."""
+        return _request(self.url, self.token, "PUT", path, body if body is not None else {}, timeout or self.timeout)
+
+    def delete(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
+        """DELETE one of the host's routes (with optional JSON `body`): its JSON answer."""
+        return _request(self.url, self.token, "DELETE", path, body, timeout or self.timeout)
+
+    def me(self, timeout: float | None = None) -> dict:
+        """Return the authenticated participant's profile and active permissions."""
+        return self.get("/api/me", timeout=timeout)
 
     def fetch(self, path: str) -> bytes:
         """GET one of the host's routes that answers with bytes (a session's screen, a file)."""

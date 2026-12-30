@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 
+from .auth import require_permission
 from .tasks import TaskHost, TaskHandler, TaskServer
 from ..core.episodes import new_name
 from ..core.ports import free_port
@@ -27,10 +28,12 @@ class HostHandler(TaskHandler):
         self._json(self.server.state())
 
     def post_host_stop(self, body):
+        require_permission("host.control", target="host:stop", server=self.server)
         self.server.stop(force=bool(body.get("force")))
         self._json({"ok": True})
 
     def post_host_recover(self, body):
+        require_permission("host.control", target="host:recover", server=self.server)
         package = body.get("package")
         self._json(self.server.restart_background(str(package) if package else None))
 
@@ -234,7 +237,11 @@ def serve(port: int | None = None, idle: float | None = None) -> int:
     except OSError:
         server = HostServer(("127.0.0.1", free_port()), app, idle=idle)
     path = address_file(app.directory)
-    atomic_write(path, json.dumps({**server.state(), "token": server.token}), private=True)
+    atomic_write(
+        path,
+        json.dumps({**server.state(), "token": server.token, "participant_id": server.bootstrap_admin_id}),
+        private=True,
+    )
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
     print(json.dumps({"host": server.state()["url"], "pid": os.getpid(), "data": str(app.directory)}), flush=True)

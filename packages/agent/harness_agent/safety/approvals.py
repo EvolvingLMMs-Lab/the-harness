@@ -71,7 +71,6 @@ def _clean_channel_field(value: str, limit: int) -> str:
 
 
 _AUTHORITY_LABELS = {
-    "owner": "owner",
     "own": "autonomous",
 }
 _HIGH_RISK_CARD_EFFECTS = frozenset({"delete", "pay", "credentials", "irreversible"})
@@ -476,8 +475,15 @@ class Approvals:
         with self._lock:
             return row["state"], row.get("reason") or ""
 
-    def _grant_place_norm(self, place_id: str, eff: str, *, chat: str | None = None) -> dict | None:
-        """Persist an owner-signed allow norm for `(place_id, eff)` through the canonical
+    def _grant_place_norm(
+        self,
+        place_id: str,
+        eff: str,
+        *,
+        chat: str | None = None,
+        actor_id: str | None = None,
+    ) -> dict | None:
+        """Persist an externally approved allow norm for `(place_id, eff)` through the canonical
         `Life.grant_owner_place_norm` helper (or fallback to `norms.json` on stub lifes)."""
         from harness.sdk import authority as safety
 
@@ -517,6 +523,7 @@ class Approvals:
             "action": "allow",
             "effects": [clean_eff],
             "by": "owner",
+            **({"decided_by": actor_id} if actor_id else {}),
             "status": "active",
             "updated": self.life.clock(),
         }
@@ -529,13 +536,23 @@ class Approvals:
         _, job = self._waits.get(req_id, (None, None))
         return job.stopped if job is not None else None
 
-    def answer(self, request_id, accept, reason="", by="app", scope="once") -> dict:
-        """The owner's answer (accepting opaque `id`, external `channel_code`, or legacy `code`).
-        The first one wins: {id, state, handled_elsewhere}.
+    def answer(
+        self,
+        request_id,
+        accept,
+        reason="",
+        by="app",
+        scope="once",
+        *,
+        actor_id: str | None = None,
+    ) -> dict:
+        """Record an authorized participant's answer (accepting opaque `id`, external `channel_code`,
+        or legacy `code`). The first answer wins: {id, state, handled_elsewhere, decided_by}.
         `scope`: "once" (default), "session" (auto-allow the same verb in this chat), or
-        "place" (persist an owner-signed allow norm for (place, effect) across this place)."""
+        "place" (persist a place-scoped allow norm for (place, effect))."""
         from harness.sdk import authority as safety
 
+        decider = str(actor_id or by or "app").strip() or "app"
         raw_scope = str(scope or "once").strip().lower()
         requested_scope = raw_scope if raw_scope in ("once", "session", "place") else "once"
         effective_scope = "once"
@@ -572,7 +589,7 @@ class Approvals:
             elif not stopped and accept and requested_scope == "place":
                 place_id = str(row.get("place") or "").strip()
                 if place_id and eff in safety.APPROVE:
-                    norm_row = self._grant_place_norm(place_id, eff, chat=row.get("chat"))
+                    norm_row = self._grant_place_norm(place_id, eff, chat=row.get("chat"), actor_id=decider)
                     if norm_row is not None:
                         effective_scope = "place"
                         norm_id = str(norm_row.get("id") or "") or None
@@ -601,10 +618,16 @@ class Approvals:
                 default_reason = "approved"
         else:
             default_reason = "rejected"
-        self._end(req_id, "approved" if accept else "rejected", reason or default_reason, by=by)
+        self._end(req_id, "approved" if accept else "rejected", reason or default_reason, by=decider)
         for other_id in sibling_ids:
-            self._end(other_id, "approved", reason or default_reason, by=by)
-        result = {"id": req_id, "state": row["state"], "handled_elsewhere": False, "scope": effective_scope}
+            self._end(other_id, "approved", reason or default_reason, by=decider)
+        result = {
+            "id": req_id,
+            "state": row["state"],
+            "handled_elsewhere": False,
+            "scope": effective_scope,
+            "decided_by": decider,
+        }
         if norm_id:
             result["norm_id"] = norm_id
         return result

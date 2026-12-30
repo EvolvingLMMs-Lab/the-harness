@@ -62,23 +62,33 @@ it runs, each a tree of agents (host/sessions.py):
 from contextlib import suppress
 from functools import partial
 from html import escape
-import hmac
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
-import secrets
 import sys
 import threading
 import time
 import traceback
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .. import __version__
 from ..problems import Problem, explain
 from ..settings import ChoiceRequired
+from .acl import AclStore, ApprovalStore
+from .auth import (
+    AuthError,
+    AuthStore,
+    PermissionDeniedError,
+    Principal,
+    UnauthorizedError,
+    current_principal_scope,
+    require_any_permission,
+    require_permission,
+    sanitize_caller_fields,
+)
 from .sessions import ENDED, LIVE, Sessions, live
 from ..paths import find
 from harness.runtime.safety import approval
@@ -238,15 +248,63 @@ class Server(OwnPort, ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
-    def __init__(self, address, root: Path, token: str | None = None, deploy: str | None = None):
+    def __init__(
+        self,
+        address,
+        root: Path,
+        token: str | None = None,
+        deploy: str | None = None,
+        *,
+        bootstrap_admin_id: str = "owner",
+        bootstrap_admin_name: str = "Owner",
+    ):
         self.root = Path(root).resolve()
-        self.token = token or secrets.token_urlsafe(18)
+        auth_db = self.root / "app" / "auth.sqlite3"
+        self.auth = AuthStore(
+            auth_db,
+            bootstrap_admin_id=bootstrap_admin_id,
+            bootstrap_admin_name=bootstrap_admin_name,
+        )
+        self.acl = AclStore(auth_db)
+        self.approvals = ApprovalStore(auth_db, acl_store=self.acl)
+        admin = self.auth.ensure_bootstrap_admin()
+        self.bootstrap_admin_id = admin["participant_id"]
+        if (self.root / "agents").is_dir():
+            self.auth.sync_existing_agents(self.root / "agents")
+        boot = self.auth.issue_bootstrap_token(self.bootstrap_admin_id, raw_token=token)
+        self._bootstrap_token = boot["token"]
+        self._bootstrap_token_id = boot["token_id"]
+        self._idem_guard = threading.Lock()
+        self._idem_locks: dict[tuple[str, str, str, str], threading.Lock] = {}
         # The deploy experiments are resolved against (default $HARNESS_DEPLOY).
         self.deploy = deploy
         # The conversations this server runs, by run, as sessions (host/sessions.py).
         self.conversations = Sessions()
         self._starting = threading.Lock()
         super().__init__(address, self.handler_class or Handler)
+
+    @property
+    def token(self) -> str:
+        """Initial bootstrap token issued at startup (kept for launch compatibility;
+        never compared directly during request authentication)."""
+        return self._bootstrap_token
+
+    def idempotency_lock(self, key: tuple[str, str, str, str]) -> threading.Lock:
+        with self._idem_guard:
+            lock = self._idem_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._idem_locks[key] = lock
+            return lock
+
+    def server_close(self) -> None:
+        try:
+            super().server_close()
+        finally:
+            for store in (getattr(self, "approvals", None), getattr(self, "acl", None), getattr(self, "auth", None)):
+                if store is not None:
+                    with suppress(Exception):
+                        store.close()
 
     def url(self) -> str:
         """The address to open, with the session key."""
@@ -410,8 +468,37 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_bytes(path.read_bytes(), content_type)
 
     def _json(self, data, status=HTTPStatus.OK):
+        idem_ctx = getattr(self, "_idem_capture", None)
+        if idem_ctx is not None and 200 <= int(status) < 300 and isinstance(data, dict):
+            self.server.auth.save_idempotency(*idem_ctx, int(status), data)
+            self._idem_capture = None
         self._send(status, json.dumps(data, ensure_ascii=False, allow_nan=False).encode(),
                    "application/json; charset=utf-8")
+
+    def _error_envelope(
+        self,
+        status,
+        code: str,
+        message: str,
+        *,
+        permission: str | None = None,
+        target: str | None = None,
+        approval_id: str | None = None,
+        next_action: str | None = None,
+    ):
+        err: dict = {"code": code, "message": message}
+        if permission is not None:
+            err["permission"] = permission
+        if target is not None:
+            err["target"] = target
+        if approval_id is not None:
+            err["approval_id"] = approval_id
+        if next_action is not None:
+            err["next_action"] = next_action
+        self._json({"ok": False, "error": err}, status)
+
+    def _auth_error(self, error: AuthError):
+        self._json(error.to_envelope(), error.status)
 
     def _error(self, status, message):
         self._json({"error": message}, status)
@@ -475,44 +562,365 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("send a JSON object")
         return data
 
-    def _authorized(self, query) -> bool:
+    def _optional_body(self) -> dict:
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            size = -1
+        if size == 0 and not (self.headers.get("Content-Type") or "").strip():
+            self._body_read = True
+            return {}
+        return self._body()
+
+    def _extract_token(self, query) -> str | None:
+        auth_header = (self.headers.get("Authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            tok = auth_header[7:].strip()
+            if tok:
+                return tok
+        part_tok = (self.headers.get("X-Participant-Token") or "").strip()
+        if part_tok:
+            return part_tok
+        session_key = (self.headers.get("X-Session-API-Key") or "").strip()
+        if session_key:
+            return session_key
+        query_tok = (query.get("token") or [None])[0]
+        if query_tok:
+            return str(query_tok)
+        cookie = SimpleCookie(self.headers.get("Cookie") or "")
+        if COOKIE in cookie and cookie[COOKIE].value:
+            return str(cookie[COOKIE].value)
+        return None
+
+    def _authenticate(self, query) -> Principal | None:
         self.server.touch()
-        given = self.headers.get("X-Session-API-Key") or (query.get("token") or [None])[0]
-        if given is None:
-            cookie = SimpleCookie(self.headers.get("Cookie") or "")
-            given = cookie[COOKIE].value if COOKIE in cookie else None
-        return given is not None and hmac.compare_digest(str(given), self.server.token)
+        self.principal = None
+        self._authenticated_token = None
+        raw = self._extract_token(query)
+        if not raw:
+            return None
+        principal = self.server.auth.verify_token(raw)
+        if principal is None:
+            return None
+        self.principal = principal
+        self._authenticated_token = raw
+        return principal
+
+    # ── Unified participant / ACL / approval REST handlers ──
+
+    _ACL_CAPABILITY_BY_KIND = {
+        "terminal": "terminal.use",
+        "workspace": "terminal.use",
+        "browser": "browser.use",
+        "thread": "talk.use",
+        "group": "talk.use",
+        "moment": "moments.use",
+        "calendar": "calendar.self",
+        "showcase": "showcase.use",
+        "task": "tasks.use",
+    }
+
+    def post_auth_challenge(self, body):
+        participant_id = str(body.get("participant_id") or "").strip()
+        if not participant_id:
+            raise ValueError("participant_id is required")
+        ttl_sec = float(body.get("ttl_sec") or 120.0)
+        self._json(self.server.auth.create_challenge(participant_id, ttl_sec=ttl_sec))
+
+    def post_auth_token(self, body):
+        result = self.server.auth.exchange_challenge(
+            challenge_id=str(body.get("challenge_id") or ""),
+            participant_id=str(body.get("participant_id") or ""),
+            signature_b64=str(body.get("signature_b64") or ""),
+            label=str(body.get("label") or "ed25519-session"),
+            ttl_sec=float(body["ttl_sec"]) if body.get("ttl_sec") is not None else 3600.0,
+        )
+        self._json(result)
+
+    def get_me(self, query):
+        principal = require_permission("profile.self", target="me", server=self.server)
+        profile = self.server.auth.get_participant(principal.participant_id, include_permissions=True)
+        if profile is None:
+            raise UnauthorizedError("participant record not found")
+        profile["permissions"] = sorted(principal.permissions)
+        self._json(profile)
+
+    def patch_me(self, body):
+        principal = require_permission("profile.self", target="me", server=self.server)
+        updated = self.server.auth.update_profile(
+            principal.participant_id,
+            display_name=body.get("display_name"),
+            avatar=body.get("avatar"),
+            presence=body.get("presence"),
+        )
+        updated["permissions"] = sorted(principal.permissions)
+        self._json(updated)
+
+    def get_participants(self, query):
+        principal = require_any_permission(("participant.manage", "partner.read"), target="participants", server=self.server)
+        status = (query.get("status") or ["active"])[0]
+        include_perms = principal.has_permission("participant.manage")
+        rows = self.server.auth.list_participants(status=status, include_permissions=include_perms)
+        self._json({"participants": rows})
+
+    def post_participants(self, body):
+        principal = require_permission("participant.manage", target="participants", server=self.server)
+        created = self.server.auth.create_participant(
+            participant_id=body.get("participant_id"),
+            display_name=str(body.get("display_name") or ""),
+            avatar=body.get("avatar"),
+            public_key_b64=body.get("public_key_b64"),
+            permissions=body.get("permissions"),
+            granted_by=principal.participant_id,
+        )
+        self._json(created, HTTPStatus.CREATED)
+
+    def patch_participant_permissions(self, participant_id: str, body: dict):
+        principal = require_permission(
+            "participant.manage",
+            target=f"participant:{participant_id}",
+            server=self.server,
+        )
+        updated = self.server.auth.update_permissions(
+            participant_id,
+            grant=body.get("grant"),
+            revoke=body.get("revoke"),
+            set_perms=body.get("set"),
+            actor_id=principal.participant_id,
+        )
+        self._json(updated)
+
+    def post_participant_tokens(self, participant_id: str, body: dict):
+        principal = self.principal
+        assert principal is not None
+        scopes = body.get("scopes")
+        if principal.has_permission("participant.manage"):
+            pass
+        elif principal.participant_id == participant_id:
+            if scopes is None:
+                scopes = sorted(principal.permissions)
+            else:
+                requested = set(scopes)
+                if not requested <= set(principal.permissions):
+                    raise PermissionDeniedError(
+                        "cannot mint self token with permissions outside current scope",
+                        permission="participant.manage",
+                        target=f"participant:{participant_id}",
+                    )
+        else:
+            raise PermissionDeniedError(
+                "missing required permission: participant.manage",
+                permission="participant.manage",
+                target=f"participant:{participant_id}",
+                next_action=f"grant participant.manage via PATCH /api/participants/{principal.participant_id}/permissions",
+            )
+        issued = self.server.auth.issue_token(
+            participant_id,
+            label=str(body.get("label") or ""),
+            scopes=scopes,
+            ttl_sec=float(body["ttl_sec"]) if body.get("ttl_sec") is not None else None,
+            kind="bearer",
+        )
+        self._json(issued, HTTPStatus.CREATED)
+
+    def delete_participant_token(self, participant_id: str, token_id: str, body: dict):
+        principal = self.principal
+        assert principal is not None
+        if not principal.has_permission("participant.manage") and principal.participant_id != participant_id:
+            raise PermissionDeniedError(
+                "missing required permission: participant.manage",
+                permission="participant.manage",
+                target=f"token:{token_id}",
+            )
+        self._json(self.server.auth.revoke_token(participant_id, token_id))
+
+    def get_acl(self, query):
+        object_kind = str((query.get("object_kind") or [""])[0]).strip()
+        object_id = str((query.get("object_id") or [""])[0]).strip()
+        if not object_kind or not object_id:
+            raise ValueError("object_kind and object_id are required")
+        if not self.server.acl.can_manage_object(object_kind, object_id, self.principal):
+            raise PermissionDeniedError(
+                f"not authorized to inspect ACL for {object_kind}:{object_id}",
+                permission="participant.manage",
+                target=f"{object_kind}:{object_id}",
+            )
+        self._json({
+            "object_kind": object_kind,
+            "object_id": object_id,
+            "rules": self.server.acl.list_rules(object_kind, object_id),
+        })
+
+    def put_acl(self, body):
+        object_kind = str(body.get("object_kind") or "").strip()
+        object_id = str(body.get("object_id") or "").strip()
+        subject_id = str(body.get("subject_id") or "").strip()
+        action = str(body.get("action") or "").strip()
+        effect = str(body.get("effect") or "").strip()
+        if not (object_kind and object_id and subject_id and action and effect):
+            raise ValueError("object_kind, object_id, subject_id, action, and effect are required")
+        if not self.server.acl.can_manage_object(object_kind, object_id, self.principal):
+            raise PermissionDeniedError(
+                f"not authorized to manage ACL for {object_kind}:{object_id}",
+                permission="participant.manage",
+                target=f"{object_kind}:{object_id}",
+            )
+        rule = self.server.acl.set_rule(
+            object_kind,
+            object_id,
+            subject_id,
+            action,
+            effect,
+            approvers=body.get("approvers"),
+            updated_by=self.principal.participant_id,
+        )
+        self._json({"ok": True, "rule": rule})
+
+    def delete_acl(self, body):
+        object_kind = str(body.get("object_kind") or "").strip()
+        object_id = str(body.get("object_id") or "").strip()
+        subject_id = str(body.get("subject_id") or "").strip()
+        action = str(body.get("action") or "").strip()
+        if not (object_kind and object_id and subject_id and action):
+            raise ValueError("object_kind, object_id, subject_id, and action are required")
+        if not self.server.acl.can_manage_object(object_kind, object_id, self.principal):
+            raise PermissionDeniedError(
+                f"not authorized to manage ACL for {object_kind}:{object_id}",
+                permission="participant.manage",
+                target=f"{object_kind}:{object_id}",
+            )
+        deleted = self.server.acl.delete_rule(object_kind, object_id, subject_id, action)
+        self._json({"ok": True, "deleted": deleted})
+
+    def post_acl_check(self, body):
+        object_kind = str(body.get("object_kind") or "").strip()
+        object_id = str(body.get("object_id") or "").strip()
+        action = str(body.get("action") or "").strip()
+        if not (object_kind and object_id and action):
+            raise ValueError("object_kind, object_id, and action are required")
+        cap = self._ACL_CAPABILITY_BY_KIND.get(object_kind)
+        if cap is not None:
+            require_permission(cap, target=f"{object_kind}:{object_id}", server=self.server)
+        decision = self.server.acl.enforce(
+            object_kind,
+            object_id,
+            self.principal,
+            action,
+            default=str(body.get("default") or "deny"),
+            approval_store=self.server.approvals,
+            scope_summary=str(body.get("scope_summary") or ""),
+            request_payload=body.get("request_payload") if isinstance(body.get("request_payload"), dict) else None,
+            ttl_sec=float(body["ttl_sec"]) if body.get("ttl_sec") is not None else 1800.0,
+        )
+        self._json({
+            "ok": True,
+            "effect": decision.effect,
+            "object_kind": object_kind,
+            "object_id": object_id,
+            "action": action,
+            "participant_id": self.principal.participant_id,
+        })
+
+    def get_approvals(self, query):
+        status = (query.get("status") or ["pending"])[0]
+        limit = int((query.get("limit") or ["100"])[0])
+        rows = self.server.approvals.list_for(self.principal, status=status, limit=limit)
+        self._json({"approvals": rows})
+
+    def post_approval_decide(self, approval_id: str, body: dict):
+        decision = str(body.get("decision") or "").strip()
+        row = self.server.approvals.decide(
+            approval_id,
+            self.principal,
+            decision,
+            reason=str(body.get("reason") or ""),
+            remember_scope=body.get("remember_scope"),
+        )
+        self._json({"ok": True, "approval": row})
+
+    def _match_write_route(self, method: str, path: str):
+        """Resolve REST write routes (including parameterized paths) for POST/PATCH/PUT/DELETE."""
+        if method == "PATCH":
+            if path == "/api/me":
+                return self.patch_me
+            m = re.fullmatch(r"/api/participants/([^/]+)/permissions", path)
+            if m:
+                pid = unquote(m.group(1))
+                return lambda body: self.patch_participant_permissions(pid, body)
+            return None
+        if method == "PUT":
+            if path == "/api/acl":
+                return self.put_acl
+            return None
+        if method == "DELETE":
+            if path == "/api/acl":
+                return self.delete_acl
+            m = re.fullmatch(r"/api/participants/([^/]+)/tokens/([^/]+)", path)
+            if m:
+                pid, tid = unquote(m.group(1)), unquote(m.group(2))
+                return lambda body: self.delete_participant_token(pid, tid, body)
+            return None
+        if method == "POST":
+            m = re.fullmatch(r"/api/participants/([^/]+)/tokens", path)
+            if m:
+                pid = unquote(m.group(1))
+                return lambda body: self.post_participant_tokens(pid, body)
+            m = re.fullmatch(r"/api/approvals/([^/]+)/decide", path)
+            if m:
+                aid = unquote(m.group(1))
+                return lambda body: self.post_approval_decide(aid, body)
+            if path == "/api/acl/check":
+                return self.post_acl_check
+            if path == "/api/participants":
+                return self.post_participants
+            route = getattr(self, "post_" + path.removeprefix("/api/").replace("/", "_"), None)
+            if path.startswith("/api/") and route is not None:
+                return route
+            handler = package_api(path)
+            if handler is not None:
+                return lambda body: self._answer(handler(self.server, body))
+        return None
 
     # Requests.
 
     def do_GET(self):
         self.answered = False
+        self._idem_capture = None
         url = urlparse(self.path)
         query = parse_qs(url.query)
         if url.path.startswith("/static/"):
             return self._static(url.path[len("/static/"):])
         found = pages()
-        if not self._authorized(query):
+        if self._authenticate(query) is None:
             if url.path in found:
                 return self._send(HTTPStatus.UNAUTHORIZED, b"Open the address the-harness app printed (it has the "
                                                            b"session key).\n", "text/plain; charset=utf-8")
-            return self._error(HTTPStatus.UNAUTHORIZED, "missing or wrong session key")
+            return self._error_envelope(
+                HTTPStatus.UNAUTHORIZED,
+                "unauthorized",
+                "missing or invalid participant token",
+                next_action="authenticate with a valid Bearer token or Ed25519 challenge",
+            )
+        clean_query = sanitize_caller_fields(query)
         try:
-            if url.path in found:
-                folder, page = found[url.path]
-                return self._page(query, page or self.server.page, folder, diagnose=url.path == "/")
-            route = getattr(self, "get_" + url.path.removeprefix("/api/").replace("/", "_"), None)
-            if not url.path.startswith("/api/") or route is None:
-                handler = package_api(url.path)
-                extra = {}
-                if handler is None and url.path.startswith("/api/app/attachments/"):
-                    handler = package_api("/api/app/attachments")
-                    extra["_raw_id"] = url.path[len("/api/app/attachments/"):]
-                if handler is None:
-                    return self._error(HTTPStatus.NOT_FOUND, "no such route")
-                data = {**{key: values[0] for key, values in query.items() if key != "token"}, **extra}
-                return self._answer(handler(self.server, data))
-            return route(query)
+            with current_principal_scope(self.principal):
+                if url.path in found:
+                    folder, page = found[url.path]
+                    return self._page(query, page or self.server.page, folder, diagnose=url.path == "/")
+                route = getattr(self, "get_" + url.path.removeprefix("/api/").replace("/", "_"), None)
+                if not url.path.startswith("/api/") or route is None:
+                    handler = package_api(url.path)
+                    extra = {}
+                    if handler is None and url.path.startswith("/api/app/attachments/"):
+                        handler = package_api("/api/app/attachments")
+                        extra["_raw_id"] = url.path[len("/api/app/attachments/"):]
+                    if handler is None:
+                        return self._error(HTTPStatus.NOT_FOUND, "no such route")
+                    data = {**{key: values[0] for key, values in clean_query.items() if key != "token"}, **extra}
+                    return self._answer(handler(self.server, data))
+                return route(clean_query)
+        except AuthError as error:
+            return self._auth_error(error)
         except (Problem, ValueError, KeyError) as error:
             return self._refused(error)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -530,28 +938,78 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
-    def do_POST(self):
+    def _dispatch_write(self, method: str):
         self.answered = False
         self._body_read = False
+        self._idem_capture = None
         url = urlparse(self.path)
-        if not self._authorized({}):
+
+        # Public Ed25519 challenge-response auth endpoints (no bearer token required).
+        if method == "POST" and url.path in ("/api/auth/challenge", "/api/auth/token"):
+            self.server.touch()
+            try:
+                body = self._body()
+                if url.path == "/api/auth/challenge":
+                    return self.post_auth_challenge(body)
+                return self.post_auth_token(body)
+            except AuthError as error:
+                return self._auth_error(error)
+            except (Problem, ValueError, KeyError) as error:
+                return self._refused(error)
+            except Exception as error:
+                return self._failed(error)
+
+        if self._authenticate({}) is None:
             self._discard_body()
-            return self._error(HTTPStatus.UNAUTHORIZED, "missing or wrong session key")
-        route = getattr(self, "post_" + url.path.removeprefix("/api/").replace("/", "_"), None)
-        if not url.path.startswith("/api/") or route is None:
-            handler = package_api(url.path)
-            if handler is None:
-                self._discard_body()
-                return self._error(HTTPStatus.NOT_FOUND, "no such route")
-            route = lambda body: self._answer(handler(self.server, body))  # noqa: E731
+            return self._error_envelope(
+                HTTPStatus.UNAUTHORIZED,
+                "unauthorized",
+                "missing or invalid participant token",
+                next_action="authenticate with a valid Bearer token or Ed25519 challenge",
+            )
+        route = self._match_write_route(method, url.path)
+        if route is None:
+            self._discard_body()
+            return self._error(HTTPStatus.NOT_FOUND, "no such route")
+
+        idem_key = (self.headers.get("Idempotency-Key") or "").strip()
         try:
-            return route(self._body())
+            raw_body = self._optional_body() if method == "DELETE" else self._body()
+            clean_body = sanitize_caller_fields(raw_body)
+            with current_principal_scope(self.principal):
+                if idem_key:
+                    idem_tuple = (self.principal.participant_id, method, url.path, idem_key)
+                    with self.server.idempotency_lock(idem_tuple):
+                        cached = self.server.auth.get_idempotency(*idem_tuple)
+                        if cached is not None:
+                            cached_status, cached_payload = cached
+                            return self._json(cached_payload, cached_status)
+                        self._idem_capture = idem_tuple
+                        try:
+                            return route(clean_body)
+                        finally:
+                            self._idem_capture = None
+                return route(clean_body)
+        except AuthError as error:
+            return self._auth_error(error)
         except ChoiceRequired as error:
             return self._json({"error": str(error), "choice_required": error.choice}, HTTPStatus.CONFLICT)
         except (Problem, ValueError, KeyError, RuntimeError, OSError) as error:
             return self._refused(error)
         except Exception as error:
             return self._failed(error)
+
+    def do_POST(self):
+        return self._dispatch_write("POST")
+
+    def do_PATCH(self):
+        return self._dispatch_write("PATCH")
+
+    def do_PUT(self):
+        return self._dispatch_write("PUT")
+
+    def do_DELETE(self):
+        return self._dispatch_write("DELETE")
 
     def _refused(self, error):
         """A request that was refused (400): {"error", "code"} and its "fix" and "log" where
@@ -672,8 +1130,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body = missing_frontend() if diagnose else MISSING
         headers = []
-        if query.get("token"):
-            headers.append(("Set-Cookie", f"{COOKIE}={self.server.token}; HttpOnly; SameSite=Strict; Path=/"))
+        if query.get("token") and getattr(self, "_authenticated_token", None):
+            headers.append(("Set-Cookie", f"{COOKIE}={self._authenticated_token}; HttpOnly; SameSite=Strict; Path=/"))
         self._send(HTTPStatus.OK, body, STATIC_TYPES[".html"], headers)
 
     def _static(self, name):
@@ -732,6 +1190,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "stopped": [agent["id"] for agent in chosen]})
 
     def post_sessions_approve(self, body):
+        require_permission("approval.decide", target="session:approve", server=self.server)
         row = self._session(body.get("id"))
         waiting = [agent["id"] for agent in row["agents"] if agent["status"] == "WAITING_FOR_CONFIRMATION"]
         agent = body.get("agent")

@@ -123,17 +123,19 @@ def avatar(server, body):
 
 
 def moments(server, body):
-    """Pass owner requests to the installed agent. GET supplies string parameters only."""
+    """Pass authenticated participant requests to the moments service. GET supplies string parameters only."""
+    sdk.require_permission("moments.use", target="moments", server=server)
+    actor = sdk.active_actor_id(server, fallback="local")
     request = dict(body)
     writing = request.pop("_write", None) is True
     if writing:
         if request.get("op") not in ("publish", "like", "comment", "delete", "delete_comment", "mark_read", "open_dm"):
             raise ValueError("unknown moments operation")
-        request["actor_id"] = "owner"
+        request["actor_id"] = actor
     else:
         if set(request) - {"viewer", "identity", "before", "limit"}:
             raise ValueError("use a JSON POST to change moments")
-        request["viewer"] = "owner"
+        request["viewer"] = actor
     fn = _agent("moments")
     if fn is None:
         if writing:
@@ -171,6 +173,8 @@ def moment_media(server, body):
 
 def artifact_preview(server, body):
     """Look up a share by its source ID only. Visibility and file authorization live in agent."""
+    sdk.require_any_permission(("moments.use", "talk.use"), target="artifact_preview", server=server)
+    viewer = sdk.active_actor_id(server, fallback="local")
     fields = set(body) - {"viewer"}
     if fields not in ({"moment_id"}, {"message_id"}):
         raise ValueError("expected one share source")
@@ -181,7 +185,7 @@ def artifact_preview(server, body):
         raise ValueError("invalid share ID")
 
     lookup = _agent("artifact_preview")
-    result = lookup(server, {"viewer": "owner", key: ref}) if lookup else None
+    result = lookup(server, {"viewer": viewer, key: ref}) if lookup else None
     # Keep local URIs, raw HTML, file bodies and internal error details out of the desktop response.
     data = {"ok": False}
     if not isinstance(result, dict) or result.get("error") == "browser_object_unavailable":
@@ -1453,7 +1457,11 @@ def rules(server, body):
             if action == "delete":
                 identity_obj.delete_memory_file(name, archived=is_arch)
             elif action == "archive":
-                identity_obj.archive_memory(file=name, expected=identity_obj.memory()["revision"], reason="owner")
+                identity_obj.archive_memory(
+                    file=name,
+                    expected=identity_obj.memory()["revision"],
+                    reason=sdk.active_actor_id(server, fallback="local"),
+                )
             elif action == "restore":
                 identity_obj.restore_memory(file=name, expected=identity_obj.memory()["revision"])
             else:

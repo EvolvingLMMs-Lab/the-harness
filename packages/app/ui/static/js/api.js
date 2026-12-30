@@ -27,19 +27,32 @@ export const failed = new Map()
 
 function problem(status, data, fallback) {
     const said = data && typeof data === 'object' ? data : {}
+    const nested = said.error && typeof said.error === 'object' ? said.error : null
+    const errMessage = nested ? (nested.message || fallback) : (said.error || fallback)
+    const errCode = nested ? (nested.code || '') : (said.code || '')
+    const errFix = nested ? (nested.next_action || said.fix || '') : (said.fix || '')
     if (status === 0) {
         return { status, code: 'unreachable', log: '', detail: fallback,
             error: tt('无法连接到本地服务。', 'Cannot reach the local service.'),
             fix: tt('服务可能正在启动或已停止，页面将自动重试；可运行 the-harness doctor 排查原因。', 'The service may still be starting or has stopped. Retrying automatically; run the-harness doctor for details.') }
     }
-    if (status === 404 && said.error === 'no such route') {
+    if (status === 404 && errMessage === 'no such route') {
         // the page asks for something this host does not have: the two were not updated together
-        return { status, code: 'no-route', log: '', detail: said.error,
+        return { status, code: 'no-route', log: '', detail: errMessage,
             error: tt('当前后台版本不支持此功能。', 'This host version does not support this feature.'),
             fix: tt('前端版本高于后台服务，请更新 The Harness 并重启服务。', 'The UI is newer than the host. Update The Harness and restart the service.') }
     }
-    const fix = said.fix || (status === 401 ? tt('用 the-harness app 打印的地址重新打开（地址里带着会话密钥）。', 'Open the address the-harness app prints again (it carries the session key).') : '')
-    return { status, error: said.error || fallback, fix, log: said.log || '', code: said.code || '' }
+    const fix = errFix || (status === 401 ? tt('用 the-harness app 打印的地址重新打开（地址里带着会话密钥）。', 'Open the address the-harness app prints again (it carries the session key).') : '')
+    return {
+        status,
+        error: errMessage,
+        fix,
+        log: said.log || '',
+        code: errCode,
+        ...(nested?.permission ? { permission: nested.permission } : {}),
+        ...(nested?.target ? { target: nested.target } : {}),
+        ...(nested?.approval_id ? { approval_id: nested.approval_id } : {}),
+    }
 }
 
 // Whether the host answers at all: null, or the problem of the request that found it gone.
@@ -78,10 +91,16 @@ export async function get(path, query, opts = {}) {
     }
 }
 
-// POST: {ok, data} or {ok: false, status, error, fix, log}; callers that only want the answer use `data`.
-export async function post(path, body, opts = {}) {
+// Mutating JSON request helper: {ok, data} or {ok: false, status, error, fix, log}.
+async function send(method, path, body, opts = {}) {
     try {
-        const init = { method: 'POST', headers: headers(true), credentials: 'same-origin', body: JSON.stringify(body || {}) }
+        const hasBody = body !== undefined && body !== null
+        const init = {
+            method,
+            headers: { ...headers(hasBody), ...(opts && opts.headers ? opts.headers : {}) },
+            credentials: 'same-origin',
+            ...(hasBody ? { body: JSON.stringify(body) } : {}),
+        }
         if (opts && opts.signal) init.signal = opts.signal
         const r = await fetch(path, init)
         reached(null)
@@ -89,7 +108,7 @@ export async function post(path, body, opts = {}) {
         let data = null
         try { data = text ? JSON.parse(text) : null } catch { data = null }
         if (!r.ok) return { ok: false, ...problem(r.status, data, text || r.statusText) }
-        return { ok: true, data }
+        return { ok: true, status: r.status, data }
     } catch (e) {
         if (e && e.name === 'AbortError') return { ok: false, aborted: true }
         const found = problem(0, null, String(e && e.message || e))
@@ -97,6 +116,21 @@ export async function post(path, body, opts = {}) {
         return { ok: false, ...found }
     }
 }
+
+// POST: {ok, data} or {ok: false, status, error, fix, log}; callers that only want the answer use `data`.
+export const post = (path, body, opts = {}) => send('POST', path, body || {}, opts)
+export const patch = (path, body, opts = {}) => send('PATCH', path, body || {}, opts)
+export const put = (path, body, opts = {}) => send('PUT', path, body || {}, opts)
+export const del = (path, body = undefined, opts = {}) => send('DELETE', path, body, opts)
+
+let cachedMe = null
+export async function me(force = false, opts = {}) {
+    if (!force && cachedMe) return cachedMe
+    const data = await get('/api/me', undefined, opts)
+    if (data && typeof data === 'object' && data.participant_id) cachedMe = data
+    return data
+}
+export function resetMeCache() { cachedMe = null }
 
 export const sessionKey = () => token
 
@@ -150,18 +184,23 @@ export const agent = {
     context: (identity, chat) => get('/api/agent/context', { identity, chat }),
     // Self-heal and restart the agent background service in-process; diagnose=true runs a Life-free agent turn.
     recover: (identity, diagnose = false) => post('/api/agent/recover', { identity, diagnose: !!diagnose }),
-    // Local multi-agent Commons rooms (SSOT across GUI, TUI, CLI).
-    moments: (identity, page = {}) => get('/api/app/moments', { ...page, identity, viewer: 'owner' }),
-    momentsAct: (op, body = {}) => post('/api/app/moments', { ...body, op, actor_id: 'owner', _write: true }),
+    // Local multi-agent Moments & Commons rooms (SSOT across GUI, TUI, CLI; identity from /api/me).
+    moments: (identity, page = {}) => get('/api/app/moments', { ...page, identity }),
+    momentsAct: (op, body = {}) => post('/api/app/moments', { ...body, op, _write: true }),
     commons: async (room = 'lounge', more = {}, onForbidden) => {
         const data = await get('/api/agent/commons', { room, ...more }, {
             onProblem: issue => { if (issue.code === 'forbidden') onForbidden?.() },
         })
-        // Management rights alone do not grant the desktop owner a conversation.
+        // Management rights alone do not grant a participant access to restricted conversations.
         if (!Array.isArray(data?.rooms)) return data
+        let viewerId = data.actor_id || data.participant_id || cachedMe?.participant_id || ''
+        if (!viewerId && data.rooms.some(r => r?.membership_mode === 'explicit')) {
+            const selfInfo = await me()
+            viewerId = selfInfo?.participant_id || ''
+        }
         const rooms = data.rooms.filter(r => r?.id && (r.can_read === undefined || r.can_read === true)
             && (r.membership_mode === undefined || r.membership_mode === 'open_default'
-                || r.membership_mode === 'explicit' && Array.isArray(r.members) && r.members.includes('owner')))
+                || r.membership_mode === 'explicit' && Array.isArray(r.members) && Boolean(viewerId) && r.members.includes(viewerId)))
         return { ...data, rooms }
     },
     // Every partner's chats, the rooms and the calendars, by the words in them: {messages, chats, events}.

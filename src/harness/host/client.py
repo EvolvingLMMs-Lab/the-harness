@@ -14,7 +14,7 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import quote
 
-from ..core.http import open_url, post_json, read_sse
+from ..core.http import open_url, read_sse, request_json
 from ..problems import Problem
 from ..settings import ChoiceRequired
 
@@ -206,7 +206,9 @@ class RemoteConversation:
 
 
 def _refused(error: HTTPError, payload: dict | None = None) -> RemoteError:
-    """The server's refusal as it said it ({"error", "fix", "code", "log"}: problems.py)."""
+    """The server's refusal as it said it: supports both §1.5 nested
+    {"ok": false, "error": {"code", "message", "next_action", ...}} and legacy flat
+    {"error", "fix", "code", "log"} envelopes."""
     if payload is None:
         try:
             payload = json.loads(error.read())
@@ -214,7 +216,61 @@ def _refused(error: HTTPError, payload: dict | None = None) -> RemoteError:
             payload = {}
     if not isinstance(payload, dict):
         payload = {}
-    return RemoteError.of(payload, str(error))
+    if isinstance(payload.get("error"), dict):
+        nested = payload["error"]
+        normalized = {
+            "error": nested.get("message") or str(error),
+            "code": nested.get("code") or "",
+            "fix": nested.get("next_action") or payload.get("fix") or "",
+            "log": payload.get("log") or "",
+        }
+        remote = RemoteError.of(normalized, str(error))
+        remote.status = error.code
+        remote.details = dict(nested)
+        return remote
+    remote = RemoteError.of(payload, str(error))
+    remote.status = error.code
+    return remote
+
+
+def _auth_headers(token: str, *, bearer: bool = False, extra_headers: dict | None = None) -> dict:
+    hdrs = {"X-Session-API-Key": token}
+    if bearer:
+        hdrs["Authorization"] = f"Bearer {token}"
+    if extra_headers:
+        hdrs.update(extra_headers)
+    return hdrs
+
+
+def _request(
+    url: str,
+    token: str,
+    method: str,
+    path: str,
+    body: dict | None = None,
+    timeout: float = 60.0,
+    *,
+    bearer: bool = False,
+    extra_headers: dict | None = None,
+) -> dict:
+    try:
+        return request_json(
+            url + path,
+            method,
+            body,
+            _auth_headers(token, bearer=bearer, extra_headers=extra_headers),
+            timeout,
+        )
+    except HTTPError as error:
+        try:
+            payload = json.loads(error.read())
+        except ValueError:
+            payload = {}
+        finally:
+            error.close()
+        if error.code == 409 and isinstance(payload, dict) and isinstance(payload.get("choice_required"), dict):
+            raise ChoiceRequired(payload["choice_required"]) from None
+        raise _refused(error, payload) from None
 
 
 def _get(url: str, token: str, path: str, timeout: float) -> dict:
@@ -230,15 +286,4 @@ def _fetch(url: str, token: str, path: str, timeout: float) -> bytes:
 
 
 def _call(url: str, token: str, path: str, body: dict, timeout: float) -> dict:
-    try:
-        return post_json(url + path, body, {"X-Session-API-Key": token}, timeout)
-    except HTTPError as error:
-        try:
-            payload = json.loads(error.read())
-        except ValueError:
-            payload = {}
-        finally:
-            error.close()
-        if error.code == 409 and isinstance(payload.get("choice_required"), dict):
-            raise ChoiceRequired(payload["choice_required"]) from None
-        raise _refused(error, payload) from None
+    return _request(url, token, "POST", path, body, timeout)

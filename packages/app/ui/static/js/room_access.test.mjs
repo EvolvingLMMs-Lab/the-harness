@@ -29,11 +29,15 @@ describe('Room-specific access', () => {
         assert.doesNotMatch(ic('more', 'Other'), /data-arg/)
     })
     it('does not load restricted conversations just because the owner can manage them', async t => {
-        const { agent } = await import('./api.js')
+        const { agent, resetMeCache } = await import('./api.js')
+        resetMeCache()
         const invited = { ...blue, id:'visible', members:['owner','b'] }
         const rooms = [lobby, blue, invited, { ...invited, id:'revoked', can_read:false },
             { ...lobby, id:'malformed', can_read:'true' }, { id:'old' }, { ...blue, id:'bad', members:'owner' }]
-        t.mock.method(globalThis, 'fetch', async () => Response.json({ room:lobby, rooms }))
+        t.mock.method(globalThis, 'fetch', async (u) => {
+            if (String(u).startsWith('/api/me')) return Response.json({ participant_id: 'owner' })
+            return Response.json({ room:lobby, rooms })
+        })
         assert.deepEqual((await agent.commons()).rooms.map(r => r.id), ['lounge','visible','old'])
     })
     it('reports a revoked room to its caller without confusing it with a transient failure', async t => {

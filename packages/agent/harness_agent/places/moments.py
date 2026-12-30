@@ -783,11 +783,8 @@ class MomentsStore:
             raw_text = " ".join(str(target.get("text") or "").split())
             excerpt = raw_text[:160]
 
-        if "owner" in (aid, peer_id):
-            resolved_chat_id = str(default_chat_id or "main").strip() or "main"
-        else:
-            lo, hi = sorted((aid, peer_id))
-            resolved_chat_id = f"dm:{lo}:{hi}"
+        lo, hi = sorted((aid, peer_id))
+        resolved_chat_id = f"dm:{lo}:{hi}"
         return {
             "ok": True,
             "chat_id": resolved_chat_id,
