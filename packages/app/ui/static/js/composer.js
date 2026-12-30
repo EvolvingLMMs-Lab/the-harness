@@ -1326,7 +1326,9 @@ export async function pickModel(app, anchor) {
         side: 'top',
         align: 'start',
         onCatalogModels: (allModels) => { sources.models = allModels },
-        onAddProvider: () => { closeMenu(); onboarding.modelDialog(app, { after: () => app.refresh() }) },
+        onAddProvider: app.hasPermission?.('settings.global.write') !== false
+            ? () => { closeMenu(); onboarding.modelDialog(app, { after: () => app.refresh() }) }
+            : null,
         onManage: () => app.openSettings('model'),
         onSelectModel: async (m, allModels) => {
             if (Array.isArray(allModels)) sources.models = allModels

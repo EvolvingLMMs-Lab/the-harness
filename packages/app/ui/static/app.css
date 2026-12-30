@@ -1383,7 +1383,7 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 
 /* ── the calendar: a Google Calendar week view; the chat list stays on the left ── */
 .pc { flex: 1; min-width: 0; min-height: 0; display: none; flex-direction: column; background: var(--ar-surface); --gut: 48px; }
-.pc-left { width: var(--w-calendar, 204px); flex: none; display: flex; flex-direction: column; gap: 14px; padding: 12px 14px; border-right: 0; background: var(--ar-surface); font-size: var(--fs-13); overflow-y: auto; }
+.pc-left { width: var(--w-side, var(--side-width, 232px)); flex: none; display: flex; flex-direction: column; gap: 14px; padding: 12px 14px; border-right: 0; background: var(--ar-surface); font-size: var(--fs-13); overflow-y: auto; }
 .pc-create { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px 9px 12px; border: 1px solid var(--line-card); background: var(--ar-surface); font: 500 var(--fs-14) var(--ar-display); }
 .pc-create:hover { border-color: var(--ar-accent); }
 .pc-mini .mh { display: flex; align-items: center; margin-bottom: 4px; } .pc-mini .mh b { flex: 1; font: 500 var(--fs-13) var(--ar-display); } .pc-mini .mh .pg-ic { width: 22px; height: 22px; }

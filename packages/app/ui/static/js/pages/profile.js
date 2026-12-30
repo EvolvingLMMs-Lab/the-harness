@@ -209,7 +209,9 @@ export function wire(ctx, pane) {
                 allowDefault: true,
                 side: 'bottom',
                 align: 'end',
-                onAddProvider: () => ctx.app.openSettings('model'),
+                onAddProvider: ctx.app.hasPermission?.('settings.global.write') !== false
+                    ? () => ctx.app.openSettings('model')
+                    : null,
                 onManage: () => ctx.app.openSettings('model'),
                 onCatalogModels: (allModels) => { modelsList = allModels },
                 onSelectModel: async (m, allModels) => {

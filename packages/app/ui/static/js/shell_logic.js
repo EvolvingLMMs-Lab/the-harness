@@ -31,28 +31,49 @@ export function pickerRows(identities, calendar, labels) {
         { kind: 'all', label: labels.all, sub: labels.allSub },
         { kind: 'owner', label: labels.me, sub: labels.meSub },
     ] : []
+    const nameCounts = new Map()
     for (const identity of identities) {
         if (!identity.id || identity.moved) continue
         const { name, id, model, role, persona, status } = identity
-        rows.push({ kind: 'partner', identity, id, label: name || id,
+        const label = name || id
+        nameCounts.set(label, (nameCounts.get(label) || 0) + 1)
+        rows.push({ kind: 'partner', identity, id, label,
             sub: status || role || labels.subOf?.(identity) || '',
             keywords: [id, model, role, persona, status] })
     }
     // An id tells two partners of one name apart, and is not shown for any other.
-    for (const row of rows) if (row.kind === 'partner' && rows.some(r => r !== row && r.kind === 'partner' && r.label === row.label)) {
+    for (const row of rows) if (row.kind === 'partner' && (nameCounts.get(row.label) || 0) > 1) {
         row.sub = [row.sub, row.id].filter(Boolean).join(' · ')
     }
     return rows
 }
 
+const searchIndex = new WeakMap()
+
+function rowHaystack(row) {
+    const cached = searchIndex.get(row)
+    if (cached && cached.label === row.label && cached.sub === row.sub) return cached.hay
+    const hay = [row.label, row.sub, ...(row.keywords || [])].filter(Boolean).join(' ').toLowerCase()
+    searchIndex.set(row, { label: row.label, sub: row.sub, hay })
+    return hay
+}
+
 export function matchingRows(rows, query) {
-    const terms = query.trim().toLowerCase().split(/\s+/)
+    const trimmed = String(query || '').trim().toLowerCase()
+    if (!trimmed) return rows
+    const terms = trimmed.split(/\s+/)
     return rows.filter(row => {
-        const hay = [row.label, row.sub, ...(row.keywords || [])].join(' ').toLowerCase()
+        const hay = rowHaystack(row)
         return terms.every(t => hay.includes(t))
     })
 }
 
-export function calendarScope(entries, ownerOnly) {
-    return ownerOnly ? entries.filter(e => e.by === 'owner' || (!e.by && e.who === 'owner')) : entries
+export function calendarScope(entries, mineOnly, meId = 'owner') {
+    if (!mineOnly) return entries
+    const target = String(meId || 'owner')
+    return entries.filter(e =>
+        e.by === target
+        || (!e.by && e.who === target)
+        || (target && (e.owner_id === target || e.participant_id === target))
+    )
 }
