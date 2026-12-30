@@ -308,6 +308,8 @@ class Session:
         self.host_session = None
         self.agent_id = "main"
         self.turn = None
+        # Cancelled prompts whose external_turn_end is still to come.
+        self.late_ends = 0
         self.updates = Updates()
         # Per agent: the last request record it waits on, and whether the editor is asked.
         self.requests = {}
@@ -329,6 +331,9 @@ class Session:
             else:
                 conversation.send_message(text)
         except Exception as error:
+            with self.lock:  # A prompt that was not taken has no end to come.
+                if turn.cancelled and self.late_ends:
+                    self.late_ends -= 1
             turn.end(None, error)
         turn.done.wait()
         if turn.error is not None:
@@ -356,6 +361,7 @@ class Session:
                 cancelled = False
                 stop = self.stop = threading.Event()
                 self.conversation = conversation
+                self.late_ends = 0
                 self.updates = Updates()
                 self.host_session = getattr(conversation, "session", None) or conversation.run
                 self.followed = set()
@@ -383,12 +389,17 @@ class Session:
                 return
             turn.cancelled = True
             conversation = self.conversation
+        taken = False
         if conversation is not None:
             try:
                 conversation.cancel()
+                taken = True
             except Exception as error:
                 self.agent.log(f"cancelling the turn of {getattr(conversation, 'run', '?')}: {error}")
-        turn.end("cancelled")
+        with self.lock:
+            if not turn.done.is_set() and taken:  # An agent that still connects takes no cancel and gives no end.
+                self.late_ends += 1
+            turn.end("cancelled")
 
     def shut(self) -> None:
         """The client went away: close the conversation and end the open turn."""
@@ -457,12 +468,20 @@ class Session:
                 return
             for update in self.updates.of(record):
                 self.agent.update(self.id, update)
+            if kind == "external_turn_end" and self.late_ends:
+                self.late_ends -= 1
+                return
             turn = self.turn
             if turn is None or turn.done.is_set():
                 return
             if kind == "turn_result":
                 # The turn's result ends the prompt; the conversation stays for the next one.
                 turn.end(STOP_REASONS.get(record.get("reason"), "end_turn"))
+            elif kind == "external_turn_end":
+                # An external ACP agent gives its own stop reason instead of a turn_result.
+                reason = record.get("stop_reason")
+                turn.end(reason if reason in ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled")
+                         else "end_turn")
             elif kind == "state" and record.get("status") in sessions.ENDED:
                 stop.set()
                 self.conversation = None

@@ -9,6 +9,7 @@ import queue
 import sys
 import threading
 import unittest
+from unittest import mock
 
 import helpers  # noqa: F401  (the repository on sys.path)
 
@@ -374,6 +375,43 @@ class AcpTest(unittest.TestCase):
         self.assertEqual(host.approvals[0]["request_id"], "current")
         self.assertEqual(len(client.permissions), 1)
         self.assertTrue(host.approvals[0]["accept"])
+
+    def test_external_turn_ends_each_prompt(self):
+        host = FakeHost([{"event": "external_turn_end", "stop_reason": "max_tokens"}],
+                        on_message={1: [{"event": "external_turn_end", "stop_reason": "unknown"}]})
+        client = self.client(host)
+        session = self.session(client)
+        for reason in ("max_tokens", "end_turn"):
+            response = client.call("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": "hi"}]})
+            self.assertEqual(response["result"], {"stopReason": reason})
+        self.assertEqual(host.main.messages, ["hi"])
+
+    def test_the_late_end_of_a_cancelled_external_turn_leaves_the_next_prompt_open(self):
+        host = FakeHost([{"event": "state", "status": "RUNNING"}, {"event": "agent_message", "text": "working"}],
+                        on_message={1: [{"event": "external_turn_end", "stop_reason": "cancelled"},
+                                        {"event": "external_turn_end", "stop_reason": "max_tokens"}]})
+        client = self.client(host)
+        session = self.session(client)
+        prompt = {"sessionId": session, "prompt": [{"type": "text", "text": "hi"}]}
+        identifier = client.start("session/prompt", prompt)
+        client.until(lambda: "agent_message_chunk" in client.kinds())
+        host.main.cancel = mock.Mock()  # an external agent gives no turn_result
+        client.send({"method": "session/cancel", "params": {"sessionId": session}})
+        self.assertEqual(client.wait(identifier)["result"], {"stopReason": "cancelled"})
+        self.assertEqual(client.call("session/prompt", prompt)["result"], {"stopReason": "max_tokens"})
+
+    def test_a_cancel_the_external_agent_did_not_take_leaves_no_end_to_wait_for(self):
+        host = FakeHost([{"event": "state", "status": "RUNNING"}, {"event": "agent_message", "text": "connecting"}],
+                        on_message={1: [{"event": "external_turn_end", "stop_reason": "max_tokens"}]})
+        client = self.client(host)
+        session = self.session(client)
+        prompt = {"sessionId": session, "prompt": [{"type": "text", "text": "hi"}]}
+        identifier = client.start("session/prompt", prompt)
+        client.until(lambda: "agent_message_chunk" in client.kinds())
+        host.main.cancel = mock.Mock(side_effect=RuntimeError("the conversation does not support cancel_turn"))
+        client.send({"method": "session/cancel", "params": {"sessionId": session}})
+        self.assertEqual(client.wait(identifier)["result"], {"stopReason": "cancelled"})
+        self.assertEqual(client.call("session/prompt", prompt)["result"], {"stopReason": "max_tokens"})
 
     def test_cancel(self):
         host = FakeHost([{"event": "state", "status": "RUNNING"},
