@@ -2965,8 +2965,10 @@ def _main(argv=None):
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(errors="replace")  # a console whose code page lacks ✓ or →
         return _guarded(lambda: update(words[1:]))
-    if words[:1] == ["library"] and len(words) > 1 and words[1] in AGENT_LIBRARY:
-        return _guarded(lambda: _agent_library(words[1:]))
+    if words[:1] == ["library"]:
+        command = first_word(words[1:])
+        if command is not None and words[command + 1] in AGENT_LIBRARY and not {"-h", "--help", "--"} & set(words[1:command + 1]):
+            return _guarded(lambda: _agent_library(words[1:]))
     if words[:2] == ["run", "experiment"]:
         return _guarded(lambda: _experiment(words[2:]))
     explicit_task = "--" in words
