@@ -18,7 +18,7 @@
 import { mountUnifiedShell } from './unified_shell.js'
 import { isPartnerPage } from './shell_logic.js'
 import { SHELL_PAGES } from './shell_logic.js'
-import { get, post, failed, onReach, unreachable, agent } from './api.js'
+import { get, post, patch, me, eventsStream, failed, onReach, unreachable, agent } from './api.js'
 import { esc, tt, when, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
@@ -68,6 +68,8 @@ const rememberIdentityChat = (identityId, chat) => {
 }
 
 const app = window.harnessApp = {
+    me: null,
+    focusMuted: false,
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [], background: { busy: false, stopping: false, tasks: [] } }, chats: [], chat: 'main',
     draft: null,
     records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
@@ -174,6 +176,13 @@ app.row = (chat = app.chat) => {
         || { chat, kind: (app.meta[chat] || {}).kind || (chat === 'main' ? 'main' : 'new'), title: (app.meta[chat] || {}).title || chat }
 }
 const row = () => app.row()
+
+app.hasPermission = (perm) => {
+    if (!perm) return true
+    const perms = app.me && app.me.permissions
+    return Array.isArray(perms) ? perms.includes(perm) : false
+}
+app.previewTheme = (choice) => theme(choice)
 
 app.widgetDraft = (text) => composer.loadText(text)
 app.widgetSend = (text) => composer.send(app, text)
@@ -1309,9 +1318,18 @@ async function setGeneral(key, value) {
 app.saveSetting = async (section, key, value) => {
     const spec = (app.schema && app.schema[section] && app.schema[section][key]) || {}
     const isIdentity = spec.scope === 'identity' && app.identity && app.identity.id
-    const r = isIdentity
-        ? await post('/api/agent/settings', { identity: app.identity.id, key: `${section}.${key}`, value })
-        : await post('/api/app/settings', { [section]: { [key]: value } })
+    let r
+    if (isIdentity) {
+        r = await patch(`/api/settings/identity/${encodeURIComponent(app.identity.id)}`, { [`${section}.${key}`]: value })
+        if (!r.ok && r.status === 404 && r.code === 'no-route') {
+            r = await post('/api/agent/settings', { identity: app.identity.id, key: `${section}.${key}`, value })
+        }
+    } else {
+        r = await patch('/api/settings/global', { [section]: { [key]: value } })
+        if (!r.ok && r.status === 404 && r.code === 'no-route') {
+            r = await post('/api/app/settings', { [section]: { [key]: value } })
+        }
+    }
     if (!r.ok) return r
     settings.invalidateCache()
     if (isIdentity) {
@@ -1768,11 +1786,65 @@ function shortcuts() {
     keys.start({ blocked: (id) => (plugins.isBlockingKeys() || dialogOpen() || menuOpen() || paletteOpen()) && id !== 'palette' })
 }
 
+let platformEventSource = null
+let platformEventTimer = null
+let platformEventBackoffMs = 1000
+let platformEventSeq = 0
+const PLATFORM_EVENT_TYPES = ['presence.updated', 'approval.requested', 'approval.decided', 'approval.expired']
+
+function stopPlatformEvents() {
+    clearTimeout(platformEventTimer)
+    platformEventTimer = null
+    if (platformEventSource) {
+        try { platformEventSource.close() } catch { /* ignore */ }
+        platformEventSource = null
+    }
+}
+
+function startPlatformEvents() {
+    if (typeof EventSource === 'undefined') return
+    stopPlatformEvents()
+    let es
+    try {
+        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval' })
+    } catch {
+        return
+    }
+    platformEventSource = es
+    const handleEvent = (rawEv) => {
+        if (platformEventSource !== es) return
+        platformEventBackoffMs = 1000
+        let evt = null
+        try { evt = JSON.parse(rawEv.data) } catch { return }
+        if (!evt || typeof evt !== 'object') return
+        const seq = Number(evt.seq || rawEv.lastEventId || 0)
+        if (Number.isFinite(seq) && seq > platformEventSeq) platformEventSeq = seq
+        app.shell?.onEvent?.(evt)
+    }
+    for (const evType of PLATFORM_EVENT_TYPES) {
+        es.addEventListener(evType, handleEvent)
+    }
+    es.onopen = () => {
+        if (platformEventSource === es) platformEventBackoffMs = 1000
+    }
+    es.onerror = () => {
+        if (platformEventSource !== es) return
+        try { es.close() } catch { /* ignore */ }
+        platformEventSource = null
+        const waitMs = platformEventBackoffMs
+        platformEventBackoffMs = Math.min(30000, platformEventBackoffMs * 2)
+        clearTimeout(platformEventTimer)
+        platformEventTimer = setTimeout(startPlatformEvents, waitMs)
+    }
+}
+
 async function main() {
-    const [setRaw, idRows, catalog] = await Promise.all([
-        get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'),
+    const [setRaw, idRows, catalog, meRaw] = await Promise.all([
+        get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'), me(true),
     ])
-    app.ownerProfile = { owner_name: catalog?.defaults?.owner_name || '' }
+    app.me = meRaw && typeof meRaw === 'object' && meRaw.participant_id ? meRaw : null
+    app.focusMuted = app.me?.presence?.status === 'focus' || app.me?.presence?.delivery_mode === 'silent'
+    app.ownerProfile = { owner_name: app.me?.display_name || catalog?.defaults?.owner_name || '' }
     const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []
     setLanguage((app.values.general || {}).language)
@@ -1793,6 +1865,8 @@ async function main() {
     if (firstPage === 'messages' || firstPage === 'moments') app.view = firstPage
     frame()
     mountUnifiedShell(app, firstPage)
+    startPlatformEvents()
+    window.addEventListener('pagehide', stopPlatformEvents)
     plugins.initEarly(app)
     // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it
     get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
