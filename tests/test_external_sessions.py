@@ -97,6 +97,33 @@ class AcpClientTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, "timed out waiting for the ACP peer")
             time.sleep(0.01)
 
+    def test_session_counts_answered_prompts_across_reconnects(self):
+        with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",
+                                                               return_value=Path(temporary)):
+            directory = Path(temporary)
+            args = directory / "trace", "acp:test", directory, [sys.executable, "-u", "-c", PEER]
+            session = AcpSession(*args)
+            try:
+                session.start("first", ())
+                self.wait_for(lambda: session.approval_id)
+                session.confirm(True, request_id=session.approval_id)
+                self.wait_for(lambda: session.status == "IDLE")
+                self.assertEqual((session.summary or {}).get("model_calls"), 1)
+                session.send_message("second")
+                self.wait_for(lambda: session.approval_id)
+                session.cancel()
+                self.wait_for(lambda: session.status == "IDLE")
+            finally:
+                session.close()
+            for interrupted in (False, True):
+                if interrupted:
+                    (directory / "trace" / "summary.json").unlink()
+                resumed = AcpSession(*args, restore={})
+                try:
+                    self.assertEqual(resumed.summary["model_calls"], 1)
+                finally:
+                    resumed.close()
+
     def test_cancel_invalidates_original_approval_before_replacement_turn(self):
         with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",
                                                                return_value=Path(temporary)):
