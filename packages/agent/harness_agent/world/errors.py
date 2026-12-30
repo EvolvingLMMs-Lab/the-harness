@@ -1,4 +1,4 @@
-"""Structured exception hierarchy for Layer 1 of the world kernel."""
+"""Structured exception hierarchy for the world kernel (Layers 1 and 2)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 
 
 class WorldError(Exception):
-    """Base error for all Layer 1 world rule violations and failures."""
+    """Base error for all world rule violations and failures."""
 
     default_code = "world_error"
 
@@ -94,11 +94,13 @@ class ApprovalRequiredError(PermissionDeniedError):
         self,
         message: str,
         *,
-        caller_id: str | None,
-        target_id: str,
+        caller_id: str | None = None,
+        target_id: str = "",
         program_name: str = "*",
         operation: str = "execute",
+        approval_id: str | None = None,
     ) -> None:
+        self.approval_id = approval_id
         super().__init__(
             message,
             caller_id=caller_id,
@@ -108,6 +110,8 @@ class ApprovalRequiredError(PermissionDeniedError):
             operation=operation,
             code=self.default_code,
         )
+        if approval_id is not None:
+            self.details["approval_id"] = approval_id
 
 
 class IsolationError(WorldError):
@@ -132,3 +136,39 @@ class EventCategoryError(WorldError):
     """Raised when waiting for or dispatching an event outside the three legal categories."""
 
     default_code = "event_category_error"
+
+
+class ClockError(WorldError):
+    """Raised when a world clock operation receives an invalid or non-monotonic timestamp."""
+
+    default_code = "clock_error"
+
+
+class QuotaExhaustedError(WorldError):
+    """Raised when the world quota has been exhausted and model execution is rejected."""
+
+    default_code = "quota_exhausted"
+
+
+class ModelCancelledError(WorldError):
+    """Raised when an active model execution is cancelled by the operator."""
+
+    default_code = "model_cancelled"
+
+
+class ModelError(WorldError):
+    """Raised when a world model backend fails or is misconfigured."""
+
+    default_code = "model_error"
+
+
+class AppDisconnectedError(WorldError):
+    """Raised when an external App operation is attempted while the App client is disconnected."""
+
+    default_code = "app_disconnected"
+
+
+class WorldStoppedError(WorldError):
+    """Raised when an operation is attempted after the world runtime has been stopped."""
+
+    default_code = "world_stopped"

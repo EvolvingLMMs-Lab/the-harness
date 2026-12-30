@@ -1,16 +1,40 @@
-"""Layer 1 world kernel: unified objects, isolated program execution, permissions, and locations."""
+"""World kernel (Layer 1) and initial world state (Layer 2: App, Agent, clock, model, quota)."""
 
+from harness_agent.world.agent_objects import (
+    AGENT_OBJECT_NAME,
+    DEFAULT_APPEARANCE_PARTS,
+    build_agent_handlers,
+    build_agent_specs,
+    default_agent_permission_policy,
+)
+from harness_agent.world.app_client import AppClient
+from harness_agent.world.app_objects import (
+    APP_CAPABILITY_NAMES,
+    APP_OBJECT_NAME,
+    CAPABILITY_TO_PATH,
+    SHOWCASE_CATALOG_NAME,
+    TASK_LINK_CHILD_NAME,
+    build_app_handlers,
+    build_app_specs,
+)
+from harness_agent.world.clock import WorldClock
 from harness_agent.world.errors import (
+    AppDisconnectedError,
     ApprovalRequiredError,
+    ClockError,
     ContainmentError,
     EventCategoryError,
     InvalidMoveError,
     IsolationError,
+    ModelCancelledError,
+    ModelError,
     ObjectNotFoundError,
     PathError,
     PermissionDeniedError,
     ProgramError,
+    QuotaExhaustedError,
     WorldError,
+    WorldStoppedError,
 )
 from harness_agent.world.execution import (
     STANDARD_HANDLERS,
@@ -24,6 +48,14 @@ from harness_agent.world.execution import (
     ProgramHandler,
     validate_event_category,
     validate_script_source,
+)
+from harness_agent.world.model import (
+    ChatModelBackend,
+    ExternalAgentBackend,
+    ModelBackend,
+    ModelCall,
+    ModelOutput,
+    WorldModel,
 )
 from harness_agent.world.object import (
     TOP_LEVEL,
@@ -43,6 +75,8 @@ from harness_agent.world.permissions import (
     PermissionRule,
     default_permission_policy,
 )
+from harness_agent.world.quota import QuotaController, QuotaPolicy, QuotaSnapshot
+from harness_agent.world.runtime import AgentWorldRuntime
 from harness_agent.world.world import WORLD_SCHEMA, BootCall, DispatchResult, World
 
 __all__ = [
@@ -51,6 +85,30 @@ __all__ = [
     "World",
     "BootCall",
     "DispatchResult",
+    "AgentWorldRuntime",
+    "WorldClock",
+    "QuotaPolicy",
+    "QuotaSnapshot",
+    "QuotaController",
+    "ModelCall",
+    "ModelOutput",
+    "ModelBackend",
+    "ChatModelBackend",
+    "ExternalAgentBackend",
+    "WorldModel",
+    "AppClient",
+    "APP_OBJECT_NAME",
+    "APP_CAPABILITY_NAMES",
+    "CAPABILITY_TO_PATH",
+    "SHOWCASE_CATALOG_NAME",
+    "TASK_LINK_CHILD_NAME",
+    "build_app_specs",
+    "build_app_handlers",
+    "AGENT_OBJECT_NAME",
+    "DEFAULT_APPEARANCE_PARTS",
+    "default_agent_permission_policy",
+    "build_agent_specs",
+    "build_agent_handlers",
     "ObjectSpec",
     "ObjectView",
     "ProgramSpec",
@@ -85,4 +143,10 @@ __all__ = [
     "ProgramError",
     "InvalidMoveError",
     "EventCategoryError",
+    "ClockError",
+    "QuotaExhaustedError",
+    "ModelCancelledError",
+    "ModelError",
+    "AppDisconnectedError",
+    "WorldStoppedError",
 ]

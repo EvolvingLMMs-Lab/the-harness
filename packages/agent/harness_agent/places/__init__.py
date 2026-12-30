@@ -15,7 +15,6 @@ _SUBMODULES = frozenset({
     "world_engine",
     "world_kernel",
     "open_objects",
-    "seed_objects",
 })
 
 # Unified v2 world symbols, imported lazily from their defining modules.

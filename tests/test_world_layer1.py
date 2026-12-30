@@ -301,11 +301,19 @@ class TestWorldLayer1(unittest.TestCase):
         self.assertEqual(res_ab["denied_error_code"], "permission_denied")
         self.assertEqual(res_ab["target_value_unchanged"], 42)
 
-        # AST scan: world kernel source must contain zero special-case checks on concrete object names.
+        # AST scan: Layer 1 world kernel source must contain zero special-case checks on concrete object names.
         world_pkg_dir = Path(__file__).resolve().parents[1] / "packages" / "agent" / "harness_agent" / "world"
         forbidden_literals = {"App", "Agent", "Terminal", "owner"}
-        py_files = sorted(world_pkg_dir.glob("*.py"))
-        self.assertEqual(len(py_files), 7)
+        kernel_files = (
+            "errors.py",
+            "execution.py",
+            "location.py",
+            "object.py",
+            "permissions.py",
+            "world.py",
+        )
+        py_files = [world_pkg_dir / name for name in kernel_files]
+        self.assertTrue(all(p.is_file() for p in py_files))
         for py_file in py_files:
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
             for node in ast.walk(tree):
