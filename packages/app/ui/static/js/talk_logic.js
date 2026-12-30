@@ -79,7 +79,8 @@ export function directPage(thread, data, requestedAt) {
 
 // Subscribe only to the selected DM. The next history read reconnects a failed
 // stream from its current cursor instead of replaying an old EventSource URL.
-export function directStream(connect, receive) {
+// `ended` hears of a stream that the host closed or that failed.
+export function directStream(connect, receive, ended = () => {}) {
     let active, source
     function pause() {
         active = null
@@ -100,7 +101,11 @@ export function directStream(connect, receive) {
                 !Array.isArray(data.records)) return
             receive(thread,data)
         })
-        es.onerror = () => { if (es === source) pause() }
+        es.onerror = () => {
+            if (es !== source) return
+            pause()
+            ended(thread)
+        }
     }
     return { pause, watch, watching: thread => active === thread }
 }

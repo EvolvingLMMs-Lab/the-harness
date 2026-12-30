@@ -92,6 +92,7 @@ class AgentChat:
         self.context = None  # the context in use at the last call (control.context)
         self.queue = {"held": False, "running": None, "queued": []}
         self.controls = True  # whether the host has the conversation control (control.py)
+        self.history = None  # which history the host reads the records from
         self.wake = threading.Event()
 
     @property
@@ -133,6 +134,16 @@ class AgentChat:
         if meta != self.meta:
             self.meta = dict(meta)
         return changed
+
+    def _restored(self, answer) -> bool:
+        """Whether a restored backup took the place of the history read so far. Its records are
+        numbered on their own, so the number read last says nothing about them."""
+        known, now = self.history, answer.get("history")
+        self.history = now or known
+        if not (known and now and known != now):
+            return False
+        self._sync_meta(answer.get("meta"))
+        return True
 
     def _meta_record(self) -> dict:
         return {"event": "meta_now", "meta": dict(self.meta), "title": self.title, "mode": self.mode,
@@ -285,12 +296,14 @@ class AgentChat:
     def records(self, stop):
         """Its record from the last HISTORY shown records on, then as it grows via
         /api/agent/stream SSE (falling back cleanly to HTTP polling when unavailable);
-        every LOOK seconds refreshes life (spending) and cross-chat notices."""
+        every LOOK seconds refreshes life (spending) and cross-chat notices. When a backup is
+        restored over the identity they end with a `restored` record: follow the chat anew."""
         bg_mode = _background_activity_mode(getattr(self, "background_activity_mode", "hidden"))
         bg_flag = 1 if bg_mode == "collapsed" else 0
         initial = self.client.get("chat", chat=self.chat, after=0, all=1, slim=1, background=bg_flag)
         if self._sync_meta(initial.get("meta")):
             yield self._meta_record()
+        self._restored(initial)
         rows = initial["records"]
         after = max(
             max((int(row.get("seq") or 0) for row in rows), default=0),
@@ -350,6 +363,9 @@ class AgentChat:
                         break
                     if kind == "frame":
                         sse_received = True
+                        if self._restored(payload):
+                            yield {**self._meta_record(), "event": "restored"}
+                            return
                         yield from self._apply_frame(payload, cursor)
             finally:
                 sse_stop.set()
@@ -365,6 +381,9 @@ class AgentChat:
                 yield from self._look(seen, first)
                 first = False
             answer = self.client.get("chat", chat=self.chat, after=after, slim=1)
+            if self._restored(answer):
+                yield {**self._meta_record(), "event": "restored"}
+                return
             saw_turn_end = asked = False
             for row in answer["records"]:
                 seq = int(row.get("seq") or 0)

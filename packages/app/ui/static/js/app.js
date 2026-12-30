@@ -69,7 +69,7 @@ const rememberIdentityChat = (identityId, chat) => {
 
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [], background: { busy: false, stopping: false, tasks: [] } }, chats: [], chat: 'main',
-    draft: null,
+    draft: null, history: null,
     records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
     hasMore: {}, loadingOlder: {},
     stopping: {},
@@ -419,8 +419,24 @@ function pull(opts = {}) {
     }
     return pulling.promise
 }
+// Read every chat again from its start: what is kept here no longer matches the host.
+function rereadChats() {
+    app.records = {}
+    app.last = {}
+    app.loaded = {}
+    app.hasMore = {}
+    thread.reset()
+    if (app.view !== 'chat' || app.isDraft()) return
+    closeChatStream()
+    Promise.resolve(pulling && pulling.promise).then(() => pull({ initial: true })).finally(() => ensureChatStream())
+}
 function applyChatPayload(id, chat, got, { fromStream = false, initial = false, epoch = identityEpoch } = {}) {
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
+    if (got.history) {
+        const known = app.history
+        app.history = got.history
+        if (known && known !== got.history) return rereadChats()
+    }
     delete app.problems[chat]
     app.loaded[chat] = true
     if (got.meta) {
@@ -596,13 +612,20 @@ async function read({ initial = false, epoch = identityEpoch } = {}) {
     const bgFlag = app.backgroundActivityMode() === 'collapsed' ? 1 : 0
     const query = after === 0 ? { limit: INITIAL_CHAT_LIMIT, slim: 1, background: bgFlag } : { limit: 0, slim: 1, background: bgFlag }
     const reqOpts = { signal: identitySignal() }
-    const [got, queue] = await Promise.all([agent.chat(id, chat, after, query, reqOpts), app.hasQueue ? agent.queue(id, chat, reqOpts) : null])
+    let why = null
+    const [got, queue] = await Promise.all([agent.chat(id, chat, after, query, { ...reqOpts, onProblem: (p) => { why = p } }), app.hasQueue ? agent.queue(id, chat, reqOpts) : null])
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     // a host without the queue is asked once, not four times a second
     if (app.hasQueue && queue === null && (failed.get('/api/agent/queue') || {}).status === 404) app.hasQueue = false
     if (queue) app.queue[chat] = queue
     if (!got) {
-        if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
+        if (why && why.code === 'no_chat') {
+            // Gone from the host, as when a backup from before it is restored: its messages are not shown any
+            // longer, and what is typed or attached here stays to be copied.
+            for (const bag of [app.records, app.last, app.live, app.queue, app.loaded, app.hasMore]) delete bag[chat]
+            app.problems[chat] = { error: tt('这个对话已不存在。', 'This conversation no longer exists.'),
+                fix: tt('请在列表中选择其他对话。输入框中的内容会保留，可以复制。', 'Choose another one in the list. What you typed here stays, so you can copy it.') }
+        } else if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
         return drawChat()
     }
     applyChatPayload(id, chat, got, { initial, epoch })
@@ -629,7 +652,8 @@ app.loadOlder = async (chat = app.chat) => {
         if (epoch === identityEpoch && app.identity.id === id) delete app.loadingOlder[chat]
     }
     if (epoch !== identityEpoch || app.identity.id !== id) return
-    if (!got) {
+    // An answer from before a restore belongs to the history that was replaced.
+    if (!got || (got.history && app.history && got.history !== app.history)) {
         if (app.view === 'chat' && app.chat === chat) drawChat()
         return
     }
@@ -979,7 +1003,7 @@ function resetIdentitySessionState(nextIdentity = null) {
     for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
     if (nextIdentity) app.identity = nextIdentity
-    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, hasMore: {}, loadingOlder: {}, stopping: {}, workspaceStats: {}, chats: [], approvals: [], chat: 'main' })
+    Object.assign(app, { draft: null, history: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, hasMore: {}, loadingOlder: {}, stopping: {}, workspaceStats: {}, chats: [], approvals: [], chat: 'main' })
     navHistory.length = 0; navIndex = -1
     return identityEpoch
 }
@@ -1285,15 +1309,7 @@ app.applied = (section, key, value) => {
         if (app.view === 'chat') thread.draw(app)
     }
     if (section === 'general' && key === 'background_activity') {
-        app.records = {}
-        app.last = {}
-        app.loaded = {}
-        app.hasMore = {}
-        const feed = $('.pg-feed')
-        if (feed) feed._rows = ['']
-        if (app.view === 'chat' && !app.isDraft()) {
-            pull({ initial: true }).finally(() => ensureChatStream())
-        }
+        rereadChats()
     }
     if (section === 'approvals' && key === 'mode' && app.view === 'chat') {
         composer.draw(app)

@@ -106,7 +106,7 @@ describe('Talk conversations', () => {
         assert.equal(rewound.cursor,2)
     })
     it('subscribes once, delivers one frame at a time, and ignores the previous identity after switching', () => {
-        const sources = [], seen = []
+        const sources = [], seen = [], ended = []
         const connect = (...args) => {
             const source = {
                 args, closed:false, close() { this.closed = true },
@@ -119,7 +119,7 @@ describe('Talk conversations', () => {
         const watcher = directStream(connect,(t,data) => {
             Object.assign(t,directPage(t,data))
             seen.push([t.id, ...t.messages.map(m => m.id)])
-        })
+        },t => ended.push(t.id))
         const amber = { id:'a', chat:'main', ready:true, cursor:3, messages:[] }
         const blue = { id:'b', chat:'main', ready:true, cursor:0, messages:[] }
         watcher.watch(amber)
@@ -136,8 +136,11 @@ describe('Talk conversations', () => {
         sources[1].emit({ ...frame(1), chat:'other' })
         sources[1].emit(frame(1))
         assert.deepEqual(seen,[['a','m4'],['a','m4','m5'],['b','m1']])
+        sources[0].onerror()
+        assert.deepEqual(ended,[])
         sources[1].onerror()
         assert.equal(sources[1].closed,true)
+        assert.deepEqual(ended,['b'])
         watcher.watch(blue)
         assert.deepEqual(sources[2].args,['b','main',1])
         watcher.watch({ group:true, ready:true })

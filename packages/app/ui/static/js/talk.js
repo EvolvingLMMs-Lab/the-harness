@@ -276,7 +276,12 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const page = directPage(t,data)
         t.cursor = page.cursor
         showMessages(t,data,page.messages,false)
-    })
+    },t => setTimeout(async () => {
+        // A restored backup ends the stream and can leave a shorter history behind the cursor.
+        const idle = () => t === current && visible() && !stream.watching(t)
+        const data = idle() && await agent.chat(t.id, t.chat, 0, { limit:t.limit, dialogue:1 })
+        if (data && idle()) load(t,data)
+    },1000))
 
     async function load(t, supplied, older = false) {
         const token = ++t.generation

@@ -58,7 +58,7 @@ import tempfile
 import time
 
 from harness.sdk import Problem
-from harness.sdk import atomic_write, data
+from harness.sdk import Host, atomic_write, data, file_lock, read_host_address
 from harness_agent.identity import cards
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError, read, save
@@ -707,10 +707,11 @@ def _channels(directory) -> list:
             if isinstance(row, dict) and row.get("kind") == "space"]
 
 
-def restore(path, passphrase, *, replace=False, root=None) -> dict:
+def restore(path, passphrase, *, replace=False, root=None, within_host=False) -> dict:
     """Restore a backup here: the identity (same id, same key), and the model keys it holds.
     An identity of that id here is refused unless it was retired here or `replace`; the one
-    that was here is kept beside it (agents/.<id>.before-restore-<time>)."""
+    that was here is kept beside it (agents/.<id>.before-restore-<time>). `within_host`: the
+    session host asks, and has closed the identity."""
     blob = Path(path).read_bytes()
     plain = decrypt(blob, passphrase)
     agents = state.agents_root(root)
@@ -730,6 +731,31 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
             if not (replace or (destination / state.RETIRED).exists()):
                 raise IdentityError(f"identity {name} is here already: give --replace to restore over it (the one here "
                                     "is kept aside)")
+            if replace and (destination / ".life.lock").exists() and not (destination / state.RETIRED).exists():
+                # The host of this data directory runs the chats, also when a terminal chat claimed the identity
+                # first: it closes them before the files are replaced.
+                holder = read(destination / "life.json", {})
+                ours = holder.get("data") == str(data())
+                if ours and root is None and not within_host:
+                    from harness_agent.host import api_limits
+
+                    host = Host.connect(start=False)
+                    # A host started with another harness home has its own identity of that name.
+                    if host and any(os.path.realpath(row["folder"]) == os.path.realpath(destination)
+                                    for row in host.get("/api/agent/identities")):
+                        body = {"action": "restore", "replace": True, "passphrase": passphrase,
+                                "data": base64.b64encode(blob).decode()}
+                        if len(json.dumps(body)) > api_limits["take"]:
+                            raise IdentityError("backup too large for the host. Run the-harness host stop first")
+                        return host.post("/api/agent/take", body)
+                if not ours or holder.get("pid") == (read_host_address() or {}).get("pid"):
+                    try:
+                        with file_lock(destination / ".life.lock", blocking=False):
+                            pass
+                    except BlockingIOError:
+                        # Another data directory has it, or the host here has it and does not answer.
+                        raise IdentityError(f"identity {name} is open in process {holder.get('pid')}. Leave that chat, "
+                                            "or run the-harness host stop if it is a host, and try again") from None
             os.replace(destination, agents / f".{name}.before-restore-{int(time.time())}")
         agents.mkdir(parents=True, exist_ok=True)
         shutil.copytree(temporary / "identity", destination)
