@@ -545,13 +545,13 @@ class GateCatchesViolationsTests(unittest.TestCase):
             Path(tmp, "probe_full_path.py").write_text(
                 "from harness_agent.places.objective_broadcast import CHANNELS\n", encoding="utf-8")
             Path(tmp, "probe_concrete.py").write_text(
-                "import harness_agent.places.seed_objects\n", encoding="utf-8")
+                "import harness_agent.places.chats\n", encoding="utf-8")
             Path(tmp, "probe_agent_tier.py").write_text("import harness_agent.tree.dynamics\n", encoding="utf-8")
             dirty = runtime_leaks(runtime_loaded_modules("probe_package_spelling", [Path(tmp)]), world=True)
             self.assertIn("harness_agent.places.places", dirty)
             self.assertIn("harness_agent.memory.state", dirty)
             self.assertEqual(runtime_leaks(runtime_loaded_modules("probe_full_path", [Path(tmp)]), world=True), [])
-            self.assertIn("harness_agent.places.seed_objects",
+            self.assertIn("harness_agent.places.chats",
                           runtime_leaks(runtime_loaded_modules("probe_concrete", [Path(tmp)]), world=False))
             tree_loaded = runtime_loaded_modules("probe_agent_tier", [Path(tmp)])
             self.assertEqual(runtime_leaks(tree_loaded, world=False), [])  # fine for the agent tier

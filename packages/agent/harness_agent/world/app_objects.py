@@ -8,10 +8,11 @@ through the owning object's own program execution (rule 3.3).
 from __future__ import annotations
 
 import copy
+import threading
 from typing import Any, Callable, Mapping, Sequence
 
 from harness_agent.world.app_client import AppClient
-from harness_agent.world.errors import AppDisconnectedError, PathError, ProgramError
+from harness_agent.world.errors import AppDisconnectedError, ContainmentError, PathError, ProgramError
 from harness_agent.world.execution import ExecutionContext, ProgramHandler
 from harness_agent.world.object import ObjectSpec, ProgramSpec
 from harness_agent.world.permissions import PermissionPolicy
@@ -255,6 +256,32 @@ def build_app_specs(
 
 def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, ProgramHandler]:
     """Build isolated handler functions for /App, its eight component objects, and their children."""
+    _locks_guard = threading.Lock()
+    _path_locks: dict[str, threading.RLock] = {}
+
+    def _lock_for(path: str) -> threading.RLock:
+        with _locks_guard:
+            lock = _path_locks.get(path)
+            if lock is None:
+                lock = threading.RLock()
+                _path_locks[path] = lock
+            return lock
+
+    def _call_locked(
+        ctx: ExecutionContext,
+        target_path: str,
+        program_name: str,
+        call_args: dict[str, Any],
+        *,
+        expected_child_path: str | None = None,
+    ) -> Any:
+        with _lock_for(target_path):
+            try:
+                return ctx.call(target_path, program_name, call_args)
+            except ContainmentError:
+                if expected_child_path is not None and _child_exists(ctx, expected_child_path):
+                    return {"synced": True, "reused": True, "path": expected_child_path}
+                raise
 
     def _require_client() -> AppClient:
         client = get_client()
@@ -293,7 +320,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if target_path is None:
             return {"routed": False, "capability": capability, "type": event_type}
 
-        result = ctx.call(target_path, "sync_event", {"event": copy.deepcopy(dict(envelope))})
+        result = _call_locked(ctx, target_path, "sync_event", {"event": copy.deepcopy(dict(envelope))})
         return {"routed": True, "target": target_path, "result": result}
 
     # ------------------------------------------------------------------
@@ -447,17 +474,20 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
     def _ensure_dm_conversation(ctx: ExecutionContext, peer_id: str, thread_id: str | None) -> str:
         peer_name = _safe_child_name(peer_id, "peer")
         conv_path = f"/App/聊天/{peer_name}"
-        if not _child_exists(ctx, conv_path):
-            ctx.call(
-                "/App/聊天",
-                "sync_event",
-                {
-                    "event": {
-                        "type": "talk.thread.updated",
-                        "payload": {"peer_id": peer_id, "thread_id": thread_id},
-                    }
-                },
-            )
+        with _lock_for("/App/聊天"):
+            if not _child_exists(ctx, conv_path):
+                _call_locked(
+                    ctx,
+                    "/App/聊天",
+                    "sync_event",
+                    {
+                        "event": {
+                            "type": "talk.thread.updated",
+                            "payload": {"peer_id": peer_id, "thread_id": thread_id},
+                        }
+                    },
+                    expected_child_path=conv_path,
+                )
         return conv_path
 
     def talk_send_message(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -493,13 +523,21 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             msg_dict.setdefault("text", args["text"])
 
         conv_path = _ensure_dm_conversation(ctx, peer_id, thread_id)
-        appended = ctx.call(conv_path, "追加消息", {"message": msg_dict, "thread_id": thread_id})
+        raw_mid = msg_dict.get("id") or msg_dict.get("msg_id")
+        exp_msg_path = f"{conv_path}/{_safe_child_name(raw_mid, 'msg')}" if raw_mid else None
+        appended = _call_locked(
+            ctx,
+            conv_path,
+            "追加消息",
+            {"message": msg_dict, "thread_id": thread_id},
+            expected_child_path=exp_msg_path,
+        )
         return {
             "thread_id": thread_id,
             "participant_id": peer_id,
             "conversation_path": conv_path,
-            "message_path": appended["message_path"],
-            "message": appended["message"],
+            "message_path": appended.get("message_path") or exp_msg_path,
+            "message": appended.get("message", msg_dict),
         }
 
     def talk_read_messages(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -528,7 +566,15 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         conv_path = _ensure_dm_conversation(ctx, peer_id, thread_id)
         for msg in messages:
             if isinstance(msg, Mapping):
-                ctx.call(conv_path, "追加消息", {"message": copy.deepcopy(dict(msg)), "thread_id": thread_id})
+                raw_mid = msg.get("id") or msg.get("msg_id")
+                exp_msg_path = f"{conv_path}/{_safe_child_name(raw_mid, 'msg')}" if raw_mid else None
+                _call_locked(
+                    ctx,
+                    conv_path,
+                    "追加消息",
+                    {"message": copy.deepcopy(dict(msg)), "thread_id": thread_id},
+                    expected_child_path=exp_msg_path,
+                )
         return {
             "thread_id": thread_id,
             "participant_id": peer_id,
@@ -577,8 +623,16 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 msg_dict.setdefault("sender_id", actor_id)
             if thread_id:
                 msg_dict.setdefault("thread_id", thread_id)
-            res = ctx.call(conv_path, "追加消息", {"message": msg_dict, "thread_id": thread_id or None})
-            return {"synced": True, "conversation_path": conv_path, "message_path": res["message_path"]}
+            raw_mid = msg_dict.get("id") or msg_dict.get("msg_id")
+            exp_msg_path = f"{conv_path}/{_safe_child_name(raw_mid, 'msg')}" if raw_mid else None
+            res = _call_locked(
+                ctx,
+                conv_path,
+                "追加消息",
+                {"message": msg_dict, "thread_id": thread_id or None},
+                expected_child_path=exp_msg_path,
+            )
+            return {"synced": True, "conversation_path": conv_path, "message_path": res.get("message_path") or exp_msg_path}
 
         return {"synced": False, "type": event_type}
 
@@ -589,17 +643,20 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
     def _ensure_group(ctx: ExecutionContext, group_id: str, title: str | None = None) -> str:
         group_name = _safe_child_name(group_id, "group")
         group_path = f"/App/群聊/{group_name}"
-        if not _child_exists(ctx, group_path):
-            ctx.call(
-                "/App/群聊",
-                "sync_event",
-                {
-                    "event": {
-                        "type": "group.updated",
-                        "payload": {"group_id": group_id, "title": title or group_id},
-                    }
-                },
-            )
+        with _lock_for("/App/群聊"):
+            if not _child_exists(ctx, group_path):
+                _call_locked(
+                    ctx,
+                    "/App/群聊",
+                    "sync_event",
+                    {
+                        "event": {
+                            "type": "group.updated",
+                            "payload": {"group_id": group_id, "title": title or group_id},
+                        }
+                    },
+                    expected_child_path=group_path,
+                )
         return group_path
 
     def group_send_message(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -625,12 +682,20 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if args.get("text") is not None:
             msg_dict.setdefault("text", args["text"])
         group_path = _ensure_group(ctx, group_id)
-        appended = ctx.call(group_path, "追加消息", {"message": msg_dict, "thread_id": group_id})
+        raw_mid = msg_dict.get("id") or msg_dict.get("msg_id")
+        exp_msg_path = f"{group_path}/{_safe_child_name(raw_mid, 'msg')}" if raw_mid else None
+        appended = _call_locked(
+            ctx,
+            group_path,
+            "追加消息",
+            {"message": msg_dict, "thread_id": group_id},
+            expected_child_path=exp_msg_path,
+        )
         return {
             "group_id": group_id,
             "group_path": group_path,
-            "message_path": appended["message_path"],
-            "message": appended["message"],
+            "message_path": appended.get("message_path") or exp_msg_path,
+            "message": appended.get("message", msg_dict),
         }
 
     def group_read_messages(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -651,7 +716,15 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         group_path = _ensure_group(ctx, group_id)
         for msg in messages:
             if isinstance(msg, Mapping):
-                ctx.call(group_path, "追加消息", {"message": copy.deepcopy(dict(msg)), "thread_id": group_id})
+                raw_mid = msg.get("id") or msg.get("msg_id")
+                exp_msg_path = f"{group_path}/{_safe_child_name(raw_mid, 'msg')}" if raw_mid else None
+                _call_locked(
+                    ctx,
+                    group_path,
+                    "追加消息",
+                    {"message": copy.deepcopy(dict(msg)), "thread_id": group_id},
+                    expected_child_path=exp_msg_path,
+                )
         return {"group_id": group_id, "group_path": group_path, "messages": messages}
 
     def group_join(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -661,7 +734,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             raise ProgramError("群聊加入 requires 'group_id' or 'thread_id'", code="invalid_args")
         resp = client.thread_action(group_id, "join_group")
         group_path = _ensure_group(ctx, group_id, title=resp.get("title"))
-        ctx.call(group_path, "更新元数据", {"joined": True})
+        _call_locked(ctx, group_path, "更新元数据", {"joined": True})
         return {"group_id": group_id, "group_path": group_path, "joined": True, "response": resp}
 
     def group_leave(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -673,7 +746,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         group_name = _safe_child_name(group_id, "group")
         group_path = f"/App/群聊/{group_name}"
         if _child_exists(ctx, group_path):
-            ctx.call(group_path, "更新元数据", {"joined": False})
+            _call_locked(ctx, group_path, "更新元数据", {"joined": False})
         return {"group_id": group_id, "group_path": group_path, "joined": False, "response": resp}
 
     def group_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -709,7 +782,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 elif event_type == "group.member.left":
                     updates["joined"] = False
                 if updates:
-                    ctx.call(group_path, "更新元数据", updates)
+                    _call_locked(ctx, group_path, "更新元数据", updates)
             return {"synced": True, "group_path": group_path}
 
         if event_type == "talk.message.created":
@@ -719,8 +792,16 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 msg_dict["id"] = msg_dict["msg_id"]
             if event.get("actor_id"):
                 msg_dict.setdefault("sender_id", event["actor_id"])
-            res = ctx.call(group_path, "追加消息", {"message": msg_dict, "thread_id": group_id})
-            return {"synced": True, "group_path": group_path, "message_path": res["message_path"]}
+            raw_mid = msg_dict.get("id") or msg_dict.get("msg_id")
+            exp_msg_path = f"{group_path}/{_safe_child_name(raw_mid, 'msg')}" if raw_mid else None
+            res = _call_locked(
+                ctx,
+                group_path,
+                "追加消息",
+                {"message": msg_dict, "thread_id": group_id},
+                expected_child_path=exp_msg_path,
+            )
+            return {"synced": True, "group_path": group_path, "message_path": res.get("message_path") or exp_msg_path}
 
         return {"synced": False, "type": event_type}
 
@@ -734,12 +815,15 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             raise ProgramError("Moment requires 'id'", code="invalid_args")
         m_name = _safe_child_name(moment_id, "moment")
         m_path = f"/App/朋友圈/{m_name}"
-        if not _child_exists(ctx, m_path):
-            ctx.call(
-                "/App/朋友圈",
-                "sync_event",
-                {"event": {"type": "moments.post.created", "payload": copy.deepcopy(dict(moment))}},
-            )
+        with _lock_for("/App/朋友圈"):
+            if not _child_exists(ctx, m_path):
+                _call_locked(
+                    ctx,
+                    "/App/朋友圈",
+                    "sync_event",
+                    {"event": {"type": "moments.post.created", "payload": copy.deepcopy(dict(moment))}},
+                    expected_child_path=m_path,
+                )
         return m_path
 
     def moments_publish(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -771,8 +855,20 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         comment_dict.setdefault("author_id", client.participant_id)
         comment_dict.setdefault("text", text)
         m_path = _ensure_moment(ctx, {"id": moment_id})
-        added = ctx.call(m_path, "添加评论", {"comment": comment_dict})
-        return {"moment_path": m_path, "comment_path": added["comment_path"], "comment": added["comment"]}
+        cid = comment_dict.get("id") or comment_dict.get("comment_id")
+        exp_c_path = f"{m_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
+        added = _call_locked(
+            ctx,
+            m_path,
+            "添加评论",
+            {"comment": comment_dict},
+            expected_child_path=exp_c_path,
+        )
+        return {
+            "moment_path": m_path,
+            "comment_path": added.get("comment_path") or exp_c_path,
+            "comment": added.get("comment", comment_dict),
+        }
 
     def moments_like(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         client = _require_client()
@@ -781,7 +877,8 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             raise ProgramError("朋友圈点赞 requires 'moment_id'", code="invalid_args")
         resp = client.like_moment(moment_id)
         m_path = _ensure_moment(ctx, {"id": moment_id})
-        toggled = ctx.call(
+        toggled = _call_locked(
+            ctx,
             m_path,
             "切换点赞",
             {"participant_id": client.participant_id, "liked": resp.get("liked")},
@@ -804,11 +901,19 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             m_path = _ensure_moment(ctx, item)
             for comment in item.get("comments", []) or []:
                 if isinstance(comment, Mapping):
-                    ctx.call(m_path, "添加评论", {"comment": copy.deepcopy(dict(comment))})
+                    cid = comment.get("id") or comment.get("comment_id")
+                    exp_c_path = f"{m_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
+                    _call_locked(
+                        ctx,
+                        m_path,
+                        "添加评论",
+                        {"comment": copy.deepcopy(dict(comment))},
+                        expected_child_path=exp_c_path,
+                    )
             for liker in item.get("likes", []) or []:
                 pid = liker.get("participant_id") if isinstance(liker, Mapping) else str(liker)
                 if pid:
-                    ctx.call(m_path, "切换点赞", {"participant_id": str(pid), "liked": True})
+                    _call_locked(ctx, m_path, "切换点赞", {"participant_id": str(pid), "liked": True})
         return {"items": items}
 
     def moments_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -835,7 +940,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             if not _child_exists(ctx, m_path):
                 ctx.create_child(m_name, data=data, programs=_moment_entry_programs())
             else:
-                ctx.call(m_path, "更新条目", data)
+                _call_locked(ctx, m_path, "更新条目", data)
             return {"synced": True, "moment_path": m_path}
 
         if event_type == "moments.comment.created":
@@ -847,8 +952,16 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             comment_dict = copy.deepcopy(dict(comment))
             if actor_id:
                 comment_dict.setdefault("author_id", actor_id)
-            res = ctx.call(m_path, "添加评论", {"comment": comment_dict})
-            return {"synced": True, "moment_path": m_path, "comment_path": res["comment_path"]}
+            cid = comment_dict.get("id") or comment_dict.get("comment_id")
+            exp_c_path = f"{m_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
+            res = _call_locked(
+                ctx,
+                m_path,
+                "添加评论",
+                {"comment": comment_dict},
+                expected_child_path=exp_c_path,
+            )
+            return {"synced": True, "moment_path": m_path, "comment_path": res.get("comment_path") or exp_c_path}
 
         if event_type == "moments.liked":
             moment_id = str(inner.get("moment_id") or target.get("id") or "").strip()
@@ -856,7 +969,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             if not moment_id or not pid:
                 return {"synced": False}
             m_path = _ensure_moment(ctx, {"id": moment_id})
-            res = ctx.call(m_path, "切换点赞", {"participant_id": pid, "liked": inner.get("liked", True)})
+            res = _call_locked(ctx, m_path, "切换点赞", {"participant_id": pid, "liked": inner.get("liked", True)})
             return {"synced": True, "moment_path": m_path, "liked": res["liked"]}
 
         if event_type == "moments.post.deleted":
@@ -872,6 +985,22 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
     # 4. /App/日历
     # ------------------------------------------------------------------
 
+    def _sync_calendar_event(ctx: ExecutionContext, ev_dict: dict[str, Any]) -> str:
+        eid = str(ev_dict.get("id") or ev_dict.get("event_id") or "").strip()
+        if not eid:
+            raise ProgramError("Calendar event requires 'id'", code="invalid_response")
+        ev_dict["id"] = eid
+        ev_name = _safe_child_name(eid, "event")
+        ev_path = f"/App/日历/{ev_name}"
+        _call_locked(
+            ctx,
+            "/App/日历",
+            "sync_event",
+            {"event": {"type": "calendar.event.updated", "payload": ev_dict}},
+            expected_child_path=ev_path,
+        )
+        return ev_path
+
     def calendar_create(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         client = _require_client()
         resp = client.create_calendar_event(
@@ -886,16 +1015,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         )
         ev = resp.get("event") if isinstance(resp.get("event"), Mapping) else resp
         ev_dict = copy.deepcopy(dict(ev))
-        eid = str(ev_dict.get("id") or ev_dict.get("event_id") or "").strip()
-        if not eid:
-            raise ProgramError("Calendar server did not return an event id", code="invalid_response")
-        ev_dict["id"] = eid
-        ev_name = _safe_child_name(eid, "event")
-        ev_path = f"/App/日历/{ev_name}"
-        if not _child_exists(ctx, ev_path):
-            ctx.create_child(ev_name, data=ev_dict, programs=_calendar_entry_programs())
-        else:
-            ctx.call(ev_path, "更新日程", {"event": ev_dict})
+        ev_path = _sync_calendar_event(ctx, ev_dict)
         return {"event_path": ev_path, "event": ev_dict}
 
     def calendar_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -908,12 +1028,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         ev = resp.get("event") if isinstance(resp.get("event"), Mapping) else resp
         ev_dict = copy.deepcopy(dict(ev))
         ev_dict["id"] = event_id
-        ev_name = _safe_child_name(event_id, "event")
-        ev_path = f"/App/日历/{ev_name}"
-        if not _child_exists(ctx, ev_path):
-            ctx.create_child(ev_name, data=ev_dict, programs=_calendar_entry_programs())
-        else:
-            ctx.call(ev_path, "更新日程", {"event": ev_dict})
+        ev_path = _sync_calendar_event(ctx, ev_dict)
         return {"event_path": ev_path, "event": ev_dict}
 
     def calendar_delete(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -922,10 +1037,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if not event_id:
             raise ProgramError("日历删除 requires 'event_id'", code="invalid_args")
         resp = client.delete_calendar_event(event_id)
-        ev_name = _safe_child_name(event_id, "event")
-        ev_path = f"/App/日历/{ev_name}"
-        if _child_exists(ctx, ev_path):
-            ctx.remove_child(ev_name)
+        _call_locked(
+            ctx,
+            "/App/日历",
+            "sync_event",
+            {"event": {"type": "calendar.event.deleted", "payload": {"id": event_id}}},
+        )
         return {"deleted": event_id, "response": resp}
 
     def calendar_read(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -945,14 +1062,9 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             eid = str(ev.get("id") or ev.get("event_id") or "").strip()
             if not eid:
                 continue
-            ev_name = _safe_child_name(eid, "event")
-            ev_path = f"/App/日历/{ev_name}"
             ev_dict = copy.deepcopy(dict(ev))
             ev_dict["id"] = eid
-            if not _child_exists(ctx, ev_path):
-                ctx.create_child(ev_name, data=ev_dict, programs=_calendar_entry_programs())
-            else:
-                ctx.call(ev_path, "更新日程", {"event": ev_dict})
+            _sync_calendar_event(ctx, ev_dict)
         return {"items": events}
 
     def calendar_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -974,12 +1086,46 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if not _child_exists(ctx, ev_path):
             ctx.create_child(ev_name, data=ev_dict, programs=_calendar_entry_programs())
         else:
-            ctx.call(ev_path, "更新日程", {"event": ev_dict})
+            _call_locked(ctx, ev_path, "更新日程", {"event": ev_dict})
         return {"synced": True, "event_path": ev_path}
 
     # ------------------------------------------------------------------
     # 5. /App/浏览器
     # ------------------------------------------------------------------
+
+    def _sync_browser_page(ctx: ExecutionContext, page_dict: dict[str, Any]) -> str:
+        pid = str(page_dict.get("id") or page_dict.get("page_id") or "").strip()
+        if not pid:
+            raise ProgramError("Browser server did not return a page_id", code="invalid_response")
+        page_dict["id"] = pid
+        page_dict["kind"] = "page"
+        p_name = _safe_child_name(pid, "page")
+        p_path = f"/App/浏览器/{p_name}"
+        _call_locked(
+            ctx,
+            "/App/浏览器",
+            "sync_event",
+            {"event": {"type": "browser.page.opened", "payload": page_dict}},
+            expected_child_path=p_path,
+        )
+        return p_path
+
+    def _sync_browser_sub(ctx: ExecutionContext, sub_dict: dict[str, Any]) -> str:
+        sid = str(sub_dict.get("id") or sub_dict.get("sub_id") or "").strip()
+        if not sid:
+            raise ProgramError("Browser server did not return a sub_id", code="invalid_response")
+        sub_dict["id"] = sid
+        sub_dict["kind"] = "subscription"
+        s_name = _safe_child_name(sid, "sub")
+        s_path = f"/App/浏览器/{s_name}"
+        _call_locked(
+            ctx,
+            "/App/浏览器",
+            "sync_event",
+            {"event": {"type": "browser.subscription.updated", "payload": sub_dict}},
+            expected_child_path=s_path,
+        )
+        return s_path
 
     def browser_open(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         client = _require_client()
@@ -989,17 +1135,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         resp = client.browser_open(url)
         page = resp.get("page") if isinstance(resp.get("page"), Mapping) else resp
         page_dict = copy.deepcopy(dict(page))
-        pid = str(page_dict.get("id") or page_dict.get("page_id") or "").strip()
-        if not pid:
-            raise ProgramError("Browser server did not return a page_id", code="invalid_response")
-        page_dict["id"] = pid
-        page_dict["kind"] = "page"
-        p_name = _safe_child_name(pid, "page")
-        p_path = f"/App/浏览器/{p_name}"
-        if not _child_exists(ctx, p_path):
-            ctx.create_child(p_name, data=page_dict, programs=_browser_page_programs())
-        else:
-            ctx.call(p_path, "更新页面", {"page": page_dict})
+        p_path = _sync_browser_page(ctx, page_dict)
         return {"page_path": p_path, "page": page_dict}
 
     def browser_search(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1025,13 +1161,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         page = resp.get("page") if isinstance(resp.get("page"), Mapping) else resp
         page_dict = copy.deepcopy(dict(page))
         page_dict["id"] = page_id
-        page_dict["kind"] = "page"
-        p_name = _safe_child_name(page_id, "page")
-        p_path = f"/App/浏览器/{p_name}"
-        if not _child_exists(ctx, p_path):
-            ctx.create_child(p_name, data=page_dict, programs=_browser_page_programs())
-        else:
-            ctx.call(p_path, "更新页面", {"page": page_dict})
+        p_path = _sync_browser_page(ctx, page_dict)
         return {"page_path": p_path, "page": page_dict}
 
     def browser_add_subscription(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1042,17 +1172,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         resp = client.browser_add_subscription(url, title=args.get("title"))
         sub = resp.get("subscription") if isinstance(resp.get("subscription"), Mapping) else resp
         sub_dict = copy.deepcopy(dict(sub))
-        sid = str(sub_dict.get("id") or sub_dict.get("sub_id") or "").strip()
-        if not sid:
-            raise ProgramError("Browser server did not return a sub_id", code="invalid_response")
-        sub_dict["id"] = sid
-        sub_dict["kind"] = "subscription"
-        s_name = _safe_child_name(sid, "sub")
-        s_path = f"/App/浏览器/{s_name}"
-        if not _child_exists(ctx, s_path):
-            ctx.create_child(s_name, data=sub_dict, programs=_browser_sub_programs())
-        else:
-            ctx.call(s_path, "更新订阅", {"subscription": sub_dict})
+        s_path = _sync_browser_sub(ctx, sub_dict)
         return {"subscription_path": s_path, "subscription": sub_dict}
 
     def browser_remove_subscription(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1061,10 +1181,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if not sub_id:
             raise ProgramError("取消订阅 requires 'sub_id'", code="invalid_args")
         resp = client.browser_remove_subscription(sub_id)
-        s_name = _safe_child_name(sub_id, "sub")
-        s_path = f"/App/浏览器/{s_name}"
-        if _child_exists(ctx, s_path):
-            ctx.remove_child(s_name)
+        _call_locked(
+            ctx,
+            "/App/浏览器",
+            "sync_event",
+            {"event": {"type": "browser.subscription.removed", "payload": {"id": sub_id}}},
+        )
         return {"removed": sub_id, "response": resp}
 
     def browser_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1084,7 +1206,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             if not _child_exists(ctx, p_path):
                 ctx.create_child(p_name, data=data, programs=_browser_page_programs())
             else:
-                ctx.call(p_path, "更新页面", {"page": data})
+                _call_locked(ctx, p_path, "更新页面", {"page": data})
             return {"synced": True, "page_path": p_path}
         if event_type == "browser.subscription.updated":
             sid = str(inner.get("id") or inner.get("sub_id") or target.get("id") or "").strip()
@@ -1098,8 +1220,17 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             if not _child_exists(ctx, s_path):
                 ctx.create_child(s_name, data=data, programs=_browser_sub_programs())
             else:
-                ctx.call(s_path, "更新订阅", {"subscription": data})
+                _call_locked(ctx, s_path, "更新订阅", {"subscription": data})
             return {"synced": True, "subscription_path": s_path}
+        if event_type == "browser.subscription.removed":
+            sid = str(inner.get("id") or inner.get("sub_id") or target.get("id") or "").strip()
+            if not sid:
+                return {"synced": False}
+            s_name = _safe_child_name(sid, "sub")
+            s_path = f"/App/浏览器/{s_name}"
+            if _child_exists(ctx, s_path):
+                ctx.remove_child(s_name)
+            return {"synced": True, "removed": s_name}
         return {"synced": False, "type": event_type}
 
     # ------------------------------------------------------------------
@@ -1143,12 +1274,15 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             raise ProgramError("Showcase item requires 'id'", code="invalid_args")
         i_name = _safe_child_name(item_id, "item")
         i_path = f"/App/展示/{i_name}"
-        if not _child_exists(ctx, i_path):
-            ctx.call(
-                "/App/展示",
-                "sync_event",
-                {"event": {"type": "showcase.item.published", "payload": copy.deepcopy(dict(item))}},
-            )
+        with _lock_for("/App/展示"):
+            if not _child_exists(ctx, i_path):
+                _call_locked(
+                    ctx,
+                    "/App/展示",
+                    "sync_event",
+                    {"event": {"type": "showcase.item.published", "payload": copy.deepcopy(dict(item))}},
+                    expected_child_path=i_path,
+                )
         return i_path
 
     def showcase_publish(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1181,7 +1315,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             if item.get("kind") == "catalog":
                 entries = item.get("entries", [])
                 if isinstance(entries, list):
-                    ctx.call(f"/App/展示/{SHOWCASE_CATALOG_NAME}", "更新清单", {"entries": entries})
+                    _call_locked(ctx, f"/App/展示/{SHOWCASE_CATALOG_NAME}", "更新清单", {"entries": entries})
                 return {"catalog": item}
             i_path = _ensure_showcase_item(ctx, item)
             return {"item_path": i_path, "item": item}
@@ -1209,7 +1343,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             else:
                 _ensure_showcase_item(ctx, entry)
         if catalog_entries:
-            ctx.call(f"/App/展示/{SHOWCASE_CATALOG_NAME}", "更新清单", {"entries": catalog_entries})
+            _call_locked(ctx, f"/App/展示/{SHOWCASE_CATALOG_NAME}", "更新清单", {"entries": catalog_entries})
         return {"items": items}
 
     def showcase_comment(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1224,8 +1358,20 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         comment_dict.setdefault("author_id", client.participant_id)
         comment_dict.setdefault("text", text)
         i_path = _ensure_showcase_item(ctx, {"id": item_id})
-        added = ctx.call(i_path, "添加评论", {"comment": comment_dict})
-        return {"item_path": i_path, "comment_path": added["comment_path"], "comment": added["comment"]}
+        cid = comment_dict.get("id")
+        exp_c_path = f"{i_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
+        added = _call_locked(
+            ctx,
+            i_path,
+            "添加评论",
+            {"comment": comment_dict},
+            expected_child_path=exp_c_path,
+        )
+        return {
+            "item_path": i_path,
+            "comment_path": added.get("comment_path") or exp_c_path,
+            "comment": added.get("comment", comment_dict),
+        }
 
     def showcase_materialize(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         client = _require_client()
@@ -1262,7 +1408,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             if not _child_exists(ctx, i_path):
                 ctx.create_child(i_name, data=data, programs=_showcase_item_programs())
             else:
-                ctx.call(i_path, "更新作品", {"item": data})
+                _call_locked(ctx, i_path, "更新作品", {"item": data})
             return {"synced": True, "item_path": i_path}
 
         if event_type == "showcase.comment.created":
@@ -1271,8 +1417,16 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 return {"synced": False}
             i_path = _ensure_showcase_item(ctx, {"id": item_id})
             comment = inner.get("comment") if isinstance(inner.get("comment"), Mapping) else inner
-            res = ctx.call(i_path, "添加评论", {"comment": copy.deepcopy(dict(comment))})
-            return {"synced": True, "item_path": i_path, "comment_path": res["comment_path"]}
+            cid = comment.get("id") if isinstance(comment, Mapping) else None
+            exp_c_path = f"{i_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
+            res = _call_locked(
+                ctx,
+                i_path,
+                "添加评论",
+                {"comment": copy.deepcopy(dict(comment))},
+                expected_child_path=exp_c_path,
+            )
+            return {"synced": True, "item_path": i_path, "comment_path": res.get("comment_path") or exp_c_path}
 
         return {"synced": False, "type": event_type}
 
@@ -1288,18 +1442,23 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         t_path = f"/App/任务/{t_name}"
         task_dict = copy.deepcopy(dict(task))
         task_dict["id"] = task_id
-        if not _child_exists(ctx, t_path):
-            ctx.call(
-                "/App/任务",
-                "sync_event",
-                {"event": {"type": "tasks.task.created", "payload": task_dict}},
-            )
-        else:
-            ctx.call(t_path, "更新任务", {"task": task_dict})
+        with _lock_for("/App/任务"):
+            if not _child_exists(ctx, t_path):
+                seed_payload = copy.deepcopy(task_dict)
+                seed_payload["_skip_link"] = True
+                _call_locked(
+                    ctx,
+                    "/App/任务",
+                    "sync_event",
+                    {"event": {"type": "tasks.task.created", "payload": seed_payload}},
+                    expected_child_path=t_path,
+                )
+            else:
+                _call_locked(ctx, t_path, "更新任务", {"task": task_dict})
 
-        target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
-        if target_path is not None:
-            ctx.call(t_path, "设置目标链接", {"target_path": target_path})
+            target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
+            if target_path is not None:
+                _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
         return t_path
 
     def tasks_create(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1387,20 +1546,22 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 return {"synced": True, "task_path": t_path}
             seed_payload = copy.deepcopy(task_dict)
             seed_payload["_skip_link"] = True
-            ctx.call(
+            _call_locked(
+                ctx,
                 "/App/任务",
                 "sync_event",
                 {"event": {"type": "tasks.task.created", "payload": seed_payload}},
+                expected_child_path=t_path,
             )
             target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
             if target_path is not None:
-                ctx.call(t_path, "设置目标链接", {"target_path": target_path})
+                _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
             return {"synced": True, "task_path": t_path}
 
-        ctx.call(t_path, "更新任务", {"task": task_dict})
+        _call_locked(ctx, t_path, "更新任务", {"task": task_dict})
         target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
         if target_path is not None:
-            ctx.call(t_path, "设置目标链接", {"target_path": target_path})
+            _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
         return {"synced": True, "task_path": t_path}
 
     return {

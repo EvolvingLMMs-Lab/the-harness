@@ -1721,6 +1721,159 @@ class TestWorldLayer2(unittest.TestCase):
                         f"Kernel symmetry violation {node.value!r} in {fname}:{node.lineno}",
                     )
 
+    def test_concurrent_write_and_sse_sync_idempotent(self) -> None:
+        # Regression test: concurrent write calls and SSE sync_event for the same object ID
+        # across all capabilities must never fail with ContainmentError (TOCTOU duplicate name).
+        rt = self._new_runtime(
+            world_id="w_concurrent_idempotent",
+            participant_id="p_agent_race",
+            subdir="w_concurrent_idempotent",
+            extra_agent_programs={
+                "on_clock_step": ProgramSpec(
+                    name="on_clock_step",
+                    mode="script",
+                    source=(
+                        "if not ctx.read_data('driver_ready', False):\n"
+                        "    ctx.register_wait('app_external', 'run_step', event_type='driver')\n"
+                        "    ctx.write_data('driver_ready', True)\n"
+                        "result = True\n"
+                    ),
+                ),
+                "run_step": ProgramSpec(
+                    name="run_step",
+                    mode="script",
+                    source=(
+                        "p = args.get('payload', {})\n"
+                        "result = ctx.call(p['path'], p['program'], p.get('args', {}))\n"
+                    ),
+                ),
+            },
+        )
+        rt.advance_clock(1.0, raise_on_error=True)
+
+        def agent_call(path: str, program: str, call_args: dict[str, Any] | None = None):
+            res = rt.world.dispatch_event(
+                "app_external",
+                {"type": "driver", "path": path, "program": program, "args": call_args or {}},
+                raise_on_error=True,
+            )
+            for rec in res.records:
+                if rec.target_path == "/Agent" and rec.program_name == "run_step":
+                    return rec
+            raise AssertionError("No run_step execution record found")
+
+        # 1. Live HTTP + SSE write-vs-SSE race on /App/朋友圈 and /App/任务 (emits SSE back to publisher).
+        for idx in range(10):
+            rec_m = agent_call("/App/朋友圈", "发一条", {"text": f"race moment {idx}"})
+            self.assertEqual(rec_m.status, "ok")
+            rec_t = agent_call(
+                "/App/任务",
+                "创建任务",
+                {"title": f"race task {idx}", "target_ref": {"capability": "browser"}},
+            )
+            self.assertEqual(rec_t.status, "ok")
+
+        # Give SSE worker time to finish processing all emitted events.
+        time.sleep(0.25)
+
+        # 2. Deterministic Barrier-synchronized concurrent duplicate external events across all 7 stateful capabilities.
+        race_envelopes = [
+            (
+                "/App/聊天/p_race_peer/msg_race_1",
+                {
+                    "capability": "talk",
+                    "type": "talk.message.created",
+                    "actor_id": "p_race_peer",
+                    "target": {"kind": "thread", "id": "dm_race"},
+                    "payload": {"id": "msg_race_1", "thread_id": "dm_race", "thread_type": "dm", "text": "hi"},
+                },
+            ),
+            (
+                "/App/群聊/grp_race_1/gmsg_race_1",
+                {
+                    "capability": "group",
+                    "type": "talk.message.created",
+                    "actor_id": "p_race_peer",
+                    "target": {"kind": "thread", "id": "grp_race_1"},
+                    "payload": {"id": "gmsg_race_1", "group_id": "grp_race_1", "thread_type": "group", "text": "grp hi"},
+                },
+            ),
+            (
+                "/App/朋友圈/mom_race_dup",
+                {
+                    "capability": "moments",
+                    "type": "moments.post.created",
+                    "actor_id": "p_race_peer",
+                    "target": {"kind": "moment", "id": "mom_race_dup"},
+                    "payload": {"id": "mom_race_dup", "author_id": "p_race_peer", "text": "dup moment"},
+                },
+            ),
+            (
+                "/App/日历/cal_race_dup",
+                {
+                    "capability": "calendar",
+                    "type": "calendar.event.created",
+                    "actor_id": "p_race_peer",
+                    "target": {"kind": "calendar", "id": "cal_race_dup"},
+                    "payload": {"id": "cal_race_dup", "title": "dup cal"},
+                },
+            ),
+            (
+                "/App/浏览器/page_race_dup",
+                {
+                    "capability": "browser",
+                    "type": "browser.page.opened",
+                    "actor_id": "p_race_peer",
+                    "target": {"kind": "browser", "id": "page_race_dup"},
+                    "payload": {"id": "page_race_dup", "url": "https://example.test/dup"},
+                },
+            ),
+            (
+                "/App/展示/art_race_dup",
+                {
+                    "capability": "showcase",
+                    "type": "showcase.item.published",
+                    "actor_id": "p_race_peer",
+                    "target": {"kind": "showcase", "id": "art_race_dup"},
+                    "payload": {"id": "art_race_dup", "title": "dup art"},
+                },
+            ),
+            (
+                "/App/任务/task_race_dup",
+                {
+                    "capability": "tasks",
+                    "type": "tasks.task.created",
+                    "actor_id": "p_race_peer",
+                    "target": {"kind": "task", "id": "task_race_dup"},
+                    "payload": {"id": "task_race_dup", "title": "dup task", "target_ref": {"capability": "browser"}},
+                },
+            ),
+        ]
+
+        for expected_path, envelope in race_envelopes:
+            barrier = threading.Barrier(4, timeout=5.0)
+            race_errors: list[BaseException] = []
+
+            def _worker() -> None:
+                try:
+                    barrier.wait()
+                    rt.world.dispatch_event("app_external", envelope, raise_on_error=True)
+                except BaseException as exc:
+                    race_errors.append(exc)
+
+            workers = [threading.Thread(target=_worker) for _ in range(4)]
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join(timeout=6.0)
+
+            self.assertEqual(race_errors, [], f"Concurrent sync race failed for {expected_path}: {race_errors}")
+            self.assertTrue(_path_exists(rt, expected_path), f"Expected object missing after race: {expected_path}")
+
+        # Verify zero failed execution records (no ContainmentError anywhere in the world log).
+        failed_recs = [r for r in rt.world.execution_records() if r.status != "ok"]
+        self.assertEqual(failed_recs, [], f"Unexpected failed execution records: {failed_recs}")
+
 
 def _path_exists(rt: AgentWorldRuntime, path: str) -> bool:
     try:
