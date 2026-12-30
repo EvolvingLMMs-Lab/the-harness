@@ -2277,14 +2277,23 @@ class TaskHandler(Handler):
     def get_app_settings(self, query):
         require_permission("settings.global.read", target="settings:global", server=self.server)
         from ..extensions import public_chat_commands, ui_plugins
-        from ..settings import catalog, described
+        from ..settings import schema_document
 
-        self._json({"values": self.server.app.settings.get(), "schema": described(), "catalog": catalog(),
-                    "ui_plugins": ui_plugins(), "chat_commands": public_chat_commands(surface="app")})
+        raw_surface = (query.get("surface") or [None])[0]
+        surface = str(raw_surface).strip().lower() if raw_surface else "app"
+        doc = schema_document(surface=surface)
+        self._json({
+            "version": doc["version"],
+            "values": self.server.app.settings.get(),
+            "schema": doc["schema"],
+            "catalog": {"pages": doc["pages"]},
+            "ui_plugins": ui_plugins(),
+            "chat_commands": public_chat_commands(surface="app"),
+        })
 
     def post_app_settings(self, body):
         require_permission("settings.global.write", target="settings:global", server=self.server)
-        self._json({"values": self.server.app.settings.update(body)})
+        self._json({"values": self._apply_global_settings(body)})
 
     def get_app_learning(self, query):
         self._json(self.server.app.progress(self.server, (query.get("run") or [""])[0]))

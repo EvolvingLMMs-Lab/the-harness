@@ -1,5 +1,6 @@
 // Pure settings helpers shared by Settings UI and tests (zero DOM dependencies).
-// Mirrors canonical page structure from src/harness/settings.py (CATALOG_PAGES).
+// Mirrors canonical page structure from src/harness/settings.py (CATALOG_PAGES) as initial defaults
+// before GET /api/settings/schema populates the runtime catalog via applyCatalog().
 
 export const PAGE_ALIASES = {
     models: 'model',
@@ -15,18 +16,155 @@ export const PAGE_ALIASES = {
     tools: 'access',
 }
 
-export const GLOBAL_PAGES = ['general', 'model', 'safety', 'rules', 'skills', 'mcp', 'packages', 'about']
-export const IDENTITY_PAGES = ['profile', 'access', 'learned', 'channels', 'budget', 'usage']
+const DEFAULT_CATALOG_PAGES = [
+    { id: 'general', scope: 'global', title: { en: 'General', zh: '通用' }, aliases: [] },
+    { id: 'model', scope: 'global', title: { en: 'Models & Agents', zh: '模型与代理' }, aliases: ['models', 'models & providers'] },
+    { id: 'safety', scope: 'global', title: { en: 'Safety & Defaults', zh: '权限与安全' }, aliases: ['permissions', 'computer'] },
+    { id: 'rules', scope: 'global', title: { en: 'Rules', zh: '规则' }, aliases: ['instructions'] },
+    { id: 'skills', scope: 'global', title: { en: 'Skills', zh: '技能' }, aliases: [] },
+    { id: 'mcp', scope: 'global', title: { en: 'MCP', zh: 'MCP 服务' }, aliases: ['connectors', 'integrations'] },
+    { id: 'packages', scope: 'global', title: { en: 'Packages', zh: '扩展包' }, aliases: [] },
+    { id: 'about', scope: 'global', title: { en: 'Data & About', zh: '数据与关于' }, aliases: [] },
+    { id: 'profile', scope: 'identity', title: { en: 'Profile & Persona', zh: '概览与人设' }, aliases: ['personalization', 'data'] },
+    { id: 'access', scope: 'identity', title: { en: 'Tools & Access', zh: '工具与权限' }, aliases: ['capabilities', 'tools'] },
+    { id: 'learned', scope: 'identity', title: { en: 'Memory & Learning', zh: '记忆与学习' }, aliases: ['memory', 'learning & memory'] },
+    { id: 'channels', scope: 'identity', title: { en: 'Channels', zh: '渠道' }, aliases: ['channels & sources'] },
+    { id: 'budget', scope: 'identity', title: { en: 'Budget & Autonomy', zh: '额度与自主' }, aliases: [] },
+    { id: 'usage', scope: 'identity', title: { en: 'Usage', zh: '用量' }, aliases: [] },
+]
+
+export const GLOBAL_PAGES = DEFAULT_CATALOG_PAGES.filter((p) => p.scope === 'global').map((p) => p.id)
+export const IDENTITY_PAGES = DEFAULT_CATALOG_PAGES.filter((p) => p.scope === 'identity').map((p) => p.id)
 export const ALL_PAGE_IDS = [...GLOBAL_PAGES, ...IDENTITY_PAGES]
+
+let runtimePages = DEFAULT_CATALOG_PAGES.map((p) => ({
+    id: p.id,
+    scope: p.scope,
+    title: { ...p.title },
+    aliases: [...p.aliases],
+    keys: [],
+}))
+let runtimePageById = new Map()
+let runtimeGlobalIds = [...GLOBAL_PAGES]
+let runtimeIdentityIds = [...IDENTITY_PAGES]
+let runtimeAllIds = [...ALL_PAGE_IDS]
+let runtimeAliases = { ...PAGE_ALIASES }
+
+function rebuildCatalogIndex(pages) {
+    runtimePages = pages
+    runtimePageById = new Map(pages.map((p) => [p.id, p]))
+    runtimeGlobalIds = pages.filter((p) => p.scope === 'global').map((p) => p.id)
+    runtimeIdentityIds = pages.filter((p) => p.scope === 'identity').map((p) => p.id)
+    runtimeAllIds = pages.map((p) => p.id)
+    const aliases = { ...PAGE_ALIASES }
+    for (const p of pages) {
+        aliases[p.id.toLowerCase()] = p.id
+        for (const a of (Array.isArray(p.aliases) ? p.aliases : [])) {
+            const norm = String(a || '').trim().toLowerCase()
+            if (norm) aliases[norm] = p.id
+        }
+        if (p.title && typeof p.title === 'object') {
+            for (const text of Object.values(p.title)) {
+                const norm = String(text || '').trim().toLowerCase()
+                if (norm) aliases[norm] = p.id
+            }
+        }
+    }
+    runtimeAliases = aliases
+}
+
+rebuildCatalogIndex(runtimePages)
+
+// Apply live catalog returned by GET /api/settings/schema (or null to restore defaults).
+export function applyCatalog(catalog) {
+    if (!catalog) {
+        rebuildCatalogIndex(DEFAULT_CATALOG_PAGES.map((p) => ({
+            id: p.id,
+            scope: p.scope,
+            title: { ...p.title },
+            aliases: [...p.aliases],
+            keys: [],
+        })))
+        return getCatalogPages()
+    }
+    const rawPages = Array.isArray(catalog) ? catalog : (Array.isArray(catalog.pages) ? catalog.pages : null)
+    if (!rawPages || !rawPages.length) return getCatalogPages()
+    const normalized = []
+    const seenIds = new Set()
+    for (const row of rawPages) {
+        if (!row || typeof row !== 'object') continue
+        const id = String(row.id || '').trim()
+        if (!id || seenIds.has(id)) continue
+        seenIds.add(id)
+        const scope = row.scope === 'identity' ? 'identity' : 'global'
+        const rawTitle = row.title && typeof row.title === 'object' ? row.title : {}
+        const en = String(rawTitle.en || rawTitle.zh || id)
+        const zh = String(rawTitle.zh || rawTitle.en || en)
+        normalized.push({
+            id,
+            scope,
+            title: { en, zh },
+            aliases: Array.isArray(row.aliases) ? row.aliases.map((a) => String(a || '').trim()).filter(Boolean) : [],
+            keys: Array.isArray(row.keys) ? row.keys.map((k) => String(k || '').trim()).filter(Boolean) : [],
+        })
+    }
+    if (normalized.length) rebuildCatalogIndex(normalized)
+    return getCatalogPages()
+}
+
+export function getCatalogPages(scope = null) {
+    const filtered = scope === 'global' || scope === 'identity'
+        ? runtimePages.filter((p) => p.scope === scope)
+        : runtimePages
+    return filtered.map((p) => ({
+        id: p.id,
+        scope: p.scope,
+        title: { ...p.title },
+        aliases: [...p.aliases],
+        keys: [...p.keys],
+    }))
+}
+
+export function catalogPageTitle(id, lang = 'en') {
+    const canonical = resolveSection(id)
+    const page = runtimePageById.get(canonical)
+    if (!page || !page.title) return null
+    return (lang === 'zh' ? page.title.zh || page.title.en : page.title.en || page.title.zh) || null
+}
 
 export function resolveSection(id) {
     const raw = String(id || '').trim().toLowerCase()
-    const mapped = PAGE_ALIASES[raw] || raw
-    return ALL_PAGE_IDS.includes(mapped) ? mapped : 'general'
+    const mapped = runtimeAliases[raw] || raw
+    return runtimeAllIds.includes(mapped) ? mapped : (runtimeGlobalIds[0] || 'general')
 }
 
 export function isIdentityPage(id) {
-    return IDENTITY_PAGES.includes(resolveSection(id))
+    const raw = String(id || '').trim().toLowerCase()
+    const mapped = runtimeAliases[raw] || raw
+    return runtimeIdentityIds.includes(mapped)
+}
+
+export function isGlobalPage(id) {
+    const raw = String(id || '').trim().toLowerCase()
+    const mapped = runtimeAliases[raw] || raw
+    return runtimeGlobalIds.includes(mapped)
+}
+
+// Strict SSOT scope resolver: ALWAYS determined from declared field spec.scope, never inferred from the active page.
+export function scopeOfSetting(name, schema = null, ownSchema = null) {
+    const full = String(name || '').trim()
+    if (!full) return 'global'
+    const dot = full.indexOf('.')
+    const section = dot > 0 ? full.slice(0, dot) : ''
+    const key = dot > 0 ? full.slice(dot + 1) : ''
+    if (section === 'spaces') return 'identity'
+    const ownSpec = ownSchema && typeof ownSchema === 'object' ? ownSchema[full] : null
+    if (ownSpec && (ownSpec.scope === 'identity' || ownSpec.scope === 'global')) return ownSpec.scope
+    const coreSpec = schema && section && key && schema[section] && typeof schema[section] === 'object'
+        ? schema[section][key]
+        : null
+    if (coreSpec && (coreSpec.scope === 'identity' || coreSpec.scope === 'global')) return coreSpec.scope
+    return 'global'
 }
 
 // Sort identities: active/current first, then non-retired before retired, then most recently active, then display name / id.
@@ -139,11 +277,12 @@ export function searchSettings(schema, ownSchema, query, lang = 'en') {
         const hay = `${name} ${titleObj.en || ''} ${titleObj.zh || ''} ${details} ${optionsText}`.toLowerCase()
         if (!hay.includes(q)) return
         const score = title.toLowerCase().includes(q) ? 3 : name.toLowerCase().includes(q) ? 2 : 1
+        const scope = scopeOfSetting(name, schema, ownSchema)
         out.push({
             name,
             title,
-            page: resolveSection(spec.page || (spec.scope === 'identity' ? 'profile' : 'general')),
-            scope: spec.scope === 'identity' ? 'identity' : 'global',
+            page: resolveSection(spec.page || (scope === 'identity' ? 'profile' : 'general')),
+            scope,
             advanced: !!spec.advanced,
             score,
         })

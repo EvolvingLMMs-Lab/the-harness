@@ -2518,10 +2518,13 @@ def _config(words) -> int:
     A setting is named section.key; --identity ID reads and writes an agent identity's own
     value of the settings an identity may have one of. A provider's key is set by its
     variable's name (harness config set OPENROUTER_API_KEY ...) and kept with the credentials."""
+    from urllib.parse import quote
+
     from . import providers, settings as settings_module
+    from .host import Host
     from .paths import data
     from .problems import Problem
-    from .settings import SCHEMA, Credentials, Settings
+    from .settings import CATALOG_PAGES, SCHEMA, Credentials, IdentitySettings, Settings
 
     parser = argparse.ArgumentParser(prog="the-harness config", description="The settings: show them, get, set or unset "
                                      "one (named section.key), edit the file, or print its path")
@@ -2555,27 +2558,48 @@ def _config(words) -> int:
             settings_module.write(data(), settings_module.read(data()))
         return subprocess.call([*shlex.split(editor, posix=os.name != "nt"), str(store.file)])
 
-    def own(identity):
-        """An identity's values over the session host: {values, own, schema}."""
-        from urllib.parse import quote
-
-        from .host import Host
-
-        return Host.connect(log=_note), quote(identity)
+    def _online_host():
+        """Return the already-running local Host when reachable, without implicitly spawning one."""
+        try:
+            return Host.connect(start=False)
+        except Exception:
+            return None
 
     key = getattr(args, "key", None)
     secret = bool(key) and key in providers.KEY_NAMES
     if args.action == "show":
-        values = store.get()
+        online = _online_host()
+        values = None
+        if online is not None:
+            try:
+                values = online.get("/api/settings/global?surface=cli")["values"]
+            except Exception:
+                values = None
+        if values is None:
+            values = store.get()
         mine = {}
         if args.identity:
-            host, name = own(args.identity)
-            found = host.get(f"/api/agent/settings?identity={name}")
-            mine = found["own"]
-            for full, value in found["values"].items():
+            encoded = quote(str(args.identity), safe="")
+            found = None
+            if online is not None:
+                try:
+                    found = online.get(f"/api/settings/identity/{encoded}?surface=cli")
+                except Exception:
+                    try:
+                        found = online.get(f"/api/agent/settings?identity={encoded}")
+                    except Exception:
+                        found = None
+            if found is None:
+                try:
+                    found = IdentitySettings(data(), args.identity).get(global_values=values)
+                except ValueError as error:
+                    raise Problem(str(error), code="invalid_request") from None
+            mine = found.get("own") or {}
+            for full, value in (found.get("values") or {}).items():
                 section, _, name_ = full.partition(".")
                 values.setdefault(section, {})[name_] = value
         saved = settings_module.read(data())
+        page_rank = {row["id"]: idx for idx, row in enumerate(CATALOG_PAGES)}
         rows = []
         for section, keys in SCHEMA.items():
             if args.section and section != args.section:
@@ -2587,10 +2611,20 @@ def _config(words) -> int:
                     continue
                 full = f"{section}.{name_}"
                 changed = full in mine if args.identity else name_ in (saved.get(section) or {})
-                rows.append({"setting": full, "value": values.get(section, {}).get(name_, spec.default),
-                             "changed": changed, "scope": spec.scope, "kind": spec.kind})
+                page_id = settings_module.page_of(section, name_, spec)
+                rows.append({
+                    "setting": full,
+                    "value": values.get(section, {}).get(name_, spec.default),
+                    "changed": changed,
+                    "scope": spec.scope,
+                    "kind": spec.kind,
+                    "page": page_id,
+                    "_rank": page_rank.get(page_id, len(page_rank)),
+                })
         if args.section and not rows:
             raise Problem(f"no settings section {args.section}", "the-harness config show lists them", code="no_setting")
+        for row in rows:
+            row.pop("_rank", None)
         if args.json:
             output(rows)
             return 0
@@ -2625,36 +2659,75 @@ def _config(words) -> int:
         section, name_ = settings_module.split(key)
     except ValueError as error:
         raise Problem(str(error), "the-harness config show lists the settings", code="no_setting") from None
+    full_key = f"{section}.{name_}"
     spec = SCHEMA[section][name_]
+    online = _online_host()
     if args.identity:
-        host, name = own(args.identity)
+        if spec.scope != "identity":
+            raise Problem(
+                f"{full_key} has scope {spec.scope!r}, not 'identity'",
+                f"run `the-harness config {args.action} {full_key}` without --identity",
+                code="invalid_request",
+            )
+        encoded = quote(str(args.identity), safe="")
         if args.action == "get":
-            found = host.get(f"/api/agent/settings?identity={name}")
-            value = found["values"].get(key, store.get()[section][name_])
+            if online is not None:
+                found = online.get(f"/api/settings/identity/{encoded}?surface=cli")
+                value = (found.get("values") or {}).get(full_key)
+            else:
+                try:
+                    value = IdentitySettings(data(), args.identity).get()["values"].get(full_key)
+                except ValueError as error:
+                    raise Problem(str(error), code="invalid_request") from None
         else:
-            value = None if args.action == "unset" else _value_of(spec.kind, args.value)
-            found = host.post("/api/agent/settings", {"identity": args.identity, "key": key, "value": value})
-            value = found["values"].get(key)
+            target_val = None if args.action == "unset" else _value_of(spec.kind, args.value)
+            try:
+                settings_module.validate_scope_entries("identity", {full_key: target_val}, allow_none=True)
+            except ValueError as error:
+                fix = f"the-harness config set --identity {args.identity} {full_key} {' | '.join(map(str, spec.bounds))}" if spec.kind == "choice" else \
+                    f"{full_key}: {spec.about}"
+                raise Problem(str(error), fix, code="invalid_request") from None
+            if online is not None:
+                found = online.patch(f"/api/settings/identity/{encoded}", {full_key: target_val})
+                value = (found.get("values") or {}).get(full_key)
+            else:
+                try:
+                    found = IdentitySettings(data(), args.identity).update({full_key: target_val})
+                except ValueError as error:
+                    raise Problem(str(error), code="invalid_request") from None
+                value = found["values"].get(full_key)
     elif args.action == "get":
-        value = store.get()[section][name_]
+        if online is not None:
+            value = online.get("/api/settings/global?surface=cli")["values"][section][name_]
+        else:
+            value = store.get()[section][name_]
     elif args.action == "set":
         try:
-            value = store.update({section: {name_: _value_of(spec.kind, args.value)}})[section][name_]
+            checked = settings_module.validate_scope_entries(
+                "global", {full_key: _value_of(spec.kind, args.value)}, allow_none=False
+            )
         except ValueError as error:
-            fix = f"the-harness config set {key} {' | '.join(map(str, spec.bounds))}" if spec.kind == "choice" else \
-                f"{key}: {spec.about}"
+            fix = f"the-harness config set {full_key} {' | '.join(map(str, spec.bounds))}" if spec.kind == "choice" else \
+                f"{full_key}: {spec.about}"
             raise Problem(str(error), fix, code="setting_value") from None
+        if online is not None:
+            value = online.patch("/api/settings/global", checked)["values"][section][name_]
+        else:
+            value = store.update(checked)[section][name_]
     else:
-        value = store.reset(section, name_)[section][name_]
+        if online is not None:
+            value = online.patch("/api/settings/global", {"reset": [full_key]})["values"][section][name_]
+        else:
+            value = store.reset(section, name_)[section][name_]
     if args.json:
-        output({"setting": key, "value": value})
+        output({"setting": full_key, "value": value})
     elif args.action == "get":
         print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
     else:
         where = f" for {args.identity}" if args.identity else ""
         when = {"next_conversation": "  (holds from the next conversation)",
                 "app_start": "  (holds when the app starts next)"}.get(spec.applies, "")
-        print(f"{key} = {json.dumps(value, ensure_ascii=False)}{where}{when}")
+        print(f"{full_key} = {json.dumps(value, ensure_ascii=False)}{where}{when}")
     return 0
 
 

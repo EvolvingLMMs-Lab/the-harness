@@ -23,7 +23,7 @@ import { esc, tt, when, language, setLanguage, onLanguageChange, SECTIONS, secti
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import * as models from './models.js'
-import { sortIdentities, slugifyIdentityId, identitySubtitle } from './settings_logic.js'
+import { sortIdentities, slugifyIdentityId, identitySubtitle, resolveSection, isIdentityPage, isGlobalPage } from './settings_logic.js'
 import { prefs, perIdentity, resolveRestoredChat } from './prefs.js'
 import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands } from './palette.js'
@@ -735,8 +735,12 @@ function openCommons(tab = null) {
 }
 function openCustomizations(tab = null, opts = {}) {
     userNavigated = true
-    const id = customizations.settingsTargetForTab(tab) || tab || 'tree', own = isPartnerPage(id)
-    if (id === 'packages') return app.openSettings(id, opts)
+    const raw = customizations.settingsTargetForTab(tab) || tab || 'tree'
+    const isShellCustomTab = raw === 'appearance' || raw === 'modules' || raw === 'tree'
+    if (!isShellCustomTab && !isIdentityPage(raw) && isGlobalPage(raw)) {
+        return app.openSettings(resolveSection(raw), opts)
+    }
+    const id = isIdentityPage(raw) ? resolveSection(raw) : raw, own = isPartnerPage(id)
     const kept = settings.isDirty() && !settings.isOverlay() && own && id === app.shell?.tab
     if (settings.isDirty() && !kept) return settings.guardSettingsUnsaved().then((ok) => ok && openCustomizations(tab, opts))
     const root = $('.app')
