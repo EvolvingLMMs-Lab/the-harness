@@ -6,8 +6,8 @@ from collections import deque
 import re
 from typing import Mapping
 
-from .errors import ContainmentError, InvalidMoveError, ObjectNotFoundError, PathError
-from .object import TOP_LEVEL, WorldObjectRecord, validate_object_name
+from harness_agent.world.errors import ContainmentError, InvalidMoveError, ObjectNotFoundError, PathError
+from harness_agent.world.object import TOP_LEVEL, WorldObjectRecord, validate_object_name
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 

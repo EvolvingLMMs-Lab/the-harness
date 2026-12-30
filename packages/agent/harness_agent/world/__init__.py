@@ -1,6 +1,6 @@
 """Layer 1 world kernel: unified objects, isolated program execution, permissions, and locations."""
 
-from .errors import (
+from harness_agent.world.errors import (
     ApprovalRequiredError,
     ContainmentError,
     EventCategoryError,
@@ -12,7 +12,7 @@ from .errors import (
     ProgramError,
     WorldError,
 )
-from .execution import (
+from harness_agent.world.execution import (
     STANDARD_HANDLERS,
     VALID_EVENT_CATEGORIES,
     EventCategory,
@@ -25,7 +25,7 @@ from .execution import (
     validate_event_category,
     validate_script_source,
 )
-from .object import (
+from harness_agent.world.object import (
     TOP_LEVEL,
     ObjectSpec,
     ObjectView,
@@ -34,7 +34,7 @@ from .object import (
     validate_object_name,
     validate_program_name,
 )
-from .permissions import (
+from harness_agent.world.permissions import (
     VALID_DECISIONS,
     VALID_OPERATIONS,
     PermissionDecision,
@@ -43,7 +43,7 @@ from .permissions import (
     PermissionRule,
     default_permission_policy,
 )
-from .world import WORLD_SCHEMA, BootCall, DispatchResult, World
+from harness_agent.world.world import WORLD_SCHEMA, BootCall, DispatchResult, World
 
 __all__ = [
     "WORLD_SCHEMA",

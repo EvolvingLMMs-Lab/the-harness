@@ -12,7 +12,7 @@ from typing import Any, Callable, Literal, Mapping, Sequence
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock
 
-from .errors import (
+from harness_agent.world.errors import (
     ApprovalRequiredError,
     ContainmentError,
     EventCategoryError,
@@ -23,7 +23,7 @@ from .errors import (
     ProgramError,
     WorldError,
 )
-from .execution import (
+from harness_agent.world.execution import (
     STANDARD_HANDLERS,
     EventCategory,
     EventWaiter,
@@ -35,7 +35,7 @@ from .execution import (
     validate_event_category,
     validate_script_source,
 )
-from .location import (
+from harness_agent.world.location import (
     canonical_path,
     check_removable,
     children_of,
@@ -44,7 +44,7 @@ from .location import (
     resolve_path,
     validate_containment_tree,
 )
-from .object import (
+from harness_agent.world.object import (
     TOP_LEVEL,
     ObjectContent,
     ObjectSpec,
@@ -55,7 +55,7 @@ from .object import (
     validate_json_value,
     validate_object_name,
 )
-from .permissions import PermissionPolicy, default_permission_policy
+from harness_agent.world.permissions import PermissionPolicy, default_permission_policy
 
 WORLD_SCHEMA = "v2-world-layer1"
 _UNSET = object()

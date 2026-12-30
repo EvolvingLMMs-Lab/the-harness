@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal
 
-from .errors import WorldError
+from harness_agent.world.errors import WorldError
 
 PermissionDecision = Literal["allow", "deny", "require_approval"]
 PermissionOperation = Literal["read", "execute", "*"]

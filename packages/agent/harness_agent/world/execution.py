@@ -7,7 +7,7 @@ import copy
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Mapping, Sequence
 
-from .errors import (
+from harness_agent.world.errors import (
     ApprovalRequiredError,
     ContainmentError,
     EventCategoryError,
@@ -19,12 +19,12 @@ from .errors import (
     ProgramError,
     WorldError,
 )
-from .object import (
+from harness_agent.world.object import (
     ObjectView,
     ProgramSpec,
     validate_json_value,
 )
-from .permissions import PermissionPolicy
+from harness_agent.world.permissions import PermissionPolicy
 
 EventCategory = Literal["app_external", "clock", "signal"]
 VALID_EVENT_CATEGORIES: frozenset[str] = frozenset({"app_external", "clock", "signal"})

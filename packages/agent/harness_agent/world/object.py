@@ -8,8 +8,8 @@ import math
 from types import MappingProxyType
 from typing import Any, Literal, Mapping, Sequence
 
-from .errors import ContainmentError, ProgramError, WorldError
-from .permissions import PermissionPolicy, default_permission_policy
+from harness_agent.world.errors import ContainmentError, ProgramError, WorldError
+from harness_agent.world.permissions import PermissionPolicy, default_permission_policy
 
 TOP_LEVEL = "/"
 ProgramMode = Literal["script", "handler"]
