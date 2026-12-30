@@ -28,11 +28,6 @@ export function isLocalWorkspacePath(listed) {
   return true;
 }
 
-function isRemoteWorkspace(listed) {
-  if (listed?.hostId && listed.hostId !== "local") return true;
-  return Boolean(listed?.path) && !isLocalWorkspacePath(listed);
-}
-
 export function normalizeWorkspaceContext(raw, listedWorkspace = null) {
   if (!raw || typeof raw !== "object") return null;
   const terminalIds = Array.isArray(raw.terminalIds)
@@ -63,7 +58,6 @@ export function normalizeWorkspaceContext(raw, listedWorkspace = null) {
     name: name ? String(name) : null,
     branch: branch ? String(branch) : null,
     path: worktreePath,
-    ...(isRemoteWorkspace(listedWorkspace) ? { remote: true } : {}),
     terminalIds,
   };
 }
@@ -324,7 +318,7 @@ export default async function activate(orca, options = {}) {
 
   async function openTuiInTerminal(params = {}) {
     const workspace = await readWorkspaceContext();
-    const cli = client.getCliCommand({ remote: Boolean(workspace?.remote) });
+    const cli = client.getCliCommand();
     const folder =
       (params?.folder && String(params.folder).trim()) || workspace?.path || "";
     const command = folder

@@ -14,8 +14,6 @@ import time
 import unittest
 
 import helpers  # noqa: F401
-# Each side writes a file that the other may be reading, which Windows refuses for that moment.
-from harness.core import atomic_read_text, atomic_write
 
 
 def child(directory):
@@ -47,7 +45,9 @@ def child(directory):
                 rows.append([y, buf.value.rstrip()])
         value = dict(sequence=sequence, size=[info.dwSize.X, info.dwSize.Y], rows=rows,
                      text=chat.buffer.text, cursor=chat.buffer.cursor_position)
-        atomic_write(root / 'response.json', json.dumps(value))
+        temporary = root / 'response.tmp'
+        temporary.write_text(json.dumps(value), encoding='utf-8')
+        temporary.replace(root / 'response.json')
 
     async def commands():
         sequence = 0
@@ -56,7 +56,7 @@ def child(directory):
             request = root / 'request.json'
             if not request.exists():
                 continue
-            value = json.loads(atomic_read_text(request))
+            value = json.loads(request.read_text(encoding='utf-8'))
             if value['sequence'] <= sequence:
                 continue
             sequence = value['sequence']
@@ -118,12 +118,14 @@ class ResizeTests(unittest.TestCase):
 
     def request(self, **values):
         self.sequence += 1
-        atomic_write(self.root / 'request.json', json.dumps(dict(sequence=self.sequence, **values)))
+        temporary = self.root / 'request.tmp'
+        temporary.write_text(json.dumps(dict(sequence=self.sequence, **values)), encoding='utf-8')
+        temporary.replace(self.root / 'request.json')
         end = time.monotonic() + 10
         while time.monotonic() < end:
             response = self.root / 'response.json'
             if response.exists():
-                value = json.loads(atomic_read_text(response))
+                value = json.loads(response.read_text(encoding='utf-8'))
                 if value['sequence'] == self.sequence:
                     return value
             if not self.process.isalive():

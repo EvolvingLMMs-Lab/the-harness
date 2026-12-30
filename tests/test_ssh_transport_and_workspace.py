@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -212,27 +211,6 @@ class SshBridgeAndWorkspaceTests(unittest.TestCase):
         self.client._proc.wait(timeout=5)
         pr2 = self.client.call("probe", {"path": str(self.repo)})
         self.assertTrue(pr2["path_is_dir"])
-
-    def test_one_that_ends_while_it_is_asked_about_is_not_told_as_running_and_over(self):
-        """In the program that is sent to the machine, without its connection."""
-        there = {}
-        with mock.patch.object(sys, "stdout", sys.stdout):  # which the program changes
-            exec(ssh._REMOTE_AGENT_SCRIPT.partition('\n_send({\n    "ready": True')[0], there)
-        self.addCleanup(shutil.rmtree, there["_TMP_DIR"], ignore_errors=True)
-        process, read = there["_RemoteProc"]([sys.executable, "-c", "import time; time.sleep(60)"], there["_TMP_DIR"], None, 60, "execution"), there["_window"]
-
-        def ends(*given, **named):
-            process.stop("timeout")
-            self.assertTrue(process.done.wait(15))
-            return read(*given, **named)
-
-        def ask():
-            told = process.result()
-            return told["status"], told["ready"]
-
-        with mock.patch.dict(there, {"_window": ends}):
-            self.assertEqual(ask(), ("running", False))
-        self.assertEqual(ask(), ("timeout", True))
 
     def test_first_class_ssh_workspace_bind_and_environment_ticks(self):
         pool = ssh.SshPool(spawn_fn=_local_bridge_spawn)

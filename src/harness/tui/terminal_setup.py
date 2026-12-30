@@ -19,8 +19,6 @@ import re
 import secrets
 import sys
 
-from ..texts import t
-
 SEQUENCE = "\x1b\r"
 VSCODE_BINDING = {"key": "shift+enter", "command": "workbench.action.terminal.sendSequence",
                   "args": {"text": SEQUENCE}, "when": "terminalFocus"}
@@ -30,7 +28,7 @@ EDITORS = {"vscode": ("VSCode", "Code"), "vscode-insiders": ("VSCode", "Code - I
            "windsurf": ("Windsurf", "Windsurf")}
 # Terminals that report Shift+Enter without any setup (the chat asks them to when it starts).
 NATIVE = {"windows-terminal": "Windows Terminal", "iterm": "iTerm2", "wezterm": "WezTerm", "ghostty": "Ghostty",
-          "kitty": "Kitty", "warp": "Warp", "conhost": "Windows Console"}
+          "kitty": "Kitty", "warp": "Warp", "conhost": "the Windows console"}
 
 
 def terminal(environ=None, platform=None) -> str:
@@ -68,7 +66,7 @@ def terminal(environ=None, platform=None) -> str:
         return "mintty"
     if platform == "win32":
         return "conhost"
-    return program or environ.get("TERM") or t("terminal", "this")
+    return program or environ.get("TERM") or "this terminal"
 
 
 def _config(home: Path, environ, platform: str) -> Path:
@@ -132,46 +130,50 @@ def _add_to_array(text: str, block: dict) -> str:
 def _json_array(path: Path, block: dict, exists, name: str) -> list:
     """Add `block` to the JSON array in `path` unless `exists(items)` says how it is there
     already ("same" or "different"). The lines to say."""
-    by_hand = [(t("terminal", "by hand", path=path), "dim"),
+    by_hand = [(f"To add the binding yourself, put this in {path}:", "dim"),
                (json.dumps([block], indent=2), "")]
     if path.is_symlink():
-        return [(t("terminal", "link", name=name), "yellow"), *by_hand]
+        return [(f"Your {name} is a symbolic link, so it was left unchanged.", "yellow"), *by_hand]
     text = ""
     if path.exists():
         try:
             text = path.read_text(encoding="utf-8")
             items = json.loads(strip_comments(text)) if text.strip() else []
         except (OSError, UnicodeError, ValueError):
-            return [(t("terminal", "not read", name=name), "yellow"), *by_hand]
+            return [(f"Couldn't read your {name}, so it was left unchanged.", "yellow"), *by_hand]
         if not isinstance(items, list):
-            return [(t("terminal", "no list", name=name), "yellow"),
+            return [(f"Your {name} isn't a readable list of keybindings, so it was left unchanged.", "yellow"),
                     *by_hand]
         found = exists(items)
         if found == "same":
-            return [(t("terminal", "there", name=name), "green"), (t("terminal", "see", path=path), "dim")]
+            return [(f"{name}: Shift+Enter key binding already configured", "green"), (f"See {path}", "dim")]
         if found == "different":
-            return [(t("terminal", "different", name=name),
-                     "yellow"), (t("terminal", "see", path=path), "dim")]
+            return [(f"{name} already has a Shift+Enter terminal binding with different args; leaving it as-is.",
+                     "yellow"), (f"See {path}", "dim")]
         if text.strip():
             copy = _backup(path)
             if copy is None:
-                return [(t("terminal", "no backup", name=name), "yellow"), (t("terminal", "see", path=path), "dim")]
+                return [(f"Couldn't back up your {name}, so it wasn't changed.", "yellow"), (f"See {path}", "dim")]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         new = _add_to_array(text, block) if text.strip() else json.dumps([block], indent=2) + "\n"
         json.loads(strip_comments(new))  # what is written must still read
         path.write_text(new, encoding="utf-8", newline="\n")
     except (OSError, ValueError) as error:
-        return [(t("terminal", "not written", name=name, error=error), "yellow"), *by_hand]
-    return [(t("terminal", "installed", name=name), "green"), (t("terminal", "see", path=path), "dim")]
+        return [(f"Couldn't update your {name}, so it was left unchanged ({error}).", "yellow"), *by_hand]
+    return [(f"Installed {name.split(' ')[0]} terminal Shift+Enter key binding", "green"), (f"See {path}", "dim")]
 
 
 def _editor(which: str, home: Path, environ, platform: str) -> list:
     label, folder = EDITORS[which]
     # The editor's window is on another computer than this shell: its keybindings are there.
     if environ.get("SSH_CONNECTION") or environ.get("REMOTE_CONTAINERS") or environ.get("WSL_DISTRO_NAME"):
-        return [(t("terminal", "remote", label=label), "yellow"), (t("terminal", "remote open", label=label), ""),
-                (t("terminal", "remote palette"), ""), (t("terminal", "remote add"), ""),
+        return [(f"Can't install keybindings from a remote {label} session.", "yellow"),
+                (f"{label} keybindings must be installed on your local machine, not the remote server.", ""),
+                ("To install the Shift+Enter keybinding:", ""),
+                (f"1. Open {label} on your local machine (not connected to remote)", ""),
+                ('2. Open the Command Palette (Cmd/Ctrl+Shift+P) → "Preferences: Open Keyboard Shortcuts (JSON)"', ""),
+                ("3. Add this keybinding (the file must be a JSON array):", ""),
                 (json.dumps([VSCODE_BINDING], indent=2), "")]
 
     def exists(items):
@@ -182,7 +184,7 @@ def _editor(which: str, home: Path, environ, platform: str) -> list:
         return None
 
     path = _config(home, environ, platform) / folder / "User" / "keybindings.json"
-    return _json_array(path, VSCODE_BINDING, exists, t("terminal", "editor", label=label))
+    return _json_array(path, VSCODE_BINDING, exists, f"{label} terminal keybindings")
 
 
 def _zed(home: Path, environ, platform: str) -> list:
@@ -196,7 +198,7 @@ def _zed(home: Path, environ, platform: str) -> list:
 
     folder = Path(environ.get("APPDATA") or home / "AppData" / "Roaming") / "Zed" if platform == "win32" \
         else Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "zed"
-    return _json_array(folder / "keymap.json", ZED_BINDING, exists, t("terminal", "zed"))
+    return _json_array(folder / "keymap.json", ZED_BINDING, exists, "Zed keymap")
 
 
 def _alacritty(home: Path, environ, platform: str) -> list:
@@ -205,23 +207,26 @@ def _alacritty(home: Path, environ, platform: str) -> list:
     if platform == "win32" and environ.get("APPDATA"):
         places.append(Path(environ["APPDATA"]) / "alacritty" / "alacritty.toml")
     path = next((place for place in places if place.is_file()), places[-1] if platform == "win32" else places[0])
-    name, text = t("terminal", "alacritty"), ""
+    text = ""
     if path.is_file():
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
-            return [(t("terminal", "not read", name=name), "yellow"), (t("terminal", "see", path=path), "dim")]
+            return [("Couldn't read your Alacritty config, so nothing was changed.", "yellow"), (f"See {path}", "dim")]
         if 'mods = "Shift"' in text and 'key = "Return"' in text:
-            return [(t("terminal", "there", name=name), "green"), (t("terminal", "see", path=path), "dim")]
+            return [("Alacritty Shift+Enter key binding already configured", "green"), (f"See {path}", "dim")]
         if _backup(path) is None:
-            return [(t("terminal", "no backup", name=name), "yellow"), (t("terminal", "see", path=path), "dim")]
+            return [("Couldn't back up your Alacritty config, so nothing was changed.", "yellow"),
+                    (f"See {path}", "dim")]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text + ("" if not text or text.endswith("\n") else "\n") + "\n" + ALACRITTY_BINDING,
                         encoding="utf-8", newline="\n")
     except OSError as error:
-        return [(t("terminal", "not written", name=name, error=error), "yellow"), (t("terminal", "by hand", path=path), "dim"), (ALACRITTY_BINDING, "")]
-    return [(t("terminal", "installed", name=name), "green"), (t("terminal", "restart"), "dim"), (t("terminal", "see", path=path), "dim")]
+        return [(f"Couldn't install the Alacritty Shift+Enter key binding ({error}).", "yellow"),
+                ("To add the binding yourself, put this in " + str(path) + ":", "dim"), (ALACRITTY_BINDING, "")]
+    return [("Installed Alacritty Shift+Enter key binding", "green"),
+            ("Restart Alacritty if Shift+Enter doesn't work yet", "green"), (f"See {path}", "dim")]
 
 
 def shift_enter(environ=None, platform=None) -> str:
@@ -243,15 +248,25 @@ def run(environ=None, home=None, platform=None) -> list:
     if which == "alacritty":
         return _alacritty(home, environ, platform)
     if which in NATIVE:
-        return [(t("terminal", "native", name=NATIVE[which]), "green"), (t("terminal", "newline"), "dim")]
+        return [(f"{NATIVE[which]} reports Shift+Enter itself: nothing to set up.", "green"),
+                ("Shift+Enter, Ctrl+J and \\ then Enter all start a new line.", "dim")]
     name = {"tmux": "tmux", "screen": "screen", "apple-terminal": "Apple Terminal",
-            "vte": t("terminal", "vte")}.get(which, which)
-    lines = [(t("terminal", "cannot", name=name), "yellow"), (t("terminal", "can newline"), "dim"), ("", "")]
+            "vte": "this terminal (GNOME Terminal and others built on VTE)"}.get(which, which)
+    lines = [(f"Terminal setup cannot be run from {name}.", "yellow"), ("", ""),
+             ("This command configures a convenient Shift+Enter shortcut for multi-line prompts.", ""),
+             ("Note: You can already use Ctrl+J, or backslash (\\) + return, to add newlines.", "dim"), ("", "")]
     if which in ("tmux", "screen"):
-        lines += [(t("terminal", "outside"), ""), (t("terminal", "outside leave", name=name), ""), (t("terminal", "outside run"), ""),
-                  (t("terminal", "outside back", name=name), "")]
+        lines += [("To set up the shortcut (optional):", ""), (f"1. Exit {name} temporarily", ""),
+                  ("2. Run /terminal-setup directly in one of these terminals:", ""),
+                  ("   • IDE: VSCode, Cursor, Windsurf, Zed", ""), ("   • Other: Alacritty", ""),
+                  (f"3. Return to {name} - settings will persist", "")]
         if which == "tmux":
-            lines += [("", ""), (t("terminal", "tmux"), ""), ("   set -s extended-keys on", ""), ("   set -as terminal-features 'xterm*:extkeys'", "")]
-        return lines
-    lines += [(t("terminal", "writes"), ""), (t("terminal", "reports"), "")]
-    return [*lines, (t("terminal", "apple"), "")] if which == "apple-terminal" else lines
+            lines += [("", ""), ("Inside tmux, Shift+Enter also needs these lines in ~/.tmux.conf:", ""),
+                      ("   set -s extended-keys on", ""), ("   set -as terminal-features 'xterm*:extkeys'", "")]
+    else:
+        lines += [("/terminal-setup writes the binding for VSCode, Cursor, Windsurf, Zed and Alacritty.", ""),
+                  ("iTerm2, WezTerm, Ghostty, Kitty, Warp and Windows Terminal support Shift+Enter natively.", "")]
+        if which == "apple-terminal":
+            lines += [("In Apple Terminal, Option+Enter starts a new line once Settings → Profiles → Keyboard → "
+                       "\"Use Option as Meta Key\" is on.", "")]
+    return lines

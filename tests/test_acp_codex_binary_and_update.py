@@ -29,7 +29,8 @@ for _p in (
 from harness import onboarding, providers
 from harness.host import connectors
 from harness_external_agents import codex_config, host as ext_host, registry
-from harness_external_agents.adapters import adapter_of
+from harness_external_agents.conversation import AcpConversationRun
+from test_acp_conversation_run import _DummyConfig
 
 
 def _write_pkg(pkg_dir: Path, name: str, version: str) -> Path:
@@ -83,9 +84,9 @@ class TestCodexBinaryResolution(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CODEX_PATH", None)
             with mock.patch.object(providers, "which_agent", return_value=local_exe):
-                resolved = codex_config.binary_path(self.argv, {})
+                resolved = codex_config.resolve_codex_binary_path("acp:codex-acp", self.argv, {})
                 self.assertEqual(resolved, local_exe)
-                env = adapter_of("acp:codex-acp").environment(self.argv, {"PATH": "x"})
+                env = codex_config.apply_codex_binary_path("acp:codex-acp", self.argv, {"PATH": "x"})
                 self.assertEqual(env["CODEX_PATH"], local_exe)
 
     def test_does_not_downgrade_when_local_codex_is_older_or_equal(self):
@@ -94,24 +95,24 @@ class TestCodexBinaryResolution(unittest.TestCase):
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("CODEX_PATH", None)
                 with mock.patch.object(providers, "which_agent", return_value=local_exe):
-                    resolved = codex_config.binary_path(self.argv, {})
+                    resolved = codex_config.resolve_codex_binary_path("acp:codex-acp", self.argv, {})
                     self.assertIsNone(resolved, f"expected None for local {ver} <= bundled 0.176.1")
 
     def test_standalone_without_local_codex_keeps_bundled_copy(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CODEX_PATH", None)
             with mock.patch.object(providers, "which_agent", return_value=None):
-                self.assertIsNone(codex_config.binary_path(self.argv, {}))
+                self.assertIsNone(codex_config.resolve_codex_binary_path("acp:codex-acp", self.argv, {}))
 
     def test_explicit_codex_path_env_wins(self):
         custom = "/custom/codex"
         self.assertEqual(
-            codex_config.binary_path(self.argv, {"CODEX_PATH": custom}),
+            codex_config.resolve_codex_binary_path("acp:codex-acp", self.argv, {"CODEX_PATH": custom}),
             custom,
         )
         with mock.patch.dict(os.environ, {"CODEX_PATH": "/env/codex"}):
             self.assertEqual(
-                codex_config.binary_path(self.argv, {}),
+                codex_config.resolve_codex_binary_path("acp:codex-acp", self.argv, {}),
                 "/env/codex",
             )
 
@@ -120,10 +121,24 @@ class TestCodexBinaryResolution(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CODEX_PATH", None)
             with mock.patch.object(providers, "which_agent", return_value=local_exe):
-                self.assertEqual(adapter_of("acp:claude-acp").environment(self.argv, {}), {})
+                self.assertIsNone(codex_config.resolve_codex_binary_path("acp:claude-acp", self.argv, {}))
                 self.assertIsNone(
-                    codex_config.binary_path(["codex", "app-server"], {})
+                    codex_config.resolve_codex_binary_path("acp:codex-acp", ["codex", "app-server"], {})
                 )
+
+    def test_conversation_run_propagates_codex_path_and_scope_key(self):
+        local_exe = self._make_local_codex("0.177.1")
+        run_dir = self.root / "conv"
+        run_dir.mkdir()
+        cfg = _DummyConfig(agent="acp:codex-acp", model="gpt-6.3-astra")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CODEX_PATH", None)
+            with mock.patch.object(providers, "which_agent", return_value=local_exe):
+                run = AcpConversationRun(cfg, run_dir, self.argv, cwd=self.root, environment={})
+                _, launch_env = run._prepare_peer_launch()
+                self.assertEqual((launch_env or {}).get("CODEX_PATH"), local_exe)
+                self.assertIn(f"codex_path={local_exe}", run._compute_peer_scope_key() or "")
+
 
 class TestRegistryAdapterUpgradeAndCatalogFreshness(unittest.TestCase):
     def setUp(self):

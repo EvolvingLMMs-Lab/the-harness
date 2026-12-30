@@ -25,7 +25,6 @@ class NewChatTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         for target, options in (
             ("harness.cli._ready_model", {}),
-            ("harness.cli._identity", {"return_value": {"id": "ada", "name": "Ada"}}),
             ("harness.cli._package_command", {"side_effect": AssertionError("unexpected package frontend")}),
             ("sys.stdin.isatty", {"return_value": True}),
             ("sys.stdout.isatty", {"return_value": True}),
@@ -47,22 +46,6 @@ class NewChatTests(unittest.TestCase):
                 with mock.patch("harness.tui.chat", side_effect=display):
                     self.assertEqual(cli.main(words), 0)
                 task.assert_not_called()
-
-    def test_without_an_agent_one_is_made_first_and_none_opens_nothing(self):
-        async def made(host, lang=None):
-            return {"id": "nova", "name": "Nova"}
-
-        async def left(host, lang=None):
-            return None
-
-        opened = []
-        with mock.patch("harness.host.Host.connect"), mock.patch("harness.cli._identity", side_effect=lambda args: {"id": cli._choose_identity([])}), \
-                mock.patch("harness.tui.chat", side_effect=lambda *, start: opened.append(start.identity)):
-            with mock.patch("harness.tui.new_agent.new_agent", made):
-                self.assertEqual(cli.main([]), 0)
-            with mock.patch("harness.tui.new_agent.new_agent", left), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
-                self.assertEqual(cli.main([]), 130)
-        self.assertEqual((opened, errors.getvalue()), ([{"id": "nova"}], ""))
 
     def test_first_message_keeps_task_options_and_successful_exit(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch("harness.cli._task") as task:

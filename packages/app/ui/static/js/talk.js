@@ -1,31 +1,24 @@
-// The owner inbox. A DM maps to exactly one identity and chat; the list has one row for each identity, and
-// what branched from its conversation is chosen in the header. Rooms are
+// The owner inbox. A DM maps to exactly one identity and chat. Rooms are
 // shared Commons rooms; their presence list is not a membership ACL.
 import { agent, post } from './api.js'
-import { esc, problemLines, tt, when, word } from './i18n.js'
+import { esc, tt, when } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
 import { previewQuery, sourceLabel } from './shared_preview_logic.js'
-import { ask, confirm, menu, menuOpen, dialogOpen, copy, rowMenus, toast } from './ui.js'
+import { ask, confirm, menu, menuOpen, dialogOpen, copy, toast } from './ui.js'
 import { sashHtml } from './sash.js'
 import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
 import { renderMarkdown } from './markdown.js'
 import { capture, connect } from './capture.js'
 import { drop, keysOf } from './keys.js'
-import { REACTIONS, WAVE, isWave, waveText, isSticker, stickerPicture, stickerFile, filePayload, pickExpression, mergedText, forwardDialog } from './talk_extras.js'
-import { renderAttachments, isImageAttachment, attachmentUrl, openAttachmentPreview, widenPreview } from './attachments.js'
-import { attachmentItems } from './contextmenu.js'
+import { REACTIONS, WAVE, isWave, isSticker, stickerFile, filePayload, pickExpression, mergedText, forwardDialog } from './talk_extras.js'
+import { renderAttachments, isImageAttachment, attachmentUrl } from './attachments.js'
 import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrigger, mentionCandidates } from './commons.js'
 import { modelLabel } from './models.js'
-import { nameOf as workspaceName } from './workspaces.js'
-import { roomAccess, roomPeople, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
-import { historyDialog, kindsIn } from './talk_history.js'
-import { lifeState } from './chat-state.js'
-import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, roomNews, directNews, workspaceOf, mentionable, mentionsToIds, mentionsToNames, mentionAtEnd, reactor, dispatch, confirmDelivery, directRoute, threadKey, withAsks, listed, latest, branchesUnread } from './talk_logic.js'
-import { branchLabel, byMessage, countLabel, draftOf, draftText, fromLabel, isDraft, lineAt, titleOf } from './branches.js'
-import { branchItems } from './sidebar.js'
-import * as consent from './consent.js'
+import { roomAccess, roomPeople, roomWorkspaces, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
+import { historyDialog } from './talk_history.js'
+import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
 
 const btn = (command, glyph, title) => `<button type="button" class="tk-icon" data-tk="${command}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
 const report = r => toast(r.error || r.data?.error || tt('请求失败', 'Request failed'), { error: true, fix: r.fix })
@@ -33,7 +26,8 @@ const tile = (row, size) => `<span class="tk-face" style="width:${size}px;height
 const label = row => row.name || row.id
 const last = a => a[a.length - 1]
 const nearEnd = feed => feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 48
-const snippet = m => isSticker(m.files?.[0]) ? tt('[表情]', '[Sticker]')
+const snippet = m => isWave(m) ? WAVE : m.task ? tt('[工作区]', '[Workspace]')
+    : isSticker(m.files?.[0]) ? tt('[表情]', '[Sticker]')
     : m.files?.length ? (isImageAttachment(m.files[0]) ? tt('[图片]', '[Image]') : tt('[文件]', '[File]')) + ' ' + m.files[0].name
         : (plain(m.text) || (previewQuery('message', m) ? sourceLabel(m.source_ref) || tt('[共享文件]', '[Shared file]') : '')).slice(0, 120)
 
@@ -64,40 +58,34 @@ function reconcile(parent, rows, html) {
     old.forEach(el => el.remove())
 }
 
-export function mountTalk(app, host, { openWork, partner, onUnread }) {
+export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const find = s => host.querySelector(s)
     const threads = new Map()
-    const owner = () => app.ownerName()
-    const ownerThere = () => app.owner || tt('主人', 'Owner') // what those who read it are told
+    const owner = () => app.ownerProfile?.owner_name || tt('主人', 'Owner')
     const activeAgents = () => app.identities.filter(i => i.id && !i.moved)
     const byId = id => activeAgents().find(i => i.id === id)
     const nameOf = m => m.sender === 'owner' || m.mine ? owner() : m.name || byId(m.sender)?.name || m.sender
     const visible = () => host.getClientRects().length && !document.hidden
-    let picked = null, spent = new Set()
+    let picked = null, sleeping = new Set()
     let current, refreshing, poll = 0, previousUnread, mention, ctrlSend = prefs.get('talk.ctrl', false)
     const ensure = (id, group, name, chat = 'main') => {
         const key = threadKey(id, group, chat)
         if (!threads.has(key)) {
-            const { seen, ...saved } = prefs.get('talk.' + key, {})
+            const saved = prefs.get('talk.' + key, {})
             threads.set(key, {
-                ...saved, seen: group ? undefined : seen,
+                ...saved,
                 id, key, group, name, chat, messages: [], pending: [], members: [], files: [], draft: saved.draft || '',
                 time: 0, preview: '', unread: 0, generation: 0, limit: 100,
             })
         }
         const t = threads.get(key)
         t.name = name
-        if (!group && chat === 'main') t.asks = consent.count(id)
         return t
     }
-    const mainOf = t => threads.get(threadKey(t.id, false))
-    const rowOf = t => t && (t.group ? t : mainOf(t))
-    const shown = () => visibleThreads([...threads.values()])
     const save = t => {
-        if (isDraft(t.chat)) return // nothing is there yet
-        const { pinned, muted, hidden, flagged, draft, seen, earlier } = t // where a room was read to is kept by the host
+        const { pinned, muted, hidden, flagged, draft, seen } = t
         const reference = !t.group && draft ? t.reference : null
-        prefs.set('talk.' + t.key, { pinned, muted, hidden, flagged, draft, seen: t.group ? undefined : seen, earlier, reference })
+        prefs.set('talk.' + t.key, { pinned, muted, hidden, flagged, draft, seen, reference })
     }
     host.innerHTML = `
         <aside class="msg-side">
@@ -108,7 +96,7 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         ${sashHtml('side')}
         <main class="us-stage-card msg-main-wrap">
           <div class="tk-column">
-            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏','Show sidebar')}">${icon('sidebar',16)}</button><strong></strong><button type="button" class="tk-branch" data-tk="branches" aria-haspopup="menu" hidden></button><small></small>${btn('detail', 'more', tt('详情', 'Details'))}</header>
+            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏','Show sidebar')}">${icon('sidebar',16)}</button><strong></strong><small></small>${btn('detail', 'more', tt('详情', 'Details'))}</header>
             <div class="tk-flow"><div class="tk-feed" tabindex="0" role="log"><button class="tk-older" hidden data-tk="older">${tt('更早消息','Older messages')}</button><div class="tk-rows"></div></div>
               <button data-tk="first" class="tk-first" hidden></button><button data-tk="end" class="tk-end" hidden></button>
             </div>
@@ -146,74 +134,64 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     }
 
     function threadRow(t) {
-        const n = unread(t), ask = t.asks && consent.waiting(t.id)[0]
-        const { time, preview } = latest(t)
-        const intro = t.asks ? tt('[等你审批]', '[Needs approval]') : t.draft ? tt('[草稿]', '[Draft]') : t.mentioned && n ? tt('[有人@你]', '[Mentioned you]') : ''
-        return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${rowOf(current) === t}">
+        const n = unread(t)
+        const intro = t.draft ? tt('[草稿]', '[Draft]') : t.mentioned && n ? tt('@你', '@you') : ''
+        return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${current === t}">
             <span class="tk-pic">${thumb(t)}${n && t.muted ? '<i></i>' : ''}</span>
             <span class="tk-summary">
-              <span><b title="${esc(t.name)}">${esc(t.name)}</b><time>${esc(when(time, { age: true, brief: true }))}</time></span>
-              <span><small>${intro ? `<em>${intro} </em>` : ''}${n && t.muted && !intro ? tt('[' + n + '条] ', '[' + n + '] ') : ''}${esc(ask ? ask.arguments.command : t.draft || preview)}</small>
+              <span><b title="${esc(t.name)}">${esc(t.name)}</b><time>${esc(when(t.time, { age: true, brief: true }))}</time></span>
+              <span><small>${intro ? `<em>${intro} </em>` : ''}${n && t.muted && !intro ? tt('[' + n + '条] ', '[' + n + '] ') : ''}${esc(t.draft || t.preview)}</small>
               ${t.muted ? `<span class="tk-muted" role="img" aria-label="${tt('已静音','Muted')}">${icon('mute', 13)}</span>` : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
             </span></button>`
     }
 
     function drawList() {
-        const all = [...threads.values()]
-        for (const t of listed(all)) if (!t.group) t.elsewhere = branchesUnread(t, current?.id === t.id && visible() ? current.chat : null)
-        const sorted = visibleThreads(all, search.value)
+        const all = [...threads.values()], sorted = visibleThreads(all, search.value)
         reconcile(list, sorted, threadRow)
         list.dataset.empty = tt('没有会话', 'No conversations')
         const total = unreadTotal(all)
         if (total !== previousUnread) { previousUnread = total; onUnread(total) }
     }
 
-    // What is sent in a room names people by id, and what is read or written by name.
-    const people = t => mentionable(t.members.map(m => ({ id:m.id, name:m.id === 'owner' ? owner() : byId(m.id)?.name || m.name })), tt('所有人', 'Everyone'))
-    const named = (text, t = current) => t.group ? mentionsToNames(text, people(t)) : text
-    const said = (m, t = current) => isWave(m) ? waveText(m, t, nameOf) : named(snippet(m), t)
+    const named = text => text.replace(/@([\w-]+)/g, (all,id) => id === 'owner' ? '@' + owner() : byId(id)?.name ? '@' + byId(id).name : all)
+    // Tools, thinking and other records never come here: only what was said (talk_logic.js).
     function body(m) {
         if (!m.text) return ''
-        const text = named(m.text)
+        const text = current.group ? named(m.text) : m.text
         const html = m.mine ? esc(text) : renderMarkdown(text)
-        return `<div class="tk-bubble${m.mine ? '' : ' md'}">${current.group ? highlightMentionsHtml(html, people(current).map(p => p.name)) : html}</div>`
+        return `<div class="tk-bubble${m.mine ? '' : ' md'}">${current.group ? highlightMentionsHtml(html) : html}</div>`
     }
 
-    // Who said what a message is a reply to, and the passage of it, or how it begins.
-    function quoted(m, t) {
-        const original = t.messages.find(r => r.id === m.reply_to), { excerpt = '' } = m.reply_preview || {}
-        const words = original && (!original.text || isWave(original)) ? said(original,t) : isSticker({ name:excerpt }) ? snippet({ files:[{ name:excerpt }] }) : named(plain(excerpt || original?.text),t)
-        return nameOf(m.reply_preview || original || {}) + ' · ' + words.slice(0,96)
-    }
-
-    function messageHtml({ html, message: m, date, divider, joined, notice, picking, checked, branched, from }) {
-        if (branched) return `<div class="tk-entry tk-from"><button type="button" data-tk="origin">${icon('branch',12)}<span>${esc(fromLabel(branched))}</span></button></div>`
-        if (html) return `<div class="tk-entry tk-ask">${html}</div>`
+    function messageHtml({ message: m, date, divider, joined, notice, picking, checked }) {
         const t = current
         const head = (date ? `<time>${esc(date)}</time>` : '') + (divider ? `<div class="tk-divider">${tt('以下为新消息','New messages')}</div>` : '')
         if (notice) return `<div class="tk-entry tk-notice">${head}<p>${tt('你撤回了一条消息','You recalled a message')}${notice.text ? `<button data-tk="reedit">${tt('重新编辑','Edit again')}</button>` : ''}</p></div>`
         const at = `data-message="${esc(m.id)}" data-time="${esc(m.time ?? '')}"`
-        if (isWave(m)) return `<div class="tk-entry tk-notice" ${at}>${head}<p>${esc(said(m))}</p></div>`
+        if (isWave(m)) return `<div class="tk-entry tk-notice" ${at}>${head}<p>${esc(m.mine
+            ? t.group ? tt('你向大家挥了挥手','You waved to everyone') : tt(`你向${t.name}挥了挥手`,`You waved to ${t.name}`)
+            : tt(`${nameOf(m)}向你挥了挥手`,`${nameOf(m)} waved to you`))}</p></div>`
         const who = nameOf(m)
         const av = joined ? '' : m.mine ? `<span class="tk-owner">${esc([...owner()][0])}</span>` : tile(byId(m.sender) || { id: m.sender, name: m.name }, 34)
         const sticker = isSticker(m.files?.[0]) && m.files.length === 1 && !m.text
-        const { imagesHtml, filesHtml } = renderAttachments(sticker ? [stickerPicture(m.files[0])] : m.files, 'message', { identity: t.id, chat: t.chat })
-        const quote = m.reply_to ? `<button data-tk="quote" data-ref="${esc(m.reply_to)}" class="tk-quote">${esc(quoted(m,t))}</button>` : ''
-        const reactions = groupReactions(m.reactions?.map(r => ({ ...r, name:nameOf(r) }))).map(g => `<button class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" title="${esc(g.senders.join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`).join('')
+        const { imagesHtml, filesHtml } = sticker ? { imagesHtml:`<img class="tk-sticker" src="${esc(attachmentUrl(m.files[0],{ identity:t.id, chat:t.chat }))}" alt="${tt('表情','Sticker')}">`, filesHtml:'' }
+            : renderAttachments(m.files, 'message', { identity: t.id, chat: t.chat })
+        const reply = m.reply_preview || (m.reply_to && t.messages.find(r => r.id === m.reply_to))
+        const quote = reply ? `<button data-tk="quote" data-ref="${esc(m.reply_to)}" class="tk-quote">${esc(nameOf(reply))} · ${esc((reply.text || reply.excerpt || '').slice(0,96))}</button>` : ''
+        const senderName = id => id === 'owner' ? owner() : byId(id)?.name || id
+        const reactions = groupReactions(m.reactions).map(g => `<button class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" title="${esc(g.senders.map(senderName).join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`).join('')
         const stamp = m.time ? new Date(m.time * 1000).toLocaleString() : ''
         const moment = m.source_moment_id ? `<small class="tk-quote" data-source-moment="${esc(m.source_moment_id)}">${tt('来自动态','From Moments')}${m.moment_excerpt ? ` · ${esc(m.moment_excerpt)}` : ''}</small>` : ''
-        const about = workspaceOf(m) ? `<button data-tk="about" data-ref="${esc(m.about)}" class="msg-about">${icon('folder',12)}<span>${esc((t.id === app.identity.id && app.workspaceName(m.about)) || workspaceName(m.about))}</span></button>` : ''
         return `<div class="tk-entry${joined ? ' tk-joined' : ''}${picking ? ' tk-pickable' : ''}" ${at}${picking ? ` role="checkbox" tabindex="0" aria-checked="${checked}"` : ''}>
             ${head}
             <div class="tk-turn${m.mine ? ' tk-mine' : ''}">
               ${picking ? `<span class="tk-check">${checked ? icon('check',12) : ''}</span>` : ''}
               <span class="tk-author" data-sender="${esc(m.sender)}" title="${esc(stamp ? who + ' · ' + stamp : who)}">${av}</span>
               <div class="tk-content">${t.group && !m.mine && !joined ? `<small>${esc(who)}</small>` : ''}
-                ${about}${moment}${quote}${body(m)}
-                ${sticker ? `<div class="tk-sticker">${imagesHtml}</div>` : imagesHtml}${filesHtml}
+                ${moment}${quote}${body(m)}
+                ${imagesHtml}${filesHtml}
                 ${sharedCard('message', m)}
+                ${m.task ? `<button class="tk-task" data-tk="task">${icon('folder',15)}${esc(m.task.title || tt('工作区','Workspace'))}${icon('right',12)}</button>` : ''}
                 ${reactions ? `<div class="tk-reactions">${reactions}</div>` : ''}
-                ${from ? `<button type="button" class="msg-branches" data-tk="from-here">${icon('branch',12)}<span>${esc(countLabel(from.length))}</span></button>` : ''}
               </div>
               ${m.failed ? btn('retry','retry',tt('重试','Retry')) : m.client && m.pending ? icon('clock',13) : ''}
             </div></div>`
@@ -224,36 +202,25 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         find('.tk-column').hidden = !t
         if (!t) { rows.replaceChildren(); return }
         find('.tk-head strong').textContent = find('.tk-head strong').title = t.name
-        const others = t.group ? [] : mainOf(t)?.branches || [], choose = find('.tk-branch')
-        choose.hidden = !others.length && t.chat === 'main'
-        const chosen = titleOf(branchOf(t)), news = [mainOf(t), ...others].some(b => b && b.chat !== t.chat && b.unread)
-        const markup = `<span>${esc(chosen)}</span>${icon('down',12)}${news ? '<i></i>' : ''}`
-        if (choose._tkMarkup !== markup) { choose.innerHTML = choose._tkMarkup = markup; choose.title = chosen }
         find('.tk-head small').textContent = t.error ? tt('加载失败 · 点击重试','Unable to load · Retry') :
             t.group ? t.members.length ? tt(`${t.members.length} 人`,`${t.members.length} members`) : '' : t.live ? tt('正在输入…','Typing…') :
-                t.busy ? tt('专注中','Busy') : spent.has(t.id) ? word('life', 'out of quota') : lifeState(t.state, t.problem) || t.status || ''
-        find('.tk-head small').title = t.group ? '' : problemLines(t.problem).join('\n')
+                t.busy ? tt('专注中','Busy') : sleeping.has(t.id) ? tt('睡眠中','Asleep') : t.status || ''
         const follow = nearEnd(feed)
         const anchor = !reset && !follow && [...rows.children].find(e => e.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)
         const offset = anchor && anchor.getBoundingClientRect().top
         find('.tk-older').hidden = !t.more
         const data = [...t.messages, ...t.pending]
-        const marks = byMessage({ branches:t.marks }), line = t.group ? -1 : lineAt(data.map(m => m.seq), t.branched, t.more)
         const model = data.map((m,i) => {
-            const before = i === line ? undefined : data[i-1], divider = m.id === t.divider
-            const date = m.time && (!before || m.time - before.time > 300) ? when(m.time) : ''
-            return { key: m.id, message: m, divider, date, from: marks.get(m.id),
+            const before = data[i-1], divider = m.id === t.divider
+            const date = m.time && (!i || m.time - before.time > 300) ? when(m.time) : ''
+            return { key: m.id, message: m, divider, date,
                 joined: !!before && !date && !divider && !isWave(before) && before.sender === m.sender && before.mine === m.mine,
                 picking: !!picked && !m.pending && !isWave(m), checked: !!picked?.has(m.id) }
         })
-        if (line >= 0) model.splice(line, 0, { key:'branched', branched:t.branched, message:{ time:data[line]?.time ?? Infinity } })
         if (t.recalled) model.push({ key:'recalled', notice:t.recalled, message:{} })
-        const asks = t.group ? [] : consent.rows(t.id, t.name).map(one => ({ ...one, key:'ask:' + one.key }))
-        const keepFocus = consent.keepFocus(rows)
-        reconcile(rows, withAsks(model, asks, t.more), messageHtml)
-        keepFocus()
-        rows.dataset.empty = t.ready ? tt('空', 'Empty') : ''
-        if (reset && t.divider) feed.scrollTop += above(t.divider)
+        reconcile(rows, model, messageHtml)
+        rows.dataset.empty = t.ready ? tt('暂无消息', 'No messages') : ''
+        if (reset && t.divider) jump(t.divider)
         else if (reset || (!older && follow)) feed.scrollTop = feed.scrollHeight
         else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - offset
         if (reset) {
@@ -264,18 +231,11 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         if (!drawer.hidden) details()
     }
 
-    const rowOfMessage = id => [...rows.children].find(x => x.dataset.message === id)
-    const above = id => (rowOfMessage(id)?.getBoundingClientRect().top ?? feed.getBoundingClientRect().top + 8) - feed.getBoundingClientRect().top - 8
-    let flashing
     function jump(id) {
-        const el = rowOfMessage(id)
+        const el = [...rows.children].find(x => x.dataset.message === id)
         if (!el) return
-        feed.scrollTo({ top:feed.scrollTop + above(id) - Math.max(0, (feed.clientHeight - el.clientHeight) / 2), behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
-        rows.querySelector('.jump-flash')?.classList.remove('jump-flash')
-        const block = el.querySelector('.tk-content') || el
-        block.classList.add('jump-flash')
-        clearTimeout(flashing)
-        flashing = setTimeout(() => block.classList.remove('jump-flash'), 1600)
+        feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - 8
+        el.animate?.([{ opacity:.3 }, { opacity:1 }], { duration:450 })
     }
     // A message that was found or quoted may be older than what is loaded: earlier pages are read until it is here.
     async function locate(t, same) {
@@ -302,67 +262,17 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     function mark(t) {
         const through = last(t.messages)?.seq
         if (through != null) t.seen = through
-        if (t.group && t.unread) agent.commonsAct('opened', { room:t.id, through }).then(r => { if (!r.ok) report(r) })
-        if (!t.group && t.unread && through >= t.lastUnread) {
+        if (!t.group && t.unread && through === t.lastUnread) {
             post('/api/agent/opened', { identity:t.id, chat:t.chat, through }).then(r => { if (!r.ok) report(r) })
         }
         t.flagged = t.mentioned = false
         t.unread = 0
-        const row = !t.group && t.chat !== 'main' && mainOf(t)?.branches?.find(b => b.chat === t.chat)
-        if (row) row.unread = 0
         save(t)
     }
-    // All that is new with an agent, in each of the conversations.
-    function markAll(t) {
-        mark(t)
-        for (const b of t.branches || []) if (b.unread) {
-            b.unread = 0
-            post('/api/agent/opened', { identity:t.id, chat:b.chat }).then(r => { if (!r.ok) report(r) })
-        }
-    }
 
-    // ── branches ──
-    const branchOf = t => mainOf(t)?.branches?.find(b => b.chat === t.chat) || { chat:t.chat, title:t.title, branched:t.branched }
-    async function loadBranches(id) {
-        const got = await agent.chats(id), t = threads.get(threadKey(id,false))
-        if (!got || !t) return
-        const before = branchesUnread(t)
-        t.branches = got.chats.filter(c => c.kind === 'branch')
-        if (t.hidden && branchesUnread(t) > before) { t.hidden = false; save(t) }
-        if (poll) drawList()
-        if (current && !current.group && current.id === id) drawFlow()
-    }
-    const openChat = (t, chat, reference) => select(ensure(t.id, false, mainOf(t).name, chat), reference)
-    function branchFrom(t, m) {
-        const there = ensure(t.id, false, mainOf(t).name, draftOf(m.id)), { text, files } = draftText({ event:m.mine ? 'user' : 'reply', text:m.text, files:m.files })
-        there.draft = text
-        there.files = files
-        select(there)
-        input.focus()
-    }
-    // The first message is in it, so it is there now, under this name.
-    function begun(t, m, chat) {
-        const there = ensure(t.id, false, t.name, chat)
-        there.pending.push(...t.pending.filter(item => !there.pending.includes(item)))
-        there.draft = t.draft
-        there.files = t.files
-        threads.delete(t.key)
-        loadBranches(t.id)
-        if (t === current) select(there)
-        return there
-    }
-    function branchMenu(t, anchor) {
-        const main = mainOf(t), own = main.branches?.find(b => b.chat === t.chat)
-        const item = b => ({ label:titleOf(b), checked:b.chat === t.chat, right:b.chat !== t.chat && b.unread ? String(b.unread) : '', run:() => { if (b.chat !== t.chat) openChat(t, b.chat) } })
-        menu(anchor, [item({ chat:'main', unread:main.unread }), ...(main.branches || []).filter(b => !b.hidden || b === own).map(item),
-            ...(own ? ['-', ...branchItems(t.id, own, () => { loadBranches(t.id).then(() => { if (main.branches.find(b => b.chat === t.chat)?.hidden && t === current) select(main) }) })] : [])], { label:tt('分支','Branches') })
-    }
-
-    const stream = directStream((id,chat,after) => agent.chatStream(id,chat,after),(t,data) => {
+    const stream = directStream((id,chat,after) => agent.chatStream(id,chat,after,{ dialogue:1 }),(t,data) => {
         if (t !== current || !visible()) return stream.pause()
-        if ((data.meta?.earlier || 0) !== t.earlier) { stream.pause(); load(t); return } // messages were put before those shown
-        if (!data.records.length && !!data.live === t.live && !!data.busy === t.busy && data.state === t.state
-            && data.problem?.error === t.problem?.error && (data.waiting || []).length === t.waits) return
+        if (!data.records.length && !!data.live === t.live && !!data.busy === t.busy) return
         const page = directPage(t,data)
         t.cursor = page.cursor
         showMessages(t,data,page.messages,false)
@@ -373,7 +283,7 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         const requestedAt = t.cursor || 0
         const data = supplied || await (t.group
             ? agent.commons(t.id, { limit:t.limit })
-            : agent.chat(t.id, t.chat, 0, { limit:t.limit }))
+            : agent.chat(t.id, t.chat, 0, { limit:t.limit, dialogue:1 }))
         if (t.generation !== token || threads.get(t.key) !== t) return
         const page = !t.group && data?.chat === t.chat && Array.isArray(data.records) && directPage(t,data,requestedAt)
         const messages = t.group ? groupMessages(data,t.id) : page?.messages
@@ -400,28 +310,23 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     function showMessages(t,data,messages,older) {
         t.live = !!data.live
         t.busy = !!data.busy
-        t.state = data.state
-        t.problem = data.problem
-        // What was sent while the agent takes nothing: it is received later, and shown as on its way until then.
-        t.waits = (data.waiting || []).length
-        for (const { id, text, queued, files } of data.waiting || []) {
-            if (!t.pending.some(m => m.client === id)) t.pending.push({ id:'pending:' + id, mine:true, sender:'owner', pending:true, client:id, text, files, time:queued })
-        }
         t.lastUnread = data.meta?.last_unread_seq
-        if (!t.group) { t.branched = data.meta?.branched; t.title = data.meta?.title; t.marks = data.meta?.branches }
         t.messages = messages
         if (t.recalled && last(messages)?.time > t.recalled.time) t.recalled = null
         t.pending = t.pending.filter(item => !messages.some(m => m.mine && (m.client === item.client || m.id === item.serverId)))
         const tail = last(messages)
         t.time = tail?.time || data.room?.created || 0
-        t.preview = !tail ? '' : (t.group && !tail.mine && !isWave(tail) ? nameOf(tail) + tt('：',': ') : '') + said(tail,t)
-        if (t.group) Object.assign(t, roomNews(t, data.rooms.find(r => r.id === t.id), messages))
-        else {
-            const kept = t.seen
-            Object.assign(t, directNews(t,data.meta,messages))
-            if (t.seen !== kept) save(t)
+        t.preview = !tail ? '' : t.group ? (tail.mine || isWave(tail) ? '' : nameOf(tail) + tt('：',': ')) + named(snippet(tail)) : snippet(tail)
+        if (t.seen == null) {
+            const n = data.meta?.unread || 0
+            const firstReply = messages.filter(m => !m.mine).slice(-n)[0]
+            t.seen = n && firstReply ? firstReply.seq - 1 : tail?.seq || 0
+            save(t)
         }
-        if (t.unread && t.hidden) { t.hidden = false; save(t) }
+        const fresh = newGroupPosts(messages,t.seen)
+        t.unread = fresh.length
+        t.mentioned = t.group && fresh.some(m => m.mentions?.some(id => ['owner','all'].includes(id)) || /(?:^|\s)@(owner|all|主人)(?:\s|$)/i.test(m.text))
+        if (fresh.length && t.hidden) { t.hidden = false; save(t) }
         if (t === current) {
             const follow = visible() && nearEnd(feed)
             drawFlow({ older })
@@ -442,7 +347,6 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
                 const t = ensure(info.id, true, '#' + (info.title || info.id).replace(/^#/, ''))
                 t.changed = t.count !== info.message_count || t.time !== info.last_at
                 t.count = info.message_count
-                if (t.ready && !t.changed) Object.assign(t, roomNews(t, info, t.messages)) // it can have been read elsewhere
                 available.add(t.key)
             }
             for (const t of dm) {
@@ -458,15 +362,14 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         }
         // The first list waits for every thread's last time, so no row moves once it is on screen.
         if (poll) drawList()
-        const branches = dm.filter(t => !t.branches || !chats || chats.includes(t.id)).map(t => loadBranches(t.id))
-        await Promise.all([...branches, ...[...threads.values()].filter(t => !t.ready || (t.group
+        await Promise.all([...threads.values()].filter(t => !t.ready || (t.group
             ? moved && (t.changed || t === current)
             : (!chats || chats.includes(t.id) || (t === current && visible())) && !stream.watching(t))).map(t =>
-            load(t, t.group && rooms?.room?.id === t.id && t.limit === 100 ? rooms : null))])
+            load(t, t.group && rooms?.room?.id === t.id && t.limit === 100 ? rooms : null)))
         if (!poll++) { find('.msg-side').dataset.ready = ''; drawList() }
         if (!current && visible()) {
-            const key = prefs.get('talk.current'), restored = threads.get(key) || dm.find(t => key?.startsWith(`dm:[${JSON.stringify(t.id)},`))
-            await select(restored && !restored.hidden ? restored : shown()[0])
+            const restored = threads.get(prefs.get('talk.current'))
+            await select(restored && !restored.hidden ? restored : visibleThreads([...threads.values()])[0])
         }
     }
 
@@ -490,12 +393,10 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
 
     function select(t, reference) {
         if (t !== current) stream.pause()
-        if (current && current !== t && isDraft(current.chat) && !current.pending.length) threads.delete(current.key) // nothing was said in it
         openDetails(false)
         hideMentions()
         pick(null)
         current = t
-        if (t && !t.group) consent.want(t.id)
         find('.msg-main-wrap').toggleAttribute('data-open', !!t)
         input.value = t?.draft || ''
         if (t) {
@@ -504,8 +405,7 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
                 save(t)
             }
             prefs.set('talk.current',t.key)
-            const row = rowOf(t)
-            if (row?.hidden) { row.hidden = false; save(row) }
+            t.hidden = false
             t.startCount = t.unread
             t.hadMention = t.mentioned
             t.divider = t.unread ? newGroupPosts(t.messages,t.seen)[0]?.id : null
@@ -520,19 +420,15 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     const showCurrent = () => list.querySelector('[aria-current=true]')?.scrollIntoView({ block:'nearest' })
     function openDirect(id, receipt) {
         const agentRow = byId(id)
-        if (!agentRow) return toast(tt('伙伴不可用','Agent unavailable'))
+        if (!agentRow) return toast(tt('伙伴不可用','Partner unavailable'))
         const route = directRoute(id,receipt)
         if (!route) return toast(tt('私聊入口无效','Invalid conversation'))
         search.value = ''
-        const loaded = select(ensure(id,false,label(agentRow),route.chat), route.reference)
+        const suffix = route.chat === 'main' ? '' : tt(' · 动态',' · Moments')
+        const loaded = select(ensure(id,false,label(agentRow) + suffix,route.chat), route.reference)
         showCurrent()
         input.focus()
         return loaded
-    }
-    // The row of an agent opens the conversation where something is new, else the main one.
-    const openRow = t => {
-        const news = !t.group && !t.unread && (t.branches || []).find(b => b.unread && b.chat !== current?.chat)
-        return news ? openChat(t, news.chat) : select(rowOf(current) === t && !t.unread ? current : t)
     }
     search.oninput = drawList
     feed.onscroll = () => {
@@ -543,42 +439,60 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         const t = threads.get(e.target.closest('[data-tk-key]')?.dataset.tkKey)
         if (!t) return
         search.value = ''
-        openRow(t)
+        select(t)
     }
     const toggle = (t, key) => { t[key] = !t[key]; save(t); drawList(); if (!drawer.hidden) details() }
     function threadActions(t) {
         return [
             { label:t.pinned ? tt('取消置顶','Unpin') : tt('置顶','Pin'), run:() => toggle(t,'pinned') },
             { label:unread(t) ? tt('标为已读','Mark read') : tt('标为未读','Mark unread'), run:() => {
-                if (unread(t)) markAll(t)
+                if (unread(t)) mark(t)
                 else toggle(t,'flagged')
                 drawList()
             } },
             { label:t.muted ? tt('取消静音','Unmute') : tt('静音','Mute'), run:() => toggle(t,'muted') },
             '-',
             { label:tt('不显示','Hide'), run:() => {
-                markAll(t)
+                mark(t)
                 toggle(t,'hidden')
-                if (t === rowOf(current)) select(shown()[0])
+                if (t === current) select(visibleThreads([...threads.values()])[0])
             } },
-            ...(renamable(t) ? ['-', { label:tt('重命名','Rename'), key:'f2', run:() => roomName(t) }] : []),
-            ...(deletable(t) ? [{ label:tt('删除群聊','Delete room'), key:'delete', danger:true, run:() => removeRoom(t) }] : []),
-        ]
+            !t.group && { label:tt('清空对话','Clear chat'), danger:true, disabled:!t.messages.length, run:() => clear(t) },
+            deletable(t) && { label:tt('删除群聊','Delete room'), danger:true, run:() => removeRoom(t) },
+        ].filter(Boolean)
     }
     // The first room is the host's own and stays.
-    const renamable = t => t.group && t.access && t.access.can_manage !== false
     const deletable = t => t.group && t.access?.can_manage && t.id !== 'lounge'
+    async function clear(t) {
+        if (!await confirm({ title:tt(`清空与${t.name}的聊天记录？`,`Clear the history with ${t.name}?`), text:tt('双方的记录都会删除，不能恢复。','It is removed for both of you and cannot be restored.'), yes:tt('清空','Clear'), danger:true })) return
+        if (await rewind(t)) { t.recalled = null; load(t) }
+    }
     async function removeRoom(t) {
         if (!await confirm({ title:tt(`删除 ${t.name}？`,`Delete ${t.name}?`), text:tt('消息和文件会一起删除，不能恢复。','Its messages are deleted and cannot be restored.'), yes:tt('删除','Delete'), danger:true })) return
         const res = await agent.commonsAct('delete_room', { room:t.id })
         if (!res.ok) return report(res)
         threads.delete(t.key)
-        if (t === current) select(shown()[0])
+        if (t === current) select(visibleThreads([...threads.values()])[0])
         refresh()
     }
+    // Takes the conversation back to before record `seq` (none: to its beginning), for the partner too.
+    async function rewind(t, seq) {
+        const res = await agent.chatsAct(t.id, seq == null ? 'clear' : 'rewind', t.chat, { seq })
+        if (!res.ok) { report(res); return false }
+        // Taking back stops the turn at work and holds the queue: what is said next is answered again.
+        await agent.queueAct(t.id, t.chat, 'resume')
+        t.cursor = 0
+        return true
+    }
     async function recall(t, m) {
-        const res = await agent.commonsAct('delete_message', { room:t.id, message_id:m.id })
-        if (!res.ok) return report(res)
+        if (t.group) {
+            const res = await agent.commonsAct('delete_message', { room:t.id, message_id:m.id })
+            if (!res.ok) return report(res)
+        } else {
+            const after = t.messages.filter(x => x.seq > m.seq).length
+            if (after && !await confirm({ title:tt('撤回这条消息？','Recall this message?'), text:tt(`之后的 ${after} 条消息会一起撤回，不能恢复。`,`The ${after} after it go too and cannot be restored.`), yes:tt('撤回','Recall'), danger:true })) return
+            if (!await rewind(t, m.seq)) return
+        }
         t.recalled = { text:m.text, time:Date.now() / 1000 }
         await load(t)
     }
@@ -608,7 +522,7 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
 
     async function forward(t, messages) {
         const answer = await forwardDialog({
-            threads:shown(), count:messages.length, picture:x => thumb(x),
+            threads:visibleThreads([...threads.values()]), count:messages.length, picture:x => thumb(x),
             textOnly:messages.some(m => m.files?.length),
         })
         if (!answer) return
@@ -625,11 +539,11 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
                 }
                 return ids
             }
-            const parts = answer.merged ? [{ text:mergedText(messages, m => m.sender === 'owner' || m.mine ? ownerThere() : nameOf(m)), files:(await Promise.all(messages.map(files))).flat() }]
+            const parts = answer.merged ? [{ text:mergedText(messages, nameOf), files:(await Promise.all(messages.map(files))).flat() }]
                 : await Promise.all(messages.map(async m => ({ text:m.text || '', files:await files(m) })))
             if (answer.note) parts.push({ text:answer.note, files:[] })
             for (const part of parts) {
-                const res = await dispatch(agent, to, { ...part, client:crypto.randomUUID() }, ownerThere())
+                const res = await dispatch(agent, to, { ...part, client:crypto.randomUUID() }, owner())
                 if (!res.ok || res.data?.error) throw res.ok ? res.data : res
             }
         }).map(p => p.then(() => true, e => { report({ error:e.error || e.message, fix:e.fix }); return false })))
@@ -651,7 +565,7 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
             await postNow(t, { files:[res.data] })
         } catch (e) { report({ error:e.message }) }
     }
-    const wave = (t, to) => postNow(t, { text:to ? `@${to} ${WAVE}` : WAVE })
+    const wave = t => postNow(t, { text:WAVE })
     function screenshot() {
         const t = current
         // From another program, by the shortcut: to copy, not into the chat behind it.
@@ -667,7 +581,7 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         find('[data-tk=file]').hidden = find('[data-tk=capture]').hidden = t.group
         input.placeholder = ctrlSend ? tt('输入消息，Ctrl+Enter 发送','Message, Ctrl+Enter to send') : tt('输入消息，Enter 发送，Shift+Enter 换行','Message, Enter to send, Shift+Enter for newline')
         strip.innerHTML = (t.reference ? `<button data-tk="unreference">${tt('来自动态','From Moments')} · ${esc((t.reference.moment_excerpt || t.reference.source_moment_id).slice(0,96))}${icon('close',11)}</button>` : '')
-            + (t.quote ? `<button data-tk="unquote">${icon('reply',12)}${esc(t.quote.words.slice(0,96))}${icon('close',11)}</button>` : '')
+            + (t.quote ? `<button data-tk="unquote">${icon('reply',12)}${esc(t.quote.text.slice(0,96))}${icon('close',11)}</button>` : '')
             + t.files.map((f,i) => `<button data-drop="${i}">${icon(isImageAttachment(f) ? 'image' : 'file',12)}${esc(f.name)}${icon('close',11)}</button>`).join('')
         find('.tk-send').disabled = !!t.uploading || (!input.value.trim() && !t.files.length)
     }
@@ -689,13 +603,8 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     function choose(index) {
         const { range, items } = mention
         input.setSelectionRange(range.start,range.end)
-        mentionThem(items[index].id)
+        insert('@' + items[index].id + ' ')
         hideMentions()
-    }
-    // A mention begins a word.
-    function mentionThem(id) {
-        const before = input.value.slice(0,input.selectionStart)
-        insert(`${!before || /\s$/.test(before) || matchMentionTrigger(before + '@') ? '' : ' '}@${people(current).find(p => p.id === id)?.name ?? id} `)
     }
     function searchMentions() {
         hideMentions()
@@ -729,7 +638,7 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
             if (e.key.startsWith('Arrow')) hideMentions()
         }
         if (current?.group && e.key === 'Backspace' && input.selectionStart === input.selectionEnd) {
-            const start = mentionAtEnd(input.value,input.selectionStart,people(current).map(p => p.name))
+            const start = mentionAtEnd(input.value,input.selectionStart,['all',...current.members.map(m => m.id)])
             if (start != null) {
                 e.preventDefault()
                 input.setSelectionRange(start,input.selectionStart)
@@ -775,14 +684,13 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     async function deliver(t,m) {
         m.failed = false
         if (t === current) { drawFlow(); feed.scrollTop = feed.scrollHeight }
-        const res = await dispatch(agent,t,m,ownerThere())
+        const res = await dispatch(agent,t,m,owner())
         if (!res.ok || res.data?.ok === false || res.data?.error || (t.group && !res.data?.message?.id)) {
             m.failed = true
             report(res)
             if (t === current) drawFlow()
             return
         }
-        if (isDraft(t.chat) && res.data?.chat) t = begun(t,m,res.data.chat)
         confirmDelivery(t,m,res.data)
         if (t === current) drawFlow()
         await load(t)
@@ -791,11 +699,11 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         const t = current
         if (find('.tk-send').disabled || !t) return
         const client = crypto.randomUUID()
-        const text = input.value.trim(), { id:to, sender, words, partial } = t.quote || {}
+        const quote = t.quote && (!t.group || t.quote.partial) ? '> ' + t.quote.text.split('\n').join('\n> ') + '\n\n' : ''
         const m = {
             id:'pending:' + client, mine:true, sender:'owner', pending:true, client,
-            text:t.group ? mentionsToIds(text,people(t)) : text, time:Date.now()/1000, files:t.files,
-            ...(to ? { reply_to:to, reply_preview:{ id:to, sender, excerpt:words }, quote:partial ? words : undefined } : {}),
+            text:quote + input.value.trim(), time:Date.now()/1000, files:t.files,
+            reply_to:t.group && t.quote?.id,
             source_moment_id:t.reference?.source_moment_id, moment_excerpt:t.reference?.moment_excerpt,
         }
         t.pending.push(m)
@@ -809,10 +717,12 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     }
 
     function details() {
-        const t = current, bot = byId(t.id)
+        const t = current, bot = byId(t.id), workspace = t.access?.workspace
         const go = (command, glyph, name, value = '', attrs = '') => `<button type="button" class="tk-go" data-tk="${command}" ${attrs}>${icon(glyph,15)}<span>${name}</span><em>${esc(value)}</em></button>`
         const key = (command, glyph, name, on) => `<button type="button" data-tk="${command}"${on == null ? '' : ` aria-pressed="${!!on}"`}>${icon(glyph,16)}<span>${name}</span></button>`
-        const kinds = kindsIn(t.whole || t.messages).filter(([kind]) => kind !== 'all').map(([kind,zh,en,,glyph]) => go('history',glyph,tt(zh,en),'',`data-kind="${kind}"`)).join('')
+        const kinds = (t.group ? [['link','link',tt('链接','Links')]]
+            : [['image','image',tt('图片','Images')],['file','file',tt('文件','Files')],['link','link',tt('链接','Links')]])
+            .map(([kind,glyph,name]) => go('history',glyph,name,'',`data-kind="${kind}"`)).join('')
         const inside = t.group ? t.members : [], out = new Set(removable(t.access))
         const member = p => {
             const me = p.id === 'owner', row = byId(p.id) || p, name = me ? owner() : label(p)
@@ -820,20 +730,18 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
                 ${out.has(p.id) ? `<button type="button" class="tk-icon" data-expel="${esc(p.id)}" aria-label="${tt('移出','Remove')} ${esc(name)}">${icon('close',11)}</button>` : ''}</li>`
         }
         const about = t.group ? tt(`${inside.length} 人`,`${inside.length} members`) : bot ? modelLabel({ provider:bot.model_provider, model:bot.model, model_name:bot.model_name }) : ''
+        const rename = t.group && t.access && t.access.can_manage !== false
         const parts = [
             `<div class="tk-card">${t.group ? `<span class="tk-pic">${thumb(t)}</span>` : tile(bot || t,56)}
               <div><strong title="${esc(t.name)}">${esc(t.name)}</strong><small>${esc(about)}</small></div>
-              ${renamable(t) ? btn('rename','edit',tt('重命名','Rename')) : ''}</div>
+              ${rename ? btn('rename','edit',tt('重命名','Rename')) : ''}</div>
              <div class="tk-keys">${key('history','search',tt('搜索','Search'))}${key('mute','mute',tt('静音','Mute'),t.muted)}${key('pin','pin',tt('置顶','Pin'),t.pinned)}${t.group ? '' : key('workspace','folder',tt('工作区','Workspace'))}</div>`,
-            kinds + (t.group ? ''
+            kinds + (t.group ? t.access?.can_manage ? go('bind','folder',tt('工作区','Workspace'),app.life?.places?.find(p => p.id === workspace)?.title || workspace || tt('未绑定','Not linked')) : ''
                 : go('profile','user',tt('档案','Profile')) + go('invite','userPlus',tt('新建群聊','New group'))),
             t.group ? `<header><span>${tt('成员','Members')}</span>${canAdd(t.access) ? btn('invite','plus',tt('添加成员','Add members')) : ''}</header><ul>${inside.map(member).join('')}</ul>` : '',
-            deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete room')) : '',
+            !t.group ? go('clear','trash',tt('清空对话','Clear chat'),'',t.messages.length ? '' : 'disabled')
+                : deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete room')) : '',
         ]
-        if (t.wholeTo !== last(t.messages)?.id) {
-            t.wholeTo = last(t.messages)?.id
-            whole(t).then(all => { if (all) t.whole = all; if (t === current && !drawer.hidden) details() })
-        }
         const content = parts.filter(Boolean).map(p => `<section>${p}</section>`).join('')
         if (drawer._tkMarkup === content) return
         const held = drawer.contains(document.activeElement) && document.activeElement.dataset.tk
@@ -864,25 +772,17 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
             detail.focus()
         }, options)
     }
-    // All that was said in it, or null.
-    async function whole(t) {
-        const data = await (t.group ? agent.commons(t.id, { limit:100000 }) : agent.chat(t.id, t.chat, 0, { limit:0 }))
-        return t.group ? groupMessages(data,t.id) : Array.isArray(data?.records) ? directMessages(data.records,t.id) : null
-    }
-    // A picture is seen among all of the conversation. Those of earlier messages follow when they are read.
-    function showPicture(t, id, index) {
-        const pictures = messages => messages.flatMap(m => (m.files || []).filter(f => isImageAttachment(f) && !isSticker(f)).map(f => ({ ...f, of:m.id, url:attachmentUrl(f,{ identity:t.id, chat:t.chat }) })))
-        const here = [...t.messages, ...t.pending], own = here.find(m => m.id === id), all = pictures(here)
-        if (isSticker(own.files[0])) return openAttachmentPreview([{ ...stickerPicture(own.files[0]), url:attachmentUrl(own.files[0],{ identity:t.id, chat:t.chat }) }], 0, { turns:true })
-        openAttachmentPreview(all, all.findIndex(f => f.of === id) + index, { turns:true })
-        if (t.more) whole(t).then(rows => rows && widenPreview(pictures(rows)))
-    }
     function searchHistory(t, kind) {
         historyDialog({
-            kind,
-            load:async () => (await whole(t))?.filter(m => !isWave(m)),
+            group:t.group, kind,
+            load:async () => {
+                const data = await (t.group ? agent.commons(t.id, { limit:100000 })
+                    : agent.chat(t.id, t.chat, 0, { limit:0, dialogue:1 }))
+                const rows = t.group ? groupMessages(data,t.id) : Array.isArray(data?.records) ? directMessages(data.records,t.id) : null
+                return rows && rows.filter(m => !isWave(m))
+            },
             row:m => ({ face:m.mine ? `<span class="tk-face tk-owner">${esc([...owner()][0])}</span>` : tile(byId(m.sender) || { id:m.sender, name:m.name },34),
-                name:nameOf(m), time:when(m.time), text:m.text ? named(plain(m.text),t) : snippet(m) }),
+                name:nameOf(m), time:when(m.time), text:m.text ? named(plain(m.text)) : snippet(m) }),
             picture:f => attachmentUrl(f,{ identity:t.id, chat:t.chat }),
             onPick:async id => {
                 if (t !== current) return
@@ -901,6 +801,12 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         showCurrent()
         return refresh()
     }
+    async function bind(t, workspace) {
+        try { await updateRoom(agent, t.id, 'set_room_workspace', workspace) }
+        catch (e) { report({ error:e.message }) }
+        load(t)
+    }
+
     async function expel(t, id) {
         const name = label(byId(id) || { id })
         if (!await confirm({ title:tt(`移出${name}？`,`Remove ${name}?`), yes:tt('移出','Remove'), danger:true })) return
@@ -926,53 +832,55 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     }
     async function react(t,m,token) {
         if (!m || m.pending) return
-        const error = await toggleReaction(t.key,m,token,(action,body) => reactor(agent,t)(action,{ ...body, room:t.id }),() => load(t))
+        if (!t.group) {
+            const mine = groupReactions(m.reactions).some(g => g.reaction === token && g.mine)
+            const res = await post('/api/agent/react', { identity:t.id, chat:t.chat, seq:m.seq, reaction:token, active:!mine })
+            return res.ok ? load(t) : report(res)
+        }
+        const error = await toggleReaction(t.id,m,token,agent.commonsAct,() => load(t))
         if (error) toast(error,{ error:true })
     }
     const personActions = id => {
         const row = byId(id)
         return [
-            current.group && { label:'@' + (people(current).find(p => p.id === id)?.name ?? id), run:() => mentionThem(id) },
-            row && current.group && partner.message(id),
-            row && { label:tt('挥挥手','Wave'), run:() => wave(current,current.group && id) },
-            row && partner.profile(id),
-            row && partner.work(id),
+            current.group && { label:'@' + id, run:() => insert('@' + id + ' ') },
+            row && current.group && { label:tt('发消息','Message'), run:() => openDirect(id) },
+            row && !current.group && { label:tt('挥挥手','Wave'), run:() => wave(current) },
+            row && { label:tt('查看伙伴档案','View profile'), run:() => openProfile(id) },
+            row && { label:tt('在工作区打开','Open in workspace'), run:() => openWork(id,'main') },
         ].filter(Boolean)
     }
-    function messageActions(t,m,node,target) {
+    function messageActions(t,m,node) {
         const selection = window.getSelection()
         const selected = selection && node.contains(selection.anchorNode) && node.contains(selection.focusNode) ? selection.toString() : ''
-        const text = selected || (t.group ? named(m.text,t) : m.text), code = target.closest('.cb')?.querySelector('pre')
-        const reply = () => { t.quote = { id:m.id, sender:m.sender, words:selected || plain(m.text && named(m.text,t)) || snippet(m), partial:!!selected }; composeUI(); input.focus() }
-        const files = attachmentItems(target)
+        const text = selected || m.text
+        const quoted = () => { t.quote = { id:m.id, text:text || snippet(m), partial:!!selected }; composeUI(); input.focus() }
         return [
             ...(m.pending ? [] : REACTIONS.map(token => ({ label:token,run:() => react(t,m,token) }))),
-            ...files, files.length && '-',
-            code && { label:tt('复制代码','Copy code'), icon:'copy', run:() => copy(code.textContent, tt('代码已复制','Code copied')) },
             text && { label:selected ? tt('复制选中','Copy selection') : tt('复制','Copy'), icon:'copy',run:() => copy(text) },
-            !t.group && !m.pending && { label:branchLabel(), icon:'branch', run:() => branchFrom(t,m) },
-            !m.pending && { label:selected ? tt('引用选中片段','Quote selection') : tt('引用回复','Reply'), icon:'reply',run:reply },
+            { label:selected ? tt('引用选中片段','Quote selection') : tt('引用回复','Reply'), icon:'reply',run:quoted },
             !m.pending && { label:tt('转发','Forward'), icon:'forward', run:() => forward(t,[m]) },
             !m.pending && { label:tt('多选','Select'), icon:'select', run:() => pick(new Set([m.id])) },
-            t.group && m.mine && !m.pending && { label:tt('撤回','Recall'), icon:'rewind', run:() => recall(t,m) },
+            m.mine && !m.pending && { label:tt('撤回','Recall'), icon:'rewind', run:() => recall(t,m) },
             previewQuery('message', m) && { label:tt('预览共享文件','Preview shared file'), icon:'file',
                 run:() => { if (t === current) showSharedPreview('message', t.messages.find(row => row.id === m.id)) } },
             !t.group && { label:tt('在工作区打开','Open in workspace'),run:() => openWork(t.id,t.chat) },
-        ].filter(Boolean)
+        ]
     }
-    rowMenus(list, '.tk-thread', row => threadActions(threads.get(row.dataset.tkKey)))
     host.addEventListener('contextmenu', e => {
+        const row = e.target.closest('.tk-thread')
         const node = e.target.closest('.tk-entry')
         const sender = e.target.closest('[data-sender]')?.dataset.sender
-        if (e.target.closest('a, [data-act]:not([data-idx])')) return
+        if (e.target.closest('[data-act], a, img[data-att-img]')) return
         if (node && picked) return
         const m = node && current.messages.find(m => m.id === node.dataset.message)
-        const items = sender && sender !== 'owner' ? personActions(sender) :
-            m ? messageActions(current,m,node,e.target) : null
+        const items = row ? threadActions(threads.get(row.dataset.tkKey)) :
+            sender && sender !== 'owner' ? personActions(sender) :
+            m ? messageActions(current,m,node) : null
         if (!items?.length) return
         e.preventDefault()
         e.stopPropagation()
-        menu(node,items,{ point:{ x:e.clientX,y:e.clientY }, cls: m && !sender && !m.pending ? 'tk-reactions-menu' : '' })
+        menu(row || node,items,{ point:{ x:e.clientX,y:e.clientY }, cls: m && !sender && !m.pending ? 'tk-reactions-menu' : '' })
     })
 
     host.addEventListener('dblclick', e => {
@@ -987,7 +895,6 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         const b = e.target.closest('button')
         if (!b) return
         const t = current, id = b.closest('[data-message]')?.dataset.message
-        if (b.dataset.act === 'att-lightbox') { e.stopPropagation(); return showPicture(t, id, +b.dataset.idx) }
         if (b.dataset.drop) { t.files.splice(+b.dataset.drop,1); composeUI() }
         if (b.dataset.reaction) react(t, t.messages.find(m => m.id === id), b.dataset.reaction)
         if (b.dataset.expel) return expel(t,b.dataset.expel)
@@ -1003,26 +910,26 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
             }
             case 'create': return menu(b,[
                 { label:tt('新建群聊','New group'), icon:'chat', run:() => newRoom() },
-                { label:tt('新建伙伴','New agent'), icon:'userPlus', run:() => app.newIdentity() },
+                { label:tt('新建伙伴','New partner'), icon:'userPlus', run:() => app.newIdentity() },
             ], { align:'end', label:tt('新建','New') })
-            case 'branches': return branchMenu(t,b)
-            case 'origin': return openChat(t,t.branched.chat).then(() => locate(current, m => m.seq === t.branched.seq))
-            case 'from-here': {
-                const from = byMessage({ branches:t.marks }).get(id) || []
-                if (from.length === 1) return openChat(t,from[0].chat)
-                return menu(b,from.map(one => ({ label:one.title, icon:'branch', run:() => openChat(t,one.chat) })), { label:tt('分支','Branches') })
-            }
             case 'detail': return openDetails(drawer.hidden)
             case 'history': return searchHistory(t,b.dataset.kind)
-            case 'profile': return partner.profile(t.id).run()
+            case 'profile': return openProfile(t.id)
             case 'invite':
                 if (!t.group) return newRoom([t.id])
                 return addMembersDialog(app,t.id,t.access,t.members,() => load(t))
+            case 'bind': return menu(b, roomWorkspaces(app.life?.places).map(w => ({
+                label:w.label, sub:w.sub, checked:w.value === (t.access.workspace || ''), run:() => bind(t,w.value),
+            })), { align:'end' })
             case 'delete-room': return removeRoom(t)
             case 'older': t.limit += 100; return load(t,null,true)
             case 'rename': return roomName(t)
             case 'workspace': return openWork(t.id,t.chat)
-            case 'about': return openWork(t.id,b.dataset.ref)
+            case 'task': {
+                const m = t.messages.find(m => m.id === id)
+                if (m && !t.group) return openWork(t.id,m.task.chat || m.task.chat_id || t.chat)
+                return
+            }
             case 'pin': return toggle(t,'pinned')
             case 'mute': return toggle(t,'muted')
             case 'send': return send()
@@ -1036,15 +943,16 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
             case 'first': jump(t.divider); first.hidden = true; return
             case 'quote': return locate(t, m => m.id === b.dataset.ref)
             case 'capture': return screenshot()
+            case 'clear': return clear(t)
             case 'reedit':
-                input.value = named(t.recalled.text)
+                input.value = t.recalled.text
                 t.recalled = null
                 edited()
                 drawFlow()
                 input.focus()
                 return
             case 'pick-close': return pick(null)
-            case 'pick-copy': copy(mergedText(chosen().map(m => ({ ...m, text:named(m.text) })), nameOf)); return pick(null)
+            case 'pick-copy': copy(mergedText(chosen(), nameOf)); return pick(null)
             case 'pick-forward': return forward(t, chosen())
             case 'pick-delete': return (async () => {
                 const some = chosen()
@@ -1073,8 +981,8 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
     const grip = find('.tk-grip')
     function height(h) {
         const v = Math.max(100,Math.min(360,h))
+        compose.style.setProperty('--tk-height',v + 'px')
         grip.setAttribute('aria-valuenow',v)
-        document.documentElement.style.setProperty('--tk-height',v + 'px') // what is said about it stands over it
         prefs.set('talk.height',v)
     }
     height(prefs.get('talk.height',110))
@@ -1104,42 +1012,27 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         if (current?.quote) { e.preventDefault(); current.quote = null; return composeUI() }
     })
     return {
-        refresh, redraw() { drawList(); if (current) drawFlow() }, openDirect, screenshot, pause:stream.pause,
-        outOfQuota(ids) {
-            spent = new Set(ids)
+        refresh, openDirect, screenshot, pause:stream.pause,
+        asleep(ids) {
+            sleeping = new Set(ids)
             if (current && !current.group) drawFlow()
         },
-        // What an identity requests, or who may, changed.
-        asks(id) {
-            const t = threads.get(threadKey(id,false))
-            if (!t) return
-            t.asks = consent.count(id)
-            if (t === current) drawFlow()
-            if (poll) drawList()
-        },
-        // `hit`: a message the host found ({identity, chat, seq} or {room, id}), or a room ({room}).
+        // `hit`: a message the host found ({identity, chat, seq} or {room, id}).
         async reveal(hit) {
             const t = hit.room ? threads.get(threadKey(hit.room,true)) : ensure(hit.identity,false,label(byId(hit.identity) || { id:hit.identity }),hit.chat)
             if (!t) return
             search.value = ''
             await select(t)
-            if (hit.room && !hit.id) return showCurrent()
             await locate(t, m => hit.room ? m.id === hit.id : m.seq === hit.seq)
         },
-        find() { if (current && !dialogOpen()) searchHistory(current) },
-        // To the conversation before or after this one in the list.
-        step(by) {
-            const all = visibleThreads([...threads.values()], search.value), next = all[all.indexOf(rowOf(current)) + by]
-            if (next) { openRow(next); showCurrent() }
-        },
         nextUnread() {
-            const all = shown()
-            const start = all.indexOf(rowOf(current))+1
-            const next = [...all.slice(start), ...all.slice(0,start)].find(t => t.asks || (unread(t) && !t.muted))
-            if (next) { search.value = ''; openRow(next); showCurrent() }
+            const all = visibleThreads([...threads.values()])
+            const start = all.indexOf(current)+1
+            const next = [...all.slice(start), ...all.slice(0,start)].find(t => unread(t) && !t.muted)
+            if (next) { search.value = ''; select(next); showCurrent() }
         },
         markAllRead() {
-            for (const t of listed([...threads.values()])) if (unread(t)) markAll(t)
+            for (const t of threads.values()) if (unread(t)) mark(t)
             drawList()
         },
     }

@@ -5,7 +5,7 @@ import { calendarSources, readCalendars } from './calendar-sources.js'
 
 const roster = [
     { id: 'skip', moved: true }, { id: 'all', name: 'Blue', role: 'Editor', model: 'Claude' },
-    { id: 'second', name: 'Blue', role: 'Writer', status: 'Away' },
+    { id: 'second', name: 'Blue', persona: 'Writer', status: 'Away' },
 ]
 const labels = { all: 'All', me: 'Me', allSub: 'All calendars', meSub: 'Mine' }
 
@@ -29,13 +29,14 @@ test('calendar scope and partner id have separate namespaces; search never rewri
     assert.deepEqual(pickerRows(roster, false, labels).map(r => r.id), ['all', 'second'])
 })
 
-test('calendar owner projection preserves actual creator, history type, ids and origin', async () => {
+test('calendar owner projection preserves actual creator, history type, scoped ids and origin', async () => {
     const result = await readCalendars(calendarSources(roster), async id => ({ entries: [
         { id: '1', by: id === 'second' ? 'owner' : 'agent', start: 1, title: 'Scheduled' },
         { id: 'log-2', who: 'owner', start: 2, title: 'Conversation' },
     ] }))
     const mine = calendarScope(result.entries, true)
-    assert.deepEqual(mine.map(e => `${e.source}/${e.id}`), ['second/1', 'all/log-2', 'second/log-2'])
+    assert.deepEqual(mine.map(e => e.id), ['1/second', 'log-2/all', 'log-2/second'])
+    assert.equal(mine[0].source, 'second')
     assert.equal(calendarScope(result.entries, false).length, 4)
 })
 

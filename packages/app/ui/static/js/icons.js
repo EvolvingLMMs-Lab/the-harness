@@ -26,8 +26,6 @@ const PATHS = {
     copy: 'M5.5 5.5h8v8h-8zM3 10.5h-.5v-8h8V3',
     close: 'M3.5 3.5l9 9M12.5 3.5l-9 9',
     check: 'M3 8.5l3.2 3.2L13 5',
-    undo: 'M5.5 3 2.5 6l3 3M2.5 6H10a3.5 3.5 0 0 1 0 7H6',
-    redo: 'M10.5 3l3 3-3 3M13.5 6H6a3.5 3.5 0 0 0 0 7h4',
     retry: 'M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3',
     down: 'M4 6l4 4 4-4',
     up: 'M4 10l4-4 4 4',
@@ -93,22 +91,7 @@ const PATHS = {
 // stop is the one filled shape: the square of a transport control
 const FILLED = { stop: 'M4 4h8v8H4z' }
 
-// Those of the rail, on a grid of 24
-const PAGES = {
-    'page-messages': '<path d="M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9.5L5.5 20.5v-3H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z"/><line x1="7.5" y1="9.5" x2="16.5" y2="9.5"/><line x1="7.5" y1="13" x2="13" y2="13"/>',
-    'page-work': '<path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><line x1="3" y1="10.8" x2="21" y2="10.8"/>',
-    'page-calendar': '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><line x1="8" y1="3" x2="8" y2="6.5"/><line x1="16" y1="3" x2="16" y2="6.5"/><line x1="3.5" y1="10" x2="20.5" y2="10"/><rect x="10.5" y="13.5" width="3" height="3" rx="0.6" fill="currentColor" stroke="none"/>',
-    'page-customize': '<line x1="3.5" y1="8" x2="6.5" y2="8"/><line x1="11.5" y1="8" x2="20.5" y2="8"/><rect x="6.5" y="5.5" width="5" height="5" rx="1.4"/><line x1="3.5" y1="16" x2="12.5" y2="16"/><line x1="17.5" y1="16" x2="20.5" y2="16"/><rect x="12.5" y="13.5" width="5" height="5" rx="1.4"/>',
-    'page-moments': '<rect x="4" y="3" width="16" height="18" rx="2"/><rect x="7" y="6" width="10" height="6.5" rx="1"/><line x1="7" y1="15.5" x2="16.5" y2="15.5"/><line x1="7" y1="18.3" x2="12.5" y2="18.3"/>',
-    'page-inbox': '<path d="M5 5h14l2 8.5V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18v-4.5L5 5z"/><path d="M3 13.5h5l1.6 2.6h4.8l1.6-2.6h5"/>',
-    'page-more': '<line x1="4.5" y1="7" x2="19.5" y2="7"/><line x1="4.5" y1="12" x2="19.5" y2="12"/><line x1="4.5" y1="17" x2="19.5" y2="17"/>',
-}
-
 export function icon(name, size = 16) {
-    if (PAGES[name]) {
-        return `<svg class="i" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" focusable="false"`
-            + ` fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${PAGES[name]}</svg>`
-    }
     const filled = FILLED[name]
     const d = filled || PATHS[name] || ''
     return `<svg class="i" viewBox="0 0 16 16" width="${size}" height="${size}" aria-hidden="true" focusable="false"`

@@ -33,9 +33,6 @@ class KernelAuditHookHardeningTests(unittest.TestCase):
     def test_permissions_credentials_handles_folder_and_windows_extended_prefix(self):
         self.assertTrue(permissions.credentials(os.path.join("home", ".aws")))
         self.assertTrue(permissions.credentials(os.path.join("home", ".ssh")))
-        self.assertTrue(permissions.credentials(r"$HOME\.ssh\config"))  # as PowerShell has it, on every system
-        self.assertTrue(permissions.credentials("$HOME/.ssh/config"))
-        self.assertFalse(permissions.credentials(r"src\ssh\config"))
         with tempfile.TemporaryDirectory() as folder:
             cfg = os.path.join(folder, "config.toml")
             old = os.environ.get("HARNESS_DATA")

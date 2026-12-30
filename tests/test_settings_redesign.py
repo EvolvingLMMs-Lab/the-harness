@@ -1,5 +1,5 @@
 """Tests for unified Settings SSOT catalog, TUI parity, spending seconds accounting,
-and atomic New Identity creation with initial settings."""
+and atomic New Identity creation with selective cloning and initial settings."""
 
 import os
 from pathlib import Path
@@ -7,9 +7,8 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from helpers import in_language
+import helpers  # noqa: F401
 from harness import settings as core_settings, spending
-from harness.problems import explain
 from harness.runtime.decision.model import ChatReply
 from harness.runtime.decision.thoughts import Thought
 from harness.tui import settings as tui_settings, usage as tui_usage
@@ -24,7 +23,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in pages if p["scope"] == "global"],
                          ["general", "model", "safety", "rules", "skills", "mcp", "packages", "about"])
         self.assertEqual([p["id"] for p in pages if p["scope"] == "identity"],
-                         ["profile", "channels", "tools", "budget", "usage"])
+                         ["profile", "access", "learned", "channels", "budget", "usage"])
 
         desc = core_settings.described()
         for section, keys in desc.items():
@@ -37,6 +36,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
     def test_setting_hints_are_optional_bilingual_and_separate_from_the_reference(self):
         desc = core_settings.described()
         self.assertFalse(desc["general"]["language"].get("hint"))
+        self.assertIn("the-harness usage", desc["agent"]["daily_budget"]["about"]["en"])
         self.assertIn("TAVILY_API_KEY", desc["search"]["provider"]["about"]["en"])
         for section, keys in desc.items():
             for key, spec in keys.items():
@@ -53,53 +53,29 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
                             self.assertLessEqual(len(line), 80)
                             self.assertNotRegex(line, r"[\r\n]|the-harness\b|--[a-z]|[A-Z]+_[A-Z_]+|[a-z_]\.[a-z_]")
         for lang in ("en", "zh"):
-            rows = {row["name"]: row for row in in_language(lang, tui_settings.settings_rows, desc, {})}
-            for section, key in (("approvals", "programs"),):
+            rows = {row["name"]: row for row in tui_settings.settings_rows(desc, {}, lang=lang)}
+            for section, key in (("approvals", "programs"), ("agent", "daily_budget")):
                 self.assertEqual(rows[f"{section}.{key}"]["hint"], desc[section][key]["hint"][lang])
-            for section, key in (("instructions", "root_markers"), ("computer", "browser_area"), ("limits", "max_steps")):
+            for section, key in (("instructions", "root_markers"), ("computer", "browser_area"),
+                                 ("agent", "workspace_quota_mb"), ("limits", "max_steps")):
                 row = rows[f"{section}.{key}"]
                 self.assertFalse(row["hint"])
                 self.assertEqual(row["placeholder"], desc[section][key]["placeholder"][lang])
             self.assertFalse(rows["search.provider"]["hint"])
 
-    def test_a_value_that_is_refused_is_said_by_the_title_in_both_languages(self):
-        for section, key, value, en, zh in (
-            ("approvals", "timeout_minutes", 99999, "from 0 to 10080", "要在 0 到 10080 之间"), ("approvals", "timeout_minutes", "x", "a number", "要填数字"),
-            ("approvals", "timeout_minutes", 1.5, "a whole number", "要填整数"), ("approvals", "timeout_minutes", float("inf"), "a number", "要填数字"),
-            ("general", "theme", "pink", "Light", "浅色"), ("general", "notifications", 1, "on or off", "开和关"),
-            ("instructions", "files", "x" * 301, "300 characters", "300 个字"), ("environments", "rules", [{}], "a rule", "一条规则"),
-        ):
-            with self.subTest(f"{section}.{key}", value=value), self.assertRaises(ValueError) as refused:
-                core_settings.check(section, key, value)
-            title = core_settings.describe(section, key, core_settings.SCHEMA[section][key])["title"]
-            answer = explain(refused.exception).as_dict()
-            self.assertIn(title["en"], answer["error"])
-            self.assertIn(en, answer["error"])
-            self.assertIn(title["zh"], answer["error_zh"])
-            self.assertIn(zh, answer["error_zh"])
-            for text in (answer["error"], answer["error_zh"]):
-                self.assertNotIn(f"{section}.{key}", text)
-
-    def test_a_number_whose_zero_means_something_says_what(self):
-        for section, keys in core_settings.described().items():
-            for key, spec in keys.items():
-                if spec["type"] in ("int", "float") and "(0:" in spec["about"]["en"].replace("(0 = ", "(0: "):
-                    self.assertTrue(spec["placeholder"], f"{section}.{key}")
-                    self.assertNotRegex(" ".join(spec["placeholder"].values()), "0", f"{section}.{key}")
-
     def test_tui_settings_consumes_ssot_catalog_and_bilingual_labels(self):
         self.assertEqual(tui_settings.ORDER, tuple(p["id"] for p in core_settings.CATALOG_PAGES))
         desc = core_settings.described()
         vals = core_settings.defaults()
-        zh_rows = in_language("zh", tui_settings.settings_rows, desc, vals)
-        en_rows = tui_settings.settings_rows(desc, vals)
+        zh_rows = tui_settings.settings_rows(desc, vals, lang="zh")
+        en_rows = tui_settings.settings_rows(desc, vals, lang="en")
         self.assertTrue(zh_rows and len(zh_rows) == len(en_rows))
         zh_lang_row = next(r for r in zh_rows if r["name"] == "general.language")
         en_lang_row = next(r for r in en_rows if r["name"] == "general.language")
         self.assertEqual(zh_lang_row["page"], "通用")
         self.assertEqual(en_lang_row["page"], "General")
         # Legacy page name alias keeps /permissions working
-        perm_rows = tui_settings.settings_rows(desc, vals, pages=("Permissions and limits",))
+        perm_rows = tui_settings.settings_rows(desc, vals, pages=("Permissions and limits",), lang="en")
         self.assertTrue(any(r["name"] == "approvals.mode" for r in perm_rows))
         self.assertTrue(all(r["page_id"] == "safety" for r in perm_rows))
 
@@ -131,13 +107,12 @@ class TuiUsageParityTests(unittest.TestCase):
             "by_chat": by_chat,
             "by_model": [{"model": "gemini-4", "basis": "plan", "cost_usd": 0.0, "plan_usd": 1.2, "calls": 50}],
             "by_task": [],
-            "today": {"cost_usd": 0.0, "own_usd": 0.0},
-            "quota": {"limit": 10.0, "left": 62, "next": None},
+            "today": {"cost_usd": 0.0, "daily_budget": 10.0, "left_usd": 10.0, "own_usd": 0.0, "reserve": 2.0},
         }
-        lines = in_language("zh", tui_usage.rows, answer, "近 7 天", tab="by_chat", hide_deleted=True, limit=10)
+        lines = tui_usage.rows(answer, "近 7 天", lang="zh", tab="by_chat", hide_deleted=True, limit=10)
         text = "\n".join(lines)
-        self.assertEqual([line.split() for line in lines[:2]], [["24", "小时上限", "$10"], ["剩余", "62%"]])
-        self.assertIn("按对话（12）", text)
+        self.assertIn("今日额度", text)
+        self.assertIn("按对话 (12)", text)
         self.assertIn("还有 2 项", text)
         self.assertNotIn("Chat 1（已删）", text)
         self.assertNotIn("没有价格", text)
@@ -166,21 +141,62 @@ class SpendingSecondsBugFixTests(unittest.TestCase):
 
 
 class AtomicIdentityCreationTests(unittest.TestCase):
-    def test_create_with_initial_settings_and_rollback(self):
+    def test_create_with_selective_clone_initial_settings_and_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "agents"
-            created = state.create("coder", display="Code Helper", root=root, text="Focus strictly on code review.",
-                                   settings={"agent.model": "openai/gpt-5", "agent.reasoning_effort": "low"})
-            self.assertEqual((created.name, created.beginning()), ("Code Helper", "Focus strictly on code review."))
-            self.assertEqual(created.own(), {"agent.model": "openai/gpt-5", "agent.reasoning_effort": "low"})
-            info = created.to_dict()
-            self.assertEqual(info["model"], "openai/gpt-5")
-            self.assertGreater(info["last_active"], 0)
-            # Invalid initial setting fails upfront and leaves no partial directory
-            with self.assertRaises(state.IdentityError):
-                state.create("broken", root=root, settings={"agent.reasoning_effort": "sometimes"})
-            self.assertFalse((root / "broken").exists())
-            self.assertFalse((root / ".keys" / "broken.json").exists())
+            prev_home = os.environ.get("HARNESS_DATA_DIR")
+            os.environ["HARNESS_DATA_DIR"] = tmp
+            try:
+                src = state.Identity("base", root=root)
+                (src.directory / "SOUL.md").write_text("# Soul\nBase persona\n", encoding="utf-8")
+                src.remember("fav_lang", "Python", source="test", expected=src.memory()["revision"])
+
+                # Clone with memory=True + initial settings
+                created = state.create(
+                    "coder",
+                    display="Code Helper",
+                    source="base",
+                    root=root,
+                    clone={"persona": True, "skills": True, "memory": True},
+                    settings={"agent.model": "openai/gpt-5", "agent.daily_budget": 12.5,
+                              "agent.daily_calls": 200, "agent.proactive": "learn_only"},
+                )
+                self.assertEqual(created.name, "Code Helper")
+                self.assertIn("Base persona", (created.directory / "SOUL.md").read_text(encoding="utf-8"))
+                self.assertIn("fav_lang", created.memory()["entries"])
+                eff = created.own()
+                self.assertEqual(eff["agent.model"], "openai/gpt-5")
+                self.assertEqual(eff["agent.daily_budget"], 12.5)
+                self.assertEqual(eff["agent.daily_calls"], 200)
+                self.assertEqual(eff["agent.proactive"], "learn_only")
+                info = created.to_dict()
+                self.assertEqual(info["model"], "openai/gpt-5")
+                self.assertEqual(info["daily_budget"], 12.5)
+                self.assertGreater(info["last_active"], 0)
+
+                # Clone with persona=False, memory=False + starter soul
+                fresh = state.create(
+                    "fresh",
+                    display="Fresh",
+                    source="base",
+                    root=root,
+                    clone={"persona": False, "skills": False, "memory": False},
+                    soul="Focus strictly on code review.",
+                )
+                self.assertNotIn("Base persona", (fresh.directory / "SOUL.md").read_text(encoding="utf-8"))
+                self.assertIn("Focus strictly on code review.", (fresh.directory / "SOUL.md").read_text(encoding="utf-8"))
+                self.assertNotIn("fav_lang", fresh.memory()["entries"])
+
+                # Invalid initial setting fails upfront and leaves no partial directory
+                with self.assertRaises(state.IdentityError):
+                    state.create("broken", root=root, settings={"agent.daily_budget": -5})
+                self.assertFalse((root / "broken").exists())
+                self.assertFalse((root / ".keys" / "broken.json").exists())
+            finally:
+                if prev_home is None:
+                    os.environ.pop("HARNESS_DATA_DIR", None)
+                else:
+                    os.environ["HARNESS_DATA_DIR"] = prev_home
 
     def test_tui_pick_model_catalog_browsing_and_bilingual_goes_with(self) -> None:
         import asyncio
@@ -227,23 +243,23 @@ class AtomicIdentityCreationTests(unittest.TestCase):
             return next(picks)
 
         with mock.patch.object(tui_settings.views, "choose", side_effect=fake_choose):
-            chosen = asyncio.run(tui_settings._pick_model(host, "Model", "", allow_default=True))
+            chosen = asyncio.run(tui_settings._pick_model(host, "Model", "", "zh", allow_default=True))
         self.assertEqual(chosen, "cur-sonnet")
         self.assertEqual(host.posted[0][0], "/api/app/models")
         self.assertEqual(host.posted[0][1]["action"], "use")
         self.assertEqual(host.posted[0][1]["provider"], "acp:cursor")
         self.assertEqual(host.posted[0][1]["model"], "sonnet-4.5")
 
-        zh_summary = in_language("zh", tui_settings._goes_with, host, "alpha")
-        en_summary = tui_settings._goes_with(host, "alpha")
-        self.assertIn("一并删除", zh_summary)
-        self.assertIn("7 次调用", zh_summary)
-        self.assertIn("Deleted with it:", en_summary)
+        zh_summary = tui_settings._goes_with(host, "alpha", lang="zh")
+        en_summary = tui_settings._goes_with(host, "alpha", lang="en")
+        self.assertIn("以下内容将一并删除", zh_summary)
+        self.assertIn("共 7 次调用", zh_summary)
+        self.assertIn("With it go:", en_summary)
         self.assertIn("7 calls", en_summary)
 
 
 class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
-    def test_identity_to_dict_reports_today_cost_and_resolved_model_name(self):
+    def test_identity_to_dict_reports_places_today_cost_and_resolved_model_name(self):
         import json
         from unittest import mock
         from harness import model_list
@@ -270,6 +286,10 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"HARNESS_HOME": tmp, "HARNESS_DATA": str(data_dir)}):
                 ident = state.Identity("claude", root=agents_root)
+                (ident.directory / "places.json").write_text(
+                    json.dumps([{"id": "repo-a", "kind": "folder"}, {"id": "repo-b", "kind": "folder"}]),
+                    encoding="utf-8",
+                )
                 usage_dir = ident.directory / "usage"
                 usage_dir.mkdir(parents=True, exist_ok=True)
                 (usage_dir / f"{spending.today()}.jsonl").write_text(
@@ -280,6 +300,7 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                 ident.set_setting("model", api_entry["id"])
 
                 row = ident.to_dict()
+                self.assertEqual(row["places_count"], 2)
                 self.assertTrue(row["budget_available"])
                 self.assertEqual(row["model_provider"], "anthropic")
                 self.assertAlmostEqual(row["today_cost_usd"], 0.15, places=6)
@@ -301,10 +322,11 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                 # Untouched identity inheriting global API default stays read-only with $0.00
                 idle = state.Identity("grok", root=agents_root)
                 idle_row = idle.to_dict()
+                self.assertEqual(idle_row["places_count"], 0)
                 self.assertTrue(idle_row["budget_available"])
                 self.assertEqual(idle_row["today_cost_usd"], 0.0)
                 self.assertEqual(idle_row["model_name"], "")
-                self.assertEqual(list(idle.world_storage.iterdir()), [])
+                self.assertFalse((idle.directory / "usage" / "limits.json").exists())
 
                 # When global default switches to ACP, inheriting identities also become budget_available=False
                 (data_dir / "config.toml").write_text(
@@ -341,11 +363,9 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                     resp = agent_host.usage(None, {"identity": "gemini", "range": "today"})
                     self.assertFalse(resp["budget_available"])
                     self.assertFalse(resp["today"]["budget_available"])
-                    # The quota is one for every model, an agent's under a plan as well.
-                    self.assertEqual(agent_host.usage(None, {"identity": "gemini", "limit": 10})["quota"]["limit"], 10.0)
                     with self.assertRaises(Problem) as raised:
-                        agent_host.usage(None, {"identity": "gemini", "limit": 0})
-                    self.assertEqual(raised.exception.code, "quota_limit")
+                        agent_host.usage(None, {"identity": "gemini", "raise_today": 10})
+                    self.assertEqual(raised.exception.code, "budget_unavailable")
 
         # TUI /usage rows show "不可用" / "Unavailable" and never "$0.00"
         acp_usage = {
@@ -360,24 +380,24 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
             "by_chat": [],
             "by_model": [],
             "by_task": [],
-            "today": {"date": "2026-11-30", "cost_usd": 0.0, "budget_available": False},
-            "quota": {"limit": None, "left": 100, "next": None},
+            "today": {"date": "2026-11-30", "cost_usd": 0.0, "daily_budget": 0.0, "budget_available": False},
         }
-        zh_lines = "\n".join(in_language("zh", tui_usage.rows, acp_usage, "今天"))
-        en_lines = "\n".join(tui_usage.rows(acp_usage, "Today"))
-        self.assertIn("不限", zh_lines)
-        self.assertIn("费用未知", zh_lines)
+        zh_lines = "\n".join(tui_usage.rows(acp_usage, "今天", lang="zh"))
+        en_lines = "\n".join(tui_usage.rows(acp_usage, "Today", lang="en"))
+        self.assertIn("今日额度   不可用", zh_lines)
+        self.assertIn("费用不可用", zh_lines)
         self.assertNotIn("$0.00", zh_lines)
-        self.assertIn("No limit", en_lines)
+        self.assertIn("Today's limit   Unavailable", en_lines)
         self.assertIn("Cost unavailable", en_lines)
         self.assertNotIn("$0.00", en_lines)
 
         # TUI chat status spend() omits spend for ACP
-        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": None}), [])
-        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": 0.0}), [])
+        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": None, "budget": None}), "")
+        self.assertEqual(tui_agent.spend({"budget_available": False, "spent_today": 0.0, "budget": 0.0}), "")
 
         # CLI calendar_lines omits budget header for ACP
         cal_text = "\n".join(frontends.calendar_lines({"entries": [], "paused_own": False}, usage=acp_usage, name="gemini"))
+        self.assertNotIn("no daily limit", cal_text)
         self.assertNotIn("$0.00", cal_text)
 
     def test_tui_identity_summary_and_model_label_never_leak_hash(self):
@@ -387,22 +407,23 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
             "name": "claude",
             "model": orphan_hash,
             "model_name": "",
+            "places_count": 1,
             "today_cost_usd": 0.0025,
         }
-        self.assertEqual(in_language("zh", tui_settings.identity_summary, row), "今天 $0.0025")
-        self.assertEqual(tui_settings.identity_summary(row), "$0.0025 today")
-        self.assertEqual(in_language("zh", tui_settings.identity_model_label, row), "全局默认")
-        self.assertEqual(tui_settings.identity_model_label(row), "Global default")
-        self.assertNotIn("f543bed", tui_settings.identity_model_label(row))
+        self.assertEqual(tui_settings.identity_summary(row, "zh"), "1 个环境 · $0.0025 今天")
+        self.assertEqual(tui_settings.identity_summary(row, "en"), "1 place · $0.0025 today")
+        self.assertEqual(tui_settings.identity_model_label(row, "zh"), "全局默认")
+        self.assertEqual(tui_settings.identity_model_label(row, "en"), "default")
+        self.assertNotIn("f543bed", tui_settings.identity_model_label(row, "en"))
 
-        named = {**row, "model_name": "Claude Opus 4.6", "today_cost_usd": 0.0}
-        self.assertEqual(in_language("zh", tui_settings.identity_summary, named), "今天 $0.00")
-        self.assertEqual(tui_settings.identity_summary(named), "$0.00 today")
-        self.assertEqual(tui_settings.identity_model_label(named), "Claude Opus 4.6")
+        named = {**row, "model_name": "Claude Opus 4.6", "places_count": 4, "today_cost_usd": 0.0}
+        self.assertEqual(tui_settings.identity_summary(named, "zh"), "4 个环境 · $0.00 今天")
+        self.assertEqual(tui_settings.identity_summary(named, "en"), "4 places · $0.00 today")
+        self.assertEqual(tui_settings.identity_model_label(named, "en"), "Claude Opus 4.6")
 
         acp = {**named, "budget_available": False, "today_cost_usd": None}
-        self.assertEqual(in_language("zh", tui_settings.identity_summary, acp), "")
-        self.assertEqual(tui_settings.identity_summary(acp), "")
+        self.assertEqual(tui_settings.identity_summary(acp, "zh"), "4 个环境")
+        self.assertEqual(tui_settings.identity_summary(acp, "en"), "4 places")
 
 
 if __name__ == "__main__":

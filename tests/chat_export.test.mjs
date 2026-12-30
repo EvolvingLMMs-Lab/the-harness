@@ -202,6 +202,6 @@ test('app.js wires app.exportChat to complete server history instead of the 800-
     assert.ok(match, 'expected app.exportChat definition in app.js')
     const body = match[0]
     assert.match(body, /exportChatMarkdown\(/)
-    assert.match(body, /agent\.chat\(identity, chatId, 0, \{ all: 1 \}\)/)
+    assert.match(body, /get\('\/api\/agent\/chat',\s*\{[^}]*after:\s*0,\s*all:\s*1/)
     assert.doesNotMatch(body, /app\.records/)
 })

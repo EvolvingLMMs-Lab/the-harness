@@ -82,10 +82,9 @@ class LeftOutTests(unittest.TestCase):
         good = SimpleNamespace(start=mock.Mock(), close=mock.Mock())
         found = [(SimpleNamespace(name="bad", version="1.0.0"), SimpleNamespace(background=failing)),
                  (SimpleNamespace(name="good", version="1.0.0"), SimpleNamespace(background=lambda server: good))]
-        server = HostServer.__new__(HostServer)  # opens no port
-        server.conversations, server.background = SimpleNamespace(), {}
+        server = SimpleNamespace(conversations=SimpleNamespace(), _registered=None, background={})
         with mock.patch("harness.extensions.hosts", return_value=found), mock.patch("traceback.print_exc"):
-            server.start_background()
+            HostServer.start_background(server)
         self.assertEqual(list(server.background), ["good"])
         good.start.assert_called_once()
         self.assertIn("bad 1.0.0 was skipped: its background service did not start (RuntimeError: no display)",

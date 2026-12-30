@@ -14,9 +14,8 @@
 //   choices    radios(): a group of radio buttons under the arrows
 //   feedback   toast() (with one action, as in "Saved" and Undo) and said() for a failure's reason and fix, flash() beside a control
 //              that was just saved, copy().
-import { esc, language, tt } from './i18n.js'
+import { esc, tt } from './i18n.js'
 import { icon } from './icons.js'
-import { combo, label as keyLabel } from './keys.js'
 
 export const $ = (s, root = document) => root.querySelector(s)
 export const $$ = (s, root = document) => [...root.querySelectorAll(s)]
@@ -81,18 +80,12 @@ export function hasOverlayOccluding(targetRect) {
 export const loading = (text) => `<div class="st st-load" role="status"><span class="spin"></span>${esc(text || tt('正在加载…', 'Loading…'))}</div>`
 export const empty = (title, text = '', more = '') => `<div class="st st-empty"><b>${esc(title)}</b>${text ? `<span>${esc(text)}</span>` : ''}${more}</div>`
 // p: what api.js keeps of a failure ({error, fix, log}); retry: the action a click runs again.
-// What only the host's own words say, on a Chinese page: not a sentence for a person to read there.
-const inner = (text) => language() === 'zh' && Boolean(text) && !/[\u4e00-\u9fff]/.test(text)
-// A failure in one line: what the host says of it where a person can read that, else `otherwise`.
-export const reasonIn = (said, otherwise) => (said?.error && !inner(said.error) ? said.error : otherwise)
-
 export function problem(p, { title, retry, more = '' } = {}) {
     const said = p || {}
-    const why = `<span class="why">${esc(said.error || tt('未返回具体原因。', 'No details returned.'))}</span>`
+    return `<div class="st st-problem" role="alert"><b>${icon('alert')}<span>${esc(title || tt('加载失败', 'Failed to load'))}</span></b>`
+        + `<span class="why">${esc(said.error || tt('未返回具体原因。', 'No details returned.'))}</span>`
         + (said.fix ? `<span class="fix">${esc(said.fix)}</span>` : '')
         + (said.log ? `<small>${esc(tt('日志：', 'Log: '))}${esc(said.log)}</small>` : '')
-    return `<div class="st st-problem" role="alert"><b>${icon('alert')}<span>${esc(title || tt('加载失败', 'Failed to load'))}</span></b>`
-        + (inner(said.error) ? `<details><summary>${tt('详情', 'Details')}</summary>${why}</details>` : why)
         + (retry || more ? `<div class="st-acts">${retry ? `<button type="button" class="b" data-act="${esc(retry)}">${icon('retry')}${esc(tt('重试', 'Try again'))}</button>` : ''}${more}</div>` : '')
         + `</div>`
 }
@@ -201,27 +194,6 @@ export function tips(root) {
     }, true)
 }
 
-// ── where the keyboard goes back to ──
-// The control as it is now: the part of the page that it is in may have been drawn again meanwhile.
-const still = (node) => {
-    if (!node || node === document.body || document.contains(node)) return node
-    const known = [...node.attributes].filter(({ name }) => name === 'id' || /^data-(?!tip$|keys$)/.test(name))
-    return known.length ? document.querySelector(node.localName + known.map(({ name, value }) => `[${name}="${CSS.escape(value)}"]`).join('')) : null
-}
-function giveBack(node, otherwise = null) {
-    const to = [still(node), otherwise].find((one) => one && one !== document.body && one.getClientRects().length)
-    if (to) to.focus({ preventScroll: true })
-}
-// A part of the page that opens and closes, by its name: what had the keyboard when it opened has it again once it is closed, unless the person
-// has put the keyboard elsewhere meanwhile. `otherwise` has it when that is not there any more.
-const openers = new Map()
-export function opening(part) { openers.set(part, document.activeElement) }
-export function closed(part, root, otherwise) {
-    const from = openers.get(part), at = document.activeElement
-    openers.delete(part)
-    if (!at || at === document.body || root?.contains(at)) giveBack(from, otherwise)
-}
-
 // ── dialogs ──
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
 const reachable = (root) => $$(FOCUSABLE, root).filter((n) => !n.disabled && n.type !== 'hidden' && n.offsetParent !== null)
@@ -237,8 +209,7 @@ export function refocus(d) {
     d.scrollTop = 0
 }
 
-// `onEscape`: what Escape does in it before it closes it, as long as that answers true.
-export function dialog(html, { onClose, onEscape, label } = {}) {
+export function dialog(html, { onClose, label } = {}) {
     const layer = $('.pg-layer')
     if (!layer.classList.contains('open')) returnTo = document.activeElement
     else if (layer._onClose) { const f = layer._onClose; layer._onClose = null; f() }
@@ -248,12 +219,9 @@ export function dialog(html, { onClose, onEscape, label } = {}) {
     const h = d.querySelector('h5')
     if (h) { h.id = 'dlg-title'; d.setAttribute('aria-labelledby', 'dlg-title') } else if (label) d.setAttribute('aria-label', label)
     layer._onClose = onClose
-    layer._onEscape = onEscape
     refocus(d)
     return d
 }
-// What takes the keyboard of the layer: the dialog, or the question over it.
-const front = (layer) => layer.lastElementChild
 export const DIALOG_DISMISS_SELECTORS = [
     '[data-cancel]',
     '[data-later]',
@@ -261,6 +229,8 @@ export const DIALOG_DISMISS_SELECTORS = [
     '[data-ssh-cancel]',
     '[data-act="update-cancel"]',
     '[data-dismiss]',
+    '[data-act="ssh-close"]',
+    '.ssh-x',
 ]
 
 function isControlReachable(node) {
@@ -295,6 +265,11 @@ export function pulseDialogDismiss(d, { durationMs = 560 } = {}) {
     return btn
 }
 
+export function setDialogOnClose(onClose) {
+    const layer = $('.pg-layer')
+    if (layer) layer._onClose = onClose
+}
+
 export const dialogOpen = () => {
     const layer = $('.pg-layer')
     return !!(layer && layer.classList.contains('open'))
@@ -305,14 +280,11 @@ export function closeDialog() {
     closeMenu()
     $$('.mcb-menu').forEach((n) => n.remove())
     layer.classList.remove('open'); layer.innerHTML = ''
-    layer._onEscape = null
     if (layer._onClose) { const f = layer._onClose; layer._onClose = null; f() }
-    giveBack(returnTo)
+    if (returnTo && document.contains(returnTo)) returnTo.focus()
     returnTo = null
     return true
 }
-// Escape takes one layer: a step of the dialog, the question over it, or the dialog.
-export const escapeDialog = () => dialogOpen() && ($('.pg-layer')._onEscape?.() || closeDialog())
 // The dialog layer's own keys and clicks, wired once with the frame.
 export function wireDialogs() {
     const layer = $('.pg-layer')
@@ -333,7 +305,7 @@ export function wireDialogs() {
         downOnScrim = e.target === layer
         if (!downOnScrim) return
         e.preventDefault()
-        const d = front(layer)
+        const d = layer.firstElementChild
         if (d && !d.contains(document.activeElement)) {
             if (menuAnchorOnDown && d.contains(menuAnchorOnDown) && !menuAnchorOnDown.disabled) menuAnchorOnDown.focus()
             else refocus(d)
@@ -344,10 +316,10 @@ export function wireDialogs() {
         downOnScrim = false
         hadMenuOnDown = false
         menuAnchorOnDown = null
-        if (shouldPulse) pulseDialogDismiss(front(layer))
+        if (shouldPulse) pulseDialogDismiss(layer.firstElementChild)
     })
     layer.addEventListener('keydown', (e) => {
-        const d = front(layer)
+        const d = layer.firstElementChild
         if (!d || e.isComposing) return
         if (e.key === 'Tab') {
             const all = reachable(d)
@@ -368,7 +340,7 @@ export function wireDialogs() {
     })
     // a dialog whose content was replaced keeps the keyboard
     document.addEventListener('focusin', (e) => {
-        const d = front(layer)
+        const d = layer.firstElementChild
         if (layer.classList.contains('open') && d && !layer.contains(e.target) && !e.target.closest('.menu, .tip')) refocus(d)
     })
 }
@@ -406,35 +378,14 @@ export function radios(group, pick, { enter = false } = {}) {
     return { stops, first: () => live()[0] }
 }
 
-const question = ({ title, text = '', yes, no, danger = false }) => `<h5>${esc(title)}</h5>${text ? `<p class="say">${esc(text)}</p>` : ''}`
-    + `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-no${danger ? ' autofocus' : ''}>${esc(no || tt('取消', 'Cancel'))}</button>`
-    + `<button type="button" class="btn${danger ? ' danger' : ''}" data-yes data-default${danger ? '' : ' autofocus'}>${esc(yes || tt('确定', 'OK'))}</button></div>`
-// The same question over the dialog that is open, which is there again with the keyboard where it was.
-export function confirmOver(asked) {
-    const layer = $('.pg-layer'), under = front(layer), from = document.activeElement, before = layer._onEscape
-    return new Promise((done) => {
-        const over = el('div', 'dlg-over', `<div class="dlg" role="alertdialog" aria-modal="true" aria-label="${esc(asked.title)}" tabindex="-1">${question(asked)}</div>`)
-        const answer = (value) => {
-            over.remove()
-            under.inert = false
-            layer._onEscape = before
-            if (under.contains(from)) from.focus({ preventScroll: true })
-            done(value)
-            return true
-        }
-        under.inert = true
-        layer.append(over)
-        layer._onEscape = () => answer(false)
-        over.querySelector('[data-no]').onclick = () => answer(false)
-        over.querySelector('[data-yes]').onclick = () => answer(true)
-        refocus(over.firstElementChild)
-    })
-}
 // "Are you sure": true for yes. What cannot be undone starts on Cancel.
-export function confirm(asked) {
+export function confirm({ title, text = '', yes, no, danger = false }) {
     return new Promise((done) => {
         let answer = false
-        const d = dialog(question(asked), { onClose: () => done(answer) })
+        const d = dialog(`<h5>${esc(title)}</h5>${text ? `<p class="say">${esc(text)}</p>` : ''}`
+            + `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-no${danger ? ' autofocus' : ''}>${esc(no || tt('取消', 'Cancel'))}</button>`
+            + `<button type="button" class="btn${danger ? ' danger' : ''}" data-yes data-default${danger ? '' : ' autofocus'}>${esc(yes || tt('确定', 'OK'))}</button></div>`,
+        { onClose: () => done(answer) })
         d.querySelector('[data-no]').onclick = closeDialog
         d.querySelector('[data-yes]').onclick = () => { answer = true; closeDialog() }
     })
@@ -455,8 +406,7 @@ export function ask({ title, label = '', value = '', yes, note = '', placeholder
 }
 
 // ── menus ──
-// items: {label, sub, icon, keys, key, right, checked, danger, disabled, run} | {head: text} | '-'. `key`: the key that does the same (`rowMenus`).
-// `stays`: the menu stays open, and shows what became of it with `node.updateItems(items)`.
+// items: {label, sub, icon, keys, right, checked, danger, disabled, run} | {head: text} | '-'.
 // `filter`: a placeholder; the menu then starts with a field that narrows the items as you type.
 let openMenu = null
 export function closeMenu(refocusAnchor = false) {
@@ -489,7 +439,7 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
             + `<span class="mk">${it.checked ? icon('check', 14) : it.icon ? icon(it.icon, 14) : ''}</span>`
             + (it.avatarHtml ? `<span class="ma">${it.avatarHtml}</span>` : '')
             + `<span class="ml"><b>${esc(it.label)}</b>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>`
-            + (it.right ? `<span class="mr">${esc(it.right)}</span>` : '') + (it.keys || it.key ? `<kbd>${esc(it.keys || keyLabel(it.key))}</kbd>` : '') + `</button>`
+            + (it.right ? `<span class="mr">${esc(it.right)}</span>` : '') + (it.keys ? `<kbd>${esc(it.keys)}</kbd>` : '') + `</button>`
     }
     const renderBody = () => {
         let curGroup = ''
@@ -522,7 +472,7 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     }
     const choose = (b) => {
         const it = b.dataset.foot ? footRows[+b.dataset.i] : rows[+b.dataset.i]
-        if (!it?.stays) closeMenu(true)
+        closeMenu(true)
         if (it && it.run) it.run()
     }
     node.addEventListener('mousedown', (e) => { if (!e.target.closest('.mf')) e.preventDefault() })
@@ -548,16 +498,15 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
         $$('hr', body).forEach((hr) => { hr.hidden = !!q })
         let emptyEl = body.querySelector('.mempty')
         if (q && !matches) {
-            if (!emptyEl) { emptyEl = el('div', 'mempty', esc(tt('没有找到', 'Nothing found'))); body.append(emptyEl) }
+            if (!emptyEl) { emptyEl = el('div', 'mempty', esc(tt('没有匹配项', 'No matches'))); body.append(emptyEl) }
         } else if (emptyEl) emptyEl.remove()
     }
     node.updateItems = (nextItems) => {
         if (!node.isConnected) return
         rows = nextItems.filter(Boolean)
         const body = node.querySelector('.ms')
-        const scroll = body.scrollTop, at = body.contains(document.activeElement) ? document.activeElement.dataset.i : null
+        const scroll = body.scrollTop
         body.innerHTML = renderBody()
-        if (at !== null) (body.querySelector(`[data-i="${at}"]:not([disabled])`) || node).focus({ preventScroll: true })
         applyFilter()
         body.scrollTop = scroll
         position()
@@ -586,10 +535,7 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     }
     const onWheel = (e) => { if (!node.contains(e.target)) closeMenu() }
     const onDocKey = (e) => {
-        if (e.isComposing) return
-        const named = e.target === field ? -1 : rows.findIndex((it) => it.key && it.key === combo(e) && !it.disabled)
-        if (named >= 0) { e.preventDefault(); e.stopPropagation(); return choose($(`.ms [data-i="${named}"]`, node)) }
-        if (!preserveFocus || node.contains(document.activeElement)) return
+        if (!preserveFocus || node.contains(document.activeElement) || e.isComposing) return
         if (e.key === 'ArrowDown') { e.preventDefault(); move(1, null) }
         else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, null) }
     }
@@ -604,27 +550,6 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     if (field) field.focus()
     else if (!preserveFocus) (node.querySelector('.mi[aria-checked="true"]:not([disabled])') || shown()[0] || node).focus()
     return node
-}
-
-// What can be done with each row of a list: `itemsOf(row)`, the items of its menu, under the right button and under the menu key (or Shift+F10) where
-// the keyboard is, and at once under the keys that items name (`key`), F2 and Delete, on the row that has the keyboard.
-export function rowMenus(root, selector, itemsOf) {
-    const rowAt = (e) => { const row = e.target.closest?.(selector); return row && root.contains(row) ? row : null }
-    root.addEventListener('contextmenu', (e) => {
-        const row = !e.defaultPrevented && rowAt(e), items = row && itemsOf(row)
-        if (!items?.length) return
-        e.preventDefault()
-        const at = document.activeElement
-        menu(row.contains(at) ? at : row, items, e.pointerType ? { point: { x: e.clientX, y: e.clientY } } : {})
-    })
-    root.addEventListener('keydown', (e) => {
-        if (e.isComposing || e.defaultPrevented || e.target.matches('input, textarea, [contenteditable]')) return
-        const pressed = combo(e), row = ['f2', 'delete'].includes(pressed) && rowAt(e)
-        const item = row && itemsOf(row)?.find((one) => one.key === pressed && !one.disabled)
-        if (!item) return
-        e.preventDefault()
-        item.run()
-    })
 }
 
 // Unified themed select trigger & controller built on menu() + overlayHost() so dialogs and
@@ -825,11 +750,7 @@ export function toast(text, opts = {}) {
     }
 
     render()
-    // over the field in which something is written, not on it
-    const field = $$('.pg-compose, .tk-compose').find((one) => one.getClientRects?.().length), box = toasts()
-    if (field) box.style.bottom = `${innerHeight - field.getBoundingClientRect().top + 12}px`
-    else box.style.bottom = ''
-    box.append(t)
+    toasts().append(t)
 
     return {
         element: t,
@@ -905,24 +826,6 @@ export async function copyImage(src) {
         toast(tt('复制图片失败', 'Failed to copy image'), { error: true })
         return false
     }
-}
-
-// Where to is asked, as every other program does; a window that cannot ask has its own way with a download.
-export async function saveAs(src, name) {
-    const download = () => {
-        const a = el('a')
-        a.href = src; a.download = name; a.rel = 'noopener noreferrer'; a.hidden = true
-        document.body.append(a); a.click(); a.remove()
-    }
-    if (typeof window.showSaveFilePicker !== 'function') return download()
-    let to
-    try { to = await window.showSaveFilePicker({ suggestedName: name }) } catch (e) { return e.name === 'AbortError' ? undefined : download() }
-    try {
-        const got = await fetch(src)
-        if (!got.ok) throw new Error(`HTTP ${got.status}`)
-        await got.body.pipeTo(await to.createWritable())
-        toast(tt('已保存', 'Saved'))
-    } catch (e) { toast(tt('保存失败', 'Could not save'), { error: true, fix: e.message }) }
 }
 
 // ── lists: a row is what it is (a title and a line under it), its marks, and what can be done with it ──

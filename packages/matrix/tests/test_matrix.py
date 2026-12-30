@@ -1,6 +1,5 @@
 """Offline Matrix HTTP and ASP integration checks."""
 
-import base64
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -8,8 +7,6 @@ import sys
 import tempfile
 import threading
 import unittest
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -68,7 +65,7 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
         self.api = MatrixAPI(f"http://127.0.0.1:{server.server_port}", "fixture-token")
 
     def channel(self):
-        return MatrixChannel(self.api, USER, self.owner.identity, self.data)
+        return MatrixChannel(self.api, USER, {ROOM, ENCRYPTED}, self.owner.identity, self.data)
 
     async def test_sync_baseline_restart_filtering_and_leave(self):
         stream = self.channel()
@@ -89,20 +86,20 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
             ENCRYPTED: {"timeline": {"events": [message("$encrypted")]}},
         }}}))
         await stream.sync_once(poll_ms=0)
-        self.assertEqual([item["message"] for item in stream.recent], ["$new", "$private"])
+        self.assertEqual([item["message"] for item in stream.recent], ["$new"])
         query = parse_qs(self.requests[-1][1].query)
         self.assertEqual(query["since"], ["first"])
-        self.assertNotIn("rooms", json.loads(query["filter"][0])["room"])
+        self.assertEqual(json.loads(query["filter"][0])["room"]["rooms"], sorted({ROOM, ENCRYPTED}))
         self.assertEqual(self.requests[-1][3], "Bearer fixture-token")
         self.responses.append((200, {"next_batch": "third", "rooms": {"leave": {ROOM: {}}}}))
         await stream.sync_once(poll_ms=0)
-        self.assertEqual(stream.rooms(), {PRIVATE})
+        self.assertEqual(stream.rooms(), set())
 
     async def test_asp_reply_retries_same_transaction_and_requires_owner(self):
         stream = self.channel()
         self.addAsyncCleanup(stream.space.close)
         stream.joined.add(ROOM)
-        stream.online.is_now(True)
+        stream.online = True
         stream.receive(ROOM, message("$quoted"), set())
         listener = await stream.space.listen("ws://127.0.0.1:0")
         async with await Participant.connect(listener.address, key=generate_key()) as outsider:
@@ -111,7 +108,7 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("forbidden", str(denied.exception))
         async with await Participant.connect(listener.address, key=self.owner) as owner:
             await owner.join("owner")
-            refused = await owner.act("matrix.send", PRIVATE, {"text": "It is not in this room"})
+            refused = await owner.act("matrix.send", PRIVATE, {"text": "Outside allowlist"})
             self.assertEqual(refused.end, End.REFUSED)
             self.assertEqual(self.requests, [])
             self.responses.extend([(503, {}), (200, {"event_id": "$sent"})])
@@ -123,23 +120,6 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first[0], "PUT")
             self.assertIn(f"/rooms/{ROOM}/send/m.room.message/", unquote(first[1].path))
             self.assertEqual(first[2]["m.relates_to"]["m.in_reply_to"]["event_id"], "$quoted")
-
-    async def test_a_file_goes_both_ways(self):
-        stream = self.channel()
-        self.addAsyncCleanup(stream.space.close)
-        stream.joined.add(ROOM)
-        stream.online.is_now(True)
-        self.api.upload, self.api.send, self.api.download = AsyncMock(return_value="mxc://example.org/a"), AsyncMock(side_effect=["$1", "$2"]), AsyncMock(return_value=b"%PDF-1")
-        ctx = SimpleNamespace(object=ROOM, id=1, presence=SimpleNamespace(participant="p"), emit=lambda *_a, **_k: None, args={"text": "look", "blocks": [
-            {"type": "text", "text": "look"}, {"type": "image", "mimeType": "image/png", "data": base64.b64encode(b"x").decode(), "_meta": {"harness": {"name": "a.png"}}}]})
-        self.assertEqual((await stream.send(ctx))["result"]["message"], "$1")
-        bodies = [call.args[2] for call in self.api.send.await_args_list]
-        self.assertEqual([(one["msgtype"], one["body"]) for one in bodies], [("m.text", "look"), ("m.image", "a.png")])
-        self.assertEqual(len({call.args[1] for call in self.api.send.await_args_list}), 2)
-        stream.receive(ROOM, message("$f") | {"content": {"msgtype": "m.file", "body": "a.pdf", "url": "mxc://example.org/b", "info": {"mimetype": "application/pdf"}}}, set())
-        await stream.coming.over()
-        told, = [entry["data"] for entry in stream.space.store.read() if entry["type"] == "matrix.message"]
-        self.assertEqual((told["text"], told["blocks"][0]["resource"]["mimeType"]), ("", "application/pdf"))
 
     async def test_send_reports_unknown_after_ambiguous_delivery(self):
         self.responses.extend([(503, {}), (403, {})])

@@ -1,7 +1,15 @@
+// HARNESS_TEST_CHROME=/path/to/chrome node --test tests/unretire_browser.test.mjs
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { readFile, mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
-import { inChromium, skip } from './chromium.mjs'
+const chrome = process.env.HARNESS_TEST_CHROME
+const chromeFlags = process.env.HARNESS_TEST_CHROME_OUTER_SANDBOX === '1' ? ['--no-sandbox', '--disable-breakpad'] : []
+const staticRoot = new URL('../packages/app/ui/static/', import.meta.url)
 
 const fixture = `<!doctype html><html lang="zh" data-theme="light"><meta charset="utf-8">
 <link rel="stylesheet" href="/archive/archive.css">
@@ -29,8 +37,8 @@ try {
     setLanguage('zh')
     const state = {
         identities: [
-            { id: 'neon', name: 'Neon', current: true, avatar_preset: 'ghost-cyan', today_cost_usd: 0.05 },
-            { id: 'deepseek', name: 'DeepSeek', moved: true, avatar_preset: 'ghost-mint', today_cost_usd: 0.12 },
+            { id: 'neon', name: 'Neon', current: true, avatar_preset: 'ghost-cyan', places_count: 1, today_cost_usd: 0.05 },
+            { id: 'deepseek', name: 'DeepSeek', moved: true, avatar_preset: 'ghost-mint', places_count: 2, today_cost_usd: 0.12 },
         ],
         calls: [],
     }
@@ -126,19 +134,26 @@ try {
     check($$('[data-act="data-retire"]').length === 0, 'retire button hidden while already retired')
     const rLight = unretireBtns[0].getBoundingClientRect()
     check(rLight.width > 40 && rLight.height > 18, 'light theme re-enable button visible')
-    const marks = () => $$('.pg-settings .pane .ev-off').map((mark) => mark.textContent).join()
-    check(marks() === '已停用,已停用', 'top + bottom say 已停用 when retired, got: ' + marks())
+    check($('.pg-settings .pane').textContent.includes('已在此设备停用'), 'shows retired status text in zh')
 
-    // 2. Click Re-enable -> POST unretire -> UI flips back to active with Retire button
+    // 2. Settings identity picker shows Retired status for deepseek
+    $('[data-act="settings-picker"]').click()
+    await nextFrame()
+    const menuEl = $('.menu[role="menu"]')
+    const menuText = (menuEl && menuEl.textContent) || ''
+    check(menuText.includes('已停用'), 'identity picker menu marks retired identity, got: ' + menuText)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextFrame()
+
+    // 3. Click Re-enable -> POST unretire -> UI flips back to active with Retire button
     unretireBtns[0].click()
     await new Promise((r) => setTimeout(r, 80))
     await nextFrame()
     check(state.calls.some((c) => c.action === 'unretire' && c.identity === 'deepseek'), 'unretire API called')
     check($$('[data-act="data-unretire"]').length === 0, 're-enable buttons gone after unretire')
-    check(!$('.pg-settings .pane').textContent.includes('已停用'), '已停用 gone after unretire')
     check($$('[data-act="data-retire"]').length === 1, 'retire button restored after unretire')
 
-    // 3. Dark theme: retire deepseek through confirmation dialog -> immediately flips to Re-enable
+    // 4. Dark theme: retire deepseek through confirmation dialog -> immediately flips to Re-enable
     document.documentElement.dataset.theme = 'dark'
     await nextFrame()
     $('[data-act="data-retire"]').click()
@@ -151,7 +166,6 @@ try {
     check(state.calls.some((c) => c.action === 'retire' && c.identity === 'deepseek'), 'retire API called')
     const darkBtns = $$('[data-act="data-unretire"]')
     check(darkBtns.length === 2, 'dark theme shows re-enable buttons immediately after retiring, got ' + darkBtns.length + ', pane=' + $('.pg-settings .pane').textContent.slice(0, 200))
-    check(marks() === '已停用,已停用', 'dark theme says 已停用 again after retiring, got: ' + marks())
     const rDark = darkBtns[0].getBoundingClientRect()
     check(rDark.width > 40 && rDark.height > 18, 'dark theme re-enable button visible')
 
@@ -161,6 +175,57 @@ try {
 }
 </script>`
 
-test('Settings profile retires and re-enables a retired identity in light and dark themes (Chromium)', { skip }, async () => {
-    assert.equal(await inChromium(fixture, { lang: 'zh-CN' }), 'PASS')
+const MIME = {
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.ttf': 'font/ttf',
+}
+
+test('Settings profile retires and re-enables a retired identity in light and dark themes (Chromium)', { skip: !chrome && 'Set HARNESS_TEST_CHROME to an installed Chromium executable' }, async () => {
+    const profile = await mkdtemp(join(tmpdir(), 'harness-unretire-'))
+    const server = createServer(async (req, res) => {
+        const path = new URL(req.url, 'http://localhost').pathname
+        if (path === '/') return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(fixture)
+        if (!/^\/(?:tokens\.css|app\.css|archive\/[a-z0-9/_.-]+|js\/[a-z0-9/_.-]+\.js|vendor\/[a-z0-9_.-]+\.js)$/i.test(path)) {
+            return res.writeHead(404).end()
+        }
+        try {
+            const data = await readFile(new URL(path.slice(1), staticRoot))
+            const ext = path.slice(path.lastIndexOf('.'))
+            res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' }).end(data)
+        } catch {
+            res.writeHead(404).end()
+        }
+    })
+    try {
+        await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+        const result = await new Promise((resolve, reject) => {
+            let stdout = '', stderr = ''
+            const child = spawn(chrome, [
+                ...chromeFlags,
+                '--headless',
+                '--no-first-run',
+                '--no-default-browser-check',
+                '--disable-background-networking',
+                '--lang=zh-CN',
+                '--window-size=1280,820',
+                '--dump-dom',
+                '--virtual-time-budget=6000',
+                '--user-data-dir=' + profile,
+                'http://127.0.0.1:' + server.address().port,
+            ], { signal: AbortSignal.timeout(25000) })
+            child.stdout.on('data', (s) => { stdout += s })
+            child.stderr.on('data', (s) => { stderr += s })
+            child.on('error', reject)
+            child.on('close', (code) => resolve({ code, stdout, stderr }))
+        })
+        assert.equal(result.code, 0, result.stderr)
+        const state = /<output id="result">([\s\S]*?)<\/output>/.exec(result.stdout)?.[1]
+        assert.equal(state, 'PASS', state === undefined ? result.stderr : state)
+    } finally {
+        server.closeAllConnections()
+        await new Promise((resolve) => server.close(resolve))
+        await rm(profile, { recursive: true, force: true, maxRetries: 3 })
+    }
 })

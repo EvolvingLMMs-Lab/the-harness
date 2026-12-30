@@ -43,7 +43,7 @@ from urllib.parse import quote, unquote, urlsplit
 import uuid
 import weakref
 
-from harness.sdk import ProcessTree, python_launch
+from harness.sdk import ProcessTree, hidden_window_kwargs, python_launch
 
 MAX_SERVICES = 8
 MAX_LOG_LINES = 200
@@ -187,16 +187,6 @@ def _split_command(command: str | list[str] | tuple[str, ...]) -> list[str]:
     return argv
 
 
-def is_storage(root: Path, target: Path) -> bool:
-    """Whether a path in the work directory `root` of an agent is what its world keeps there for itself. That is no file of the agent, and no frontend is given it."""
-    try:
-        from harness_agent.memory.state import is_storage as named_so
-    except ImportError:  # there is no agent here
-        return False
-    base = root.resolve()
-    return base in target.parents and named_so(target.relative_to(base).parts[0])
-
-
 def _assert_inside_without_symlinks(base_root: Path, candidate: Path, *, label: str = "path") -> Path:
     """Verify `candidate` stays strictly inside `base_root` with zero symlink components below
     `base_root`. `base_root` itself is resolved first so OS temp symlinks (e.g. macOS `/var -> /private/var`)
@@ -239,8 +229,6 @@ def _assert_inside_without_symlinks(base_root: Path, candidate: Path, *, label: 
     resolved = cur.resolve()
     if resolved != base_resolved and base_resolved not in resolved.parents:
         raise PermissionError(f"{label} escapes authorized directory")
-    if is_storage(base_resolved, resolved):
-        raise PermissionError(f"{label} is what a world keeps for itself")
     return resolved
 
 
@@ -283,8 +271,6 @@ def _safe_subpath_under(root_dir: Path, raw_subpath: str) -> tuple[Path, bool]:
     resolved = cur.resolve()
     if resolved != base and base not in resolved.parents:
         raise PermissionError("path escapes preview root")
-    if is_storage(base, resolved):
-        raise FileNotFoundError("not found")
     return resolved, ended_with_slash
 
 
@@ -362,9 +348,20 @@ class ManagedPreviewService:
         self._spawn(env)
 
     def _spawn(self, env: dict[str, str]) -> None:
-        command, env = python_launch(self.resolved_argv, env)
-        self._proc, self._tree = ProcessTree.start(
-            command, cwd=str(self.cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        kwargs: dict = {
+            "cwd": str(self.cwd),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "bufsize": 0,
+        }
+        if os.name == "nt":
+            kwargs.update(hidden_window_kwargs())
+        else:
+            kwargs["start_new_session"] = True
+        command, kwargs["env"] = python_launch(self.resolved_argv, env)
+        self._proc = subprocess.Popen(command, **kwargs)
+        self._tree = ProcessTree(self._proc)
         threading.Thread(target=self._drain_output, name=f"preview-log-{self.id}", daemon=True).start()
 
     def _drain_output(self) -> None:

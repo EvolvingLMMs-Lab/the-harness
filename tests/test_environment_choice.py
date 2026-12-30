@@ -61,7 +61,7 @@ class EnvironmentChoiceTests(unittest.TestCase):
         error = self.choice()
         choice = error.choice
         values = [row["value"] for row in choice["options"]]
-        self.assertEqual(values[:5], ["none", "space", "project", "ssh", "browser"])
+        self.assertEqual(values[:4], ["none", "space", "project", "browser"])
         self.assertIn("desktop", values)
         self.assertTrue(choice["per_conversation"])
         self.assertIsNone(choice["selected"])

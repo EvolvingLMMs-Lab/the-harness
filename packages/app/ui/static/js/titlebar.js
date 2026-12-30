@@ -52,8 +52,9 @@ export function frameHtml() {
 function openTitleMenu(app, kind, anchor) {
     if (kind === 'file') {
         menu(anchor, [
-            { label: tt('打开文件夹…', 'Open Folder…'), icon: 'folderPlus', run: () => app.openWorkspaceFolder() },
-            { label: tt('连接 SSH…', 'Connect SSH…'), icon: 'server', run: () => app.openWorkspaceSsh() },
+            { label: tt('新对话', 'New Conversation'), icon: 'plus', keys: keys.keysOf('new-chat'), run: () => app && app.newChat && app.newChat() },
+            { label: tt('打开本地文件夹…', 'Open Folder…'), icon: 'folderPlus', run: () => { const b = document.querySelector('[data-act="project-open-folder"]'); if (b) b.click() } },
+            { label: tt('连接 SSH 项目…', 'Connect SSH Project…'), icon: 'server', run: () => { const b = document.querySelector('[data-act="project-open-ssh"]'); if (b) b.click() } },
             '-',
             { label: tt('设置', 'Settings'), icon: 'settings', keys: keys.keysOf('settings'), run: () => app && app.openSettings && app.openSettings('general') },
         ], { align: 'start', label: tt('文件', 'File') })
@@ -61,15 +62,15 @@ function openTitleMenu(app, kind, anchor) {
     }
     if (kind === 'view') {
         menu(anchor, [
-            { label: tt('全局搜索', 'Search'), icon: 'command', keys: keys.keysOf('palette'), run: () => keys.run('palette') },
+            { label: tt('命令面板', 'Command Palette'), icon: 'command', keys: keys.keysOf('palette'), run: () => keys.run('palette') },
             { label: tt('快捷键', 'Keyboard Shortcuts'), icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: () => keys.run('shortcuts') },
             '-',
-            { label: tt('左栏', 'Sidebar'), icon: 'sidebar', keys: keys.keysOf('sidebar'), run: () => keys.run('sidebar') },
-            { label: tt('右侧面板', 'Side panel'), icon: 'overview', keys: keys.keysOf('tools'), run: () => keys.run('tools') },
-            { label: tt('终端', 'Terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), run: () => keys.run('terminal') },
+            { label: tt('切换左侧栏', 'Toggle Sidebar'), icon: 'sidebar', keys: keys.keysOf('sidebar'), run: () => keys.run('sidebar') },
+            { label: tt('切换概览面板', 'Toggle Overview'), icon: 'overview', keys: keys.keysOf('tools'), run: () => keys.run('tools') },
+            { label: tt('切换底部终端', 'Toggle Terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), run: () => keys.run('terminal') },
             '-',
-            { label: tt('日历', 'Calendar'), icon: 'calendar', run: () => app.openCalendar() },
-            { label: tt('自定义', 'Customize'), icon: 'sliders', run: () => app && app.openCustomizations && app.openCustomizations() },
+            { label: tt('日历', 'Calendar'), icon: 'calendar', run: () => { const b = document.querySelector('[data-act="calendar"]'); if (b) b.click() } },
+            { label: tt('自定义中心', 'Customizations'), icon: 'sliders', run: () => app && app.openCustomizations && app.openCustomizations() },
         ], { align: 'start', label: tt('视图', 'View') })
         return
     }

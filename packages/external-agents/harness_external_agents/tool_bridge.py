@@ -8,6 +8,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import inspect
@@ -27,38 +28,14 @@ from harness.sdk import script_python
 DEFAULT_MAX_SCHEMA_BYTES = 24_000
 DEFAULT_MAX_TOOL_SCHEMA_BYTES = 1_450
 MAX_REQUEST_BYTES = 1024 * 1024
-# Codex and Claude Code are set to hand on that much whole (`conversation.RESULT_TOKENS`). CONFIRMED for Codex: codex-acp 2.18.0, codex 0.180.0.
 MAX_RESULT_CHARS = 120_000
 MAX_IMAGE_B64_CHARS = 8_000_000
-PICTURES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
-# The kinds of content that the result of a tool can have, since which version of MCP (its schemas of these dates).
-_KINDS = (("2024-11-05", ("text", "image", "resource")), ("2025-03-26", ("audio",)), ("2025-06-18", ("resource_link",)))
+_ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
-def _cut(text: str) -> str:
-    """The beginning of a text that is too long, with how long it was."""
-    rest = f"\n[... output truncated: {len(text)} characters ...]"
-    return text[: MAX_RESULT_CHARS - len(rest)] + rest
-
-
-def kinds_of(protocol: str | None) -> tuple[str, ...]:
-    """The kinds of content that the result of a tool can have in a version of MCP; None: the latest."""
-    return tuple(kind for since, kinds in _KINDS for kind in kinds if protocol is None or since <= protocol)
-
-
-def _described(block: dict[str, Any], kind: str) -> dict[str, Any]:
-    """A text in place of a content that cannot be handed on: what it is and where, as far as the content says it."""
-    there = block.get("resource") if isinstance(block.get("resource"), dict) else block
-    meta = (block.get("_meta") or {}).get("harness") if isinstance(block.get("_meta"), dict) else None
-    named = {**(meta if isinstance(meta, dict) else {}), **{name: there[name] for name in ("name", "uri") if there.get(name)}}
-    said = [str(one) for one in (named.get("name"), named.get("uri"), there.get("mimeType") or there.get("mime_type"), kind) if one]
-    return {"type": "text", "text": f"[content that is not handed on: {', '.join(said)}]"}
-
-
-def _normalize_mcp_content(raw_blocks: Any, protocol: str | None = None) -> list[dict[str, Any]]:
-    """A host-tool `_mcp_content` list as standard MCP content blocks. What the client cannot be given, by the version of the protocol or as it is too large or no
-    picture it knows, is there as a text that says what it is: nothing is left out in silence."""
+def _normalize_mcp_content(raw_blocks: Any) -> list[dict[str, Any]]:
+    """Validate and bound a host-tool `_mcp_content` list into standard MCP content blocks."""
     if not isinstance(raw_blocks, list):
         return []
     out: list[dict[str, Any]] = []
@@ -66,24 +43,16 @@ def _normalize_mcp_content(raw_blocks: Any, protocol: str | None = None) -> list
         if not isinstance(item, dict):
             continue
         kind = str(item.get("type") or "").strip().lower()
-        if kind not in kinds_of(None):
-            out.append(_described(item, kind or "of no known kind"))
-        elif kind not in kinds_of(protocol):
-            out.append(_described(item, kind))
-        elif kind == "text":
+        if kind == "text":
             text = str(item.get("text") or "")
             if len(text) > MAX_RESULT_CHARS:
-                text = _cut(text)
+                text = text[: MAX_RESULT_CHARS - 32] + "\n[... output truncated ...]"
             out.append({"type": "text", "text": text})
         elif kind == "image":
             mime = str(item.get("mimeType") or item.get("mime_type") or "").strip().lower()
             data = item.get("data")
-            if mime in PICTURES and isinstance(data, str) and 0 < len(data) <= MAX_IMAGE_B64_CHARS:
+            if mime in _ALLOWED_IMAGE_MIMES and isinstance(data, str) and 0 < len(data) <= MAX_IMAGE_B64_CHARS:
                 out.append({"type": "image", "data": data, "mimeType": mime})
-            else:
-                out.append(_described(item, "image"))
-        else:
-            out.append(item)
     return out
 
 
@@ -248,7 +217,6 @@ def _tool_descriptor(
         "name": tool_name,
         "description": description,
         "inputSchema": schema,
-        **(getattr(fn, "_mcp_fields", None) or {}),
     }
     return _fit_tool_descriptor(descriptor, max_tool_bytes)
 
@@ -269,6 +237,110 @@ def _flatten_tools(host_tools: dict | None) -> dict[str, tuple[str, str, Callabl
                     mcp_name = _safe_tool_name(ns, str(sub_name))
                     flat[mcp_name] = (ns, str(sub_name), fn)
     return flat
+
+
+SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS: tuple[str, ...] = (
+    "Bash",
+    "PowerShell",
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "Read",
+    "Glob",
+    "Grep",
+    "Agent",
+    "Task",
+    "WebFetch",
+    "WebSearch",
+)
+
+WEB_SEARCH_BUILTIN_TOOLS: tuple[str, ...] = ("WebSearch", "WebFetch")
+SUBAGENT_BUILTIN_TOOLS: tuple[str, ...] = ("Agent", "Task")
+
+
+def access_disallowed_builtin_tools(access_policy: dict | None) -> tuple[str, ...]:
+    """Built-in ACP tools disabled by an identity's per-bot access policy."""
+    if not isinstance(access_policy, dict):
+        return ()
+    try:
+        from harness.sdk import access as access_mod
+
+        allow_web = access_mod.allows_capability(access_policy, "web_search")
+        allow_sub = access_mod.allows_capability(access_policy, "subagents")
+    except Exception:
+        caps = access_policy.get("capabilities") if isinstance(access_policy.get("capabilities"), dict) else {}
+        allow_web = bool(caps.get("web_search", True))
+        allow_sub = bool(caps.get("subagents", True))
+    blocked: list[str] = []
+    if not allow_web:
+        blocked.extend(WEB_SEARCH_BUILTIN_TOOLS)
+    if not allow_sub:
+        blocked.extend(SUBAGENT_BUILTIN_TOOLS)
+    return tuple(blocked)
+
+
+def session_meta(
+    agent: str,
+    names,
+    *,
+    restrict_builtin_tools: bool = False,
+    disallowed_tools=(),
+    claude_settings: str | None = None,
+    claude_env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The `_meta` of a session that has host tools, for ACP adapters.
+
+    For Claude Code's adapter: `names` (tools of this bridge, or "*") are pre-allowed
+    there, since the host authorizes their calls itself and the agent's own classifier
+    would refuse some before they arrive. When `restrict_builtin_tools=True` (shared
+    rooms or `authority == "other"`), built-in local shell/file tools AND user/project/
+    plugin external MCP configurations are explicitly stripped (`tools: []`,
+    `disallowedTools`, `allowDangerouslySkipPermissions: False`, `strictMcpConfig: True`,
+    `settingSources: []`, `plugins: []`, and `_meta.disableBuiltInTools: True`) so only
+    `mcpServers` passed in `session/new` (`harness-host`) are loaded in shared rooms.
+    When `disallowed_tools` is provided (e.g. per-bot access policy disabling `web_search`
+    or `subagents`), those built-in tools are passed in `disallowedTools`.
+    When `claude_settings` is given (Tier 2B session-isolated 0-LLM pre-tool hook),
+    forwards it via `options.settings` (and optional `options.env`) without touching
+    `settingSources` or user `~/.claude` configs.
+    """
+    allowed = [f"mcp__harness-host__{name}" for name in names]
+    extra_disallowed = tuple(dict.fromkeys(str(t).strip() for t in (disallowed_tools or ()) if str(t or "").strip()))
+    is_claude = "claude" in str(agent or "").lower()
+    if is_claude:
+        has_hook_settings = bool(claude_settings and not restrict_builtin_tools)
+        if not allowed and not restrict_builtin_tools and not extra_disallowed and not has_hook_settings:
+            return {}
+        options: dict[str, Any] = {}
+        if allowed:
+            options["allowedTools"] = allowed
+        if restrict_builtin_tools:
+            options["tools"] = []
+            options["disallowedTools"] = list(dict.fromkeys((*SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS, *extra_disallowed)))
+            options["allowDangerouslySkipPermissions"] = False
+            options["strictMcpConfig"] = True
+            options["settingSources"] = []
+            options["plugins"] = []
+        else:
+            if extra_disallowed:
+                options["disallowedTools"] = list(extra_disallowed)
+            if has_hook_settings:
+                options["settings"] = str(claude_settings)
+                if isinstance(claude_env, dict) and claude_env:
+                    options["env"] = dict(claude_env)
+        meta: dict[str, Any] = {"claudeCode": {"options": options}}
+        if restrict_builtin_tools:
+            meta["disableBuiltInTools"] = True
+        if extra_disallowed:
+            meta["disallowedTools"] = list(extra_disallowed)
+        return meta
+    meta_out: dict[str, Any] = {}
+    if restrict_builtin_tools:
+        meta_out["disableBuiltInTools"] = True
+    if extra_disallowed:
+        meta_out["disallowedTools"] = list(extra_disallowed)
+    return meta_out
 
 
 def _write_bridge_file(path: Path, url: str, token: str) -> None:
@@ -330,7 +402,6 @@ class HostToolServer:
         )
         self._bridge_file: Path | None = Path(bridge_file).resolve() if bridge_file is not None else None
         self.token = secrets.token_urlsafe(32)
-        self.protocol: str | None = None  # the version of MCP that the client and the bridge agreed on, once one of them has asked for something
         self._revoked = threading.Event()
         self._closed = False
         server_ref = self
@@ -353,10 +424,6 @@ class HostToolServer:
                         "Bearer " + server_ref.token,
                     )
                 ):
-                    # What was sent is read before the answer: a connection that is closed with it unread is reset, and the answer can be lost.
-                    size = self.headers.get("Content-Length", "")
-                    if size.isdecimal():
-                        self.rfile.read(min(int(size), MAX_REQUEST_BYTES))
                     self.send_error(403)
                     return
                 try:
@@ -371,8 +438,6 @@ class HostToolServer:
                     return
 
                 action = body.get("action")
-                if isinstance(body.get("protocol"), str):
-                    server_ref.protocol = body["protocol"]
                 if action == "list":
                     result = {"tools": server_ref.list_descriptors()}
                     status = 200
@@ -408,6 +473,16 @@ class HostToolServer:
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/rpc"
+
+    def set_tools(self, host_tools: dict | None) -> None:
+        with self._lock:
+            self._tools = _flatten_tools(host_tools)
+
+    def schema_hash(self) -> str:
+        """Return a deterministic 16-char SHA-256 hex digest of the current MCP tool descriptors."""
+        ordered = sorted(self.list_descriptors(), key=lambda d: str(d.get("name") or ""))
+        payload = json.dumps(ordered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
     def list_descriptors(self) -> list[dict[str, Any]]:
         """Return MCP tool descriptors guaranteed to stay within both `max_tool_schema_bytes`
@@ -451,7 +526,7 @@ class HostToolServer:
                 pass
         try:
             output = fn(**arguments)
-            blocks = _normalize_mcp_content(output.get("_mcp_content"), self.protocol) if isinstance(output, dict) else []
+            blocks = _normalize_mcp_content(output.get("_mcp_content")) if isinstance(output, dict) else []
             trace_output = (
                 {k: v for k, v in output.items() if k != "_mcp_content"}
                 if isinstance(output, dict) and "_mcp_content" in output
@@ -467,7 +542,7 @@ class HostToolServer:
                 return {"ok": True, "text": text, "content": blocks}
             text = trace_output if isinstance(trace_output, str) else json.dumps(trace_output, ensure_ascii=False, default=str)
             if len(text) > MAX_RESULT_CHARS:
-                text = _cut(text)
+                text = text[: MAX_RESULT_CHARS - 32] + "\n[... output truncated ...]"
             return {"ok": True, "text": text}
         except Exception as exc:
             err = str(exc) or type(exc).__name__
@@ -486,9 +561,8 @@ class HostToolServer:
                     pass
             return {"ok": False, "error": err}
 
-    def mcp_server_spec(self, *, name: str = "harness-host", timeout: float | None = None) -> dict[str, Any]:
-        """Standard ACP v1 stdio `mcpServers` entry pointing at `mcp_stdio_bridge.py`. `timeout`: seconds the bridge
-        waits for a call, 0 for as long as it takes, None for its own default.
+    def mcp_server_spec(self, *, name: str = "harness-host") -> dict[str, Any]:
+        """Standard ACP v1 stdio `mcpServers` entry pointing at `mcp_stdio_bridge.py`.
 
         When `bridge_file` is configured, `env` stays byte-for-byte invariant across restarts
         and hibernations so ACP clients reuse a single stable `harness-host` server instead of
@@ -507,8 +581,6 @@ class HostToolServer:
                 {"name": "PYTHONUTF8", "value": "1"},
                 {"name": "PYTHONIOENCODING", "value": "utf-8"},
             ]
-        if timeout is not None:
-            env.append({"name": "HARNESS_BRIDGE_TIMEOUT", "value": f"{timeout:g}"})
         return {
             "name": name,
             "command": script_python(),
@@ -531,3 +603,300 @@ class HostToolServer:
             self._httpd.server_close()
         except Exception:
             pass
+
+
+class ConnectorBridgeServer:
+    """Loopback-only authenticated RPC server bridging user-configured external MCP
+    connectors (`TaskHost.mcp_servers()`) into ACP agents through `mcp_stdio_bridge.py`
+    and `harness.sdk.McpToolAccess`.
+
+    Benefits over raw passthrough:
+    - Reuses `ToolAccess` SSOT for both stdio and streamable HTTP + OAuth token refresh.
+    - Enforces `allowed_tools`, `read_only_tools`, `tools_off`, live `authorize_mcp`
+      revocation, `host_write_tool`, and Plan-mode read-only gating inside the host.
+    - Never exposes resolved secrets, headers, or OAuth tokens to external ACP CLIs.
+    - Gives each connector its own lazily connected `ToolAccess` so one unreachable
+      server never blocks others or `harness-host`.
+    """
+
+    def __init__(
+        self,
+        servers: dict[str, dict[str, Any]],
+        *,
+        resources=None,
+        authorize=None,
+        prepare=None,
+        directory: Path | None = None,
+        read_only: bool = False,
+        approve: Callable[[str, str, str], bool] | None = None,
+        on_call: Callable[[str, str, dict, bool, Any, str | None], None] | None = None,
+        bridge_file: Path | str | None = None,
+    ):
+        from harness.sdk import McpToolAccess
+
+        self._lock = threading.RLock()
+        self._servers: dict[str, dict[str, Any]] = {
+            str(k): dict(v) for k, v in (servers or {}).items() if isinstance(v, dict)
+        }
+        self._read_only = bool(read_only)
+        self._approve = approve
+        self._on_call = on_call
+        self._prepare = prepare
+        self._resources = resources
+        self._directory = directory
+        self._authorize = authorize
+        self._bridge_file: Path | None = Path(bridge_file).resolve() if bridge_file is not None else None
+        self._access: dict[str, Any] = {
+            sid: McpToolAccess(
+                {sid: cfg},
+                prepare=prepare,
+                resources=resources,
+                directory=directory,
+                authorize=authorize,
+            )
+            for sid, cfg in self._servers.items()
+        }
+        self.token = secrets.token_urlsafe(32)
+        self._revoked = threading.Event()
+        self._closed = False
+        bridge_ref = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(300)
+
+            def do_POST(self):
+                if (
+                    self.path != "/rpc"
+                    or self.headers.get("Origin")
+                    or bridge_ref._revoked.is_set()
+                    or not hmac.compare_digest(
+                        self.headers.get("Authorization", ""),
+                        "Bearer " + bridge_ref.token,
+                    )
+                ):
+                    self.send_error(403)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= MAX_REQUEST_BYTES:
+                        raise ValueError("invalid RPC body size")
+                    body = json.loads(self.rfile.read(length))
+                    if not isinstance(body, dict):
+                        raise ValueError("invalid RPC payload")
+                except (ValueError, OSError):
+                    self.send_error(400)
+                    return
+
+                action = body.get("action")
+                server_id = str(body.get("server") or "").strip()
+                if action == "list":
+                    result = bridge_ref.list_tools(server_id)
+                    status = 200
+                elif action == "call":
+                    name = str(body.get("name") or "")
+                    arguments = body.get("arguments")
+                    if arguments is None:
+                        arguments = {}
+                    if not isinstance(arguments, dict):
+                        result = {"ok": False, "error": "tool arguments must be a JSON object"}
+                    else:
+                        result = bridge_ref.invoke(server_id, name, arguments)
+                    status = 200
+                else:
+                    result = {"ok": False, "error": f"unknown action: {action!r}"}
+                    status = 400
+
+                encoded = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd.daemon_threads = True
+        self.port = int(self._httpd.server_port)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, name="acp-connector-bridge", daemon=True)
+        self._thread.start()
+        if self._bridge_file is not None:
+            _write_bridge_file(self._bridge_file, self.url, self.token)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/rpc"
+
+    def set_read_only(self, read_only: bool) -> None:
+        with self._lock:
+            self._read_only = bool(read_only)
+
+    def add_server(self, server_id: str, config: dict[str, Any]) -> bool:
+        """Dynamically attach an on-demand MCP connector into this live bridge."""
+        from harness.sdk import McpToolAccess
+
+        sid = str(server_id or "").strip()
+        if not sid or not isinstance(config, dict):
+            return False
+        with self._lock:
+            if self._closed:
+                return False
+            if sid in self._servers:
+                return True
+            cfg = dict(config)
+            self._servers[sid] = cfg
+            self._access[sid] = McpToolAccess(
+                {sid: cfg},
+                prepare=self._prepare,
+                resources=self._resources,
+                directory=self._directory,
+                authorize=self._authorize,
+            )
+            return True
+
+    def _tool_annotations(self, access, server_id: str, tool_name: str) -> dict[str, Any]:
+        for spec in (getattr(access, "_tools", {}).get(server_id) or ()):
+            if isinstance(spec, dict) and spec.get("name") == tool_name:
+                ann = spec.get("annotations")
+                return dict(ann) if isinstance(ann, dict) else {}
+        return {}
+
+    def list_tools(self, server_id: str) -> dict[str, Any]:
+        with self._lock:
+            access = self._access.get(server_id)
+        if access is None:
+            return {"error": f"unknown MCP connector: {server_id!r}"}
+        try:
+            rows = access.tools()
+        except Exception as exc:
+            return {"error": str(exc) or type(exc).__name__}
+        descriptors = []
+        for row in rows:
+            name = str(row.get("name") or "")
+            schema = row.get("input_schema") if isinstance(row.get("input_schema"), dict) else {"type": "object"}
+            item: dict[str, Any] = {
+                "name": name,
+                "description": str(row.get("description") or ""),
+                "inputSchema": schema,
+            }
+            ann = self._tool_annotations(access, server_id, name)
+            if ann:
+                item["annotations"] = ann
+            descriptors.append(item)
+        return {"tools": descriptors}
+
+    def invoke(self, server_id: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            access = self._access.get(server_id)
+            config = self._servers.get(server_id)
+            read_only = self._read_only
+        if access is None or config is None:
+            return {"ok": False, "error": f"unknown MCP connector: {server_id!r}"}
+        if read_only:
+            # Ensure tool metadata is discovered so readOnlyHint annotations are checked.
+            if server_id not in getattr(access, "_tools", {}):
+                try:
+                    access.tools()
+                except Exception:
+                    pass
+            ann = self._tool_annotations(access, server_id, tool_name)
+            is_ro = (
+                tool_name in (config.get("read_only_tools") or ())
+                or (ann.get("readOnlyHint") is True and ann.get("destructiveHint") is not True)
+            )
+            if not is_ro:
+                err = "Plan mode is read-only; switch to Ask, Auto, or Full Access to run mutating connector tools"
+                if callable(self._on_call):
+                    try:
+                        self._on_call(server_id, tool_name, arguments, False, None, err)
+                    except Exception:
+                        pass
+                return {"ok": False, "error": err}
+        approve_fn = (
+            (lambda tool, target: bool(self._approve(server_id, tool, target)))
+            if callable(self._approve)
+            else None
+        )
+        try:
+            raw = access.call(tool_name, arguments, approve=approve_fn)
+            is_error = bool(raw.get("isError")) if isinstance(raw, dict) else False
+            blocks = _normalize_mcp_content(raw.get("content")) if isinstance(raw, dict) else []
+            if not blocks and isinstance(raw, dict):
+                if raw.get("structuredContent") is not None:
+                    text = json.dumps(raw["structuredContent"], ensure_ascii=False, default=str)
+                else:
+                    text = "\n".join(
+                        str(item.get("text", ""))
+                        for item in (raw.get("content") or ())
+                        if isinstance(item, dict) and item.get("type") == "text"
+                    )
+                if len(text) > MAX_RESULT_CHARS:
+                    text = text[: MAX_RESULT_CHARS - 32] + "\n[... output truncated ...]"
+                blocks = [{"type": "text", "text": text}]
+            if callable(self._on_call):
+                try:
+                    self._on_call(server_id, tool_name, arguments, not is_error, raw, None)
+                except Exception:
+                    pass
+            return {"ok": True, "content": blocks, "isError": is_error}
+        except Exception as exc:
+            err = str(exc) or type(exc).__name__
+            if callable(self._on_call):
+                try:
+                    self._on_call(server_id, tool_name, arguments, False, None, err)
+                except Exception:
+                    pass
+            return {"ok": False, "error": err}
+
+    def mcp_server_specs(self) -> list[dict[str, Any]]:
+        """Return one standard ACP v1 stdio `mcpServers` entry per configured connector."""
+        bridge_script = str(Path(__file__).resolve().with_name("mcp_stdio_bridge.py"))
+        specs: list[dict[str, Any]] = []
+        for server_id in sorted(self._servers):
+            # Never collide with Harness's own host bridge name (`harness-host`).
+            exposed_name = f"connector-{server_id}" if server_id.lower().startswith("harness-host") else server_id
+            if self._bridge_file is not None:
+                endpoint_env = [{"name": "HARNESS_BRIDGE_FILE", "value": str(self._bridge_file)}]
+            else:
+                endpoint_env = [
+                    {"name": "HARNESS_BRIDGE_URL", "value": self.url},
+                    {"name": "HARNESS_BRIDGE_TOKEN", "value": self.token},
+                ]
+            specs.append({
+                "name": exposed_name,
+                "command": script_python(),
+                "args": [bridge_script],
+                "env": [
+                    *endpoint_env,
+                    {"name": "HARNESS_BRIDGE_SERVER", "value": server_id},
+                    {"name": "HARNESS_BRIDGE_NAME", "value": exposed_name},
+                    {"name": "PYTHONUTF8", "value": "1"},
+                    {"name": "PYTHONIOENCODING", "value": "utf-8"},
+                ],
+            })
+        return specs
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._revoked.set()
+            clients = list(self._access.values())
+        _cleanup_bridge_file(self._bridge_file, self.token)
+        try:
+            self._httpd.shutdown()
+        except Exception:
+            pass
+        try:
+            self._httpd.server_close()
+        except Exception:
+            pass
+        for access in clients:
+            try:
+                access.close()
+            except Exception:
+                pass

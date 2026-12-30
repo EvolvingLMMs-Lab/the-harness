@@ -22,7 +22,7 @@ from harness_app import update  # noqa: E402
 class FakeServer:
     def __init__(self, directory, busy=(), running=False):
         self.app = SimpleNamespace(directory=Path(directory), settings=Settings(directory))
-        self.life = SimpleNamespace(alive=True, busy=set(busy), executing=lambda: False)
+        self.life = SimpleNamespace(alive=True, busy=set(busy))
         self.background = {"agent": SimpleNamespace(lives={"default": self.life})}
         self._running = running
 
@@ -188,7 +188,6 @@ class PipUpdateTests(TestCase):
     def test_update_upgrades_with_pip_then_the_packages(self):
         done = SimpleNamespace(returncode=0, stdout="99.0.0\n")
         with mock.patch.object(core_update, "bundled", return_value=False), \
-                mock.patch.object(core_update.importlib.util, "find_spec", return_value=object()), \
                 mock.patch.object(core_update.subprocess, "run", return_value=done) as run, \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             self.assertEqual(core_update.main([]), 0)

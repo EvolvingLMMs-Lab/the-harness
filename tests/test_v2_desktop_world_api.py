@@ -25,7 +25,7 @@ class DesktopWorldApiTests(TestCase):
     def test_reads_keep_active_partner_and_cursor_without_impersonation(self):
         read = mock.Mock(return_value={"ok": True, "moments": [], "unread_count": 0})
         with mock.patch.object(host, "_agent", return_value=read) as lookup:
-            query = {"identity": "blue", "viewer": "other", "author_id": "reed", "before": "abc", "limit": "12"}
+            query = {"identity": "blue", "viewer": "other", "before": "abc", "limit": "12"}
             self.assertIs(self.api(self.server, query), read.return_value)
             lookup.assert_called_once_with("moments")
             read.assert_called_once_with(self.server, {**query, "viewer": "owner"})
@@ -45,6 +45,7 @@ class DesktopWorldApiTests(TestCase):
             ("like", {"moment_id": "b", "liked": False}),
             ("comment", {"moment_id": "b", "text": "two"}),
             ("mark_read", {"moment_ids": ["a", "b"]}),
+            ("open_dm", {"moment_id": "b"}),
         ]:
             relay = mock.Mock(return_value={"ok": True, "chat_id": "main", "source_moment_id": "b"})
             with self.subTest(op=op), mock.patch.object(host, "_agent", return_value=relay) as lookup:
@@ -136,3 +137,12 @@ class DesktopWorldApiTests(TestCase):
                 self.assertNotIn("secret", str(answer))
                 if result.get("error") == "browser_object_unavailable":
                     self.assertFalse(answer["available"])
+
+    def test_persona_preserves_public_avatar_metadata_only(self):
+        with TemporaryDirectory() as tmp:
+            public = {"iris_skin": {"id": "sample"}, "iris_mounts": [], "avatar_source": "generated"}
+            row = {"id": "bot", "folder": tmp, "private": "not for display", **public}
+            with mock.patch.object(host, "_identity_row", return_value=row):
+                info = host.api["persona"](self.server, {"identity": "bot"})
+                self.assertEqual({k: info.get(k) for k in public}, public)
+                self.assertNotIn("private", info)

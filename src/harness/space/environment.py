@@ -130,19 +130,22 @@ class SpaceEnvironment:
         kernel_token = secrets.token_hex(16)
         command = [python or sys.executable, "-m", "harness.space.translate", "--worker", endpoint,
                    "--listen", "ws://127.0.0.1:0", "--startup-from-stdin"]
-        from harness.core.procs import ProcessTree
+        from harness.core.procs import ProcessTree, hidden_window_kwargs
         from harness.interpreter import python_launch
         from harness.paths import python_path
 
         # The worker's Python imports the core (and its SDK) as a worker does (paths.import_roots).
         command, env = python_launch(command, {**os.environ, "PYTHONIOENCODING": "utf-8",
                                                "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))})
-        child, child_tree = ProcessTree.start(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+        child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
+                                 start_new_session=os.name != "nt", **hidden_window_kwargs())
+        child_tree = None
         startup = {"owner": key.identity, "tokens": {kernel_token: "kernel"}, "timeout": timeout,
                    **({"episode": episode} if episode else {}),
                    **({"approval_key": approval_key} if approval_key else {}),
                    **({"worker_token": os.environ["HARNESS_WORKER_TOKEN"]} if os.environ.get("HARNESS_WORKER_TOKEN") else {})}
         try:
+            child_tree = ProcessTree(child)
             child.stdin.write((json.dumps(startup) + "\n").encode())
             child.stdin.flush()
             line = child.stdout.readline()
@@ -244,10 +247,6 @@ class SpaceEnvironment:
 
     def verbs(self) -> dict:
         return self.vocabulary().get("verbs") or {}
-
-    def things(self) -> list:
-        """What there is in the space now, as it says it."""
-        return (self._observe([]).get("structure") or {}).get("things") or []
 
     def reset(self, task: str, seed: int) -> Observation:
         """A new episode of `task` with `seed` (the capability episode), its first observation.

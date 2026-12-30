@@ -11,25 +11,13 @@ const STICKERS = [
     ['mochi_pat','贴贴','Pat'], ['neon_peek','偷看','Peek'], ['neon_ship','完成','Done'],
 ]
 const PREFIX = 'sticker-'
-// As a picture it is called what it is, not by the name of its file.
-export const stickerPicture = file => ({ ...file, name:tt('表情', 'Sticker') + '.webp' })
 export const isSticker = file => !!file && String(file.name || '').startsWith(PREFIX) && /\.webp$/.test(file.name)
 
 // A wave is a message of its own, so the partner reads it like any other; the page shows it as a line.
 // The second is what it said before, in conversations that hold it.
 const WAVES = ['👋 向你挥了挥手', '👋 拍了拍你']
 export const WAVE = WAVES[0]
-// In a room one can be to a member: it begins with that mention.
-const waved = text => { const [, to = '', words] = String(text || '').match(/^(?:@([\w-]+) )?(.*)$/s); return WAVES.includes(words) ? { to } : null }
-export const isWave = m => !!waved(m.text)
-// Who waved to whom, in the words of the list and of the conversation. `t`: the conversation; `nameOf`: of a message's sender.
-export function waveText(m, t, nameOf) {
-    const { to } = waved(m.text), name = to && nameOf({ sender:to }), everyone = t.group && !to
-    if (m.mine) return everyone ? tt('你向大家挥了挥手', 'You waved to everyone') : tt(`你向${name || t.name}挥了挥手`, `You waved to ${name || t.name}`)
-    const who = nameOf(m)
-    return everyone ? tt(`${who}向大家挥了挥手`, `${who} waved to everyone`)
-        : to && to !== 'owner' ? tt(`${who}向${name}挥了挥手`, `${who} waved to ${name}`) : tt(`${who}向你挥了挥手`, `${who} waved to you`)
-}
+export const isWave = m => WAVES.includes(m.text)
 
 const base64 = blob => new Promise((resolve, reject) => {
     const reader = new FileReader()

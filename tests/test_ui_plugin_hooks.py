@@ -6,7 +6,7 @@ Covers:
 - `tui.settings.settings_rows` respecting `surfaces` filtering without hardcoding package keys
 - `extensions.ui_plugins()` path-traversal rejection and live HTTP `/api/app/settings` `ui_plugins`
 - `extensions.chat_commands()` + `terminal.find()` + `terminal.all_commands()` + `tui.chat` dispatch/completions
-  + `extensions.public_chat_commands()`
+  + `harness_agent.identity.commands.discover()` unified slash catalog
 - `extensions.tui_start(chat)` hook invocation
 - `host.http.STATIC_TYPES` media MIME coverage
 """
@@ -28,7 +28,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "packages" / "agent"))
 
-from helpers import in_language
 from harness import extensions, paths as harness_paths, settings as harness_settings, terminal
 from harness.host import http as host_http
 from harness.host.tasks import TaskHost, TaskServer
@@ -219,7 +218,7 @@ class GenericUiPluginHooksTest(unittest.TestCase):
         except ModuleNotFoundError:
             tui_settings = None
         if tui_settings is not None:
-            rows = tui_settings.settings_rows(desc2, saved)
+            rows = tui_settings.settings_rows(desc2, saved, lang="en")
             names = {row["name"] for row in rows}
             self.assertIn("demo_ext.theme", names)
             self.assertNotIn("demo_ext.audio", names)
@@ -289,17 +288,23 @@ class GenericUiPluginHooksTest(unittest.TestCase):
         self.assertIsNone(terminal.find("deskonly"))
         self.assertEqual(terminal.find("help")[1].note, terminal.COMMANDS["help"].note)
 
-        # The app is given those that it can show, but for names of its own.
-        by_name = {row["name"]: row for row in extensions.public_chat_commands(surface="app")}
-        self.assertEqual((by_name["demoext"]["aliases"], "deskonly" in by_name, "stats" in by_name), (["de"], True, False))
+        # Agent unified slash catalog includes app-visible commands cleanly and blocks built-in alias collisions.
+        from harness_agent.identity import commands as agent_commands
+
+        catalog = agent_commands.discover(identity=SimpleNamespace(directory=self.tmp / "identity"))
+        by_name = {row["name"]: row for row in catalog}
+        self.assertIn("demoext", by_name)
+        self.assertIn("deskonly", by_name)
+        self.assertNotIn("stats", by_name)
+        self.assertEqual(by_name["demoext"]["aliases"], ["de"])
+        self.assertEqual(by_name["demoext"]["source"], "package")
 
         # tui_start hook fires cleanly.
         import demo_cmd_ext.host as ext_host
 
         ext_host.STARTED.clear()
         ext_host.INVOKED.clear()
-        fake_chat = type("FakeChat", (), {"tag": "real-tty", "notes": [], "offered": lambda self: terminal.all_commands(),
-                                          "note": lambda self, msg, *_: self.notes.append(msg)})()
+        fake_chat = type("FakeChat", (), {"tag": "real-tty", "notes": [], "note": lambda self, msg, *_: self.notes.append(msg)})()
         extensions.tui_start(fake_chat)
         self.assertEqual(ext_host.STARTED, ["real-tty"])
 
@@ -319,7 +324,8 @@ class GenericUiPluginHooksTest(unittest.TestCase):
             stub_chat = SimpleNamespace(conversation=None, host=fake_host)
             vals = Chat.settings_values(stub_chat)
             self.assertEqual(vals["demo_ext"]["theme"], "nord")
-            self.assertEqual([in_language(language, Chat.language, stub_chat) for language in ("zh", "en")], ["zh", "en"])
+            stub_chat.settings_values = lambda: vals
+            self.assertEqual(Chat.language(stub_chat), "zh")
 
             # Synchronous exceptions inside a package TUI command are reported via chat.problem() cleanly
             reported = []

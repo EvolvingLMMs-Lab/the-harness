@@ -10,7 +10,7 @@ class can be listed, added, removed and tested.
                        one for one word, as the first run does (onboarding.tryout).
 
 The other two classes belong to an agent identity and are the agent package's: chat channels
-(/api/agent/channels).
+(/api/agent/channels) and skill sources (/api/agent/skill_sources).
 
 These functions are the Python API (harness.sdk.connectors), what harness mcp and harness
 agents call, and what the host's routes /api/app/mcp and /api/app/agents answer with.
@@ -494,50 +494,42 @@ def mcp_test(name: str, directory=None) -> dict:
     return found
 
 
-def mcp_client(name: str, directory=None, *, log=None, seconds=60.0):
-    """A session with a server, which begins with the first request (services/mcp.McpSession). `log`: the
-    file for what a command writes besides its answers."""
+def _probe(name: str, directory=None) -> list:
+    """The tools the server lists when connected to once."""
     from ..services.connectors import configured_servers
-    from ..services.mcp import McpClient
+    from ..services.mcp import McpClient, McpError
 
     settings, credentials = _settings(directory)
     record = _record(settings, name)
-    config = configured_servers(
-        {"connectors": [{**record, "enabled": True}]},
-        credentials,
-        include_on_demand=True,
-    )[name]
-    seconds = min(float(config.get("timeout_seconds", 60)), seconds)
-    from ..services import mcp_oauth
-
-    if record.get("auth") == "oauth" and not mcp_oauth.state(name, credentials)["signed_in"]:
-        raise Problem(f"{name} is not signed in", f"sign in to it: Sign in in the app, or the-harness mcp "
-                      f"login {name}", code="mcp_signin")
-    if config.get("command"):
-        import tempfile
-
-        from ..core import user_env
-        from ..services.mcp_stdio import StdioServer
-
-        if user_env.which(config["command"]) is None and not Path(config["command"]).is_file():
-            raise Problem(f"{name}: the command {config['command']!r} is not on this computer",
-                          "install it, or give its full path", code="mcp_command")
-        log = Path(log) if log else Path(tempfile.mkdtemp(prefix="harness-mcp-test-")) / "server.log"
-        return StdioServer([config["command"], *config.get("args", [])], config.get("env", {}), log,
-                           cwd=config.get("cwd"), timeout=seconds)
-    return McpClient(config["url"], timeout=seconds, headers=config.get("headers"),
-                     auth=mcp_oauth.Bearer(name, credentials) if record.get("auth") == "oauth" else None)
-
-
-def _probe(name: str, directory=None) -> list:
-    """The tools the server lists when connected to once."""
-    from ..services.mcp import McpError
-
-    settings, _ = _settings(directory)
-    record = _record(settings, name)
     client = None
     try:
-        client = mcp_client(name, directory)
+        config = configured_servers(
+            {"connectors": [{**record, "enabled": True}]},
+            credentials,
+            include_on_demand=True,
+        )[name]
+        seconds = min(float(config.get("timeout_seconds", 60)), 60.0)
+        from ..services import mcp_oauth
+
+        if record.get("auth") == "oauth" and not mcp_oauth.state(name, credentials)["signed_in"]:
+            raise Problem(f"{name} is not signed in", f"sign in to it: Sign in in the app, or the-harness mcp "
+                          f"login {name}", code="mcp_signin")
+        if config.get("command"):
+            import shutil
+            import tempfile
+
+            from ..core import user_env
+            from ..services.mcp_stdio import StdioServer
+
+            if user_env.which(config["command"]) is None and not Path(config["command"]).is_file():
+                raise Problem(f"{name}: the command {config['command']!r} is not on this computer",
+                              "install it, or give its full path", code="mcp_command")
+            log = Path(tempfile.mkdtemp(prefix="harness-mcp-test-")) / "server.log"
+            client = StdioServer([config["command"], *config.get("args", [])], config.get("env", {}), log,
+                                 cwd=config.get("cwd"), timeout=seconds)
+        else:
+            client = McpClient(config["url"], timeout=seconds, headers=config.get("headers"),
+                               auth=mcp_oauth.Bearer(name, credentials) if record.get("auth") == "oauth" else None)
         return client.tools()
     except Problem:
         raise
@@ -681,7 +673,7 @@ def agents(*, registry: bool = False, directory=None, wait: bool = True) -> list
             continue
         known = rows.get(row["provider"], {})
         rows[row["provider"]] = {"id": row["provider"], "name": row["name"].removeprefix("custom/"), "kind": "acp",
-                                 "source": known["source"] if known and not row.get("command", True) else "found",
+                                 "source": known.get("source") if known.get("source") == "custom" else "found",
                                  "state": "connected" if known.get("state") == "connected" else "found",
                                  "version": known.get("version"),
                                  **({"installed_version": known.get("installed_version")} if known.get("installed_version") else {}),
@@ -696,13 +688,11 @@ def agent_add(name: str, argv=None, *, env=()) -> dict:
     """Connect an agent: with `argv`, a command of your own that speaks ACP (named `name`:
     it becomes acp:custom/<name>); without, the ACP Registry's agent `name`, whose pinned
     adapter is installed. {id}."""
-    from .. import onboarding
-
     name = str(name or "").strip().removeprefix("acp:")
     try:
         if argv:
             return {"id": _hook("agent_add")(name, list(argv), list(env or ()))}
-        onboarding.prepare_agent(f"acp:{name}", lambda message: None)
+        _hook("agent_ready")(f"acp:{name}", None)
         return {"id": f"acp:{name}"}
     except Problem:
         raise
@@ -754,14 +744,6 @@ def agent_sign_in(identifier: str, method=None, log=None):
     from .. import onboarding
 
     return onboarding.sign_in(_agent_id(identifier), method, log)
-
-
-def agent_sign_in_stop(identifier: str) -> dict:
-    """End the sign-in to an agent that waits for its user."""
-    from .. import onboarding
-
-    onboarding.stop_sign_in(_agent_id(identifier))
-    return {"stopped": True}
 
 
 def _agent_id(identifier: str) -> str:

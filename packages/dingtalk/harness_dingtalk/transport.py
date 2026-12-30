@@ -173,9 +173,9 @@ class Stream:
                     connected = self._clock()
                     online(True)
                     await read_connection(socket, receive)
-            except (Rejected, DeliveryUnknown, OSError, WebSocketException, TimeoutError) as error:
+            except (Rejected, DeliveryUnknown, OSError, WebSocketException, TimeoutError):
                 # Exceptions from network libraries can include a ticket or signed URL.
-                connection_failed(refused=isinstance(error, Rejected))
+                connection_failed()
             finally:
                 online(False)
             if connected is not None and self._clock() - connected >= 30:

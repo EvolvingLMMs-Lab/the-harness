@@ -1,156 +1,406 @@
-// What the agent did for a conversation, step by step (/api/agent/steps): in the transcript a row for each time it did something, closed once that is over, with
-// a row for each step when it is opened, and for a step what came of it. What it says there is a message and no step.
-import { stepText, stepWords, stepsDone, tookText, workText } from './agent_text.js'
-import { esc, tt, when, word } from './i18n.js'
-import { icon } from './icons.js'
+// Single source of truth for structured tool-step, live-status, and checkpoint formatting.
+// Consumed by both chat.js (conversation feed) and timeline.js (trajectory panel) so the
+// same event never renders with divergent verbs, badges, command previews, or formatting.
+import { esc, tt } from './i18n.js'
 
-export const IN_PROGRESS = 'in progress'
-const SHOWN = 100 // steps of a work that are drawn at first, the last ones
-const FOLDED = 12 // lines of what a step gave that are seen at first
-const GLYPH = { read: 'file', search: 'search', edit: 'edit', execute: 'terminal', web: 'link', browser: 'browser', memory: 'context', chat: 'chat', calendar: 'calendar', tasks: 'check',
-    moments: 'image', showcase: 'star', app: 'plugins', behavior_tree: 'branch', other: 'command' }
-
-const isOver = (work) => work.state !== IN_PROGRESS
-const waits = (step) => step.state === IN_PROGRESS || step.state === 'waiting'
-// Whether nothing can become of it any more.
-export const settled = (work) => isOver(work) && !work.steps.some(waits)
-// Whether there is something to say of it besides its messages.
-export const isShown = (work) => !!(stepsDone(work).length || work.not_recorded || !['done', IN_PROGRESS].includes(work.state))
-
-const recordOf = (step) => Number(step.step.split('.')[0])
-
-// What to ask for so that the works that are held are as they are now: those to which something was added since, and of the first that is not over only the steps from the first on that can change.
-export function toAsk(works) {
-    const next = Math.max(0, ...works.flatMap((one) => [one.work, one.steps.length ? recordOf(one.steps[one.steps.length - 1]) : 0])) + 1
-    const first = works.find((one) => !settled(one))
-    if (!first) return { record: next }
-    const changes = first.steps.findIndex(waits), after = first.steps[(changes < 0 ? first.steps.length : changes) - 1]
-    return { record: first.work, ...(after ? { work: first.work, after: after.step } : {}) }
+export function clipSingleLine(text, limit = 84) {
+    const one = String(text || '').replace(/\s+/g, ' ').trim()
+    return one.length > limit ? one.slice(0, limit - 1) + '…' : one
 }
 
-// The works that are held with those that were given for `asked`. One that is not given although it was asked for is no more.
-export function withGiven(works, given, { record = Infinity } = {}) {
-    const held = new Map(works.map((one) => [one.work, one]))
-    for (const work of held.keys()) if (work >= record) held.delete(work)
-    for (const { after, ...one } of given) {
-        const before = after ? works.find((work) => work.work === one.work)?.steps || [] : []
-        held.set(one.work, { ...one, steps: [...before.slice(0, before.findIndex((step) => step.step === after) + 1), ...one.steps] })
+export function baseNameOf(path) {
+    const clean = String(path || '').trim()
+    if (!clean) return ''
+    const parts = clean.split(/[\\/]/).filter(Boolean)
+    return parts.length ? parts[parts.length - 1] : clean
+}
+
+export function formatCmd(cmd) {
+    if (Array.isArray(cmd)) {
+        return cmd.map((part) => {
+            const s = String(part ?? '')
+            return /\s/.test(s) && !/^["'].*["']$/.test(s) ? JSON.stringify(s) : s
+        }).join(' ')
     }
-    return [...held.values()].sort((a, b) => a.work - b.work)
+    return String(cmd || '')
 }
 
-// ── drawing ──
-// `opened`, a Map of a conversation: by "work <number>" whether the person opened or closed it, by "all <number>" whether all its steps are drawn,
-// by "step <name>" null or all that is known of the step ({} until it is read, or its `problem`), by "whole <name>" whether all of what it gave is seen.
-const isOpen = (work, opened) => opened.get(`work ${work.work}`) ?? !isOver(work)
-const timer = (since) => (since ? `<span class="tk" data-since="${since}"></span>` : '')
-const spinning = '<span class="spin"></span>'
+const GENERIC_SKILL_WORDS = new Set([
+    'run', 'start', 'execute', 'command', 'run command', 'shell', 'bash', 'terminal', 'run_command', 'start_process',
+    'read', 'read file', 'read_file', 'edit', 'edit file', 'edit_file', 'write', 'write file', 'write_file',
+    'create', 'create file', 'delete', 'search', 'web_search', 'tool', 'skill',
+    '运行', '运行命令', '读取', '读取文件', '编辑', '编辑文件', '写入', '新建', '搜索', '步骤',
+])
 
-function resultHtml(step, known, opened) {
-    if (known.problem) return `<p class="c-failed">${esc(known.problem)}</p>`
-    if (!known.record) return `<p>${spinning}</p>`
-    const { kind, failed } = stepText(step), files = step.why === 'no file' ? [] : step.files || []
-    const text = [stepWords(known), kind === 'edit' ? '' : known.output || ''].filter(Boolean).join('\n\n').replace(/\s+$/, '')
-    const lines = text ? text.split('\n') : [], whole = opened.get(`whole ${step.step}`) || lines.length <= FOLDED
-    const shown = whole ? lines : kind === 'execute' ? lines.slice(-FOLDED) : lines.slice(0, FOLDED) // what a command came to is at its end
-    const took = known.seconds >= 0.05 ? tookText(known.seconds) : '', code = known.exit_code == null ? '' : word('command', 'ended', { code: known.exit_code })
-    const about = [known.time ? when(known.time) : '', took, failed ? '' : code].filter(Boolean).join(' · ')
-    return files.map((file) => `<button type="button" class="did-file" data-act="open-file" data-path="${esc(file.path)}" title="${esc(file.path)}">${icon('file', 13)}<span>${esc(file.name)}</span>`
-        + `${file.change ? `<small>${esc(word('step', { created: 'create', changed: 'edit', removed: 'delete' }[file.change]))}</small>` : ''}</button>`).join('')
-        + (failed && known.reason && !known.why && !text.includes(known.reason) ? `<p class="c-failed">${esc(known.reason)}</p>` : '')
-        + (text ? `<pre tabindex="0">${esc(shown.join('\n'))}</pre>` : kind === 'execute' && !waits(known) ? `<p>${tt('无输出', 'No output')}</p>` : '')
-        + (known.left_out ? `<p>${esc(word('step', 'left out', { count: known.left_out }))}</p>` : '')
-        + `<div class="did-foot"><span>${esc(about)}</span>`
-        + (lines.length > FOLDED ? `<button type="button" data-act="step-whole" data-arg="${esc(step.step)}" aria-expanded="${whole}">${whole ? tt('收起', 'Show less') : esc(tt(`全部 ${lines.length} 行`, `All ${lines.length} lines`))}</button>` : '')
-        + `<button type="button" data-act="step-copy" data-arg="${esc(step.step)}">${icon('copy', 12)}${esc(word('step', 'copy'))}</button></div>`
+export function isGenericSkillWord(text) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim().toLowerCase()
+    return !clean || GENERIC_SKILL_WORDS.has(clean)
 }
 
-function stepHtml(step, opened) {
-    const { kind, verb, object, outcome, failed } = stepText(step), known = opened.get(`step ${step.step}`), id = esc(step.step)
-    const command = kind === 'execute' && known && (step.arguments?.command || step.input?.command), about = typeof command === 'string' ? command : object
-    return `<div class="did${known ? ' open' : ''}${failed ? ' failed' : ''}" data-step="${id}">`
-        + `<button type="button" data-act="step-toggle" data-arg="${id}" aria-expanded="${!!known}" title="${esc([verb, object].filter(Boolean).join(' '))}">`
-        + `<span class="did-i">${step.state === IN_PROGRESS ? spinning : icon(failed ? 'alert' : GLYPH[kind], 13)}</span><span class="did-v">${esc(verb)}</span>`
-        + `${about ? `<code>${esc(about)}</code>` : ''}<span class="did-o">${esc(outcome)}</span>${step.state === IN_PROGRESS ? timer(step.time) : ''}</button>`
-        + `${known ? `<div class="did-more">${resultHtml(step, known, opened)}</div>` : ''}</div>`
-}
-
-// What a wake that goes on is at: a step, or that it works.
-export function nowText(live, stopping = false) {
-    const step = live?.step && stepText(live.step)
-    return stopping ? tt('正在停止…', 'Stopping…') : step ? [step.verb, step.object].filter(Boolean).join(' ') : word('step', 'working')
-}
-// The row that turns while a wake goes on: that, and since when.
-export function nowHtml(live, stopping = false, cls = 'pe think') {
-    return `<div class="${cls}${stopping ? ' stopping' : ''}" data-now role="status">${spinning}<span class="t">${esc(nowText(live, stopping))}</span>${stopping ? '' : timer(Number(live?.step ? live.step.time : live?.since) || 0)}</div>`
-}
-
-// One work. `live` is what goes on for the conversation; with `last` the last row of this work says what that does. With `told` a card below says why it
-// failed: what its model said is seen once it is opened.
-export function workHtml(work, opened = new Map(), { live = null, stopping = false, last = false, told = false } = {}) {
-    const open = isOpen(work, opened), { text, state, reason } = workText(work), bad = work.state === 'failed'
-    const steps = stepsDone(work).filter((one) => !(live?.step && one.step === live.step.step))
-    const from = !open || opened.get(`all ${work.work}`) ? 0 : Math.max(0, steps.length - SHOWN)
-    return `<div class="pe work${open ? ' open' : ''}${bad ? ' failed' : ''}" data-work="${work.work}">`
-        + `<button type="button" class="work-head" data-act="work-toggle" data-arg="${work.work}" aria-expanded="${open}">${icon('right', 12)}`
-        + `${state ? `<b>${esc(state)}</b>` : ''}<span>${esc(text)}</span>${reason && !told ? `<small title="${esc(reason)}">${esc(reason)}</small>` : ''}</button>`
-        + (!open ? '' : `<div class="work-steps">${from ? `<button type="button" class="did-earlier" data-act="work-all" data-arg="${work.work}" data-step="earlier">${esc(word('step', 'earlier', { count: from }))}</button>` : ''}`
-            + `${steps.slice(from).map((one) => stepHtml(one, opened)).join('')}${last ? nowHtml(live, stopping, 'did think') : ''}${reason && told ? `<p class="c-failed">${esc(reason)}</p>` : ''}</div>`)
-        + `</div>`
-}
-
-// The rows of the works, {time, ended, work, open, html(given)}; those of which there is nothing to say have none.
-export const rows = (works, opened) => works.filter(isShown).map((work) => ({ time: work.time, ended: work.ended, work: work.work, open: isOpen(work, opened), html: (now) => workHtml(work, opened, now) }))
-
-// The requests that a step of these was, "<object>#<number>": these are not shown once more beside it.
-export const requested = (works) => new Set(works.flatMap((work) => work.steps.map((one) => one.asked)).filter(Boolean))
-
-// ── drawing anew ──
-// A row changes in place: what is the same stays, with the reading position in it and the keyboard on it, and what turns goes on turning.
-const same = (now, next) => now.isEqualNode(next)
-function patchTurning(now, next) {
-    now.className = next.className
-    const [a, b] = [now, next].map((el) => el.querySelector('.t'))
-    if (a.textContent !== b.textContent) a.textContent = b.textContent
-    const [c, d] = [now, next].map((el) => el.querySelector('[data-since]'))
-    if (c && d) c.setAttribute('data-since', d.getAttribute('data-since'))
-    else if (d) now.append(d)
-    else c?.remove()
-}
-const isTurning = (el) => el.hasAttribute('data-now')
-
-export function patchRow(now, next) {
-    if (isTurning(now) && isTurning(next)) {
-        patchTurning(now, next)
-        now.classList.add('still')
-        return true
+export function cleanRunPreview(cmdFull, fallback = '', limit = 84) {
+    let raw = String(cmdFull || '').trim()
+    // Strip redundant leading "Run " / "Start " / "Execute " / "$ " prefix when a step falls back to its label.
+    raw = raw.replace(/^(?:Run|Start|Execute|\$)\s+/i, '').trim()
+    if (!raw || isGenericSkillWord(raw)) {
+        const fb = String(fallback || '').replace(/^(?:Run|Start|Execute|\$)\s+/i, '').trim()
+        return fb && !isGenericSkillWord(fb) ? clipSingleLine(fb, limit) : ''
     }
-    if (!now.dataset.work || now.dataset.work !== next.dataset.work) return false
-    now.className = `${next.className} still`
-    const [head, headNext] = [now, next].map((el) => el.querySelector('.work-head'))
-    if (!same(head, headNext)) {
-        head.innerHTML = headNext.innerHTML
-        head.setAttribute('aria-expanded', headNext.getAttribute('aria-expanded'))
+    // Inline python -c "..." with a leading # comment: surface the human intent comment.
+    const pyComment = raw.match(/(?:^|\s)(?:"[^"]*python[^"]*"|[^\s]*python(?:\d+(?:\.\d+)*)?(?:\.exe)?)\s+-c\s+["']?\s*(?:\\r?\\n|\r?\n)*#\s*((?:(?!\\r|\\n)[^\r\n"'])+)/i)
+    if (pyComment && pyComment[1] && pyComment[1].trim().length >= 3) {
+        return clipSingleLine(`python: ${pyComment[1].trim()}`, limit)
     }
-    const [list, listNext] = [now, next].map((el) => el.querySelector('.work-steps'))
-    if (!list || !listNext) {
-        list?.remove()
-        if (listNext) now.append(listNext)
-        return true
+    // Strip verbose absolute executable paths (e.g. C:\Users\...\python.exe -> python).
+    let simplified = raw.replace(
+        /^(?:"(?:[A-Za-z]:\\|\/)[^"]*?[\\/]([^\\/"']+?)(?:\.exe)?"|(?:[A-Za-z]:\\|\/)[^\s]*?[\\/]([^\s\\/]+?)(?:\.exe)?)(?=\s|$)/i,
+        (_, qName, bareName) => qName || bareName || '',
+    )
+    // Unwrap powershell -NoProfile -Command "..." wrappers to show the inner command.
+    const psInner = simplified.match(/^(?:powershell|pwsh)(?:\.exe)?\s+(?:-[a-z]+\s+)*-(?:c|command)\s+["']?(.+?)["']?$/i)
+    if (psInner && psInner[1]) simplified = psInner[1]
+    return clipSingleLine(simplified || raw, limit)
+}
+
+const PY_BOILERPLATE_ASSIGN_RE = /^[a-zA-Z_]\w*\s*=\s*(?:[rRbBuUfF]{0,2}["'][^"']*["']|(?:os\.path\.join|pathlib\.Path|Path)\([^)]*\))\s*$/
+
+export function summarizePythonCode(code, fallback = '', limit = 72) {
+    const src = String(code || '').trim()
+    if (!src) return clipSingleLine(String(fallback || '').split('\n')[0], limit)
+    const lines = src.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    if (!lines.length) return clipSingleLine(String(fallback || '').split('\n')[0], limit)
+
+    // 1. Prefer a meaningful leading/inline section comment (e.g. "# Update i18n keys" or "# --- i18n.js ---").
+    for (let i = 0; i < Math.min(lines.length, 8); i++) {
+        const line = lines[i]
+        if (!line.startsWith('#')) continue
+        const cleaned = line.replace(/^#+\s*/, '').replace(/^[-=*#\s]+|[-=*#\s]+$/g, '').trim()
+        if (cleaned.length >= 3) return clipSingleLine(cleaned, limit)
     }
-    const key = (el) => (isTurning(el) ? 'now' : el.dataset.step), held = new Map([...list.children].map((el) => [key(el), el]))
-    let at = list.firstElementChild
-    for (const el of [...listNext.children]) {
-        const old = held.get(key(el))
-        held.delete(key(el))
-        if (old && isTurning(el)) patchTurning(old, el)
-        const keep = old && (isTurning(el) || same(old, el)) ? old : el
-        if (keep === at) at = at.nextElementSibling
-        else {
-            if (old && keep !== old) { if (old === at) at = at.nextElementSibling; old.remove() }
-            list.insertBefore(keep, at)
+
+    // 2. Surface explicit subprocess command list (e.g. subprocess.run(["npm", "run", "build"])).
+    const subMatch = src.match(/subprocess\.(?:run|Popen|check_output|check_call|call)\(\s*\[([^\]]+)\]/)
+    if (subMatch && subMatch[1]) {
+        const parts = [...subMatch[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1].trim()).filter(Boolean)
+        if (parts.length) return clipSingleLine(parts.join(' '), limit)
+    }
+
+    // 3. Pick the first substantive statement, skipping imports and boilerplate path/string assignments.
+    let firstNonImport = ''
+    for (const line of lines) {
+        if (line.startsWith('#')) continue
+        if (/^(?:import|from)\s+/.test(line)) continue
+        if (!firstNonImport) firstNonImport = line
+        if (PY_BOILERPLATE_ASSIGN_RE.test(line)) continue
+        if (/^(?:def|class)\s+/.test(line)) continue
+        return clipSingleLine(line, limit)
+    }
+    return clipSingleLine(firstNonImport || String(fallback || '').split('\n')[0] || lines[0], limit)
+}
+
+export function fileExtOf(path) {
+    const base = baseNameOf(path)
+    const dot = base.lastIndexOf('.')
+    return dot > 0 && dot < base.length - 1 ? base.slice(dot + 1).toLowerCase().slice(0, 4) : ''
+}
+
+export function fileExtTone(ext) {
+    if (['js', 'mjs', 'cjs', 'jsx'].includes(ext)) return 'js'
+    if (['ts', 'tsx'].includes(ext)) return 'ts'
+    if (ext === 'py') return 'py'
+    if (['css', 'scss', 'less'].includes(ext)) return 'css'
+    if (['md', 'markdown', 'mdx'].includes(ext)) return 'md'
+    if (['json', 'jsonc', 'jsonl', 'toml', 'yaml', 'yml'].includes(ext)) return 'data'
+    if (['sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd'].includes(ext)) return 'sh'
+    if (['rs', 'go', 'c', 'cpp', 'h', 'java'].includes(ext)) return 'code'
+    return 'file'
+}
+
+export function fileExtBadgeHtml(path) {
+    const ext = fileExtOf(path)
+    return ext ? `<span class="ts-ext is-${esc(fileExtTone(ext))}">${esc(ext.toUpperCase())}</span>` : ''
+}
+
+export function skillCategory(skill) {
+    const sk = String(skill || '').trim().toLowerCase()
+    if (!sk) return ''
+    if (sk === 'read' || sk === 'read_file' || sk.endsWith('.read') || sk.endsWith('.read_file')) return 'read'
+    if (sk === 'write' || sk === 'write_file' || sk === 'edit' || sk === 'edit_file'
+        || sk.endsWith('.write') || sk.endsWith('.write_file') || sk.endsWith('.edit') || sk.endsWith('.edit_file')) return 'write'
+    if (sk === 'run' || sk === 'start' || sk === 'run_command' || sk === 'start_process'
+        || sk === 'shell' || sk === 'bash' || sk.endsWith('.run') || sk.endsWith('.start')) return 'run'
+    if (sk === 'web_search' || sk === 'search' || sk.endsWith('.web_search') || sk.endsWith('.search')) return 'web_search'
+    if (sk === 'fetch' || sk === 'navigate' || sk.startsWith('browser')
+        || ['click', 'type', 'screenshot', 'scroll', 'open_url', 'snapshot', 'hover', 'press'].includes(sk)) return 'browser'
+    if (sk === 'mcp' || sk.startsWith('mcp.') || sk.startsWith('mcp:')) return 'mcp'
+    return 'other'
+}
+
+export function readPathOf(s) {
+    const a = s && s.args && typeof s.args === 'object' ? s.args : {}
+    const r = s && s.result && typeof s.result === 'object' ? s.result : {}
+    return String(a.path || a.file || r.path || '').trim()
+}
+
+export function readRangeInfo(s) {
+    const a = s && s.args && typeof s.args === 'object' ? s.args : {}
+    const r = s && s.result && typeof s.result === 'object' ? s.result : {}
+    const startLine = r.start_line ?? a.start_line ?? null
+    const endLine = r.end_line ?? a.end_line ?? null
+    if (startLine != null) {
+        const sNum = Number(startLine), eNum = endLine != null ? Number(endLine) : sNum
+        const span = Number.isFinite(sNum) && Number.isFinite(eNum) && eNum !== sNum ? `#L${sNum}-${eNum}` : `#L${startLine}`
+        return { startLine: Number.isFinite(sNum) ? sNum : null, endLine: Number.isFinite(eNum) ? eNum : null, text: span }
+    }
+    const off = r.offset ?? a.offset
+    const nxt = r.next_offset
+    const bytes = r.bytes
+    if (typeof off === 'number' && typeof nxt === 'number' && nxt >= off) {
+        return { startLine: null, endLine: null, offset: off, endOffset: nxt, text: `${off}–${nxt} B` }
+    }
+    if (typeof bytes === 'number') {
+        return { startLine: null, endLine: null, offset: typeof off === 'number' ? off : 0, endOffset: (typeof off === 'number' ? off : 0) + bytes, text: `${bytes} B` }
+    }
+    return { startLine: null, endLine: null, text: '' }
+}
+
+export function localizeStatusLabel(raw) {
+    const text = String(raw || '').trim()
+    if (!text) return ''
+    const low = text.toLowerCase().replace(/\.{3}$|…$/, '').trim()
+    if (low === 'preparing workspace' || low === 'preparing the workspace') return tt('正在准备工作区…', 'Preparing workspace…')
+    if (low === 'connecting to ssh') return tt('正在连接 SSH…', 'Connecting to SSH…')
+    if (low === 'checking workspace') return tt('正在检查工作区…', 'Checking workspace…')
+    return text
+}
+
+export function formatCheckpointSummary(cp) {
+    if (!cp) return ''
+    if (typeof cp === 'string') return clipSingleLine(cp, 48)
+    if (typeof cp === 'object') {
+        if (cp.sha) {
+            const shortSha = String(cp.sha).trim().slice(0, 7)
+            if (shortSha) return `${tt('快照', 'Snapshot')} ${shortSha}`
+        }
+        const name = cp.label || cp.name || cp.id || ''
+        if (name && typeof name === 'string') return clipSingleLine(name, 48)
+        return tt('工作区快照', 'Workspace snapshot')
+    }
+    return ''
+}
+
+// Unified semantic descriptor for any task_step record across chat feed and trajectory panel.
+export function describeStep(step) {
+    const s = step && typeof step === 'object' ? step : {}
+    const a = s.args && typeof s.args === 'object' ? s.args : {}
+    const r = s.result && typeof s.result === 'object' ? s.result : {}
+    const kind = String(s.kind || 'step').trim()
+    const errText = String(r.error || r.message || s.error || '').trim()
+
+    if (kind === 'thought') {
+        return {
+            category: 'thought',
+            verb: tt('思考', 'Thought'),
+            target: clipSingleLine(s.text || '', 72),
+            path: '',
+            startLine: null,
+            meta: '',
+            exitCode: null,
+            added: null,
+            removed: null,
+            error: '',
+            badgeHtml: '',
         }
     }
-    for (const el of held.values()) el.remove()
-    return true
+
+    if (kind === 'cell') {
+        const num = s.number != null ? `#${s.number}` : ''
+        return {
+            category: 'cell',
+            verb: num ? `Python ${num}` : 'Python',
+            target: clipSingleLine(s.code || s.label || tt('执行代码', 'Run cell'), 72),
+            path: '',
+            startLine: null,
+            meta: '',
+            exitCode: null,
+            added: null,
+            removed: null,
+            error: errText || (s.status && s.status !== 'ok' && s.status !== 'finished' ? String(s.status) : ''),
+            badgeHtml: '',
+        }
+    }
+
+    if (kind === 'error') {
+        return {
+            category: 'error',
+            verb: tt('错误', 'Error'),
+            target: clipSingleLine(s.label || errText || tt('出错', 'Error'), 80),
+            path: '',
+            startLine: null,
+            meta: '',
+            exitCode: null,
+            added: null,
+            removed: null,
+            error: errText || String(s.label || ''),
+            badgeHtml: '',
+        }
+    }
+
+    const cat = skillCategory(s.skill)
+    if (cat === 'read') {
+        const path = readPathOf(s)
+        const base = baseNameOf(path)
+        const range = readRangeInfo(s)
+        const fallbackTitle = String(a.title || s.label || '').replace(/^Read\s+/i, '').trim()
+        const target = base || (fallbackTitle && !isGenericSkillWord(fallbackTitle) ? clipSingleLine(fallbackTitle, 72) : '')
+        return {
+            category: 'read',
+            verb: target ? tt('读取', 'Read') : tt('读取文件', 'Read file'),
+            target,
+            path,
+            startLine: range.startLine,
+            meta: range.text,
+            exitCode: null,
+            added: null,
+            removed: null,
+            error: errText,
+            badgeHtml: path ? fileExtBadgeHtml(path) : '',
+        }
+    }
+
+    if (cat === 'write') {
+        const path = String(a.path || a.file || r.path || '').trim()
+        const base = baseNameOf(path)
+        const verb = r.created === true ? tt('新建', 'Create') : tt('编辑', 'Edit')
+        const fallbackTitle = String(a.title || s.label || '').replace(/^(?:Write|Edit|Create|Delete)\s+/i, '').trim()
+        const target = base || (fallbackTitle && !isGenericSkillWord(fallbackTitle) ? clipSingleLine(fallbackTitle, 72) : '')
+        const added = typeof r.added === 'number' ? r.added : null
+        const removed = typeof r.removed === 'number' ? r.removed : null
+        let meta = ''
+        if (added !== null || removed !== null) {
+            meta = [added !== null ? `+${added}` : '', removed !== null ? `-${removed}` : ''].filter(Boolean).join(' ')
+        } else if (typeof r.lines === 'number') {
+            meta = tt(`${r.lines} 行`, `${r.lines} lines`)
+        }
+        return {
+            category: 'write',
+            verb: target ? verb : (r.created === true ? tt('新建文件', 'Create file') : tt('编辑文件', 'Edit file')),
+            target,
+            path,
+            startLine: null,
+            meta,
+            exitCode: null,
+            added,
+            removed,
+            error: errText,
+            badgeHtml: path ? fileExtBadgeHtml(path) : '',
+        }
+    }
+
+    if (cat === 'run') {
+        const cmdFull = formatCmd(a.command ?? a.cmd ?? r.command ?? a.title ?? '')
+        const preview = cleanRunPreview(cmdFull, s.label || '', 76)
+        const exitCode = typeof r.exit_code === 'number' ? r.exit_code : null
+        return {
+            category: 'run',
+            verb: preview ? tt('运行', 'Run') : tt('运行命令', 'Run command'),
+            target: preview,
+            path: '',
+            startLine: null,
+            meta: exitCode !== null && exitCode !== 0 ? `exit ${exitCode}` : '',
+            exitCode,
+            added: null,
+            removed: null,
+            error: errText,
+            badgeHtml: '',
+        }
+    }
+
+    if (cat === 'web_search') {
+        const rawQuery = String(a.query || a.q || r.query || a.title || s.label || '').replace(/^Search\s+/i, '').trim()
+        const query = isGenericSkillWord(rawQuery) ? '' : rawQuery
+        const items = Array.isArray(r.items) ? r.items : []
+        const count = typeof r.count === 'number' ? r.count : (typeof r.results === 'number' ? r.results : items.length)
+        const meta = s.ok !== false && (items.length > 0 || typeof r.count === 'number' || typeof r.results === 'number')
+            ? `(${tt(`${count} 条结果`, `${count} results`)})`
+            : ''
+        return {
+            category: 'web_search',
+            verb: tt('搜索', 'Search'),
+            target: clipSingleLine(query, 72),
+            path: '',
+            startLine: null,
+            meta,
+            exitCode: null,
+            added: null,
+            removed: null,
+            error: errText,
+            badgeHtml: '',
+        }
+    }
+
+    if (cat === 'browser') {
+        const sk = String(s.skill || '').toLowerCase()
+        const verb = sk === 'fetch'
+            ? tt('抓取', 'Fetch')
+            : (sk === 'navigate' || sk.endsWith('.navigate')
+                ? tt('打开', 'Navigate')
+                : (sk.startsWith('browser.') ? `${tt('浏览器', 'Browser')} · ${sk.slice(8)}` : tt('浏览器', 'Browser')))
+        const target = String(a.url || r.url || a.target || a.selector || a.text || s.label || verb).trim()
+        const status = r.status_code ?? r.status
+        const title = String(r.title || '').trim()
+        const metaParts = []
+        if (status != null && status !== '') metaParts.push(String(status))
+        if (title) metaParts.push(clipSingleLine(title, 48))
+        return {
+            category: 'browser',
+            verb,
+            target: clipSingleLine(target, 72),
+            path: '',
+            startLine: null,
+            meta: metaParts.join(' · '),
+            exitCode: null,
+            added: null,
+            removed: null,
+            error: errText,
+            badgeHtml: '',
+        }
+    }
+
+    if (cat === 'mcp') {
+        const sk = String(s.skill || '')
+        const toolRaw = a.tool || a.name || (sk.toLowerCase().startsWith('mcp.') ? sk.slice(4) : (sk.toLowerCase().startsWith('mcp:') ? sk.slice(4) : '')) || s.label || 'tool'
+        const toolName = a.server && !String(toolRaw).includes(a.server) ? `${a.server}/${toolRaw}` : String(toolRaw)
+        const meta = s.ok === false && errText
+            ? clipSingleLine(errText, 56)
+            : (typeof r.summary === 'string' ? clipSingleLine(r.summary, 56) : '')
+        return {
+            category: 'mcp',
+            verb: 'MCP',
+            target: clipSingleLine(toolName, 72),
+            path: '',
+            startLine: null,
+            meta,
+            exitCode: null,
+            added: null,
+            removed: null,
+            error: errText,
+            badgeHtml: '',
+        }
+    }
+
+    const verb = String(s.skill || kind || tt('步骤', 'Step'))
+    const sub = a.path || a.url || a.query || a.name || a.key || (s.label && String(s.label) !== verb ? String(s.label) : '')
+    return {
+        category: 'other',
+        verb,
+        target: clipSingleLine(sub, 72),
+        path: '',
+        startLine: null,
+        meta: '',
+        exitCode: null,
+        added: null,
+        removed: null,
+        error: errText,
+        badgeHtml: '',
+    }
 }

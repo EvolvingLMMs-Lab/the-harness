@@ -88,27 +88,6 @@ class WordsTests(Base):
             status, _, err = run("-p")
             self.assertEqual(status, 2)
             self.assertIn("needs a question", err)
-            asked.clear()
-        with mock.patch("harness.extensions.first", return_value=object()), mock.patch("harness.packages.activate"), \
-                mock.patch("harness.host.Host.connect", side_effect=AssertionError("it is said before anything is started")):
-            for words, given, instead in ((("-p", "why?", "--model", "fast"), "--model", "the-harness run \"QUESTION\" -p --model MODEL"),
-                                          (("-p", "why?", "--effort", "low"), "--effort", "the-harness run \"QUESTION\" -p --effort EFFORT"),
-                                          (("-p", "why?", "-r", "trip notes"), "--resume", "the-harness agent say \"TEXT\" --chat CHAT")):
-                status, _, err = run(*words)
-                self.assertEqual(status, 2)
-                said, _, way = json.loads(err)["error"].removeprefix("usage: ").partition(": ")
-                self.assertIn(given, said)
-                self.assertIn(instead, way)
-        for identity, given, instead in ((True, {"model": "fast"}, ["/model"]), (True, {"model": "fast", "effort": "low"}, ["/model", "/effort"]),
-                                         (True, {"library": "notes"}, ["leave out --library"]),
-                                         (False, {"effort": "low"}, ["/effort"]), (False, {"model": "fast", "effort": "low"}, ["leave out --continue"])):
-            with self.subTest(identity=identity, given=given), self.assertRaises(cli.UsageError) as refused:
-                cli._check_continuation_options(SimpleNamespace(continue_last=True, **given), identity)
-            said, _, way = str(refused.exception).partition(": ")
-            for option in given:
-                self.assertIn(f"--{option}", said)
-            for one in instead:
-                self.assertIn(one, way)
         status, _, err = run("--output-format", "json", "hello")
         self.assertEqual(status, 2)
         self.assertIn("--output-format goes with -p", err)
@@ -126,8 +105,8 @@ class ConfigTests(Base):
         shown = run("config", "show", "--json")[1]
         rows = {row["setting"]: row for row in json.loads(shown)}
         self.assertEqual((rows["approvals.ask"]["value"], rows["approvals.ask"]["changed"], rows["limits.max_steps"]["value"],
-                          rows["limits.max_minutes"]["changed"], rows["learning.mode"]["scope"], rows["agent.model"]["scope"]),
-                         ("programs", True, 80, False, "global", "identity"))
+                          rows["limits.max_minutes"]["changed"], rows["learning.mode"]["scope"]),
+                         ("programs", True, 80, False, "identity"))
         status, out, _ = run("config", "show", "approvals")
         self.assertIn('* approvals.ask', out)
         self.assertNotIn("limits.", out)

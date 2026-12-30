@@ -1,23 +1,104 @@
+[personal.about]
+shown = false
+default = ""
+kind = "text"
+bounds = [0, 4000]
+about = "Legacy default-agent profile, imported once when creating the default identity"
+title = { en = "About you (earlier versions)", zh = "关于你（旧版本）" }
+about_zh = "旧版本里默认 agent 的个人资料，创建默认身份时导入一次。"
+
+[personal.instructions]
+shown = false
+default = ""
+kind = "text"
+bounds = [0, 4000]
+about = "Legacy default-agent instructions, imported once; each identity then owns its configuration"
+title = { en = "Instructions (earlier versions)", zh = "指令（旧版本）" }
+about_zh = "旧版本里默认 agent 的指令，导入一次；之后每个身份有自己的配置。"
+
 [agent]
 applies = "now"
+
+[agent.daily_budget]
+default = 0.0
+kind = "float"
+bounds = [0.0, 10000.0]
+scope = "identity"
+about = "per identity: US dollars of model calls a day, reset at 0:00 (0: no limit); checked before every call it makes (an identity's own value: the-harness usage --budget; today only: the-harness usage --raise-today)"
+title = { en = "Daily limit (US$)", zh = "每日额度（美元）" }
+hint = { en = "Resets at midnight", zh = "午夜重置" }
+placeholder = { en = "0 means no limit", zh = "0 表示不限" }
+about_zh = "这个身份每天花在模型上的钱（美元），0:00 重置（0：不设上限）；每次叫醒模型前检查。"
+
+[agent.daily_calls]
+default = 0
+kind = "int"
+bounds = [0, 1000000]
+scope = "identity"
+about = "per identity: model calls a day that have no price (a model on this computer, an agent under your own plan, or a provider that reports no cost and has no prices set), reset at 0:00 (0: no limit)"
+title = { en = "Daily unpriced calls", zh = "无计费调用每日上限" }
+hint = { en = "Resets at midnight", zh = "午夜重置" }
+placeholder = { en = "0 means no limit", zh = "0 表示不限" }
+about_zh = "没有价格的模型调用（本机模型、用你自己订阅的 agent）每天最多几次，0:00 重置（0：不设上限）。"
+
+[agent.stale_hours]
+advanced = true
+default = 0.0
+kind = "float"
+bounds = [0.0, 720.0]
+scope = "identity"
+about = "per identity: on waking, events older than this many hours reach the model as one summary (0: keep all events with their real timestamps)"
+title = { en = "Hours after which events are summarized", zh = "多少小时前的事件合成摘要" }
+placeholder = { en = "0 keeps events separate", zh = "0 表示保留每条事件" }
+about_zh = "醒来时，比这更早的事件合成一份摘要交给模型（0：全部保留原始时间戳）。"
+
+[agent.reserve]
+default = 0.0
+kind = "float"
+bounds = [0.0, 10000.0]
+scope = "identity"
+about = "per identity: US dollars of the daily budget kept for the owner's matters (what the owner says, work after an approval); its own work cannot use them (0: none)"
+title = { en = "Reserved for you (US$)", zh = "用户预留额度（美元）" }
+hint = { en = "Daily funds reserved for tasks you request or approve", zh = "从每日额度中预留给你提出或批准的任务" }
+about_zh = "每日额度里留给你的部分：你的事、点名和批准后的工作用；它自己的事不能用（0：不预留）。"
+
+[agent.proactive]
+default = "on"
+kind = "choice"
+choices = ["on", "learn_only", "off"]
+scope = "identity"
+about = "per Ghost Bot: on (acts on its own when the world changes, an intention or calendar entry is due, or practice is ready), learn_only (on its own only to learn), off (wakes only when invoked)"
+title = { en = "Autonomous mode", zh = "自主运行模式" }
+about_zh = "on：环境变化、意图或日历到期、或需要学习时自主行动；learn_only：只为学习自己行动；off：只在被调用时响应。"
+labels = { on = { en = "On", zh = "打开" }, learn_only = { en = "Only to learn", zh = "只为学习" }, off = { en = "Off (only when invoked)", zh = "关闭（仅在被调用时响应）" } }
+
+[agent.keep_days]
+default = 0
+kind = "int"
+bounds = [0, 3650]
+scope = "identity"
+about = "per identity: days the raw record of its conversations is kept (0: for good); what it learned and its summaries stay, and an item whose record is gone shows it as expired"
+title = { en = "Days the raw record is kept", zh = "原始记录保留天数" }
+placeholder = { en = "0 means no expiry", zh = "0 表示永久保留" }
+about_zh = "对话原始记录保留几天（0：一直保留）；学到的东西和摘要不受影响，来源记录没了的条目显示“已过期”。"
 
 [agent.model]
 default = ""
 kind = "text"
 bounds = [0, 200]
 scope = "identity"
-about = "per agent: its model, an entry of the model list (its ID, or provider/model); empty: the default model. A chat may use another for itself"
+about = "per identity: its model, an entry of the model list (its ID, or provider/model); empty: the default model. A chat may use another for itself"
 title = { en = "Model", zh = "模型" }
-about_zh = "这个伙伴的模型：模型列表里的一项（它的 ID，或 提供商/模型）；空：用默认模型。单个对话可以临时换。"
+about_zh = "这个身份的模型：模型列表里的一项（它的 ID，或 提供商/模型）；空：用默认模型。单个对话可以临时换。"
 
 [agent.reasoning_effort]
 default = ""
 kind = "choice"
 choices = ["", "default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 scope = "identity"
-about = "per agent: default reasoning effort for this agent's model (empty: follow global default; default: the model's own default)"
+about = "per identity: default reasoning effort for this identity's model (empty: follow global default; default: the model's own default)"
 title = { en = "Reasoning effort", zh = "默认思考强度" }
-about_zh = "这个伙伴的默认思考强度（空：跟随全局默认；default：模型默认）。"
+about_zh = "这个身份的默认思考强度（空：跟随全局默认；default：模型默认）。"
 labels = { "" = { en = "Follow global default", zh = "跟随全局默认" }, default = { en = "The model's default", zh = "模型默认" }, none = { en = "None", zh = "不思考" }, minimal = { en = "Minimal", zh = "最少" }, low = { en = "Low", zh = "低" }, medium = { en = "Medium", zh = "中" }, high = { en = "High", zh = "高" }, xhigh = { en = "Extra high", zh = "很高" }, max = { en = "Max", zh = "最高" } }
 
 [agent.model_options]
@@ -25,19 +106,37 @@ default = {}
 kind = "map"
 bounds = [0, 32]
 scope = "identity"
-about = "per agent: default model options for this agent's model (e.g. context window, fast mode, thinking); unsupported options are ignored"
+about = "per identity: default model options for this identity's model (e.g. context window, fast mode, thinking); unsupported options are ignored"
 title = { en = "Model options", zh = "默认模型选项" }
-about_zh = "这个伙伴的默认模型选项（如上下文窗口、快速模式、深度思考）；当前模型不支持的选项会被自动忽略。"
+about_zh = "这个身份的默认模型选项（如上下文窗口、快速模式、深度思考）；当前模型不支持的选项会被自动忽略。"
 
-[agent.wakes_at_once]
-default = 4
-kind = "int"
-bounds = [1, 32]
+[agent.workspace_path]
+default = ""
+kind = "text"
+bounds = [0, 500]
 scope = "identity"
-advanced = true
-about = "per agent: how many times its model executes at once when that is an external agent (Claude Code, Codex, ...), each a process of its own; the others wait for their turn"
-title = { en = "External agents at once", zh = "外部 Agent 同时运行" }
-about_zh = "这个伙伴的模型是外部 Agent（Claude Code、Codex 等）时，同时运行几个，每个是一个进程；多出来的排队。"
+about = "per identity: folder for this identity's personal space bound to its main chat (empty: default workspace folder inside the identity directory)"
+title = { en = "Personal space folder", zh = "个人空间目录" }
+about_zh = "绑定到主对话的个人空间目录（留空则使用该身份目录下的默认 workspace 文件夹）。"
+
+[agent.workspace_quota_mb]
+default = 1024
+kind = "int"
+bounds = [0, 1048576]
+scope = "identity"
+about = "per identity: disk space limit in MB for the personal space (0: no limit); enforced on writes while reads and deletes stay allowed"
+title = { en = "Personal space limit (MB)", zh = "个人空间上限（MB）" }
+placeholder = { en = "0 means no limit", zh = "0 表示不限" }
+about_zh = "个人空间的磁盘上限（MB，0 表示不限）；超出时拦截写入，仍允许读取和删除清理。"
+
+[agent.improvement_program]
+default = false
+kind = "bool"
+scope = "identity"
+about = "Let your Agent contribute issues and fixes it discovers back to this project for you under your GitHub account (sanitized issues & Draft PRs)"
+title = { en = "Agent Experience Improvement Program", zh = "Agent 体验提升计划" }
+hint = { en = "Open issues and draft PRs for this project with your GitHub account", zh = "用你的 GitHub 账号向此项目提交 Issue 和草稿 PR" }
+about_zh = "让你的 Agent 帮你把日常发现的问题与修复，以你的 GitHub 身份贡献回此项目（脱敏 Issue / Draft PR）"
 
 [agent.autostart]
 default = true
@@ -45,4 +144,11 @@ kind = "bool"
 system = "harness.host.login:autostart"
 about = "global: start the session host at login, so the identities carry on after a restart; the value is whether the login item exists (Windows: a scheduled task, macOS: a LaunchAgent, Linux: a systemd user service), read from the system, and changing it installs or removes the item (the-harness host install / uninstall)"
 title = { en = "Keep working after a restart", zh = "开机后继续工作" }
-about_zh = "登录时启动后台服务，伙伴在重启后接着生活；以系统里的登录项是否存在为准，改它就是装上或移除登录项。"
+about_zh = "登录时启动后台服务，身份在重启后接着生活；以系统里的登录项是否存在为准，改它就是装上或移除登录项。"
+
+[agent.auto_resume]
+default = true
+kind = "bool"
+about = "global: automatically resume work interrupted by an app restart or reboot when the host starts"
+title = { en = "Resume interrupted work on startup", zh = "启动时自动恢复未完成工作" }
+about_zh = "应用重启或开机启动后，自动从断点续跑上次被中断的工作。"

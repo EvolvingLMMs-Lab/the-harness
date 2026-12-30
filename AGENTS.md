@@ -63,9 +63,11 @@ Keep the four-layer structure and its diagram in both English and Chinese: **lan
 Follow [docs/TESTING.md](docs/TESTING.md) and match `.github/workflows/checks.yml`:
 
 - **Lint**: `python -m ruff check --isolated --select E9,F63,F7 src tests`
-- **Python tests**: `python tools/dev_check.py --only python --match <names>` (e.g. `test_packages 'test_world_agent_*'`), with this checkout on `PYTHONPATH` rather than an editable install elsewhere. Every `tests/test_*.py`, `packages/*/tests/test_*.py` and `*.test.mjs` is in the checks by where it is; there is no list to add it to.
-- **Desktop app frontend JS**: `python tools/dev_check.py --only js` (`--match <names>`); `tests/*_browser.test.mjs` need Chrome
-- **Terminal TUI**: `python tools/dev_check.py --only terminal`
+- **Core & recovery tests**: targeted `python -m unittest discover -s tests -p <file>.py` (e.g. `test_packages.py`, `test_cli.py`, `test_model_attribution.py`, `test_*_recovery.py`, `test_release_notes.py`)
+- **Desktop app frontend JS**: `node --test packages/app/ui/static/js/*.test.mjs`
+- **Agent & Commons contracts**: run with worktree `PYTHONPATH` so imports resolve to the current checkout rather than an editable install elsewhere:
+  `PYTHONPATH=src:packages/agent:packages/external-agents:packages/workspace:tests python -m unittest -v test_commons_ergonomics_and_safety test_memory_usage_stats test_memory_full_consolidation_deadlock test_commons_room_read_position test_handoff_silent_delivery_receipt test_unified_self_last_mile_live_visibility test_unified_self_continuity test_commons_unicode_room_creation test_commons_room_and_message_mgmt` (use `;` instead of `:` on Windows)
+- **Terminal TUI**: `python -m unittest discover -s tests -p 'test_tui_*.py'`
 - **Release notes & versions**: `python tools/release.py check-pr --base origin/main`
 
 Run the checks affected by your change; do not run the full suite blindly. Add meaningful regression or contract tests for behavior changes and fixes (failing before the fix, passing after); prose-only changes need no new tests. A skip does not validate changed behavior—prepare the environment or report the gap honestly, and record what actually ran in the PR description.

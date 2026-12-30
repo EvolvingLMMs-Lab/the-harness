@@ -18,17 +18,16 @@ import glob
 import inspect
 import json
 import os
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path
 import queue
 import re
 import shutil
 import subprocess
 import threading
 import time
-from types import SimpleNamespace
 import uuid
 
-from . import output_text, user_env
+from . import user_env
 from .procs import git_command
 
 DEFAULT_CONNECT_TIMEOUT = 10
@@ -273,7 +272,7 @@ def auth_terminal_cmd(target: str, port: int | None = None) -> list[str]:
 
 # Self-contained stdlib-only Python 3 remote JSON-RPC agent.
 # Injected on stdin line 1 (base64); lines 2..N are JSON-RPC requests.
-_REMOTE_AGENT_SCRIPT = inspect.getsource(output_text) + r'''
+_REMOTE_AGENT_SCRIPT = r'''
 import contextlib, hashlib, json, math, os, platform, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 try:
@@ -297,7 +296,7 @@ _DIFF_LIMIT = 400_000
 _FILE_LIMIT = 512 * 1024
 
 def _send(obj):
-    line = json.dumps(obj, default=str) + "\n"  # ASCII: the pipe has the encoding of the locale here
+    line = json.dumps(obj, ensure_ascii=False, default=str) + "\n"
     with _OUT_LOCK:
         _OUT.write(line)
         _OUT.flush()
@@ -476,7 +475,7 @@ def _digest(path):
 
 _DEFAULT_READ_LIMIT = 48000
 _DEFAULT_OUTPUT_LIMIT = 32000
-_MAX_READ_LIMIT = 256000
+_MAX_READ_LIMIT = 64000
 _LINE_COUNT_MAX_BYTES = 20 * 1024 * 1024
 
 def _count_newlines(stream, start, length):
@@ -732,7 +731,6 @@ class _RemoteProc:
         else:
             raise ValueError("command must be a nonempty argv list or shell string")
         merged_env = {**BASE_ENV, **{str(k): str(v) for k, v in (env or {}).items()}}
-        self._text = Utf8Output(other_encoding(merged_env))
         popts = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                  if os.name == "nt" else {"start_new_session": True})
         self.process = subprocess.Popen(
@@ -746,11 +744,11 @@ class _RemoteProc:
     def _read(self):
         try:
             with self.output.open("ab", buffering=0) as out:
-                total, over = 0, False
-                while not over:
+                total = 0
+                while True:
                     chunk = self.process.stdout.read1(8192)
-                    over = not chunk
-                    chunk = self._text.write(chunk, last=over)
+                    if not chunk:
+                        break
                     rem = max(0, _OUTPUT_LIMIT - total)
                     if rem:
                         out.write(chunk[:rem])
@@ -804,7 +802,6 @@ class _RemoteProc:
             self.done.set()
 
     def result(self):
-        ready = self.done.is_set()  # before the rest: it may end meanwhile, and what is ready has its last status
         size = self.output.stat().st_size if self.output.exists() else 0
         return {
             "process_id": self.id, "scope": self.scope,
@@ -813,7 +810,7 @@ class _RemoteProc:
             "cwd": self.cwd, "command": self.command, "timeout": self.timeout,
             "seconds": round((self.ended or time.monotonic()) - self.started, 3),
             "output": _window(self.output, max(0, size - 6000), 6000),
-            "ready": ready,
+            "ready": self.done.is_set(),
             "cleanup": {"scope": "process_group", "error": self.cleanup_error},
         }
 
@@ -836,21 +833,6 @@ def _handle(req):
             out["path_exists"] = exists
             out["path_is_dir"] = is_dir
         return out
-    if m == "look":
-        found = []
-        for raw in p["paths"]:
-            row = {"exists": False, "file": False, "size": 0, "real": raw}
-            try:
-                cand = Path(raw)
-                row.update(real=str(cand.resolve()), exists=cand.exists(), file=cand.is_file())
-                if row["file"]:
-                    row["size"] = cand.stat().st_size
-                    if row["size"] <= p["limit"]:
-                        row["text"] = cand.read_bytes().decode("utf-8", errors="replace")
-            except OSError as err:
-                row["error"] = str(err)
-            found.append(row)
-        return {"found": found}
     if m == "browse":
         raw = p.get("path") or "~"
         target = _expand_path(raw)
@@ -1316,7 +1298,7 @@ class SshClient:
                         continue
                     raise SshError("SSH connection is not active", code="disconnected")
                 self._pending[rid] = slot
-            payload = json.dumps({"id": rid, "method": method, "params": params or {}}) + "\n"  # ASCII, as what comes back
+            payload = json.dumps({"id": rid, "method": method, "params": params or {}}, ensure_ascii=False) + "\n"
             try:
                 with self._write_lock:
                     assert proc.stdin is not None
@@ -1399,46 +1381,6 @@ class SshPool:
             self._clients.clear()
         for c in clients:
             c.close()
-
-
-def remote_path(client: SshClient, path: str, system: str, *, limit: int = 4 * 1024 * 1024) -> PurePath:
-    """A path on a remote machine that can be asked what is there, as far as `harness.instructions` asks a `Path`. What was
-    seen once is not looked at again. `look(paths)` sees many in one request; a file of more than `limit` bytes is not read."""
-    seen: dict[str, dict] = {}
-
-    class RemotePath(PureWindowsPath if system == "Windows" else PurePosixPath):
-        @staticmethod
-        def look(paths) -> None:
-            if new := [name for name in dict.fromkeys(map(str, paths)) if name not in seen]:
-                seen.update(zip(new, client.call("look", {"paths": new, "limit": limit})["found"]))
-
-        def _seen(self) -> dict:
-            self.look([self])
-            return seen[str(self)]
-
-        def exists(self) -> bool:
-            return self._seen()["exists"]
-
-        def is_file(self) -> bool:
-            return self._seen()["file"]
-
-        def stat(self):
-            return SimpleNamespace(st_size=self._seen()["size"])
-
-        def resolve(self):
-            return type(self)(self._seen()["real"])
-
-        def expanduser(self):
-            if not self.parts or self.parts[0] != "~":
-                return self
-            return type(self)(client.ensure_connected()["home"], *self.parts[1:])
-
-        def read_text(self, encoding: str = "utf-8", errors: str = "replace") -> str:
-            if "text" not in (found := self._seen()):
-                raise OSError(found.get("error") or f"{self} was not read")
-            return found["text"].replace("\r\n", "\n")
-
-    return RemotePath(path)
 
 
 POOL = SshPool()

@@ -3,17 +3,18 @@ import contextlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import threading
 
-from harness.core.procs import ProcessTree, service_environment
+from harness.core.procs import ProcessTree, hidden_window_kwargs, service_environment
 from harness.core import user_env
 from harness.interpreter import python_launch
-from .mcp import McpSession, McpError, SessionGone, refusal
+from .mcp import McpSession, McpError, SessionGone
 
 class StdioServer(McpSession):
     """An MCP server on its standard input and output: newline-delimited JSON-RPC. It
     starts on the first request (and again when it exited); its requests to the client
-    (sampling, roots) are answered with an error, its notifications handed on (`notified`)."""
+    (sampling, roots) are answered with an error, its notifications ignored."""
 
     def __init__(self, command: list[str], env: dict, log: Path, cwd: Path | None = None, timeout=180.0):
         super().__init__()
@@ -47,7 +48,10 @@ class StdioServer(McpSession):
         # Its own process group: npx and uvx start the server as a child of theirs, and
         # stop() ends them together.
         command, env = python_launch([executable, *self.command[1:]], {**base, **self.env})
-        process, tree = ProcessTree.start(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, env=env, cwd=self.cwd)
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=self._stderr, env=env, cwd=self.cwd,
+                                   start_new_session=sys.platform != "win32", **hidden_window_kwargs())
+        tree = ProcessTree(process)
         with self._stop_lock:
             if self._stopped:
                 try:
@@ -68,9 +72,8 @@ class StdioServer(McpSession):
             if not isinstance(message, dict):
                 continue
             if "method" in message and "id" in message:
-                self._write_line(refusal(message), process)
-            elif "method" in message:
-                threading.Thread(target=self.notified, args=(message,), daemon=True, name="mcp-notified").start()  # it may ask the server something
+                self._write_line({"jsonrpc": "2.0", "id": message["id"],
+                                  "error": {"code": -32601, "message": "not supported by the-harness"}}, process)
             elif "id" in message and message["id"] in self._pending:
                 slot = self._pending.get(message["id"])
                 if slot is None or slot["process"] is not process:

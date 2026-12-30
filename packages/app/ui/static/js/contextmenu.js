@@ -10,14 +10,13 @@
 //     DevTools inspection) and dispatches only existing app actions.
 import { tt } from './i18n.js'
 import { post } from './api.js'
-import { menu, copy, copyImage, saveAs, toast, said } from './ui.js'
+import { menu, copy, copyImage, toast, said } from './ui.js'
 import * as keys from './keys.js'
 import * as composer from './composer.js'
 import * as commons from './commons.js'
 import { previewQuery } from './shared_preview_logic.js'
 import * as panel from './panel.js'
-import { branchLabel, isOwn } from './branches.js'
-import { localFileContext, revealAttachment, revealInFileManager, revealLabel } from './file-reveal.js'
+import { localFileContext, revealInFileManager, revealLabel } from './file-reveal.js'
 
 const k = (combo) => keys.label(combo)
 
@@ -80,7 +79,6 @@ function fileRevealPath(fileRef) {
     return fileRef && !fileRef.ssh ? (fileRef.revealPath || fileRef.fullPath || '') : ''
 }
 
-const saveLabel = () => tt('另存为', 'Save as')
 const revealItem = () => ({ id: 'open-folder', label: revealLabel(), icon: 'folder' })
 
 function trimSeparators(items) {
@@ -152,13 +150,12 @@ export function buildContextMenuSpec(ctx = {}) {
 
     // 2. Editable controls: input / textarea / contenteditable (aligned with T3 Code DesktopWindow.ts:752-773 & OpenCode environment.ts:17-37)
     if (ctx.editable) {
-        const { readOnly, disabled, hasSelection, valueLength, multiline } = ctx.editable
+        const { readOnly, disabled, hasSelection, valueLength } = ctx.editable
         const canModify = !readOnly && !disabled
         return [
             { id: 'edit-cut', label: tt('剪切', 'Cut'), icon: 'cut', keys: k('mod+x'), disabled: !hasSelection || !canModify },
             { id: 'edit-copy', label: tt('复制', 'Copy'), icon: 'copy', keys: k('mod+c'), disabled: !hasSelection },
             { id: 'edit-paste', label: tt('粘贴', 'Paste'), icon: 'paste', keys: k('mod+v'), disabled: !canModify },
-            ...(multiline ? [{ id: 'edit-paste-plain', label: tt('粘贴为纯文本', 'Paste as plain text'), icon: 'text', keys: k('mod+shift+v'), disabled: !canModify }] : []),
             '-',
             { id: 'edit-select-all', label: tt('全选', 'Select All'), icon: 'selectAll', keys: k('mod+a'), disabled: valueLength === 0 },
         ]
@@ -187,19 +184,9 @@ export function buildContextMenuSpec(ctx = {}) {
         if (ctx.image.hasLightbox) items.push({ id: 'view-image', label: tt('查看大图', 'View image'), icon: 'image' })
         if (ctx.image.src) items.push({ id: 'copy-image', label: tt('复制图片', 'Copy Image'), icon: 'copy' })
         if (ctx.image.src && (ctx.image.inLightbox || ctx.image.downloadName)) {
-            items.push({ id: 'download-image', label: saveLabel(), icon: 'download' })
+            items.push({ id: 'download-image', label: tt('下载图片', 'Download Image'), icon: 'download' })
         }
         items.push('-')
-    }
-
-    // 4b. The file of a message
-    if (ctx.file) {
-        items.push(
-            { id: 'preview-file', label: tt('预览', 'Preview'), icon: 'file' },
-            { id: 'save-file', label: saveLabel(), icon: 'download' },
-            ctx.file.kept && { id: 'reveal-file', label: revealLabel(), icon: 'folder' },
-            '-',
-        )
     }
 
     // 5. Text selection actions
@@ -211,7 +198,7 @@ export function buildContextMenuSpec(ctx = {}) {
         )
     }
 
-    // 6. File references (inline .md-file, file tree row, file viewer, diff card)
+    // 6. File references (inline .md-file / .ts-file, file tree row, file viewer, diff card)
     if (ctx.fileRef) {
         const f = ctx.fileRef
         if (f.source !== 'viewer' && !f.isDir) {
@@ -236,6 +223,18 @@ export function buildContextMenuSpec(ctx = {}) {
         items.push({ id: 'copy-code', label: tt('复制代码', 'Copy code'), icon: 'copy' }, '-')
     }
 
+    // 8. Artifact viewer or inline card
+    if (ctx.artifact) {
+        const { kind, path, viewing } = ctx.artifact
+        const copyLabel = viewing && panel.artifactCopyLabel(kind)
+        if (copyLabel) items.push({ id: 'artifact-copy', label: copyLabel, icon: 'copy' })
+        if (path) {
+            if (viewing) items.push({ id: 'artifact-open-external', label: tt('在外部打开', 'Open externally'), icon: 'external' })
+            if (!fileRevealPath(ctx.fileRef)) items.push(revealItem())
+        }
+        items.push('-')
+    }
+
     // 9. Message bubble actions (reuse existing message actions)
     if (ctx.message) {
         if (ctx.message.hasText) {
@@ -245,7 +244,11 @@ export function buildContextMenuSpec(ctx = {}) {
                 icon: 'copy',
             })
         }
-        if (ctx.message.canBranch) items.push({ id: 'msg-branch', label: branchLabel(), icon: 'branch' })
+        if (ctx.message.role === 'assistant') {
+            items.push({ id: 'msg-regen', label: tt('重新生成', 'Regenerate'), icon: 'retry' })
+        } else if (ctx.message.role === 'user') {
+            items.push({ id: 'msg-rewind', label: tt('回退到此处', 'Undo to this point'), icon: 'rewind' })
+        }
         items.push('-')
     }
 
@@ -290,36 +293,16 @@ function editableElementOf(target) {
     return el
 }
 
-// The picture or the file of a message under the pointer, null if there is none. `kept`: how the host finds its file on this computer.
-function attachmentAt(target) {
-    const button = target.closest('[data-lightbox-group] [data-idx]')
-    if (!button) return null
-    const item = JSON.parse(button.closest('[data-lightbox-group]').dataset.lightboxGroup)[+button.dataset.idx]
-    const at = new URL(item.url, location.href), id = at.pathname.match(/^\/api\/app\/attachments\/([\w-]+)$/)
-    return { ...item, image: button.dataset.act === 'att-lightbox', open: () => button.click(), kept: id && { attachment: id[1], identity: at.searchParams.get('identity') } }
-}
-const attachmentContext = (a) => (a.image ? { image: { src: a.url, hasLightbox: true, downloadName: a.name } } : { file: { kept: !!a.kept } })
-const attachmentHandlers = (a) => ({
-    'view-image': a.open, 'copy-image': () => copyImage(a.url), 'download-image': () => saveAs(a.url, a.name),
-    'preview-file': a.open, 'save-file': () => saveAs(a.url, a.name), 'reveal-file': () => revealAttachment(a.kept),
-})
-// The items for it, for a page that has a menu of its own for messages.
-export function attachmentItems(target) {
-    const found = attachmentAt(target)
-    if (!found) return []
-    const run = attachmentHandlers(found)
-    return buildContextMenuSpec(attachmentContext(found)).map((it) => ({ ...it, run: run[it.id] }))
-}
-
-// What the clipboard holds, as a paste by the keyboard gives it.
-async function clipboardHeld() {
-    const held = new DataTransfer()
-    for (const item of await navigator.clipboard.read()) for (const type of item.types) {
-        const blob = await item.getType(type)
-        if (type.startsWith('text/')) held.setData(type, await blob.text())
-        else if (type.startsWith('image/')) held.items.add(new File([blob], `image.${type.slice(6)}`, { type }))
-    }
-    return held
+function downloadImageSrc(src, filename = 'image.png') {
+    if (!src || typeof document === 'undefined') return
+    const a = document.createElement('a')
+    a.href = src
+    a.download = filename || 'image.png'
+    a.rel = 'noopener noreferrer'
+    a.style.display = 'none'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
 }
 
 function replaceEditableRange(el, start, end, text) {
@@ -402,29 +385,8 @@ export function mount(app) {
             const start = isInput ? (ed.selectionStart ?? 0) : 0
             const end = isInput ? (ed.selectionEnd ?? 0) : 0
             const selected = isInput ? ed.value.slice(start, end) : getSelectedText()
-            const insert = (text) => {
-                if (!text) return
-                if (isInput) return replaceEditableRange(ed, start, end, text)
-                ed.focus()
-                try { document.execCommand('insertText', false, text) } catch {}
-            }
-            // The field gets a paste as from the keyboard, with files too; one that does nothing with it gets the words.
-            const paste = async ({ plain = false } = {}) => {
-                if (!navigator.clipboard || !navigator.clipboard.readText) {
-                    toast(tt('无法读取剪贴板，请使用快捷键粘贴', 'Clipboard read unavailable; use keyboard paste'), { error: true })
-                    return
-                }
-                try {
-                    if (plain) return insert(await navigator.clipboard.readText())
-                    const held = await clipboardHeld()
-                    if (ed.dispatchEvent(new ClipboardEvent('paste', { clipboardData: held, bubbles: true, cancelable: true }))) insert(held.getData('text/plain'))
-                } catch {
-                    toast(tt('剪贴板权限被拒绝', 'Clipboard permission denied'), { error: true })
-                }
-            }
             const spec = buildContextMenuSpec({
                 editable: {
-                    multiline: ed.tagName !== 'INPUT',
                     readOnly: !!ed.readOnly,
                     disabled: !!ed.disabled,
                     hasSelection: selected.length > 0,
@@ -439,8 +401,20 @@ export function mount(app) {
                     else try { document.execCommand('delete') } catch {}
                 },
                 'edit-copy': () => { if (selected) copy(selected, tt('已复制', 'Copied')) },
-                'edit-paste': () => paste(),
-                'edit-paste-plain': () => paste({ plain: true }),
+                'edit-paste': async () => {
+                    if (!navigator.clipboard || !navigator.clipboard.readText) {
+                        toast(tt('无法读取剪贴板，请使用快捷键粘贴', 'Clipboard read unavailable; use keyboard paste'), { error: true })
+                        return
+                    }
+                    try {
+                        const text = await navigator.clipboard.readText()
+                        if (!text) return
+                        if (isInput) replaceEditableRange(ed, start, end, text)
+                        else try { document.execCommand('insertText', false, text) } catch {}
+                    } catch {
+                        toast(tt('剪贴板权限被拒绝', 'Clipboard permission denied'), { error: true })
+                    }
+                },
                 'edit-select-all': () => {
                     ed.focus()
                     if (typeof ed.select === 'function') ed.select()
@@ -501,19 +475,20 @@ export function mount(app) {
         const mailto = parseMailtoAddress(rawHref)
         const link = anchorEl && rawHref ? { href: extUrl || rawHref, external: !!extUrl, mailto, canPreview: !inCommons } : null
 
-        const attachment = attachmentAt(target)
+        const imgBtn = target.closest('[data-act="att-lightbox"]')
         const inLightbox = !!target.closest('dialog.att-lightbox')
-        const imgEl = target.closest('img')
+        const imgEl = target.closest('img') || (imgBtn ? imgBtn.querySelector('img') : null)
         const image = imgEl && imgEl.getAttribute('src') ? {
             src: imgEl.currentSrc || imgEl.getAttribute('src'),
+            hasLightbox: !!imgBtn && !inLightbox,
             inLightbox,
-            downloadName: imgEl.getAttribute('alt') || '',
+            downloadName: imgEl.getAttribute('alt') || (imgBtn && imgBtn.getAttribute('title')) || '',
         } : null
 
         // File context: inline chip, file tree row, file viewer, or diff card
         let fileRef = null
         let diffPath = null
-        const inlineFile = target.closest('[data-act="open-file"], .md-file')
+        const inlineFile = target.closest('[data-act="open-file"], .md-file, .ts-file')
         const treeRow = target.closest('[data-ft-path]')
         const diffCard = target.closest('.df-card')
         const inFileViewer = panelInfo.fileViewing && target.closest('.pg-pane, .pg-panel-acts')
@@ -578,6 +553,14 @@ export function mount(app) {
         }
 
         const cbEl = target.closest('.md .cb')
+        const inlineArtifactPath = target.closest('[data-artifact-path]')?.dataset.artifactPath
+        const viewing = panelInfo.artifactViewing
+        let artifact = null
+        if (inlineArtifactPath) {
+            artifact = { path: inlineArtifactPath }
+        } else if (viewing && target.closest('[data-artifact-view], .pg-panel-acts')) {
+            artifact = { viewing: true, path: viewing.path || '', kind: panel.artifactKind(viewing) }
+        }
 
         const msgWrap = target.closest('.pe-user-wrap[data-seq], .pe.say[data-seq]')
         let message = null
@@ -590,7 +573,6 @@ export function mount(app) {
                 seq,
                 role: isUser ? 'user' : 'assistant',
                 hasText: !!(msgRec && msgRec.text),
-                canBranch: !!(msgRec && msgRec.id && isOwn(app)),
             }
         }
 
@@ -622,10 +604,10 @@ export function mount(app) {
             selectionText,
             link,
             image,
-            ...(attachment ? attachmentContext(attachment) : {}),
             fileRef,
             diffPath,
             codeBlock: !!cbEl,
+            artifact,
             message,
             commonsMessage,
             inSelectableArea,
@@ -637,9 +619,9 @@ export function mount(app) {
             'open-link-external': () => link && window.open(link.href, '_blank', 'noopener'),
             'copy-link': () => link && copy(link.href, tt('链接已复制', 'Link copied')),
             'copy-email': () => link && link.mailto && copy(link.mailto, tt('邮箱已复制', 'Email copied')),
+            'view-image': () => imgBtn && app.openLightbox && app.openLightbox(imgBtn),
             'copy-image': () => image && copyImage(image.src),
-            'download-image': () => image && saveAs(image.src, image.downloadName || 'image.png'),
-            ...(attachment ? attachmentHandlers(attachment) : {}),
+            'download-image': () => image && downloadImageSrc(image.src, image.downloadName || 'image.png'),
             'copy-selection': () => copy(selectionText, tt('已复制', 'Copied')),
             'quote-selection': () => {
                 const isCode = !!(cbEl || inFileViewer || diffCard)
@@ -656,9 +638,10 @@ export function mount(app) {
                 if (!r.ok) said(r)
             },
             'open-folder': () => {
-                const path = fileRevealPath(fileRef)
+                const filePath = fileRevealPath(fileRef)
+                const path = filePath || artifact?.path
                 if (!path) return
-                const context = panel.isAbsoluteLocalPath(path) ? undefined : localFileContext(app, fileRef.basePath)
+                const context = panel.isAbsoluteLocalPath(path) ? undefined : localFileContext(app, filePath ? fileRef.basePath : '')
                 return revealInFileManager(path, context)
             },
             'revert-diff': () => diffPath && panel.revertFile(app, diffPath),
@@ -666,8 +649,11 @@ export function mount(app) {
                 const pre = cbEl && cbEl.querySelector('pre')
                 if (pre) copy(pre.textContent || '', tt('代码已复制', 'Code copied'))
             },
+            'artifact-copy': () => panel.copyViewingArtifact(app),
+            'artifact-open-external': () => artifact && artifact.path && panel.openViewingArtifactExternal(artifact.path),
             'msg-copy': () => msgRec && msgRec.text && copy(msgRec.text, tt('已复制', 'Copied')),
-            'msg-branch': () => msgRec && app.branchFrom(msgRec),
+            'msg-regen': () => message && app.regenerate && app.regenerate(message.seq),
+            'msg-rewind': () => message && app.rewindTo && app.rewindTo(message.seq),
             'cm-msg-reply': () => commonsMessage && commons.replyToMessage(commonsMessage.room, commonsMessage.id),
             'cm-msg-preview': () => commons.previewMessage(commonsMessage.room, commonsMessage.id),
             'cm-msg-copy': () => {
@@ -682,7 +668,8 @@ export function mount(app) {
         menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: tt('右键菜单', 'Context menu') })
     })
 
-    // Default plain left-clicks on http(s) links in chat surfaces (PR rows, markdown links) to the integrated browser; external opening stays on right-click.
+    // Default plain left-clicks on http(s) links in chat surfaces (PR rows, markdown links, tool
+    // step links, artifact links) to the integrated browser; external opening stays on right-click.
     document.addEventListener('click', (e) => {
         const target = e.target instanceof Element ? e.target : null
         const anchor = target ? target.closest('a[href]') : null

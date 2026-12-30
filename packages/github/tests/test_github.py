@@ -1,4 +1,4 @@
-"""The GitHub space against a fake gh: what arrives, and one outcome for each act."""
+"""The GitHub space against a fake gh: what arrives, what wakes, and one outcome for each act."""
 
 import asyncio
 import base64
@@ -33,7 +33,7 @@ class FakeGh:
         self.subjects: dict[str, dict] = {}
         self.comment_timestamp: str | None = None
         self.failing = None
-        self.poll = "0"  # seconds; a poll can come before a test does anything, and the next is not to be a minute later
+        self.poll = "60"
 
     def notify(self, number, *, reason="review_requested", kind="PullRequest", title="Fix the parser",
                updated="2026-12-01T10:00:00Z", repo="acme/app"):
@@ -208,8 +208,10 @@ class FakeGh:
 
 
 class World:
-    def __init__(self, repos=None, setup_gh=None):  # noqa: D107
+    def __init__(self, wake="involved", repos=None, reply_policy="local", setup_gh=None):  # noqa: D107
+        self.wake = wake
         self.repos = repos
+        self.reply_policy = reply_policy
         self.setup_gh = setup_gh
         self.now_dt = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 
@@ -221,7 +223,8 @@ class World:
         self.gh.notify(1, title="old", updated="2026-11-01T00:00:00Z")      # before it connects: never an event
         if self.setup_gh:
             self.setup_gh(self.gh)
-        self.space = github.GitHubSpace(settings=github.Settings(self.config), repos=self.repos,
+        self.space = github.GitHubSpace(settings=github.Settings(self.config), wake=self.wake, repos=self.repos,
+                                        reply_policy=self.reply_policy,
                                         poll=0.05, gh=self.gh, clock=lambda: self.now_dt)
         self.listening = asyncio.Event()
         self.task = asyncio.get_running_loop().create_task(self.space.serve("ws://127.0.0.1:0", self._ready))
@@ -232,6 +235,7 @@ class World:
         self.agent.on("event", self.events.append)
         await self.agent.subscribe()
         await self.until(lambda: self.space.online and self.space.settings.since)
+        self.gh.poll = "0"
         return self
 
     def _ready(self, address):
@@ -267,9 +271,9 @@ class Polls:
     """The space without a listener: `poll()` is one poll as run_notifications takes it, and
     gives the `github.notification` payloads it recorded."""
 
-    def __init__(self, repos="acme/app"):
+    def __init__(self, repos="acme/app", wake="pulls_and_issues"):
         self.gh = FakeGh()
-        self.space = github.GitHubSpace(settings=github.Settings(None), repos=repos, gh=self.gh,
+        self.space = github.GitHubSpace(settings=github.Settings(None), wake=wake, repos=repos, gh=self.gh,
                                         clock=lambda: datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc))
         self.told = 0
         self.poll()  # the first poll only marks where it starts
@@ -286,44 +290,6 @@ class Polls:
         return [args[0] for args, _ in self.gh.calls if "/files" in args[0]]
 
 
-class Comments(unittest.TestCase):
-    @staticmethod
-    def comment(id, at, body="I agree", by="rev"):
-        return {"id": id, "created_at": f"2026-12-01T{at}:00Z", "body": body, "user": {"login": by, "type": "User"},
-                "html_url": f"https://github.com/acme/app/pull/7#issuecomment-{id}"}
-
-    def test_a_comment_is_told_as_what_somebody_said(self):
-        polls = Polls(repos=None)
-        polls.gh.issue_comments[("acme/app", 7)] = [
-            self.comment(1, "08:00", "before it connected"), self.comment(2, "09:30"), self.comment(3, "09:40", by=polls.space.login),
-            self.comment(4, "09:50", "  And me  ", by="dev")]
-        polls.gh.notify(7, updated="2026-12-01T10:00:00Z")
-        first, second = polls.poll()
-        self.assertEqual([first[name] for name in ("what", "from", "name", "text", "message", "url", "title")],
-                         ["comment", "github:rev", "rev", "I agree", "msg:gh-comment-2", "https://github.com/acme/app/pull/7#issuecomment-2", "Fix the parser"])
-        self.assertEqual((second["from"], second["text"], [one["id"] for one in second["in"]]), ("github:dev", "And me", ["acme/app", "acme/app#7"]))
-        self.assertIn("msg:gh-comment-2", polls.space.threads)  # what is done with the thread takes it
-        polls.gh.notify(7, reason="assign", updated="2026-12-01T11:00:00Z")
-        other, = polls.poll()  # it changed, and nobody said anything
-        self.assertEqual((other["what"], "from" in other, other["url"], other["sources"]),
-                         ("PullRequest", False, "https://github.com/acme/app/pull/7", ["https://github.com/acme/app", "https://github.com/notifications"]))
-
-    def test_so_is_one_in_a_watched_repository(self):
-        polls = Polls()
-        polls.gh.open_item("acme/app", 8, kind="Issue", updated="2026-12-01T10:00:00Z", comments=[self.comment(5, "10:00")])
-        polls.gh.repo_issues["acme/app"][0]["comments"] = 1
-        told, = polls.poll()
-        self.assertEqual((told["what"], told["from"], told["number"], told["message"]), ("comment", "github:rev", 8, "msg:gh-comment-5"))
-
-    def test_what_cannot_be_asked_is_told_as_changed(self):
-        polls = Polls(repos=None)
-        with mock.patch.object(github, "COMMENTS_CALLS_PER_POLL", 1):
-            for number in (7, 8):
-                polls.gh.issue_comments[("acme/app", number)] = [self.comment(number, "09:30")]
-                polls.gh.notify(number, updated=f"2026-12-01T10:0{number}:00Z")
-            self.assertEqual([one["what"] for one in polls.poll()], ["comment", "PullRequest"])
-
-
 class Arriving(unittest.TestCase):
     def test_only_threads_changed_after_it_connected_arrive_once_each(self):
         async def go():
@@ -333,7 +299,7 @@ class Arriving(unittest.TestCase):
                 data = event["data"]
                 self.assertEqual((data["repo"], data["kind"], data["reason"], data["title"]),
                                  ("acme/app", "PullRequest", "review_requested", "Fix the parser"))
-                self.assertEqual(([one["kind"] for one in data["in"]], data["url"]), (["repository", "thread"], "https://github.com/acme/app/pull/7"))
+                self.assertEqual((data["chat"], data["url"]), ("repo:acme-app", "https://github.com/acme/app/pull/7"))
                 self.assertTrue(data["message"].startswith("msg:"), "a turn started by others may act on it")
                 self.assertEqual(event["source"], "outside")
                 await asyncio.sleep(0.2)
@@ -343,13 +309,22 @@ class Arriving(unittest.TestCase):
                 self.assertEqual(json.loads(w.config.read_text())["since"], "2026-12-01T11:00:00Z")
         run(go())
 
-    def test_a_failed_run_is_told_as_that(self):
+    def test_what_asks_the_owner_wakes_it_and_the_rest_is_recorded(self):
         async def go():
             async with World() as w:
-                w.gh.notify(9, reason="ci_activity", kind="CheckSuite", updated="2026-12-01T10:01:00Z", title="CI workflow run failed for main branch")
-                w.gh.notify(10, reason="ci_activity", kind="CheckSuite", updated="2026-12-01T10:02:00Z", title="CI workflow run succeeded for main branch")
-                self.assertEqual([(await w.arrived(1))["data"]["failed"], (await w.arrived(2))["data"]["failed"]], [True, False])
-                self.assertNotIn("addressed", w.notifications()[0]["data"])
+                w.gh.notify(8, reason="subscribed", kind="Issue", updated="2026-12-01T10:00:00Z")
+                w.gh.notify(9, reason="ci_activity", kind="CheckSuite", updated="2026-12-01T10:01:00Z",
+                            title="CI workflow run failed for main branch")
+                w.gh.notify(10, reason="ci_activity", kind="CheckSuite", updated="2026-12-01T10:02:00Z",
+                            title="CI workflow run succeeded for main branch")
+                first, second, third = await w.arrived(1), await w.arrived(2), await w.arrived(3)
+                self.assertEqual([first["data"]["addressed"], second["data"]["addressed"], third["data"]["addressed"]],
+                                 [False, True, False], "a failed run asks the owner; a passing one does not")
+                self.assertEqual([second["data"]["failed"], third["data"]["failed"]], [True, False])
+            for wake, addressed in (("all", True), ("off", False)):
+                async with World(wake=wake) as w:
+                    w.gh.notify(8, reason="subscribed", kind="Issue", updated="2026-12-01T10:00:00Z")
+                    self.assertEqual((await w.arrived())["data"]["addressed"], addressed, wake)
         run(go())
 
     def test_gh_signed_out_says_so_and_it_comes_back(self):
@@ -357,12 +332,32 @@ class Arriving(unittest.TestCase):
             async with World() as w:
                 w.gh.failing = ("gh.failed", "gh: Requires authentication (HTTP 401)")
                 await w.until(lambda: not w.space.online)
-                self.assertIn("gh auth login", w.space.online.reason)
-                self.assertTrue(w.space.online.refused)
+                self.assertIn("gh auth login", w.space.reason)
                 w.gh.failing = None
                 w.gh.notify(7, updated="2026-12-01T10:00:00Z")
                 await w.arrived()
                 self.assertTrue(w.space.online)
+        run(go())
+
+    def test_wake_modes_filter_pulls_and_issues(self):
+        async def go():
+            expected = {
+                "pulls": [True, False, False],
+                "issues": [False, True, False],
+                "pulls_and_issues": [True, True, False],
+            }
+            for wake, want in expected.items():
+                async with World(wake=wake) as w:
+                    w.gh.notify(11, reason="subscribed", kind="PullRequest", updated="2026-12-01T10:00:00Z")
+                    w.gh.notify(12, reason="subscribed", kind="Issue", updated="2026-12-01T10:01:00Z")
+                    w.gh.notify(13, reason="ci_activity", kind="CheckSuite", updated="2026-12-01T10:02:00Z",
+                                title="CI failed")
+                    got = [
+                        (await w.arrived(1))["data"]["addressed"],
+                        (await w.arrived(2))["data"]["addressed"],
+                        (await w.arrived(3))["data"]["addressed"],
+                    ]
+                    self.assertEqual(got, want, wake)
         run(go())
 
     def test_watched_repositories_emit_new_issues_and_prs_without_replaying_past_or_duplicating_notifications(self):
@@ -370,7 +365,7 @@ class Arriving(unittest.TestCase):
             gh.open_item("acme/app", 1, kind="Issue", title="Pre-existing bug", updated="2026-11-01T00:00:00Z")
 
         async def go():
-            async with World(repos="acme/app, https://github.com/acme/lib.git",
+            async with World(wake="involved", repos="acme/app, https://github.com/acme/lib.git",
                              setup_gh=seed_old) as w:
                 self.assertEqual(w.space.repos, ("acme/app", "acme/lib"))
                 await asyncio.sleep(0.15)
@@ -387,10 +382,12 @@ class Arriving(unittest.TestCase):
                 pr = by_kind["PullRequest"]
                 self.assertEqual((pr["repo"], pr["number"], pr["reason"], pr["author"], pr["draft"], pr["labels"]),
                                  ("acme/app", 42, "watched", "alice", True, ["enhancement"]))
+                self.assertTrue(pr["addressed"])
                 self.assertIn("#42", pr["text"])
                 iss = by_kind["Issue"]
                 self.assertEqual((iss["repo"], iss["number"], iss["reason"], iss["author"], iss["labels"]),
                                  ("acme/lib", 9, "watched", "bob", ["bug"]))
+                self.assertTrue(iss["addressed"])
 
                 # mark_read on a repo-only item (no notification thread) succeeds cleanly without PATCH.
                 mr = await w.agent.act("github.mark_read", pr["message"])
@@ -429,7 +426,7 @@ class Arriving(unittest.TestCase):
 
     def test_watched_repositories_include_bounded_body_and_enrich_matching_notifications(self):
         async def go():
-            async with World(repos="acme/app") as w:
+            async with World(wake="involved", repos="acme/app") as w:
                 long_body = "Fixes #40. " + ("x" * 2500)
                 w.gh.open_item(
                     "acme/app", 81, kind="PullRequest", title="Long PR body",
@@ -477,8 +474,7 @@ class Arriving(unittest.TestCase):
                 )
                 new_calls = [c[0][0] for c in w.gh.calls[calls_before:]]
                 self.assertEqual([q for q in new_calls if "/pulls/88" in q or "/issues/88" in q],
-                                 [f"repos/acme/app/pulls/88/files?per_page={github.EVENT_FILES_MAX}",
-                                  "repos/acme/app/issues/88/comments?since=2026-12-01T09:00:00Z&per_page=100"], new_calls)
+                                 [f"repos/acme/app/pulls/88/files?per_page={github.EVENT_FILES_MAX}"], new_calls)
 
                 mr = await w.agent.act("github.mark_read", d3["message"])
                 self.assertIs(mr.end, End.DONE)
@@ -498,7 +494,7 @@ class ChangedFiles(unittest.TestCase):
 
     def test_a_watched_pull_request_carries_its_changed_paths_and_an_issue_makes_no_files_call(self):
         async def go():
-            async with World(repos="acme/app") as w:
+            async with World(wake="pulls_and_issues", repos="acme/app") as w:
                 w.gh.open_item("acme/app", 42, kind="PullRequest", title="Stream parser",
                                updated="2026-12-01T10:00:00Z", author="alice",
                                files=[{"filename": "src/parser.py", "additions": 1200, "deletions": 300},
@@ -605,18 +601,6 @@ class Acting(unittest.TestCase):
                 self.assertTrue(own["source"].startswith("presence/"))
         run(go())
 
-    def test_an_issue_is_named_by_its_repository_and_number(self):
-        async def go():
-            async with World(repos="acme/app") as w:
-                out = await w.agent.act("github.comment", "acme/app#77", {"text": "Hello"})
-                self.assertIs(out.end, End.DONE, out)
-                self.assertEqual(w.gh.comments[-1], ("repos/acme/app/issues/77/comments", {"body": "Hello"}))
-                w.gh.set_dir("acme/app", "", [{"name": "README.md", "type": "file"}])
-                self.assertIs((await w.agent.act("github.tree", "acme/app")).end, End.DONE)
-                refused = await w.agent.act("github.comment", "acme/app", {"text": "Hello"})
-                self.assertEqual((refused.end, refused.reason.code), (End.REFUSED, "github.unknown_thread"))
-        run(go())
-
     def test_each_failure_is_one_outcome(self):
         async def go():
             async with World() as w:
@@ -639,7 +623,7 @@ class Acting(unittest.TestCase):
 
     def test_read_returns_pr_files_patches_and_recent_issue_comments(self):
         async def go():
-            async with World(repos="acme/app") as w:
+            async with World(wake="pulls_and_issues", repos="acme/app") as w:
                 long_patch = "@@ -1,2 +1,200 @@\n" + ("+line\n" * 600)
                 w.gh.open_item(
                     "acme/app", 55, kind="PullRequest", title="Harden parser",
@@ -696,12 +680,24 @@ class Acting(unittest.TestCase):
 class Bursts(unittest.TestCase):
     def test_a_burst_beyond_one_page_arrives_whole(self):
         async def go():
-            async with World() as w:
+            async with World(wake="off") as w:
                 for i in range(github.PAGE * 2 + 5):
                     w.gh.notify(100 + i, reason="subscribed", updated=f"2026-12-01T10:{i // 60:02d}:{i % 60:02d}Z")
                 await w.until(lambda: len(w.notifications()) == github.PAGE * 2 + 5)
                 self.assertEqual(len({e["data"]["message"] for e in w.notifications()}), github.PAGE * 2 + 5)
         run(go())
+
+
+class Names(unittest.TestCase):
+    def test_a_repository_chat_is_a_valid_name_even_when_long(self):
+        import re
+
+        for repo in ("acme/app", "some-org/my.repo_name", "a-very-long-organization-name/an-even-longer-repository-name.js"):
+            chat = github.chat_of(repo)
+            name = f"place-github-{chat.replace(':', '-')}"
+            self.assertRegex(name, r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", repo)
+        self.assertNotEqual(github.chat_of("a/" + "x" * 40), github.chat_of("b/" + "x" * 40))
+        self.assertIsNotNone(re)
 
 
 class Pages(unittest.TestCase):
@@ -728,9 +724,22 @@ class RepliesAndContext(unittest.TestCase):
         self.assertEqual(data, {"login": "bot-acct"})
         self.assertEqual(captured["env"].get("GH_TOKEN"), "ghp_secret_bot")
 
+    def test_empty_reply_policy_normalizes_to_config_or_local(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = Path(folder) / "github.json"
+            cfg.write_text(json.dumps({"identity": "default", "reply_policy": "approve"}), encoding="utf-8")
+            space_cfg = github.GitHubSpace(settings=github.Settings(cfg), reply_policy="", gh=FakeGh())
+            self.assertEqual(space_cfg.reply_policy, "approve")
+            self.assertEqual(space_cfg.space.vocabulary["verbs"]["github.reply"]["effect"], "send")
+
+            cfg2 = Path(folder) / "github2.json"
+            cfg2.write_text(json.dumps({"identity": "default"}), encoding="utf-8")
+            space_default = github.GitHubSpace(settings=github.Settings(cfg2), reply_policy="", gh=FakeGh())
+            self.assertEqual(space_default.reply_policy, "local")
+
     def test_author_type_and_pr_reviews_and_inline_review_comments(self):
         async def go():
-            async with World(repos="acme/app") as w:
+            async with World(wake="pulls_and_issues", repos="acme/app") as w:
                 w.gh.open_item(
                     "acme/app", 60, kind="PullRequest", title="Automated dependency bump",
                     updated="2026-12-01T10:00:00Z", author="dependabot[bot]", author_type="",
@@ -766,7 +775,7 @@ class RepliesAndContext(unittest.TestCase):
 
     def test_tree_file_and_scoped_search_verbs(self):
         async def go():
-            async with World(repos="acme/app") as w:
+            async with World(wake="pulls_and_issues", repos="acme/app") as w:
                 w.gh.set_dir("acme/app", "", [
                     {"name": "src", "path": "src", "type": "dir", "size": 0},
                     {"name": "README.md", "path": "README.md", "type": "file", "size": 120},
@@ -822,9 +831,21 @@ class RepliesAndContext(unittest.TestCase):
                                  (12, "Issue"))
         run(go())
 
-    def test_replies_are_in_watched_repositories_and_capped(self):
+    def test_reply_policy_modes_watched_scope_and_anti_loop_caps(self):
         async def go():
-            async with World(repos="acme/app") as w:
+            # 1. local mode refuses github.reply with github.replies_disabled.
+            async with World(wake="pulls_and_issues", repos="acme/app", reply_policy="local") as w:
+                self.assertEqual(w.space.space.vocabulary["verbs"]["github.reply"]["effect"], "send")
+                w.gh.open_item("acme/app", 10, kind="Issue", title="Bug", updated="2026-12-01T10:00:00Z")
+                msg = (await w.arrived(1))["data"]["message"]
+                out = await w.agent.act("github.reply", msg, {"text": "Fixed"})
+                self.assertEqual((out.end, out.reason.code), (End.REFUSED, "github.replies_disabled"))
+
+            # 2. approve and auto modes both keep effect="send"; auto scopes to watched repos and caps bursts.
+            self.assertEqual(github.build_vocabulary("approve")["verbs"]["github.reply"]["effect"], "send")
+            async with World(wake="pulls_and_issues", repos="acme/app", reply_policy="auto") as w:
+                self.assertEqual(w.space.space.vocabulary["verbs"]["github.reply"]["effect"], "send")
+
                 # Unwatched repo notification -> refused.
                 w.gh.notify(99, reason="mention", kind="Issue", title="Other repo",
                             updated="2026-12-01T10:00:00Z", repo="other/repo")
@@ -867,12 +888,15 @@ class RepliesAndContext(unittest.TestCase):
                 cfg = Path(folder) / "github.json"
                 cfg.write_text(json.dumps({"identity": "default"}), encoding="utf-8")
                 gh = FakeGh()
+                gh.poll = "0"
                 now_dt = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 
                 async def run_session(expect_initial: int = 0):
                     space = github.GitHubSpace(
                         settings=github.Settings(cfg),
+                        wake="pulls_and_issues",
                         repos="acme/app",
+                        reply_policy="auto",
                         poll=0.05,
                         gh=gh,
                         clock=lambda: now_dt,
@@ -973,7 +997,7 @@ class RepliesAndContext(unittest.TestCase):
 
     def test_self_authored_watched_items_skip_own_updates_and_emit_external_comments_or_reviews(self):
         async def go():
-            async with World(repos="acme/app") as w:
+            async with World(wake="pulls_and_issues", repos="acme/app") as w:
                 # 1. Self-authored PR at exact creation timestamp -> skipped.
                 w.gh.open_item(
                     "acme/app", 70, kind="PullRequest", title="My own PR",
@@ -1005,6 +1029,7 @@ class RepliesAndContext(unittest.TestCase):
                     (d1["number"], d1["reason"], d1["author"], d1["actor"], d1["actor_type"]),
                     (71, "author", "octo", "alice", "User"),
                 )
+                self.assertTrue(d1["addressed"])
 
                 # 4. External bot comment on self-authored PR -> emits with actor_type='Bot' so BT can absorb it.
                 w.gh.open_item(

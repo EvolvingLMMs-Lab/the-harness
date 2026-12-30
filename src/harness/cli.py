@@ -4,19 +4,20 @@
     harness "first message"          the chat, started with that message
     harness -p "question"            answer and exit; what is piped in goes with the question
                                      (--output-format text | json | stream-json)
-    harness -c | -r [CHAT]           open the main conversation, or one by its id or title
+    harness -c | -r [CHAT]           go on with the most recent chat, or with one by id or title
     harness setup | model            the first run again; the model only
     harness status                   version, model, identity, session host, what is connected
     harness doctor                   what is missing here, each with its fix
     harness config show | get | set | unset | edit | path      the settings
-    harness sessions                 the conversations of an identity and the sessions of tasks
+    harness sessions                 the chats (list, rename, archive, delete) and the sessions of tasks
     harness logs [NAME] [-n N] [-f]  the logs
     harness mcp list | add | remove | test       the MCP servers the agent uses (mcp serve: as a server)
     harness host [status | start | stop | restart | install | uninstall]     the session host
     harness run "task" [-p] [--json] do a task and end: -p prints only the answer, --json every record
     harness run rpc                  drive the agent from another program: JSON lines both ways
     harness install | list | remove  packages (list searches the registry and shows one package)
-    harness library                  the libraries; an identity's behavior tree and memory
+    harness library                  what the agent learned: libraries; an identity's skills, its tree
+                                     of reactions (harness library tree [PATH]) and its memory
     harness replay RUN               a run as it went, in the terminal
     harness completion SHELL         a completion script
 
@@ -25,7 +26,7 @@ command: then harness says which it may have been and ends with status 2, starti
 
 Installed packages add their own commands (package.toml [provides] commands, with a line of
 help each in the package's commands.toml); `harness run EXPERIMENT` and `harness doctor EXPERIMENT` are
-the eval package's; harness agent, usage, calendar and channels the agent package's,
+the eval package's; harness agent, usage, calendar, channels and skills the agent package's,
 harness agents the external-agents package's (installed on first use). Two commands of
 packages share a name with the core's: harness config EXPERIMENT is the eval package's (the
 core's takes show, get, set, unset, edit and path), and harness status with service names
@@ -42,7 +43,7 @@ import re
 import sys
 import threading
 
-from . import channel
+from . import __version__, channel
 from .host.sessions import ENDED
 
 
@@ -257,13 +258,10 @@ def package_commands() -> dict:
 
 
 # Commands the core installs a package for on first use: {name: package}.
-FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent", "calendar": "agent", "channels": "agent",
+FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent", "calendar": "agent", "channels": "agent", "skills": "agent",
              "agents": "external-agents", "mcp": "mcp-server"}
 # harness library's words that are an agent identity's (the agent package's library_command).
-AGENT_LIBRARY = ("tree", "memory")
-# What completion offers after `ghost`: the commands of the agent package, which is not imported for it (a test holds them the same).
-GHOST_COMMANDS = ("new", "use", "list", "about", "share", "adopt", "backup", "restore", "retire", "unretire", "import", "say", "rename", "delete", "tree",
-                  "blackboard", "memory", "chats", "branch", "requests", "stop", "pause", "resume", "workspaces")
+AGENT_LIBRARY = ("skills", "tree", "memory", "undo")
 
 
 def _package_command(name: str, arguments) -> int:
@@ -313,27 +311,15 @@ def _continued(args):
     return host, conversation, max((int(record.get("seq", -1)) for record in records), default=-1)
 
 
-# The options that a new session begins with, as the parsers keep them. One that goes on has them already.
-NEW_SESSION = ("model", "effort", "agent", "folder", "space", "isolation", "mcp_tools", "workspace", "managed_workspace", "vm_image", "library", "learn",
-               "learn_while_working", "physical", "allow_app", "deny_app", "ask_app", "window_details", "think", "think_interval", "agents", "bare")
-
-
-def _given(args, names) -> list[str]:
-    """Those of the options that were given, as they are typed."""
-    return ["--share-mcp-tool" if name == "mcp_tools" else "--" + name.replace("_", "-")
-            for name in names if getattr(args, name, None) not in (None, []) and getattr(args, name) is not False]
-
-
-def _check_continuation_options(args, identity: bool = False):
-    """What goes on uses the settings it has; reject the options of a new session before any host call. `identity`: it is a conversation with an identity."""
-    last = getattr(args, "continue_last", False)
-    given = _given(args, NEW_SESSION) if last or getattr(args, "session", None) else []
-    if given:
-        going = "--continue" if last else "--session" if getattr(args, "command", None) == "run" else "--resume"
-        in_chat = set(given) <= ({"--model", "--effort"} if identity else {"--effort"})  # what a command of the open chat changes
-        instead = f"use {' and '.join(f'/{flag[2:]}' for flag in given)} in the chat" if in_chat else \
-            f"leave out {', '.join(given)}" if identity else f"leave out {going} to begin a new session"
-        raise UsageError(f"{', '.join(given)} cannot be used with {going}: {instead}")
+def _check_continuation_options(args):
+    """A continuation uses its saved settings; reject new-task options before any host call."""
+    if not (getattr(args, "continue_last", False) or getattr(args, "session", None)):
+        return
+    selection = any(getattr(args, key, None) is not None for key in ("model", "effort", "workspace", "vm_image", "library"))
+    if selection or _coding(args) or _run_options(args) or getattr(args, "learn_while_working", False):
+        raise UsageError("continuation keeps the saved model, workspace and run settings; "
+                         "omit --model/--effort and other new-conversation options with --continue/--resume/--session. "
+                         "In an open terminal, /effort LEVEL changes that conversation; /model selects only new ones")
 
 
 def version_line() -> str:
@@ -416,9 +402,11 @@ def parser(packages: bool = True):
                                                   "memory of what it saw and where beside its library's entries")
     library.add_argument("what", nargs="?", choices=["ls", "show", *AGENT_LIBRARY], default="ls",
                          help="ls (default): the libraries under $HARNESS_HOME/libraries; show LIBRARY or RUN; "
-                              "an identity's tree or memory (--identity ID)")
+                              "an identity's skills, tree [PATH] (its tree of reactions, one level like a folder), "
+                              "memory, undo SKILL (--identity ID)")
     library.add_argument("path", nargs="?", help="show: a library's directory or its name under "
-                                                 "$HARNESS_HOME/libraries, or a run's directory")
+                                                 "$HARNESS_HOME/libraries, or a run's directory; tree: node names "
+                                                 "from the root joined by /")
     library.add_argument("--json", action="store_true", help="JSON")
     share = commands.add_parser("share", help="Send what an agent learned (a library) as a package that one line "
                                               "installs: to GitHub, another git remote, a folder (a website's files) "
@@ -830,7 +818,7 @@ def _mcp(words) -> int:
             state = (f"  (added as {entry['installed']})" if entry.get("installed") else
                      f"  (needs {entry['runs']})" if entry.get("missing") else "")
             return (f"  {entry['name']:<18} {entry.get('about') or ''}\n  {'':<18} {reach}"
-                    + (" · sign-in" if entry.get("auth") == "oauth" else "") + (f" · asks {asks}" if asks else "") + state)
+                    + (f" · sign-in" if entry.get("auth") == "oauth" else "") + (f" · asks {asks}" if asks else "") + state)
 
         if found["chosen"]:
             print("\n".join(shown(entry) for entry in found["chosen"]))
@@ -994,8 +982,8 @@ LEFT = object()
 
 
 def _first_run(*, only_model: bool = False) -> bool:
-    """Go through the first run in this terminal (tui/first.py): whether there is what a chat needs
-    at its end. False: the user left it."""
+    """Go through the first run in this terminal (tui/first.py): whether a model is in use
+    at its end. False: the user left it, and nothing was changed."""
     from . import __version__, tui
     from .packages import activate
     from .paths import data
@@ -1008,7 +996,7 @@ def _first_run(*, only_model: bool = False) -> bool:
 
 
 def _setup(words: list) -> int:
-    """harness setup: the first run again (the model, the first agent, running in the
+    """harness setup: the first run again (the model, an agent to bring over, running in the
     background). harness model, harness setup model: the model only. harness model --list:
     what on this computer can be the model, as JSON."""
     from . import onboarding
@@ -1016,7 +1004,7 @@ def _setup(words: list) -> int:
 
     rest = words[1:]
     if rest in (["-h"], ["--help"]) or (rest and rest[0] not in ("model", "--list")):
-        for line in ("usage: the-harness setup [model]    the first run again: the model, the first agent, the background",
+        for line in ("usage: the-harness setup [model]    the first run again: the model, an agent to bring over, the background",
                      "       the-harness model            choose the model: an agent signed in here, a provider's key, a local model",
                      "       the-harness model --list     what on this computer can be the model (JSON)"):
             print(line)
@@ -1529,7 +1517,7 @@ def _default(args):
     """harness with no command: the terminal chat with the agent on this computer, which
     starts a conversation with the first message; the first run asks for the model and key.
     What the chat is started with is on `start`: `prompt` (harness "first message": sent as
-    the first message once it is open) and `chat` (-r: the identity's conversation to open)."""
+    the first message once it is open) and `chat` (-c, -r: the identity's chat to open)."""
     selecting = getattr(args, "model", None) is not None or getattr(args, "effort", None) is not None
     if selecting and _coding(args).get("agent"):
         raise UsageError("the terminal's --agent cannot be combined with --model or --effort; "
@@ -1540,10 +1528,10 @@ def _default(args):
     from . import tui
 
     resuming = bool(getattr(args, "continue_last", False)) or getattr(args, "session", None) is not None
-    as_identity = _as_identity(args)
     if resuming:
         # The chat goes on as it is: its model is changed in it (/model), not on the way in.
-        _check_continuation_options(args, as_identity)
+        _check_continuation_options(args)
+    as_identity = _as_identity(args)
     continued = None
     if resuming and not as_identity:
         # Without an agent identity: a session of the session host, in its own id.
@@ -1557,7 +1545,7 @@ def _default(args):
     if continued is None and not _coding(args).get("agent") and not getattr(args, "model", None):
         start.warning = _ready_model(interactive=True, recovery=True)
         if start.warning is LEFT:
-            return 0  # the first run was left: no chat opens
+            return 0  # the first run was left: nothing was changed, and no chat opens
         if getattr(args, "effort", None) is not None and start.model_entry is None:
             start.warning = (start.warning or "") + " --effort was not applied; choose a model, then use /effort LEVEL."
     # After the model's readiness, which names a configuration that does not read.
@@ -1577,11 +1565,18 @@ def _default(args):
     return 0
 
 
+# harness sessions' words that are about an identity's chats (the others: sessions of tasks).
+CHAT_ACTIONS = ("list", "new", "rename", "pin", "unpin", "archive", "unarchive", "delete")
 SESSIONS_HELP = """usage: the-harness sessions [COMMAND]
 
-The conversations of the agent identity (--identity ID; default: the current one):
-  (none), list [-q TEXT]                 the main one, then those on connected platforms
-the-harness -r CHAT opens one; the-harness -c the main one.
+The chats of the agent identity (--identity ID; default: the current one):
+  (none), list [-q TEXT] [--archived]    the chats: the main conversation, the pinned, the newest first
+  new [TITLE]                            a new chat
+  rename CHAT TITLE
+  pin | unpin CHAT
+  archive | unarchive CHAT
+  delete CHAT [--yes]
+the-harness -r CHAT opens one; the-harness -c the most recent.
 
 The sessions of tasks in the session host (the-harness run, coding agents):
   ls [--all] [--kind K] [--project P]    list them
@@ -1785,8 +1780,8 @@ def _library_command(args):
 
 
 def _agent_library(words) -> int:
-    """harness library tree | memory: an identity's (the agent package's library_command,
-    installed first when it is not)."""
+    """harness library skills | tree [PATH] | memory | undo NAME: an identity's (the agent
+    package's library_command, installed first when it is not)."""
     from .extensions import require
     from .packages import activate
 
@@ -1924,16 +1919,7 @@ def _identity(args):
 
 
 def _choose_identity(found):
-    """Ask which identity (a terminal; the chat has not opened yet). With none here, one is made."""
-    if not found:
-        import asyncio
-
-        from .host import Host
-        from .tui.new_agent import new_agent
-
-        if (made := asyncio.run(new_agent(Host.connect(log=_note)))) is None:
-            raise KeyboardInterrupt  # left, as with ctrl+c: nothing opens and nothing went wrong
-        return made["id"]
+    """Ask which identity (a terminal; the chat has not opened yet)."""
     print("Several agent identities and none chosen (the-harness agent use ID remembers one):", file=sys.stderr)
     for index, name in enumerate(found, 1):
         print(f"  {index}. {name}", file=sys.stderr)
@@ -1954,23 +1940,24 @@ def _choose_identity(found):
 
 # What each command of the core is, in one line, in the order harness --help shows them.
 DAILY = (
-    ("setup", "the first run again: the model, the first agent, the background"),
+    ("setup", "the first run again: the model, an agent to bring over, the background"),
     ("model", "choose the model: an agent signed in here, a provider's key, a local model"),
     ("status", "version, model, identity, session host and what is connected"),
     ("doctor", "what is missing on this computer, each with its fix"),
     ("update", "update The Harness and the installed packages"),
     ("config", "settings: show | get KEY | set KEY VALUE | unset KEY | edit | path"),
-    ("sessions", "the conversations of an identity, and the sessions of tasks"),
+    ("sessions", "the chats: list | rename | archive | delete; and the sessions of tasks"),
     ("logs", "the logs: the-harness logs [NAME] [-n N] [-f], the-harness logs list"),
-    ("agent", "identities: new | use | list | rename | delete; say, stop; share, backup"),
+    ("agent", "identities: new | use | list | rename | delete; say, queue, stop; share, backup"),
     ("usage", "what an identity spent: today, --range week | month"),
     ("calendar", "an identity's calendar: list | add | update | move | remove | restore"),
-    ("library", "the libraries: ls | show; an identity's tree | memory"),
+    ("library", "what it learned: skills | tree | memory | undo"),
 )
 CONNECT = (
     ("channels", "chat channels: kinds | add | groups | pair | test | remove"),
     ("mcp", "MCP servers: list | add | remove | test; serve: The Harness as one"),
     ("agents", "external agents (ACP): list | add | remove | test"),
+    ("skills", "skills and their sources: list | sources | add | test | remove"),
     ("install", "install or update packages (and services, benches)"),
     ("list", "the installed packages; --available: the registry's"),
     ("remove", "remove installed packages"),
@@ -2019,8 +2006,8 @@ def help_text() -> str:
              "       the-harness COMMAND ...          the-harness COMMAND --help says more (alias: harness)",
              "",
              "  -p, --print                 print the answer and exit (--output-format text | json | stream-json)",
-             "  -c, --continue              open the main conversation",
-             "  -r, --resume [CHAT]         open a conversation (its id or title); alone: choose one",
+             "  -c, --continue              go on with the most recent chat",
+             "  -r, --resume [CHAT]         go on with a chat (its id or title); alone: choose one",
              "      --model MODEL           the model for this chat (an entry of the model list)",
              "      --identity ID           the agent identity (default: the current one)",
              "  -v, --version               the version",
@@ -2098,7 +2085,7 @@ def _chat(words) -> int:
         return 0
     prompt = " ".join(args.prompt).strip()
     if args.continue_last and args.session is not None:
-        raise UsageError("give -c or -r CHAT, not both")
+        raise UsageError("give -c (the most recent chat) or -r CHAT, not both")
     if args.print_mode:
         return _print_mode(args, prompt)
     if args.output_format != "text":
@@ -2119,15 +2106,19 @@ def _piped() -> str:
 
 
 def _the_chat(host, identity: str, args, *, ask: bool) -> str | None:
-    """The conversation -r names: the one with that id or title, or with -r alone the one chosen
-    from the list (`ask`: in a terminal). None without it: the main one."""
+    """The chat -c or -r names (None: neither was given): the most recent one, the one with
+    that id or title, or with -r alone the one chosen from the list (`ask`: in a terminal)."""
     from urllib.parse import quote
 
     from .problems import Problem
 
-    if args.session is None:
+    if not args.continue_last and args.session is None:
         return None
     rows = host.get(f"/api/agent/chats?identity={quote(identity)}")["chats"]
+    if args.continue_last:
+        if not rows:
+            raise UsageError("no chats yet for this identity: run the-harness without -c to start one")
+        return max(rows, key=lambda row: row["updated"])["chat"]
     wanted = args.session.strip()
     if not wanted:
         if not ask:
@@ -2154,7 +2145,8 @@ def _the_chat(host, identity: str, args, *, ask: bool) -> str | None:
 
 def _print_mode(args, prompt: str) -> int:
     """harness -p "question": the question (with what was piped in) is answered and the
-    command ends: by the agent identity in the conversation with it; without the agent package, as harness run "task" -p does it."""
+    command ends: by the agent identity in a chat of its own, -c in its most recent chat, -r
+    in the one named; without the agent package, as harness run "task" -p does it."""
     piped = _piped()
     text = "\n\n".join(part for part in (prompt, piped) if part)
     if not text:
@@ -2175,33 +2167,53 @@ def _print_mode(args, prompt: str) -> int:
     return _answer_as_identity(args, text)
 
 
-ANSWER_SECONDS = 3600.0  # that -p waits for the answer of an identity
-
-
 def _answer_as_identity(args, text: str) -> int:
-    from .host import Host
-    from .problems import Problem
+    import time as clock
+    from urllib.parse import quote
 
-    if given := _given(args, ("model", "effort")):
-        raise UsageError(f"{', '.join(given)} cannot be used with -p: use the-harness run \"QUESTION\" -p {' '.join(f'{flag} {flag[2:].upper()}' for flag in given)}")
-    if args.session is not None:
-        raise UsageError("--resume cannot be used with -p: use the-harness agent say \"TEXT\" --chat CHAT")
+    from .host import Host
+
     host = Host.connect(log=_note)
     rows = host.get("/api/agent/identities")
-    if not rows:
-        raise UsageError("there is no agent yet: the-harness agent new --name NAME, or the-harness setup in a terminal")
     wanted = getattr(args, "identity", None) or next((row["id"] for row in rows if row.get("current")), None) \
         or (rows[0]["id"] if len(rows) == 1 else None)
     if wanted is None:
         raise UsageError("several agent identities and none chosen: the-harness -p --identity ID, or the-harness agent use ID")
-    answer, problem = None, None
+    chat = _the_chat(host, wanted, args, ask=False)
+    if chat is None:
+        chat = host.post("/api/agent/new_chat", {"identity": wanted, "title": " ".join(text.split())[:60]})["chat"]
+    if getattr(args, "model", None):
+        host.post("/api/agent/chats", {"identity": wanted, "action": "model", "chat": chat, "model": args.model})
+    query = f"identity={quote(wanted)}&chat={quote(chat)}"
+    before = host.get(f"/api/agent/chat?{query}")["records"]
+    after = before[-1]["seq"] if before else 0
+    job = host.post("/api/agent/say", {"identity": wanted, "chat": chat, "text": text})["queued"]
+    stream = args.output_format == "stream-json"
+    answer, problem, started = None, None, False
     try:
-        given = host.post("/api/agent/dialogue", {"identity": wanted, "text": text, "timeout": ANSWER_SECONDS}, ANSWER_SECONDS + 30)
-        answer, problem = given.get("answer"), given.get("interrupted")
-    except Problem as error:
-        problem = str(error)
+        while True:
+            found = host.get(f"/api/agent/chat?{query}&after={after}")
+            waiting = host.get(f"/api/agent/queue?{query}")
+            over = (waiting["running"] or {}).get("id") != job and job not in [row["id"] for row in waiting["queued"]]
+            if over:  # what the turn wrote last is read once more after it ended
+                found = host.get(f"/api/agent/chat?{query}&after={after}")
+            for record in found["records"]:
+                after = record["seq"]
+                if record["event"] == "turn_started":
+                    started = record.get("job") == job
+                if not started:
+                    continue
+                if stream:
+                    print(json.dumps(record, ensure_ascii=False), flush=True)
+                if record["event"] == "reply":
+                    answer = record.get("text")
+                elif record["event"] in ("error", "asleep", "interrupted", "spending_limit") and record.get("job", job) == job:
+                    problem = record.get("error") or record.get("reason") or record["event"]
+            if over:
+                break
+            clock.sleep(0.25)
     except KeyboardInterrupt:
-        host.post("/api/agent/stop", {"identity": wanted, "chat": "main"})
+        host.post("/api/agent/stop", {"identity": wanted, "chat": chat})
         return 130
     failed = answer is None
     if args.output_format == "text":
@@ -2211,7 +2223,7 @@ def _answer_as_identity(args, text: str) -> int:
             print(f"harness: {problem or 'it ended without an answer'}", file=sys.stderr)
     else:
         result = {"type": "result", "is_error": failed, "result": answer if answer is not None else (problem or ""),
-                  "session_id": "main", "identity": wanted}
+                  "session_id": chat, "identity": wanted}
         print(json.dumps(result, ensure_ascii=False), flush=True)
     return 1 if failed else 0
 
@@ -2255,9 +2267,9 @@ def status_report() -> dict:
             for row in host.get("/api/agent/identities"):
                 life = host.get(f"/api/agent/life?identity={quote(row['id'])}")
                 report["identities"].append({"id": row["id"], "name": row.get("name"), "current": bool(row.get("current")),
-                                             "paused": life.get("paused"), "quota": life.get("quota"),
+                                             "paused": life.get("paused"), "asleep": life.get("asleep"),
                                              "working": len(life.get("busy") or []),
-                                             "spent_today": life.get("spent_today")})
+                                             "spent_today": life.get("spent_today"), "budget": life.get("budget")})
                 for account in host.get(f"/api/agent/channels?identity={quote(row['id'])}")["channels"]:
                     report["channels"].append({"identity": row["id"], "account": account["account"],
                                                "kind": account["kind"], "state": account["state"]})
@@ -2300,9 +2312,11 @@ def status_lines(report: dict) -> list[str]:
         lines.append(f"  model      not set up ({model['detail']}): the-harness setup")
     current = [row for row in report["identities"] if row.get("current")] or report["identities"][:1]
     for row in report["identities"]:
-        state = "paused" if row.get("paused") else "quota used up" if (row.get("quota") or {}).get("left") == 0 else \
+        state = "paused" if row.get("paused") else "asleep until 0:00" if row.get("asleep") else \
             f"{row['working']} working" if row.get("working") else "" if "working" not in row else "idle"
-        if row.get("spent_today"):
+        if row.get("budget"):
+            spent = f" · today ${row['spent_today']:.2f} of ${row['budget']:.2f}"
+        elif row.get("spent_today"):
             spent = f" · today ${row['spent_today']:.2f}"
         else:
             spent = ""
@@ -2353,6 +2367,7 @@ def doctor_checks(host: bool = True) -> list[dict]:
     the model with its key or sign-in, and with `host` whether the session host can start
     (it is started when none runs, as harness would start it), the packages that were left
     out, and which harness a terminal runs."""
+    import shutil
 
     from . import onboarding, providers
     from .paths import data
@@ -2381,7 +2396,7 @@ def doctor_checks(host: bool = True) -> list[dict]:
             known = providers.AGENTS.get(chosen["provider"].removeprefix("acp:"))
             path = user_env.which(known.executable) if known else None
             signed = onboarding.signed_in(path, known) if path else None
-            if known is not None and path is None and not known.standalone:
+            if known is not None and path is None:
                 check("model", False, f"the model comes from {name}, and its command is not on this computer", known.setup)
             elif signed is False:
                 check("model", False, f"the model comes from {name}, and it is not signed in", known.sign_in)
@@ -2752,12 +2767,17 @@ def _completion(words) -> int:
     args = parser.parse_args(words)
     second = {"config": CONFIG_COMMANDS, "host": ("status", "start", "stop", "restart", "install", "uninstall"),
               "mcp": (*MCP_COMMANDS, "serve"), "agents": ("list", "add", "get", "remove", "test", "update"),
-              "channels": ("list", "kinds", "add", "set", "who", "test", "disconnect", "remove"),
-              "calendar": ("list", "add", "update", "move", "remove", "restore"),
-              "sessions": ("list", "ls", "show", "stop", "resume", "attach"),
-              "ghost": GHOST_COMMANDS, "agent": GHOST_COMMANDS,
-              "library": ("ls", "show", *AGENT_LIBRARY), "logs": ("list", "host"),
-              "usage": ("--range", "--week", "--limit", "--fill")}
+              "channels": ("list", "kinds", "add", "set", "groups", "owner-code", "pair", "test", "remove"),
+              "skills": ("list", "sources", "add", "test", "update", "remove"),
+              "calendar": ("list", "add", "update", "move", "remove", "restore", "pause"),
+              "sessions": ("list", "rename", "archive", "unarchive", "pin", "unpin", "delete", "ls", "show", "stop",
+                           "resume", "attach"),
+              "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
+                        "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
+              "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
+                        "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
+              "library": ("ls", "show", "skills", "tree", "memory", "undo"), "logs": ("list", "host"),
+              "usage": ("--range", "--week", "--raise-today")}
     first = sorted(known_commands() - {"chat", "rpc", "help"})
     if args.shell == "bash":
         cases = "\n".join(f"        {name}) words=\"{' '.join(found)}\" ;;" for name, found in sorted(second.items()))
@@ -2856,9 +2876,9 @@ def _main(argv=None):
         if words[1:2] in (["-h"], ["--help"]):
             print(SESSIONS_HELP)
             return 0
-        if len(words) == 1 or words[1] == "list" or words[1].startswith("-"):
-            # The conversations of the agent identity (the agent package's), as harness agent chats.
-            rest = words[1:] if words[1:2] == ["list"] else ["list", *words[1:]]
+        if len(words) == 1 or words[1] in CHAT_ACTIONS or words[1].startswith("-"):
+            # The chats of the agent identity (the agent package's), as harness agent chats.
+            rest = words[1:] if len(words) > 1 and words[1] in CHAT_ACTIONS else ["list", *words[1:]]
             return _guarded(lambda: _package_command("agent", ["chats", *rest]))
     if words[:1] == ["mcp"] and len(words) > 1 and words[1] in MCP_COMMANDS:
         if hasattr(sys.stdout, "reconfigure"):

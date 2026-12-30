@@ -465,7 +465,9 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
     except OSError:
         written = 0
     with open(file, "ab") as log:
-        child, tree = ProcessTree.start(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=os.name != "nt", **hidden_window_kwargs())
+        tree = None
         stopping = False
 
         def stop(*_):
@@ -473,10 +475,11 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
 
         previous_sigterm = signal.signal(signal.SIGTERM, stop) if hasattr(signal, "SIGTERM") else None
         try:
+            tree = ProcessTree(child) if isinstance(getattr(child, "pid", None), int) else None
             while True:
                 if asked and not stopping:
                     stopping = True
-                    if os.name == "nt":
+                    if os.name == "nt" and tree is not None:
                         tree.terminate(force=True)
                     else:
                         child.terminate()
@@ -485,7 +488,10 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
                     break
                 except subprocess.TimeoutExpired:
                     if stopping:
-                        tree.terminate(force=True)
+                        if tree is not None:
+                            tree.terminate(force=True)
+                        else:
+                            child.kill()
                         code = child.wait(timeout=5.0)
                         break
                     # Whether it ever answered tells a failed start from a host that stopped later.
@@ -496,10 +502,11 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
         finally:
             if hasattr(signal, "SIGTERM") and previous_sigterm is not None:
                 signal.signal(signal.SIGTERM, previous_sigterm)
-            try:
-                tree.terminate(force=False)
-            finally:
-                tree.close()
+            if tree is not None:
+                try:
+                    tree.terminate(force=False)
+                finally:
+                    tree.close()
     if code and not asked:
         ended = _ended(code, began, file, written, answered)
         if ended is not None:

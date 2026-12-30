@@ -1,26 +1,32 @@
-// The workspace's right side: the panel with its overview (tools, pull requests, previews, background
-// tasks) and its tabs (changes, files, a file, the browser), and the terminal
-// drawer below the conversation. All of it is of the workspace whose window is open, or else of the agent's work directory.
-import { esc, sectionName, tt, word } from './i18n.js'
+// Workbench right contextual area (Antigravity inset Overview card + resizable Split Work Pane)
+// and independent bottom full-width resizable Terminal drawer (VS Code / Cursor / Codex / Claude Code Ctrl+`):
+//   - Overview (default docked >= 1040px): inset rounded floating card with flat tools, PRs (up to 20 + See all),
+//     collapsible Background Tasks, Goals, and Artifacts — zero redundant Workspace KV table.
+//   - Split Work Pane (right, 480px–60vw): Review / Changes, Files, Artifact viewer, Browser; closing returns to Overview.
+//   - Bottom Terminal Drawer (center bottom, default 240px, row-resize): interactive xterm.js PTY shell + Agent Log.
+import { esc, tt } from './i18n.js'
 import { get, post, failed, sessionKey } from './api.js'
-import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu, hasOverlayOccluding, opening, closed } from './ui.js'
+import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu, hasOverlayOccluding } from './ui.js'
 import { icon } from './icons.js'
 import { keysOf } from './keys.js'
 import { prefs } from './prefs.js'
 import { insertText } from './composer.js'
 import { markdown } from './markdown.js'
+import * as timeline from './timeline.js'
 import { createTabStore, browserHostLabel, fileTabLabel, normalizeTabPath } from './panel_tabs.js'
+import { mountWidgetIframe } from './widget.js'
 import { revealButton } from './file-reveal.js'
-import { isRemote } from './workspaces.js'
 
 export const RAIL = [
     ['overview', '概览', 'Overview'],
-    ['changes', '改动', 'Changes'],
+    ['timeline', '时间线', 'Timeline'],
+    ['changes', '审查与改动', 'Review / Changes'],
     ['files', '文件', 'Files'],
     ['terminal', '终端', 'Terminal'],
     ['browser', '浏览器', 'Browser'],
 ]
 export const toolName = (id) => {
+    if (id === 'context') return tt('概览', 'Overview')
     const r = RAIL.find((x) => x[0] === id)
     return r ? tt(r[1], r[2]) : id
 }
@@ -40,16 +46,19 @@ export const isExpanded = () => sidePanelExpanded
 export const isOverviewCardVisible = () => overviewCardVisible
 export const isTerminalOpen = () => terminalOpen
 const tabStore = createTabStore()
-const panelKey = (app) => `${app.identity?.id || ''}:${app.chatScope().workspace || 'main'}`
-const activeKind = (app) => {
-    const t = tabStore.activeTab(panelKey(app))
+const panelKey = (app, chat = app && app.chat, identity = app && app.identity && app.identity.id) => `${identity || ''}:${chat || 'main'}`
+const activeKind = (app, chat = app && app.chat) => {
+    const t = tabStore.activeTab(panelKey(app, chat))
     return t ? t.kind : 'home'
 }
+export const isTimelineOpen = (app) => sidePanelOpen && !!app && activeKind(app) === 'timeline'
+let timelineRenderSeq = 0
+let timelineStampKey = ''
 
-const terms = new Map() // `${identity}:${workspace}` -> {id, cwd, shell, term, fit, ro, es, lastSeq, wrap, host, alive, closing}
-const filesState = new Map() // `${identity}:${workspace}` -> {root, folder, ssh, loaded, expanded: Set, children: Map}
-const changesState = new Map() // `${identity}:${workspace}` -> last /api/app/place_changes response
-const expandedLists = new Set() // keys like `${identity}:${workspace}:prs`
+const terms = new Map() // `${identity}:${chat}` -> {id, cwd, shell, mode, term, fit, ro, es, lastSeq, wrap, host, alive, closing}
+const filesState = new Map() // `${identity}:${chat}` -> {root, folder, ssh, loaded, expanded: Set, children: Map}
+const changesState = new Map() // `${identity}:${chat}` -> last /api/app/place_changes response
+const expandedLists = new Set() // keys like `${identity}:${chat}:prs` or `${identity}:${chat}:tasks`
 
 // Native child WebView controller (Tauri 2 Window::add_child("browser")):
 // renders real OS WebView2 / WKWebView / WebKitGTK over `.br-stage` with zero X-Frame-Options/CSP limits.
@@ -161,7 +170,7 @@ export function syncNativeBrowser(app, { forceOpen = false } = {}) {
     const st = active && active.kind === 'browser' ? active.data : null
     const stage = typeof document !== 'undefined' ? document.querySelector('.br-stage.is-native') : null
     const stageRect = stage && typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null
-    const wantVisible = !!(sidePanelOpen && active && st && st.url && stage && !hasBlockingOverlay(app, stageRect))
+    const wantVisible = !!(sidePanelOpen && active && st && st.mode === 'preview' && st.url && stage && !hasBlockingOverlay(app, stageRect))
 
     if (!wantVisible) {
         if (nativeStageRo) { try { nativeStageRo.disconnect() } catch { /* ignore */ } nativeStageRo = null; nativeStageEl = null }
@@ -217,6 +226,19 @@ const getFileState = (key) => {
     return filesState.get(key)
 }
 
+export function forgetChat(app, chat = app && app.chat) {
+    if (!chat) return
+    const key = panelKey(app, chat)
+    const { closed } = tabStore.closeAllTabs(key)
+    if (closed.length) closeNativeBrowserTabs(closed)
+    filesState.delete(key)
+    changesState.delete(key)
+    closeTermSession(key)
+    for (const suffix of ['prs', 'tasks', 'arts']) expandedLists.delete(`${key}:${suffix}`)
+    overviewSnapCache.delete(key)
+    pendingRetryCount.delete(key)
+}
+
 export function syncOpen(app) {
     const nextKey = panelKey(app)
     if (lastOverviewChatKey && lastOverviewChatKey !== nextKey) {
@@ -229,29 +251,20 @@ export function syncOpen(app) {
     syncTerminal(app)
 }
 
-const overviewQuery = (app, force) => ({ identity: app.identity.id, workspace: app.chatScope().workspace, ...(force ? { refresh: '1' } : {}) })
-
 async function refreshWorkspaceStats(app, { force = false } = {}) {
-    if (!app.identity?.id) return {}
-    const key = panelKey(app)
-    const snap = await get('/api/app/overview', overviewQuery(app, force))
+    const id = app.identity && app.identity.id
+    const chat = app.chat
+    if (app.isDraft && app.isDraft(chat)) return {}
+    const key = panelKey(app, chat, id)
+    const params = force ? { identity: id, chat, refresh: '1' } : { identity: id, chat }
+    const snap = await get('/api/app/overview', params)
     if (snap) {
         saveCachedOverview(key, snap)
-        if (snap.workspace && panelKey(app) === key) app.updateWorkspaceStats(snap.workspace)
+        if (snap.workspace && app.updateWorkspaceStats && app.identity && app.identity.id === id) {
+            app.updateWorkspaceStats(chat, snap.workspace, id)
+        }
     }
     return snap
-}
-
-function showSide() {
-    if (!sidePanelOpen) opening('panel')
-    sidePanelOpen = true
-}
-
-function openSide(app) {
-    const toggle = $('.pg-bar .overview-toggle'), had = !!toggle && document.activeElement === toggle
-    showSide()
-    render(app, { force: false })
-    if (had) $('.pg-panel [data-act="tools-close"]')?.focus() // it is where the toggle was
 }
 
 export function open(app, id = 'home') {
@@ -260,7 +273,7 @@ export function open(app, id = 'home') {
         return
     }
     const key = panelKey(app)
-    const target = (id === 'overview' || !id) ? 'home' : id
+    const target = (id === 'overview' || id === 'context' || !id) ? 'home' : id
     if (target === 'home') {
         tabStore.activate(key, null)
     } else if (target === 'browser') {
@@ -268,12 +281,13 @@ export function open(app, id = 'home') {
     } else {
         tabStore.openTab(key, { kind: target })
     }
-    openSide(app)
+    sidePanelOpen = true
+    render(app, { force: false })
 }
 
 export function openNewTab(app, { focusInput = true } = {}) {
     tabStore.openTab(panelKey(app), { kind: 'newtab' })
-    showSide()
+    sidePanelOpen = true
     const done = render(app, { force: false })
     if (focusInput && typeof document !== 'undefined') {
         const inp = document.querySelector('.pg-pane .sp-search-in')
@@ -285,7 +299,7 @@ export function openNewTab(app, { focusInput = true } = {}) {
 export function openBrowserTab(app, rawUrl = '', { focusInput = true } = {}) {
     const norm = rawUrl ? normalizeBrowserUrl(rawUrl) : ''
     tabStore.openTab(panelKey(app), { kind: 'browser', url: norm })
-    showSide()
+    sidePanelOpen = true
     const done = render(app, { force: false })
     if (focusInput && !norm && typeof document !== 'undefined') {
         const inp = document.querySelector('.pg-pane .br-url')
@@ -299,7 +313,7 @@ export function activateTab(app, tabId) {
     const prev = tabStore.activeTab(key)
     const same = !!(sidePanelOpen && prev && prev.id === tabId)
     const hit = tabStore.activate(key, tabId)
-    showSide()
+    sidePanelOpen = true
     if (same && !(hit && hit.data && hit.data.error)) return
     render(app, { force: false })
 }
@@ -332,7 +346,6 @@ export function closePanel(app) {
     sidePanelOpen = false
     sidePanelExpanded = false
     render(app, { force: false })
-    closed('panel', $('.pg-panel'), $('.pg-bar .overview-toggle'))
 }
 
 export function backToOverview(app) {
@@ -344,7 +357,32 @@ export function backToOverview(app) {
 
 export function toggle(app) {
     if (sidePanelOpen) { closePanel(app); return }
-    openSide(app)
+    sidePanelOpen = true
+    render(app, { force: false })
+}
+
+export function toggleTimeline(app) {
+    if (isTimelineOpen(app)) { closePanel(app); return }
+    open(app, 'timeline')
+}
+
+export function refreshTimeline(app, { force = false } = {}) {
+    if (!isTimelineOpen(app)) return Promise.resolve(false)
+    const host = $('.pg-pane .tl-host')
+    if (!host) return Promise.resolve(false)
+    const chat = app.chat
+    const chatKey = `${app.identity && app.identity.id || ''}/${chat}`
+    const recs = (app.records && app.records[chat]) || []
+    const last = recs.length ? recs[recs.length - 1] : null
+    const stamp = `${chatKey}:${recs.length}:${last ? (last.seq ?? last.time ?? '') : ''}`
+    if (!force && timelineStampKey === stamp && host.firstElementChild) return Promise.resolve(true)
+    timelineStampKey = stamp
+    const seq = ++timelineRenderSeq
+    return timeline.draw(host, recs, {
+        chatKey,
+        onFocusRecord: app.focusRecord || null,
+        isCurrent: () => timelineRenderSeq === seq && isTimelineOpen(app) && panelKey(app) === panelKey(app, chat, app.identity && app.identity.id) && `${app.identity && app.identity.id || ''}/${app.chat}` === chatKey && $('.pg-pane .tl-host') === host,
+    })
 }
 
 export function toggleExpand(app) {
@@ -363,12 +401,13 @@ export function setOverviewCardVisible(app, on) {
 
 export function overviewMenu(app, anchor) {
     menu(anchor, [
-        ...(!sidePanelOpen ? [{ label: tt('展开右侧面板', 'Show side panel'), icon: 'overview', keys: keysOf('tools'), run: () => open(app, 'home') }] : []),
+        ...(!sidePanelOpen ? [{ label: tt('展开完整右侧边栏', 'Open full side panel'), icon: 'overview', keys: keysOf('tools'), run: () => open(app, 'home') }] : []),
         { label: tt('刷新概览', 'Refresh overview'), icon: 'retry', run: () => render(app, { force: true }) },
+        { label: tt('查看上下文分析', 'Inspect context'), icon: 'context', run: () => { const b = $('.ctx-btn'); if (b) b.click() } },
         '-',
         ...(!sidePanelOpen
             ? [{ label: tt('隐藏概览卡片', 'Hide Overview card'), icon: 'close', run: () => setOverviewCardVisible(app, false) }]
-            : [{ label: tt('收起右侧面板', 'Hide side panel'), icon: 'close', keys: keysOf('tools'), run: () => closePanel(app) }]),
+            : [{ label: tt('收起右侧边栏', 'Collapse side panel'), icon: 'close', keys: keysOf('tools'), run: () => closePanel(app) }]),
     ], { align: 'end', label: tt('概览', 'Overview') })
 }
 
@@ -376,7 +415,6 @@ export function overviewMenu(app, anchor) {
 let pendingSshAuth = null
 
 export function openTerminal(app) {
-    if (!terminalOpen) opening('terminal')
     terminalOpen = true
     syncTerminal(app)
 }
@@ -384,15 +422,14 @@ export function openTerminal(app) {
 export function openSshAuthTerminal(app, spec) {
     pendingSshAuth = spec ? { ...spec } : null
     closeTermSession(panelKey(app))
-    openTerminal(app)
+    terminalOpen = true
+    syncTerminal(app)
 }
 
 export function closeTerminal(app) {
     terminalOpen = false
     terminalMaximized = false
-    const drawer = $('.pg-term-drawer')
     syncTerminal(app)
-    closed('terminal', drawer, $('.pg-bar .term-toggle'))
 }
 
 export function toggleTerminal(app) {
@@ -421,6 +458,12 @@ export async function syncTerminal(app) {
     pauseOtherTermStreams(panelKey(app))
     await renderTerminal(app, drawer)
 }
+
+// Jump directly from a chat message or Changes card into the syntax-highlighted file preview.
+const chatScope = (app, chat = app.chat) => (
+    app.chatScope ? app.chatScope(chat)
+        : (app.isDraft && app.isDraft(chat) ? (app.draft && app.draft.place ? { place: app.draft.place } : {}) : { chat })
+)
 
 function splitPathAndLine(rawPath) {
     let str = String(rawPath || '').trim()
@@ -452,7 +495,7 @@ export function isAbsoluteLocalPath(p) {
     return /^file:\/\//i.test(s) || /^[a-z]:[/\\]/i.test(s) || (s.startsWith('/') && !s.startsWith('//'))
 }
 
-async function loadFileTab(app, tab, key = panelKey(app)) {
+async function loadFileTab(app, chat, tab, key = panelKey(app, chat)) {
     if (!tab || !tab.data || !tab.data.path) return
     const id = app.identity && app.identity.id
     const loadSeq = (tab.data.loadSeq || 0) + 1
@@ -461,7 +504,7 @@ async function loadFileTab(app, tab, key = panelKey(app)) {
     tab.data.matches = null
     const query = {
         identity: id,
-        ...app.chatScope(),
+        ...chatScope(app, chat),
         path: tab.data.path,
         ...(tab.data.baseDir ? { base_dir: tab.data.baseDir } : {}),
     }
@@ -469,7 +512,7 @@ async function loadFileTab(app, tab, key = panelKey(app)) {
     if (tab.data.loadSeq !== loadSeq) return
     if (!data) {
         const why = failed.get('/api/app/place_file') || { error: tt('无法加载文件。', 'Failed to load file.') }
-        if (why && why.code === 'outside_workspace' && isAbsoluteLocalPath(tab.data.path)) {
+        if (why && why.code === 'outside_project' && isAbsoluteLocalPath(tab.data.path)) {
             tabStore.closeTab(key, tab.id)
             const opened = await post('/api/app/open_path', { path: tab.data.path })
             if (!opened.ok) said(opened)
@@ -493,7 +536,7 @@ async function loadFileTab(app, tab, key = panelKey(app)) {
     }
     tab.data.fileQuery = {
         identity: id,
-        ...app.chatScope(),
+        ...chatScope(app, chat),
         path: tab.data.path,
     }
     tab.data.error = null
@@ -509,14 +552,48 @@ export async function openFile(app, relPath, line = null, opts = {}) {
         ? Math.floor(Number(effectiveLine))
         : null
     const baseDir = opts && opts.basePath ? parentDirOf(opts.basePath) : String((opts && opts.baseDir) || '')
-    const key = panelKey(app)
+    const chat = app.chat
+    const key = panelKey(app, chat)
     const { tab } = tabStore.openTab(key, { kind: 'file', path: clean, targetLine })
     tab.data.targetLine = targetLine
     tab.data.baseDir = baseDir
     if (targetLine) tab.data.fileMode = 'source'
-    showSide()
+    sidePanelOpen = true
     render(app, { force: false })
-    await loadFileTab(app, tab, key)
+    await loadFileTab(app, chat, tab, key)
+}
+
+async function loadArtifactTab(app, chat, tab, key = panelKey(app, chat)) {
+    if (!tab || !tab.data || !tab.data.name) return
+    const id = app.identity && app.identity.id
+    const loadSeq = (tab.data.loadSeq || 0) + 1
+    tab.data.loadSeq = loadSeq
+    tab.data.error = null
+    const data = await get('/api/app/artifact', { identity: id, chat, name: tab.data.name })
+    if (tab.data.loadSeq !== loadSeq) return
+    if (!data) {
+        const why = failed.get('/api/app/artifact') || { error: tt('无法加载产物文档。', 'Failed to load artifact.') }
+        tab.data.error = why
+        said({ ok: false, ...why })
+        if (panelKey(app) === key && tabStore.activeTab(key) === tab) render(app, { force: false })
+        return
+    }
+    tab.data.viewing = data
+    tab.data.artifactQuery = { identity: app.identity.id, chat }
+    tab.data.error = null
+    if (panelKey(app) === key && tabStore.activeTab(key) === tab) render(app, { force: false })
+}
+
+// Open a session Markdown artifact (e.g. implementation_plan.md) rendered inside the Right Side Panel.
+export async function openArtifact(app, name) {
+    const clean = String(name || '').trim()
+    if (!clean || (app.isDraft && app.isDraft())) return
+    const chat = app.chat
+    const key = panelKey(app, chat)
+    const { tab } = tabStore.openTab(key, { kind: 'artifact', name: clean })
+    sidePanelOpen = true
+    render(app, { force: false })
+    await loadArtifactTab(app, chat, tab, key)
 }
 
 function detachLiveTerminal(container) {
@@ -533,16 +610,20 @@ function pauseTermStream(s) {
     }
 }
 
-function pauseOtherTermStreams(activeKey = null) {
-    for (const [key, s] of terms.entries()) {
-        if (activeKey == null || key !== activeKey) pauseTermStream(s)
+function pauseOtherTermStreams(activeChat = null) {
+    for (const [chat, s] of terms.entries()) {
+        if (activeChat == null || chat !== activeChat) pauseTermStream(s)
     }
 }
 
 const OV_CACHE_KEY = 'harness.overview.cache.v1'
 const OV_CACHE_MAX = 20
-const overviewSnapCache = new Map() // `${identity}:${workspace}` -> snap
+const overviewSnapCache = new Map() // `${identity}:${chat}` -> snap
 let overviewCacheLoaded = false
+
+function overviewCacheKey(app, chat = app.chat) {
+    return panelKey(app, chat)
+}
 
 function loadOverviewCacheOnce() {
     if (overviewCacheLoaded) return
@@ -573,10 +654,14 @@ function saveCachedOverview(key, snap) {
     loadOverviewCacheOnce()
     const stored = {
         identity: snap.identity,
+        chat: snap.chat,
         workspace: snap.workspace || {},
         tools: Array.isArray(snap.tools) ? snap.tools : [],
         background_tasks: Array.isArray(snap.background_tasks) ? snap.background_tasks : [],
+        goals: Array.isArray(snap.goals) ? snap.goals : [],
+        artifacts: Array.isArray(snap.artifacts) ? snap.artifacts : [],
         pull_requests: Array.isArray(snap.pull_requests) ? snap.pull_requests : [],
+        context: snap.context || {},
     }
     overviewSnapCache.delete(key)
     overviewSnapCache.set(key, stored)
@@ -597,7 +682,7 @@ let overviewInflightSeq = 0
 let overviewTrailingRefresh = false
 let lastOverviewChatKey = ''
 const PENDING_BACKOFF_MS = [500, 1000, 1500, 2000]
-const pendingRetryCount = new Map() // `${identity}:${workspace}` -> retries used
+const pendingRetryCount = new Map() // `${identity}:${chat}` -> retries used
 export function scheduleOverviewRefresh(app, delayMs = 600, { force = false } = {}) {
     if (force) overviewRefreshForce = true
     if (overviewRefreshTimer) clearTimeout(overviewRefreshTimer)
@@ -613,21 +698,22 @@ export function scheduleOverviewRefresh(app, delayMs = 600, { force = false } = 
         render(app, { force: useForce })
     }, delayMs)
 }
-export function openUrl(app, rawUrl, { scopeKey = null, newTab = false } = {}) {
+export function openUrl(app, rawUrl, { chat = app.chat, scopeKey = null, newTab = false } = {}) {
     const norm = normalizeBrowserUrl(rawUrl)
     if (!norm) return
-    const key = scopeKey || panelKey(app)
+    const key = scopeKey || panelKey(app, chat)
     tabStore.openTab(key, { kind: 'browser', url: norm, reuseBlank: !newTab })
-    showSide()
+    sidePanelOpen = true
     if (key === panelKey(app)) render(app, { force: false })
 }
 export function getContextInfo(app) {
     const key = panelKey(app)
     const fst = getFileState(key)
     const changes = changesState.get(key)
-    const workspace = app.workspaceStats
-    const remote = isRemote(app.workspace?.())
-    const fileSsh = !!(fst.ssh || changes?.ssh || workspace?.ssh || remote)
+    const workspace = app.workspaceStats?.[app.chat]
+    const placeId = app.row?.()?.place || app.meta?.[app.chat]?.place
+    const placeSsh = app.life?.places?.some((p) => p.id === placeId && p.kind === 'ssh')
+    const fileSsh = !!(fst.ssh || changes?.ssh || workspace?.ssh || placeSsh)
     const active = tabStore.activeTab(key)
     const chatTabs = tabStore.getChat(key)
     return {
@@ -635,7 +721,8 @@ export function getContextInfo(app) {
         fileRoot: fileSsh ? '' : (fst.root || changes?.root || workspace?.folder || ''),
         fileSsh,
         diffRoot: changes?.root || '',
-        diffSsh: !!(changes?.ssh || remote),
+        diffSsh: !!(changes?.ssh || placeSsh),
+        artifactViewing: active && active.kind === 'artifact' ? active.data.viewing : null,
         tabCount: chatTabs.items.length,
     }
 }
@@ -671,7 +758,7 @@ export async function revertFile(app, relPath) {
     if (!relPath) return false
     if (!(await confirm({ title: tt(`撤销 ${relPath} 的改动？`, `Revert changes to ${relPath}?`), text: tt('该文件将恢复为最近一次提交的内容。', 'Uncommitted changes to this file will be lost.'), yes: tt('撤销', 'Revert'), danger: true }))) return false
     const key = panelKey(app)
-    const r = await post('/api/app/place_changes', { action: 'revert', identity: app.identity.id, ...app.chatScope(), path: relPath })
+    const r = await post('/api/app/place_changes', { action: 'revert', identity: app.identity.id, ...chatScope(app), path: relPath })
     if (!r.ok) { said(r); return false }
     changesState.delete(key)
     toast(tt(`已撤销 ${relPath}`, `Reverted ${relPath}`))
@@ -681,15 +768,28 @@ export async function revertFile(app, relPath) {
     }
     return true
 }
+export function copyViewingArtifact(app) {
+    const active = tabStore.activeTab(panelKey(app))
+    const v = active && active.kind === 'artifact' ? active.data.viewing : null
+    if (v) copy(v.text || '', tt('Markdown 已复制', 'Markdown copied'))
+}
+export async function openViewingArtifactExternal(fullPath) {
+    if (!fullPath) return
+    const r = await post('/api/app/open_path', { path: fullPath })
+    if (!r.ok) said(r)
+}
+
 export async function render(app, { force = false } = {}) {
     const main = $('.pg-main')
     const panel = $('.pg-panel')
     const ovFloat = $('.pg-ov-float')
     if (!panel) return
-    const ovKey = panelKey(app)
+    const chat = app.chat
+    const ovKey = panelKey(app, chat)
     const chatTabs = tabStore.getChat(ovKey)
     const active = tabStore.activeTab(ovKey)
     const shown = active ? active.kind : 'home'
+    const viewingArt = active && active.kind === 'artifact' ? active.data.viewing : null
     const activeId = active ? active.id : 'home'
     const isFloatingOverview = !sidePanelOpen && !!ovFloat && isWideViewport() && overviewCardVisible
     const isSideHome = sidePanelOpen && (shown === 'home' || shown === 'newtab')
@@ -724,16 +824,28 @@ export async function render(app, { force = false } = {}) {
     if (tog) {
         tog.classList.toggle('on', sidePanelOpen)
         tog.setAttribute('aria-pressed', sidePanelOpen ? 'true' : 'false')
-        tog.dataset.tip = sidePanelOpen ? tt('收起右侧面板', 'Hide side panel') : tt('展开右侧面板', 'Show side panel')
+        tog.dataset.tip = sidePanelOpen ? tt('收起右侧边栏', 'Hide side panel') : tt('展开右侧边栏', 'Open side panel')
     }
     const head = panel.querySelector('.pg-panel-head')
     const pane = panel.querySelector('.pg-pane')
+    const tlBtn = $('.pg-bar [data-act="timeline"]')
+    const tlActive = sidePanelOpen && shown === 'timeline'
+    if (tlBtn) {
+        tlBtn.classList.toggle('on', tlActive)
+        tlBtn.setAttribute('aria-pressed', tlActive ? 'true' : 'false')
+    }
+    if (!tlActive) {
+        timelineStampKey = ''
+        const prevTl = pane && pane.querySelector('.tl-host')
+        if (prevTl) timeline.cancel(prevTl)
+    }
+
     if (!sidePanelOpen) {
         // STATE 1: Right Side Panel CLOSED -> hide .pg-panel completely; show compact fit-content Overview float inside .pg-canvas
         syncNativeBrowser(app)
         panel.hidden = true
         panel.classList.remove('open')
-        if (head) head._html = head.innerHTML = ''
+        if (head) head.innerHTML = ''
         if (pane) { pane.innerHTML = ''; pane.dataset.view = '' }
         if (ovFloat) {
             if (isWideViewport() && overviewCardVisible) {
@@ -792,13 +904,20 @@ export async function render(app, { force = false } = {}) {
     const expBtn = ic(sidePanelExpanded ? 'minimize' : 'maximize',
         sidePanelExpanded ? tt('恢复分栏', 'Restore split') : tt('展开全宽', 'Expand panel'),
         { act: 'panel-expand', cls: sidePanelExpanded ? 'on' : '' })
-    const closeBtn = ic('overview', tt('收起右侧面板', 'Hide side panel'), { act: 'tools-close', cls: 'on', keys: keysOf('tools') })
+    const closeBtn = ic('overview', tt('收起右侧边栏', 'Collapse side panel'), { act: 'tools-close', cls: 'on', keys: keysOf('tools') })
 
-    // drawn again only when it is another, as the keyboard may be in it
-    const drawHead = (html) => head._html !== html && ((head._html = head.innerHTML = html), true)
     if (head) {
+        let artActs = ''
+        if (viewingArt) {
+            const copyLabel = artifactCopyLabel(artifactKind(viewingArt))
+            if (copyLabel) artActs += ic('copy', copyLabel, { act: 'artifact-copy' })
+            if (viewingArt.path) {
+                artActs += revealButton(viewingArt.path)
+                artActs += ic('external', tt('在外部打开本地文件', 'Open local file'), { act: 'artifact-open-external', attrs: `data-full="${esc(viewingArt.path)}"` })
+            }
+        }
         if (!chatTabs.items.length) {
-            drawHead(`<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`)
+            head.innerHTML = `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`
         } else {
             const tabItems = chatTabs.items.map((tb) => {
                 const isOn = !!(active && active.id === tb.id)
@@ -811,23 +930,29 @@ export async function render(app, { force = false } = {}) {
                     tip = label
                 } else if (tb.kind === 'browser') {
                     icName = 'browser'
-                    label = browserHostLabel(tb.data.url) || tt('新标签页', 'New tab')
+                    label = tb.data.mode === 'agent'
+                        ? tt('Agent 视图', 'Agent')
+                        : (browserHostLabel(tb.data.url) || tt('新标签页', 'New tab'))
                     tip = tb.data.url || label
                 } else if (tb.kind === 'file') {
                     icName = 'file'
                     label = fileTabLabel(tb.data.path)
                     tip = tb.data.path
+                } else if (tb.kind === 'artifact') {
+                    icName = 'file'
+                    label = tb.data.name
+                    tip = (tb.data.viewing && tb.data.viewing.path) || tb.data.name
                 }
                 return `<div class="pg-tab${isOn ? ' on' : ''}" role="tab" aria-selected="${isOn ? 'true' : 'false'}" data-tab-id="${esc(tb.id)}" title="${esc(tip)}">`
                     + `<button type="button" class="pg-tab-main" data-act="tab-select" data-tab-id="${esc(tb.id)}">${icon(icName, 13)}<span class="pg-tab-label">${esc(label)}</span></button>`
                     + `<button type="button" class="pg-tab-x" data-act="tab-close" data-tab-id="${esc(tb.id)}" aria-label="${esc(tt('关闭标签页', 'Close tab'))}">${icon('close', 11)}</button>`
                     + `</div>`
             }).join('')
-            const drawn = drawHead(`<button type="button" class="pg-tab-home${!active ? ' on' : ''}" data-act="overview-back" data-tip="${esc(tt('概览', 'Overview'))}" aria-label="${esc(tt('概览', 'Overview'))}">${icon('home', 14)}</button>`
+            head.innerHTML = `<button type="button" class="pg-tab-home${!active ? ' on' : ''}" data-act="overview-back" data-tip="${esc(tt('概览', 'Overview'))}" aria-label="${esc(tt('概览', 'Overview'))}">${icon('home', 14)}</button>`
                 + `<div class="pg-tabs" role="tablist">${tabItems}</div>`
                 + `<button type="button" class="pg-tab-add" data-act="tab-new" data-tip="${esc(tt('新建标签页', 'New tab'))}" aria-label="${esc(tt('新建标签页', 'New tab'))}">${icon('plus', 13)}</button>`
-                + `<span class="grow"></span><span class="pg-panel-acts">${expBtn}${closeBtn}</span>`)
-            const strip = drawn && head.querySelector('.pg-tabs')
+                + `<span class="grow"></span><span class="pg-panel-acts">${artActs}${expBtn}${closeBtn}</span>`
+            const strip = head.querySelector('.pg-tabs')
             if (strip) {
                 strip.addEventListener('wheel', (e) => {
                     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -859,12 +984,20 @@ export async function render(app, { force = false } = {}) {
         syncNativeBrowser(app)
         return
     }
+    if (shown === 'timeline') {
+        if (!sameView || force || !pane.querySelector('.tl-host')) {
+            pane.innerHTML = `<div class="pg-view"><div class="tl-host"></div></div>`
+        }
+        wireView(app, pane, shown, active)
+        syncNativeBrowser(app)
+        return
+    }
     if (shown === 'file') {
         if (force && active && active.data && active.data.path) {
             active.data.error = null
             if (!active.data.viewing) pane.innerHTML = `<div class="pg-view">${loading()}</div>`
             syncNativeBrowser(app)
-            await loadFileTab(app, active, ovKey)
+            await loadFileTab(app, chat, active, ovKey)
             return
         }
         pane.innerHTML = `<div class="pg-view">${buildFileHtml(active)}</div>`
@@ -872,10 +1005,24 @@ export async function render(app, { force = false } = {}) {
         syncNativeBrowser(app)
         return
     }
+    if (shown === 'artifact') {
+        if (force && active && active.data && active.data.name) {
+            active.data.error = null
+            if (!active.data.viewing) pane.innerHTML = `<div class="pg-view" data-artifact-view>${loading()}</div>`
+            syncNativeBrowser(app)
+            await loadArtifactTab(app, chat, active, ovKey)
+            return
+        }
+        pane.innerHTML = `<div class="pg-view" data-artifact-view>${buildArtifactHtml(active)}</div>`
+        wireView(app, pane, shown, active)
+        syncNativeBrowser(app)
+        return
+    }
 
-    const isHomeView = shown === 'home' || shown === 'newtab'
+    const isHomeView = shown === 'home' || shown === 'newtab' || shown === 'overview' || shown === 'context'
     if (isHomeView) {
-        const cached = getCachedOverview(ovKey)
+        const isDraft = !!(app.isDraft && app.isDraft(chat))
+        const cached = isDraft ? {} : getCachedOverview(ovKey)
         const existingBody = sameView ? pane.querySelector('.sp-home-body') : null
         if (!existingBody) {
             const bodyHtml = cached ? buildSideHomeBodyHtml(app, cached) : loading()
@@ -885,6 +1032,14 @@ export async function render(app, { force = false } = {}) {
             existingBody.innerHTML = buildSideHomeBodyHtml(app, cached)
         }
         syncNativeBrowser(app)
+        if (isDraft) {
+            if (overviewInflightSeq === seq) {
+                overviewInflightKey = ''
+                overviewInflightSeq = 0
+                overviewTrailingRefresh = false
+            }
+            return
+        }
         try {
             const snap = await fetchOverviewSnap(app, { force })
             const curActive = tabStore.activeTab(ovKey)
@@ -924,7 +1079,7 @@ export async function render(app, { force = false } = {}) {
         const st = getFileState(ovKey)
         if (st.loaded && !force) {
             const prevScroll = sameView ? ((pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0) : 0
-            pane.innerHTML = `<div class="pg-view">${buildFilesHtml(st, app.workspace?.())}</div>`
+            pane.innerHTML = `<div class="pg-view">${buildFilesHtml(st)}</div>`
             wireView(app, pane, shown, active)
             if (prevScroll) { const sc = pane.querySelector('.pane-scroll'); if (sc) sc.scrollTop = prevScroll }
             syncNativeBrowser(app)
@@ -934,7 +1089,7 @@ export async function render(app, { force = false } = {}) {
         const cached = changesState.get(ovKey)
         if (cached && !force) {
             const prevScroll = sameView ? ((pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0) : 0
-            pane.innerHTML = `<div class="pg-view">${buildChangesHtml(cached, app.workspace?.())}</div>`
+            pane.innerHTML = `<div class="pg-view">${buildChangesHtml(cached)}</div>`
             wireView(app, pane, shown, active)
             if (prevScroll) { const sc = pane.querySelector('.pane-scroll'); if (sc) sc.scrollTop = prevScroll }
             syncNativeBrowser(app)
@@ -963,6 +1118,10 @@ export async function render(app, { force = false } = {}) {
             pane.innerHTML = `<div class="pg-view">${problem({ error: String((err && err.message) || err || tt('加载失败', 'Failed to load')) }, { retry: 'tool-retry' })}</div>`
         }
     }
+}
+
+function runs(app) {
+    return (app.records[app.chat] || []).filter((r) => r.run && (r.event === 'outcome' || r.event === 'action')).map((r) => r.run)
 }
 
 const broke = (path) => problem(failed.get(path), { retry: 'tool-retry' })
@@ -1000,16 +1159,21 @@ function closeTermSession(key) {
 
 async function renderTerminal(app, container) {
     const id = app.identity && app.identity.id
-    const key = panelKey(app)
+    const chat = app.chat
+    const key = panelKey(app, chat, id)
     let s = terms.get(key)
     if (!s) {
-        s = { id: null, cwd: '', shell: '', term: null, fit: null, ro: null, es: null, lastSeq: 0, wrap: null, host: null, alive: false, closing: false }
+        s = { id: null, cwd: '', shell: '', mode: 'shell', term: null, fit: null, ro: null, es: null, lastSeq: 0, wrap: null, host: null, alive: false, closing: false }
         terms.set(key, s)
     }
     if (!s.wrap) {
         s.wrap = document.createElement('div')
         s.wrap.className = 'term-wrap'
         s.wrap.innerHTML = `<div class="term-bar">
+            <div class="seg term-mode">
+                <button type="button" data-tmode="shell" class="on">${tt('终端', 'Shell')}</button>
+                <button type="button" data-tmode="log">${tt('日志', 'Log')}</button>
+            </div>
             <span class="term-meta" data-meta></span>
             <span class="grow"></span>
             ${ic('trash', tt('清屏', 'Clear'), { attrs: 'data-tact="clear"' })}
@@ -1017,9 +1181,16 @@ async function renderTerminal(app, container) {
             ${ic('maximize', tt('最大化终端', 'Maximize terminal'), { attrs: 'data-tact="max"' })}
             ${ic('close', tt('关闭终端', 'Close terminal'), { attrs: 'data-tact="close"', keys: keysOf('terminal') })}
         </div>
-        <div class="term-host" data-host></div>`
+        <div class="term-host" data-host></div>
+        <div class="term-log" data-log hidden></div>`
         s.host = s.wrap.querySelector('[data-host]')
         s.wrap.addEventListener('click', async (e) => {
+            const mb = e.target.closest('[data-tmode]')
+            if (mb) {
+                s.mode = mb.dataset.tmode
+                updateTermMode(app, s)
+                return
+            }
             const ab = e.target.closest('[data-tact]')
             if (!ab) return
             const act = ab.dataset.tact
@@ -1044,10 +1215,11 @@ async function renderTerminal(app, container) {
         container.innerHTML = ''
         container.appendChild(s.wrap)
     }
-    if (!s.id && !s.starting) {
-        await startTermSession(app, s, key, id)
+    updateTermMode(app, s)
+    if (s.mode === 'shell' && !s.id && !s.starting) {
+        await startTermSession(app, chat, s, key, id)
     } else {
-        if (s.id && s.alive) ensureTermStream(s)
+        if (s.mode === 'shell' && s.id && s.alive) ensureTermStream(s)
         if (s.term) {
             s.term.options.theme = termTheme()
             requestAnimationFrame(() => { try { s.fit && s.fit.fit(); s.term.focus() } catch { /* ignore */ } })
@@ -1055,8 +1227,29 @@ async function renderTerminal(app, container) {
     }
 }
 
+async function updateTermMode(app, s) {
+    s.wrap.querySelectorAll('[data-tmode]').forEach((b) => b.classList.toggle('on', b.dataset.tmode === s.mode))
+    const logEl = s.wrap.querySelector('[data-log]')
+    s.host.hidden = s.mode !== 'shell'
+    logEl.hidden = s.mode !== 'log'
+    if (s.mode === 'log') {
+        pauseTermStream(s)
+        const run = runs(app).slice(-1)[0]
+        if (!run) { logEl.innerHTML = empty(tt('暂无任务输出', 'No agent task output yet'), ''); return }
+        const row = await get('/api/sessions/show', { id: run, lines: 120 })
+        if (!row) { logEl.innerHTML = broke('/api/sessions/show'); return }
+        const lines = row.agents ? row.agents.flatMap((a) => a.lines || []) : []
+        logEl.innerHTML = `<div class="vt">${esc(run)}</div>` + (lines.length ? `<div class="term">${esc(lines.join('\n'))}</div>` : empty(tt('无输出', 'No output')))
+    } else {
+        if (terminalOpen && s.id && s.alive) ensureTermStream(s)
+        if (s.term) {
+            requestAnimationFrame(() => { try { s.fit && s.fit.fit(); s.term.focus() } catch { /* ignore */ } })
+        }
+    }
+}
+
 function ensureTermStream(s) {
-    if (!terminalOpen || !s || !s.id || !s.alive || s.closing || s.es) return
+    if (!terminalOpen || !s || !s.id || !s.alive || s.closing || s.es || s.mode !== 'shell') return
     const tok = sessionKey()
     const after = s.lastSeq ? `&after=${encodeURIComponent(s.lastSeq)}` : ''
     const streamUrl = `/api/app/terminal?action=stream&id=${encodeURIComponent(s.id)}${after}` + (tok ? `&token=${encodeURIComponent(tok)}` : '')
@@ -1103,7 +1296,7 @@ function readXterm() {
     return xterm
 }
 
-async function startTermSession(app, s, key, id) {
+async function startTermSession(app, chat, s, key = panelKey(app, chat), id = app.identity && app.identity.id) {
     s.starting = true
     const metaEl = s.wrap.querySelector('[data-meta]')
     metaEl.textContent = tt('启动中…', 'Starting…')
@@ -1124,7 +1317,7 @@ async function startTermSession(app, s, key, id) {
         s.host.innerHTML = ''
         s.term = new window.Terminal({
             cursorBlink: true, fontSize: 13, fontFamily, theme: termTheme(), scrollback: 3000,
-            allowProposedApi: false, convertEol: false, minimumContrastRatio: 4.5, // the colours a program chooses are for a dark background
+            allowProposedApi: false, convertEol: false,
         })
         if (window.FitAddon && window.FitAddon.FitAddon) {
             s.fit = new window.FitAddon.FitAddon()
@@ -1140,7 +1333,7 @@ async function startTermSession(app, s, key, id) {
     const sshAuth = pendingSshAuth
     pendingSshAuth = null
     const r = await post('/api/app/terminal', {
-        action: 'open', identity: id, ...app.chatScope(), cols, rows,
+        action: 'open', identity: id, ...chatScope(app, chat), cols, rows,
         ...(sshAuth ? { ssh_auth: sshAuth } : {}),
     })
     s.starting = false
@@ -1283,12 +1476,17 @@ function formatSize(n) {
 }
 
 async function fetchOverviewSnap(app, { force = false } = {}) {
-    const cacheKey = panelKey(app)
+    const id = app.identity.id
+    const chat = app.chat
+    if (app.isDraft && app.isDraft(chat)) return {}
+    const cacheKey = panelKey(app, chat, id)
     if (force) pendingRetryCount.delete(cacheKey)
-    const snap = await get('/api/app/overview', overviewQuery(app, force))
+    const params = force ? { identity: id, chat, refresh: '1' } : { identity: id, chat }
+    const snap = await get('/api/app/overview', params)
     if (!snap) return {}
     saveCachedOverview(cacheKey, snap)
-    if (panelKey(app) === cacheKey) app.updateWorkspaceStats(snap.workspace || {})
+    const ws = snap.workspace || {}
+    if (app.updateWorkspaceStats && app.identity && app.identity.id === id) app.updateWorkspaceStats(chat, ws, id)
     if (snap.pull_requests_pending || snap.git_pending) {
         if (panelKey(app) === cacheKey) {
             const tries = pendingRetryCount.get(cacheKey) || 0
@@ -1313,7 +1511,6 @@ export function prStateClass(pr) {
 
 function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
     const isFull = mode === 'full'
-    const workspace = app.workspace?.(), connected = !!workspace && workspace.state === 'connected'
     const baseTools = Array.isArray(snap.tools) && snap.tools.length ? snap.tools : [
         { id: 'changes', label: 'Review', available: false, badge: 0 },
         { id: 'files', label: 'Files', available: false },
@@ -1324,18 +1521,18 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
         ? [...baseTools.slice(0, 3), { id: 'browser', label: 'Browser', available: true }, ...baseTools.slice(3)]
         : baseTools
     const toolLabel = (t) => ({
-        changes: tt('改动', 'Changes'),
+        changes: tt('审查与改动', 'Review'),
         files: isFull ? tt('打开文件', 'Open File') : tt('文件', 'Files'),
         terminal: tt('终端', 'Terminal'),
         browser: tt('浏览器', 'Browser'),
-        plugins: sectionName('mcp'),
+        plugins: tt('插件', 'Plugins'),
     }[t.id] || t.label || t.id)
     const unavailableReason = (t) => (t.id === 'changes'
-        ? tt('不是 Git 仓库', 'Not a Git repository')
-        : tt('文件夹不可用', 'Folder unavailable'))
+        ? tt('需要本地 Git 工作区', 'Requires a local Git workspace')
+        : tt('未绑定项目目录', 'No workspace attached'))
     const toolsHtml = `<div class="${isFull ? 'sp-tools' : 'ov-tools'}">`
         + tools.map((t) => {
-            const avail = t.available !== false || (connected && (t.id === 'files' || t.id === 'changes' && isRemote(workspace)))
+            const avail = t.available !== false
             if (!avail) {
                 return `<button type="button" class="ov-tool is-unavailable" disabled aria-disabled="true" data-tip="${esc(unavailableReason(t))}">`
                     + `${icon(t.id, 14)}<span>${esc(toolLabel(t))}</span></button>`
@@ -1401,7 +1598,28 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
             + `</div></details>`
         : ''
 
-    return { toolsHtml, prHtml, tasksHtml, previewsHtml }
+    // Goals (collapsed by default in floating card; expanded in full Side Panel!)
+    const goals = Array.isArray(snap.goals) ? snap.goals : []
+    const goalsHtml = goals.length
+        ? `<details class="${secCls}"${isFull ? ' open' : ''}><summary class="ov-sec-h"><span>${tt('目标与计划', 'Goals')}</span><span class="ov-cnt">${goals.length}</span></summary><div class="ov-list">`
+            + goals.map((g) => `<div class="ov-row ov-goal${g.done ? ' done' : ''}"><span class="ov-chk">${g.done ? '☑' : '☐'}</span><span class="ov-txt">${esc(g.text)}</span></div>`).join('')
+            + `</div></details>`
+        : ''
+
+    // Artifacts (open by default, first 4 + See all like Antigravity 2.0; clickable -> opens Markdown Artifact viewer)
+    const arts = Array.isArray(snap.artifacts) ? snap.artifacts : []
+    const artExpKey = `${expPrefix}:arts`
+    const artShowAll = expandedLists.has(artExpKey)
+    const visibleArts = artShowAll ? arts : arts.slice(0, 4)
+    const artHtml = arts.length
+        ? `<details class="${secCls}" open><summary class="ov-sec-h"><span>${tt('产物文档', 'Artifacts')}</span><span class="ov-cnt">${arts.length}</span></summary><div class="ov-list">`
+            + visibleArts.map((a) => `<button type="button" class="ov-row ov-art" data-art-open="${esc(a.name)}" title="${esc(a.path || a.name)}">`
+                + `${icon('file', 13)}<span class="ov-txt">${esc(a.title || a.name)}</span></button>`).join('')
+            + (arts.length > 4 ? `<button type="button" class="ov-more" data-ov-more="${esc(artExpKey)}">${artShowAll ? tt('收起', 'Show less') : tt('查看全部', 'See all')}</button>` : '')
+            + `</div></details>`
+        : ''
+
+    return { toolsHtml, prHtml, tasksHtml, previewsHtml, goalsHtml, artHtml }
 }
 
 function buildOverviewCardHead() {
@@ -1413,8 +1631,8 @@ function buildOverviewCardHead() {
 }
 
 function buildOverviewCardHtml(app, snap) {
-    const { toolsHtml, prHtml, tasksHtml, previewsHtml } = buildOverviewSections(app, snap, { mode: 'card' })
-    return `<div class="ov-card">${buildOverviewCardHead()}<div class="ov-body">${toolsHtml}${previewsHtml}${prHtml}${tasksHtml}</div></div>`
+    const { toolsHtml, prHtml, tasksHtml, previewsHtml, goalsHtml, artHtml } = buildOverviewSections(app, snap, { mode: 'card' })
+    return `<div class="ov-card">${buildOverviewCardHead()}<div class="ov-body">${toolsHtml}${previewsHtml}${prHtml}${tasksHtml}${goalsHtml}${artHtml}</div></div>`
 }
 
 function buildOverviewSkeletonHtml() {
@@ -1435,6 +1653,7 @@ function wireOverviewHost(app, host) {
             const r = await post('/api/app/previews', {
                 action: 'stop',
                 identity: app.identity && app.identity.id,
+                chat: app.chat,
                 id,
             })
             if (!r.ok) { said(r); return }
@@ -1448,6 +1667,8 @@ function wireOverviewHost(app, host) {
             if (url) openUrl(app, url)
             return
         }
+        const artOpen = e.target.closest('[data-art-open]')
+        if (artOpen) { openArtifact(app, artOpen.dataset.artOpen); return }
         const more = e.target.closest('[data-ov-more]')
         if (more) {
             const k = more.dataset.ovMore
@@ -1461,24 +1682,106 @@ function wireOverviewHost(app, host) {
 function buildSideHomeShellHtml(bodyHtml) {
     return `<div class="pane-scroll sp-home"><div class="sp-home-in">`
         + `<div class="sp-search-row"><form class="sp-search-box">${icon('search', 14)}`
-        + `<input type="search" class="sp-search-in" placeholder="${esc(tt('搜索文件或输入网址…', 'Search files or enter a URL'))}" autocomplete="off" spellcheck="false">`
-        + `</form>${ic('moreVert', tt('右侧面板菜单', 'Side panel menu'), { act: 'overview-menu' })}`
+        + `<input type="search" class="sp-search-in" placeholder="${esc(tt('搜索工作区文件或输入网址…', 'Search files or enter a URL'))}" autocomplete="off" spellcheck="false">`
+        + `</form>${ic('moreVert', tt('侧边栏操作', 'Side panel actions'), { act: 'overview-menu' })}`
         + `<div class="sp-search-pop" hidden></div></div>`
         + `<div class="sp-home-body">${bodyHtml}</div>`
         + `</div></div>`
 }
 
 function buildSideHomeBodyHtml(app, snap) {
-    const { toolsHtml, prHtml, tasksHtml, previewsHtml } = buildOverviewSections(app, snap || {}, { mode: 'full' })
-    return `${toolsHtml}${previewsHtml}${prHtml}${tasksHtml}`
+    const { toolsHtml, prHtml, tasksHtml, previewsHtml, goalsHtml, artHtml } = buildOverviewSections(app, snap || {}, { mode: 'full' })
+    return `${toolsHtml}${previewsHtml}${artHtml}${prHtml}${tasksHtml}${goalsHtml}`
 }
 
 function buildSideHomeHtml(app, snap) {
     return buildSideHomeShellHtml(buildSideHomeBodyHtml(app, snap))
 }
 
+export function artifactKind(artifact) {
+    const mime = String(artifact?.mime || '').toLowerCase()
+    const name = String(artifact?.name || '')
+    if (artifact?.is_video || mime.startsWith('video/') || /\.(mp4|webm|ogv|mov)$/i.test(name)) return 'video'
+    if (artifact?.is_image || mime.startsWith('image/') || /\.(png|jpe?g|webp|svg)$/i.test(name)) return 'image'
+    if (mime === 'text/html' || /\.html?$/i.test(name)) return 'html'
+    return 'markdown'
+}
+
+export function artifactCopyLabel(kind) {
+    if (kind === 'markdown') return tt('复制 Markdown', 'Copy Markdown')
+    if (kind === 'html') return tt('复制 HTML', 'Copy HTML')
+    return ''
+}
+
+function buildArtifactHtml(tab) {
+    const viewing = tab && tab.data ? tab.data.viewing : null
+    if (!viewing) {
+        if (tab && tab.data && tab.data.error) return problem(tab.data.error, { retry: 'tool-retry' })
+        return loading()
+    }
+    const kind = artifactKind(viewing)
+    if (kind === 'video') {
+        const rawBase = String(viewing.url || '')
+        const tok = sessionKey()
+        const src = rawBase && tok && !/[?&]token=/.test(rawBase)
+            ? `${rawBase}${rawBase.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`
+            : rawBase
+        return `<div class="pane-scroll"><div class="art-vid-panel"><video class="art-vid" src="${esc(src)}" controls preload="metadata" playsinline></video></div></div>`
+    }
+    if (kind === 'image') {
+        const rawBase = String(viewing.url || '')
+        const tok = sessionKey()
+        const src = rawBase && tok && !/[?&]token=/.test(rawBase)
+            ? `${rawBase}${rawBase.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`
+            : rawBase
+        return `<div class="pane-scroll"><div class="art-img-panel"><img class="art-img" src="${esc(src)}" alt="${esc(viewing.title || viewing.name || '')}"></div></div>`
+    }
+    if (kind === 'html') {
+        const viewMode = (tab && tab.data && tab.data.artMode) === 'source' ? 'source' : 'preview'
+        const bar = `<div class="art-wg-bar"><div class="seg">`
+            + `<button type="button" data-art-mode="preview" class="${viewMode === 'preview' ? 'on' : ''}">${tt('预览', 'Preview')}</button>`
+            + `<button type="button" data-art-mode="source" class="${viewMode === 'source' ? 'on' : ''}">${tt('源码', 'Source')}</button>`
+            + `</div></div>`
+        if (viewMode === 'source') {
+            return `<div class="art-wg">${bar}<div class="pane-scroll"><pre class="art-wg-src"><code>${esc(viewing.text || '')}</code></pre></div></div>`
+        }
+        return `<div class="art-wg">${bar}<div class="art-wg-stage"></div></div>`
+    }
+    const aq = tab && tab.data ? tab.data.artifactQuery : null
+    const resolveMediaSrc = aq
+        ? (target) => {
+            const rawTarget = String(target || '').trim()
+            if (!rawTarget) return ''
+            const clean = rawTarget.replace(/^\.[\\/]/, '')
+            const isSiblingArtifact = !/[\\/]/.test(clean) && !clean.includes('..') && !/^[a-zA-Z]:/.test(clean)
+            const tok = sessionKey()
+            if (isSiblingArtifact) {
+                const q = new URLSearchParams({
+                    identity: aq.identity || '',
+                    chat: aq.chat || '',
+                    name: clean,
+                    raw: '1',
+                    project_fallback: '1',
+                })
+                if (tok) q.set('token', tok)
+                return `/api/app/artifact?${q.toString()}`
+            }
+            const q = new URLSearchParams({
+                identity: aq.identity || '',
+                ...(aq.chat ? { chat: aq.chat } : {}),
+                path: rawTarget,
+                raw: '1',
+            })
+            if (tok) q.set('token', tok)
+            return `/api/app/place_file?${q.toString()}`
+        }
+        : null
+    return `<div class="pane-scroll"><div class="art-view md">${markdown(viewing.text || '', resolveMediaSrc ? { resolveMediaSrc } : {})}</div></div>`
+}
+
 function buildBrowserHtml(app, tab) {
-    const st = (tab && tab.data) || { url: '', history: [], index: -1, nonce: 0 }
+    const st = (tab && tab.data) || { mode: 'preview', url: '', history: [], index: -1, nonce: 0 }
+    const run = runs(app).slice(-1)[0]
     const hasUrl = !!st.url
     const native = hasNativeBrowser()
     const canBack = native ? hasUrl : st.index > 0
@@ -1488,8 +1791,13 @@ function buildBrowserHtml(app, tab) {
         ${ic('arrowRight', tt('前进', 'Forward'), { act: 'br-fwd', attrs: canFwd ? '' : 'disabled' })}
         ${ic('retry', tt('刷新', 'Reload'), { act: 'br-reload', attrs: hasUrl ? '' : 'disabled' })}
         <form class="br-form"><input class="field br-url" value="${esc(st.url)}" spellcheck="false" aria-label="URL" placeholder="${tt('输入网址按回车打开…', 'Enter a URL and press Enter…')}"></form>
+        <button type="button" class="br-agent-tog${st.mode === 'agent' ? ' on' : ''}" data-act="br-agent" data-tip="${esc(tt('切换 Agent 浏览器视图', 'Toggle Agent browser view'))}">${tt('Agent 视图', 'Agent')}</button>
         ${ic('external', tt('在外部浏览器打开', 'Open in external browser'), { act: 'br-ext', attrs: hasUrl ? '' : 'disabled' })}
     </div>`
+    if (st.mode === 'agent') {
+        if (!run) return bar + `<div class="br-blank">${icon('browser', 24)}<b>${tt('暂无 Agent 浏览器画面', 'No agent browser view')}</b></div>`
+        return bar + `<div class="frame"><img class="shot" alt="${esc(tt('浏览器画面', 'Browser view'))}" src="/api/app/screen?run=${encodeURIComponent(run)}&t=${Date.now()}"></div>`
+    }
     if (!hasUrl) {
         return bar + `<div class="br-blank">${icon('browser', 24)}<p>${tt('在上方地址栏输入网址', 'Enter a URL in the address bar above')}</p></div>`
     }
@@ -1501,7 +1809,7 @@ function buildBrowserHtml(app, tab) {
     if (isLocalUrl(safeUrl)) {
         return bar + `<div class="br-stage is-local"><iframe class="br-frame" src="${esc(safeUrl)}" data-nonce="${st.nonce}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe></div>`
     }
-    return bar + `<div class="br-blank">${icon('browser', 24)}<b>${esc(safeUrl)}</b><div class="br-blank-acts"><button type="button" class="b" data-act="br-ext">${icon('external', 13)}${tt('在新标签页打开', 'Open in new tab')}</button></div></div>`
+    return bar + `<div class="br-blank">${icon('browser', 24)}<b>${esc(safeUrl)}</b><div class="br-blank-acts"><button type="button" class="b" data-act="br-ext">${icon('external', 13)}${tt('在新标签页打开', 'Open in new tab')}</button><button type="button" class="b quiet" data-act="br-agent">${tt('Agent 视图', 'Agent view')}</button></div></div>`
 }
 
 const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif)$/i
@@ -1526,7 +1834,7 @@ export function filePreviewKind(f) {
     return null
 }
 
-// A bare file name that several files end with: list them, each opens in this tab.
+// A bare file name that several project files end with: list them, each opens in this tab.
 function buildFileMatchesHtml(m) {
     const paths = Array.isArray(m.matches) ? m.matches : []
     const count = `${paths.length}${m.truncated ? '+' : ''}`
@@ -1606,7 +1914,7 @@ function buildFileHtml(tab) {
                     const q = new URLSearchParams({
                         identity: tab.data.fileQuery.identity || '',
                         ...(tab.data.fileQuery.chat ? { chat: tab.data.fileQuery.chat } : {}),
-                        ...(tab.data.fileQuery.workspace ? { workspace: tab.data.fileQuery.workspace } : {}),
+                        ...(tab.data.fileQuery.place ? { place: tab.data.fileQuery.place } : {}),
                         path: target,
                         ...(baseDir ? { base_dir: baseDir } : {}),
                         raw: '1',
@@ -1643,14 +1951,10 @@ function buildFileHtml(tab) {
         + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${bodyLines}</code></pre></div>`
 }
 
-// There is no folder to show: the workspace is disconnected, or its folder is gone.
-function noFolderHtml(workspace) {
-    if (workspace?.state !== 'disconnected') return empty(tt('文件夹不可用', 'Folder unavailable'), '')
-    return empty(word('workspace', 'disconnected'), '', `<button type="button" class="b" data-act="workspace-connect" data-arg="${esc(workspace.workspace)}">${tt('连接', 'Connect')}</button>`)
-}
-
-function buildFilesHtml(st, workspace) {
-    if (!st.folder) return noFolderHtml(workspace)
+function buildFilesHtml(st) {
+    if (!st.folder) {
+        return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
+    }
     return `<div class="ft-bar">
         <span class="ft-title" title="${esc(st.root)}">${icon(st.ssh ? 'server' : 'folder', 14)}<b>${esc(st.folder)}</b></span>
         <span class="grow"></span>
@@ -1660,15 +1964,25 @@ function buildFilesHtml(st, workspace) {
     </div><div class="pane-scroll flush"><div class="ft-tree">${renderTreeRows(st, '', 0)}</div></div>`
 }
 
-function buildChangesHtml(got, workspace) {
-    if (!got || !got.folder) return noFolderHtml(workspace)
+function buildChangesHtml(got) {
+    if (!got || !got.folder) {
+        return `<div class="ft-empty">${empty(tt('当前对话未关联项目', 'No project attached'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
+    }
+    const wt = got.worktree || {}
+    const wtBanner = wt.is_worktree ? `<div class="wt-banner">
+        <div class="wt-info">${icon('branch', 14)}<b>${esc(wt.branch || '')}</b><span>→ ${esc(wt.base_branch || 'main')}</span><em>+${wt.ahead ?? wt.commits_ahead ?? 0} ${tt('提交', 'commits')}${wt.dirty ? ` · ${wt.dirty} ${tt('未提交', 'dirty')}` : ''}</em></div>
+        <div class="wt-btns">
+            <button type="button" class="b" data-wt-act="merge">${tt('合并到', 'Merge to')} ${esc(wt.base_branch || 'main')}</button>
+            <button type="button" class="b quiet danger" data-wt-act="discard">${tt('丢弃', 'Discard')}</button>
+        </div>
+    </div>` : ''
     const files = Array.isArray(got.files) ? got.files : []
     const header = `<div class="ft-bar">
         <span class="ft-title">${icon('branch', 14)}<b>${esc(got.branch || got.folder)}</b><small>${files.length}</small></span>
         <span class="grow"></span>
         ${ic('retry', tt('刷新', 'Refresh'), { attrs: 'data-ch-act="refresh"' })}
     </div>`
-    if (!files.length) return header + `<div class="pane-scroll">${empty(tt('没有未提交的改动', 'No uncommitted changes'))}</div>`
+    if (!files.length) return header + wtBanner + `<div class="pane-scroll">${empty(tt('工作区干净，暂无改动', 'No uncommitted changes'))}</div>`
     const cards = files.map((f) => `<details class="df-card" open>
         <summary class="df-head">
             ${renderGitStatusBadge(f.status, 'span')}
@@ -1679,7 +1993,7 @@ function buildChangesHtml(got, workspace) {
         </summary>
         <div class="pg-diff">${diffHtml(f.diff || '')}</div>
     </details>`).join('')
-    return header + `<div class="pane-scroll"><div class="df-list">${cards}</div></div>`
+    return header + wtBanner + `<div class="pane-scroll"><div class="df-list">${cards}</div></div>`
 }
 
 const VIEWS = {
@@ -1688,37 +2002,47 @@ const VIEWS = {
         return buildSideHomeHtml(app, snap)
     },
     async newtab(app, opts) { return VIEWS.home(app, opts) },
+    async overview(app) { return VIEWS.home(app) },
+    async context(app) { return VIEWS.home(app) },
+    async timeline() { return '<div class="tl-host"></div>' },
+    async artifact(app, { tab } = {}) { return buildArtifactHtml(tab) },
     async browser(app, { tab } = {}) { return buildBrowserHtml(app, tab) },
     async file(app, { tab } = {}) { return buildFileHtml(tab) },
 
     async files(app, { hadImmediate = false } = {}) {
         const key = panelKey(app)
         const st = getFileState(key)
-        const got = await get('/api/app/place_tree', { identity: app.identity.id, ...app.chatScope(), path: '' })
+        const got = await get('/api/app/place_tree', { identity: app.identity.id, ...chatScope(app), path: '' })
         if (!got) return hadImmediate ? null : broke('/api/app/place_tree')
         st.loaded = true
         if (!got.folder) {
             st.root = ''; st.folder = ''; st.ssh = false; st.expanded.clear(); st.children.clear()
-            return buildFilesHtml(st, app.workspace?.())
+            return buildFilesHtml(st)
         }
         if (st.root !== got.root) { st.root = got.root; st.folder = got.folder; st.expanded.clear(); st.children.clear() }
         st.folder = got.folder
         st.ssh = !!got.ssh
         st.children.set('', got.entries || [])
-        return buildFilesHtml(st, app.workspace?.())
+        return buildFilesHtml(st)
     },
 
     async changes(app, { hadImmediate = false } = {}) {
         const key = panelKey(app)
-        const got = await get('/api/app/place_changes', { identity: app.identity.id, ...app.chatScope() })
+        const got = await get('/api/app/place_changes', { identity: app.identity.id, ...chatScope(app) })
         if (!got) return hadImmediate ? null : broke('/api/app/place_changes')
         changesState.set(key, got)
-        return buildChangesHtml(got, app.workspace?.())
+        return buildChangesHtml(got)
     },
 }
 
 function wireView(app, pane, shown, activeTab = null) {
-    if (shown === 'home' || shown === 'newtab') {
+    for (const img of pane.querySelectorAll('img.shot')) img.onerror = () => { img.closest('.frame').outerHTML = empty(tt('暂无画面', 'No active view')) }
+    if (shown === 'timeline') {
+        timelineStampKey = ''
+        refreshTimeline(app, { force: true })
+        return
+    }
+    if (shown === 'home' || shown === 'newtab' || shown === 'overview' || shown === 'context') {
         wireOverviewHost(app, pane)
         const form = pane.querySelector('.sp-search-box')
         const input = pane.querySelector('.sp-search-in')
@@ -1729,7 +2053,7 @@ function wireView(app, pane, shown, activeTab = null) {
             const runSearch = async (q) => {
                 const seq = ++searchSeq
                 if (!q) { if (pop) { pop.hidden = true; pop.innerHTML = '' } return }
-                const res = await get('/api/app/place_search', { identity: app.identity.id, ...app.chatScope(), q, limit: 12 })
+                const res = await get('/api/app/place_search', { identity: app.identity.id, ...chatScope(app), q, limit: 12 })
                 if (seq !== searchSeq || !pop || !pop.isConnected) return
                 const hits = (res && Array.isArray(res.matches)) ? res.matches : []
                 const items = []
@@ -1741,7 +2065,7 @@ function wireView(app, pane, shown, activeTab = null) {
                     if (p) items.push(`<button type="button" class="sp-hit" data-sp-file="${esc(p)}">${icon('file', 13)}<span>${esc(p)}</span></button>`)
                 }
                 if (!items.length) {
-                    pop.innerHTML = `<div class="sp-hit-empty">${esc(tt('没有匹配的文件', 'No matching files'))}</div>`
+                    pop.innerHTML = `<div class="sp-hit-empty">${esc(tt('没有匹配的工作区文件', 'No matching workspace files'))}</div>`
                 } else {
                     pop.innerHTML = items.join('')
                 }
@@ -1784,6 +2108,7 @@ function wireView(app, pane, shown, activeTab = null) {
         const native = hasNativeBrowser()
         const navigate = (raw, push = true) => {
             const v = String(raw || '').trim()
+            st.mode = 'preview'
             if (!v) {
                 st.url = ''; st.nonce++
                 if (native) {
@@ -1823,6 +2148,9 @@ function wireView(app, pane, shown, activeTab = null) {
             if (native) { invokeNative('browser_nav', { action: 'forward', tabId }); return }
             if (st.index < st.history.length - 1) { st.index++; navigate(st.history[st.index], false) }
         }
+        pane.querySelectorAll('[data-act="br-agent"]').forEach((ag) => {
+            ag.onclick = () => { st.mode = st.mode === 'agent' ? 'preview' : 'agent'; render(app, { force: true }) }
+        })
         const form = pane.querySelector('.br-form'), input = pane.querySelector('.br-url')
         if (form && input) form.onsubmit = (e) => { e.preventDefault(); navigate(input.value, true) }
         const rel = pane.querySelector('[data-act="br-reload"]')
@@ -1864,7 +2192,7 @@ function wireView(app, pane, shown, activeTab = null) {
                 activeTab.data.baseDir = ''
                 activeTab.data.matches = null
                 render(app, { force: false })
-                await loadFileTab(app, activeTab)
+                await loadFileTab(app, app.chat, activeTab)
             }
             else if (act === 'mention') { insertText(`@file:${fv.dataset.path} `); toast(`@file:${fv.dataset.path}`) }
             else if (act === 'copy') copy(fv.dataset.path, tt('路径已复制', 'Path copied'))
@@ -1896,7 +2224,7 @@ function wireView(app, pane, shown, activeTab = null) {
                     else render(app, { force: false })
                 }
                 if (st.expanded.has(rel)) { st.expanded.delete(rel); redrawTree(); return }
-                const sub = await get('/api/app/place_tree', { identity: app.identity.id, ...app.chatScope(), path: rel })
+                const sub = await get('/api/app/place_tree', { identity: app.identity.id, ...chatScope(app), path: rel })
                 if (!sub) return said(failed.get('/api/app/place_tree'))
                 st.children.set(rel, sub.entries || [])
                 st.expanded.add(rel)
@@ -1904,6 +2232,31 @@ function wireView(app, pane, shown, activeTab = null) {
             } else {
                 openFile(app, rel)
             }
+        }
+    }
+    if (shown === 'artifact' && activeTab && activeTab.data && activeTab.data.viewing) {
+        const viewing = activeTab.data.viewing
+        const isHtml = viewing.mime === 'text/html' || /\.html?$/i.test(String(viewing.name || ''))
+        if (isHtml) {
+            const stage = pane.querySelector('.art-wg-stage')
+            if (stage) {
+                mountWidgetIframe(stage, {
+                    html: viewing.text || '',
+                    title: viewing.title || viewing.name,
+                    name: viewing.name,
+                    mode: 'panel',
+                    app,
+                    container: stage,
+                })
+            }
+            pane.querySelectorAll('[data-art-mode]').forEach((btn) => {
+                btn.onclick = () => {
+                    const nextMode = btn.dataset.artMode === 'source' ? 'source' : 'preview'
+                    if (activeTab.data.artMode === nextMode) return
+                    activeTab.data.artMode = nextMode
+                    render(app, { force: true })
+                }
+            })
         }
     }
     if (shown === 'changes') {
@@ -1918,6 +2271,23 @@ function wireView(app, pane, shown, activeTab = null) {
                 e.preventDefault()
                 await revertFile(app, rev.dataset.chRevert)
                 return
+            }
+            const wt = e.target.closest('[data-wt-act]')
+            if (wt) {
+                if (app.isDraft && app.isDraft()) return
+                const act = wt.dataset.wtAct
+                if (act === 'discard') {
+                    if (!(await confirm({ title: tt('丢弃该 Worktree？', 'Discard this worktree?'), text: tt('孤立工作目录与分支将被删除。', 'The isolated directory and its branch will be deleted.'), yes: tt('丢弃', 'Discard'), danger: true }))) return
+                }
+                const r = await post('/api/agent/worktree', { action: act, identity: app.identity.id, chat: app.chat })
+                if (!r.ok) return said(r)
+                toast(act === 'merge' ? tt('已合并到主分支', 'Merged into base branch') : tt('已丢弃 Worktree', 'Worktree discarded'))
+                changesState.delete(key)
+                await app.refreshList()
+                if (panelKey(app) === key) {
+                    render(app, { force: true })
+                    refreshWorkspaceStats(app)
+                }
             }
         }
     }

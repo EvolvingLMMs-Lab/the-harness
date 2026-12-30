@@ -15,23 +15,68 @@ from harness_app import host as app_host
 
 
 class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
+    def test_markdown_media_prefers_artifacts_then_exact_project_root(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            project = root / "project"
+            project.mkdir()
+            artifacts = root / "artifacts"
+            artifacts.mkdir()
+            with (
+                patch.object(app_host, "_artifacts_dir", return_value=artifacts),
+                patch.object(app_host, "_place_folder", return_value=project),
+            ):
+                for name in ("root.png", "clip.mp4"):
+                    query = {"identity": "default", "chat": "main", "name": name, "raw": "1"}
+                    media = {**query, "project_fallback": "1"}
+                    (project / name).write_bytes(b"project")
+                    with self.assertRaises(ValueError):
+                        app_host.artifact(None, query)
+                    with self.assertRaises(ValueError):
+                        app_host.artifact(None, {**media, "raw": "0"})
+                    self.assertEqual(app_host.artifact(None, media)[0], b"project")
+                    (artifacts / name).write_bytes(b"artifact")
+                    self.assertEqual(app_host.artifact(None, media)[0], b"artifact")
+
+                if os.name != "nt":
+                    (project / "link.png").symlink_to(artifacts / "root.png")
+                    (project / "blocked.png").write_bytes(b"project")
+                    (artifacts / "blocked.png").symlink_to(project / "root.png")
+                    for name in ("link.png", "blocked.png"):
+                        with self.assertRaises(ValueError):
+                            app_host.artifact(None, {**media, "name": name})
+
+                (project / "docs").mkdir()
+                (project / "docs" / "nested.png").write_bytes(b"nested")
+                (project / "report.md").write_text("report", encoding="utf-8")
+                for name in ("missing.png", "nested.png", "report.md", "../root.png"):
+                    with self.assertRaises(ValueError):
+                        app_host.artifact(None, {**media, "name": name})
+
+    def test_artifacts_dir_rejects_drive_relative_and_traversal_chat_ids(self):
+        with tempfile.TemporaryDirectory() as td:
+            row = {"folder": td}
+            for bad_chat in ("C:escaped", "D:foo", "..", ".", "a/b", "a\\b", "foo:bar", "a\x00b"):
+                with self.assertRaises(ValueError, msg=f"chat={bad_chat!r} must be rejected"):
+                    app_host._artifacts_dir_from_row(row, bad_chat)
+            ok = app_host._artifacts_dir_from_row(row, "main")
+            self.assertEqual(ok, (Path(td) / "sessions" / "main" / "artifacts").resolve())
+
     def test_skill_rejects_parent_dotdot_and_drive_relative_names(self):
         with tempfile.TemporaryDirectory() as td:
             ident_dir = Path(td)
             (ident_dir / "SOUL.md").write_text("private soul", encoding="utf-8")
-            good_skill = ident_dir / "data" / "skills" / "demo"
+            good_skill = ident_dir / "skills" / "demo"
             good_skill.mkdir(parents=True)
             (good_skill / "SKILL.md").write_text("# Demo", encoding="utf-8")
 
-            server = SimpleNamespace(app=SimpleNamespace(directory=ident_dir / "data", skills=lambda: {"skills": [{"name": "builtin"}]}))
             with patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(ident_dir)}):
                 for bad in ("..", ".", "a/b", "a\\b", "C:demo", "demo\x00"):
                     with self.assertRaises(ValueError, msg=f"skill name={bad!r} must be rejected"):
-                        app_host.skill(server, {"name": bad})
-                got = app_host.skill(server, {"name": "demo"})
+                        app_host.skill(None, {"identity": "default", "name": bad})
+                got = app_host.skill(None, {"identity": "default", "name": "demo"})
                 self.assertEqual(got["name"], "demo")
                 self.assertEqual([f["name"] for f in got["files"]], ["SKILL.md"])
-                self.assertEqual(app_host.skill(server, {"name": "builtin"})["files"], [])
 
     def test_open_path_rejects_raw_unc_and_nul_paths(self):
         for bad in (r"\\attacker\share\payload.exe", "//attacker/share/payload.exe", "%2f%2fattacker/share/x", "foo\x00bar"):
@@ -66,11 +111,15 @@ class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
 
             with (
                 patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(root)}),
-                patch.object(app_host, "_workspace_ssh", return_value=None),
-                patch.object(app_host, "_workspace_folder", return_value=proj),
+                patch.object(app_host, "_place_ssh", return_value=None),
+                patch.object(app_host, "_place_folder", return_value=proj),
                 patch.object(app_host, "_life", return_value=None),
             ):
                 # place() must not crash on broken symlink
+                listed = app_host.place(None, {"identity": "default"})
+                self.assertIn("README.md", [f["name"] for f in listed["files"]])
+
+                # place_search() must not follow directory symlinks outside root
                 searched = app_host.place_search(None, {"identity": "default", "q": ""})
                 paths = [m["path"] for m in searched["matches"]]
                 self.assertIn("README.md", paths)
@@ -107,12 +156,17 @@ class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
 
             with (
                 patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(root)}),
-                patch.object(app_host, "_workspace_ssh", return_value=None),
-                patch.object(app_host, "_workspace_folder", return_value=proj),
+                patch.object(app_host, "_place_ssh", return_value=None),
+                patch.object(app_host, "_place_folder", return_value=proj),
                 patch.object(app_host, "_life", return_value=None),
                 patch.object(Path, "is_symlink", fake_is_symlink),
                 patch.object(Path, "stat", fake_stat),
             ):
+                listed = app_host.place(None, {"identity": "default"})
+                names = [f["name"] for f in listed["files"]]
+                self.assertIn("ok.txt", names)
+                self.assertNotIn("broken.txt", names)
+
                 searched = app_host.place_search(None, {"identity": "default", "q": ""})
                 paths = [m["path"] for m in searched["matches"]]
                 self.assertIn("ok.txt", paths)
@@ -159,19 +213,6 @@ class AppHostRevealTests(unittest.TestCase):
                 self.assertEqual(self.popen.call_args.kwargs["executable"], str(explorer))
         windows.startfile.assert_not_called()
         self.run.assert_not_called()
-
-    def test_an_attachment_is_revealed_by_its_id(self):
-        kept = self.folder / "sessions" / "main" / "files"
-        kept.mkdir(parents=True)
-        (kept / "f0123-a.txt").touch()
-        (kept / "index.json").write_text('[{"id": "f0123", "file": "f0123-a.txt"}, {"id": "f0124", "file": "../../../out.txt"}]', encoding="utf-8")
-        with patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(self.folder)}), patch.object(app_host, "_reveal_path") as reveal:
-            app_host.open_path(None, {"attachment": "f0123", "identity": "default", "reveal": True})
-            reveal.assert_called_once_with(kept / "f0123-a.txt")
-            for body in ({"attachment": "f0124", "reveal": True}, {"attachment": "f9999", "reveal": True}, {"attachment": "../f0123", "reveal": True}, {"attachment": "f0123"}):
-                with self.subTest(body), self.assertRaises(ValueError):
-                    app_host.open_path(None, body | {"identity": "default"})
-        self.assertEqual(reveal.call_count, 1)
 
     def test_reveal_on_linux_uses_file_manager_show_items(self):
         with (

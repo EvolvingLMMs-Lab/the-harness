@@ -18,10 +18,8 @@ for _sub in ("src", "packages/agent", "packages/app", "packages/external-agents"
 
 from harness_agent import host as agent_host
 from harness_agent.places.chats import Chats
-from harness_agent.memory import state
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.places.moments import MomentsStore
-from harness_agent.world.model import Remaining
 from harness_app import host as app_host
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
@@ -31,20 +29,18 @@ class Pulse(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = root = Path(folder.name)
-        self.lives, self.live = {}, {}
+        root = Path(folder.name)
+        self.lives = {}
         for name in ("nova", "echo"):
             home = root / "agents" / name
             home.mkdir(parents=True)
             chats = Chats(SimpleNamespace(id=name, name=name, directory=home))
+            self.addCleanup(chats.close)
             self.lives[name] = SimpleNamespace(
-                identity=SimpleNamespace(id=name, name=name, directory=home), chats=chats, alive=True, problem=None,
-                state=lambda: "running", entering=list, world_chat=SimpleNamespace(stopping=lambda chat: False, live=self.live.get),
-                world_model=SimpleNamespace(remaining=lambda name=name: Remaining(self.left[name], 9, 1.0)),
-                consent=SimpleNamespace(stamp=lambda name=name: self.consent[name]), busy=[], places={})
-            self.lives[name].executing = lambda life=self.lives[name]: bool(life.busy)
-        self.consent = {"nova": ("a:0", 0), "echo": ("a:0", 0)}
-        self.left = {"nova": 100, "echo": 100}
+                identity=SimpleNamespace(id=name, name=name), chats=chats, alive=True, paused=False, paused_own=False,
+                asleep_since=None, busy=set(), current={}, _queued=[], holding=set(), places={},
+                stopping=lambda chat: False, approvals=SimpleNamespace(rows=[], pending=lambda name=name: self.waiting[name]))
+        self.waiting = {"nova": [], "echo": []}
         self.space = CommonsSpace(root / "commons")
         self.moments = MomentsStore(root / "moments")
         self.server = SimpleNamespace(background={"agent": SimpleNamespace(
@@ -59,11 +55,13 @@ class Pulse(unittest.TestCase):
         return agent_host.pulse(self.server, {"identity": "nova", "seen": seen})
 
     def test_each_change_moves_its_own_part_only(self):
+        def approve():
+            self.waiting["echo"] = [{"id": "apr_1", "what": "run"}]
+
         changes = {
-            "chats": lambda: self.lives["echo"].chats.notify(),
-            "life": lambda: setattr(self.lives["nova"], "busy", ["main"]),
-            "consent": lambda: self.consent.update(echo=("b:0", 1)),
-            "accessories": lambda: (self.lives["echo"].identity.directory / state.ACCESSORIES).write_text("[]"),
+            "chats": lambda: self.lives["echo"].chats.notify("main"),
+            "approvals": approve,
+            "life": lambda: self.lives["nova"].busy.add("main"),
             "moments": lambda: self.moments.publish(actor_id="nova", text="hello"),
             "commons": lambda: self.space.post_message("lounge", "hi", sender_id="nova", sender_name="Nova"),
         }
@@ -73,30 +71,12 @@ class Pulse(unittest.TestCase):
             after = self.pulse(before["token"])
             moved = [key for key in changes if after[key] != before[key]]
             self.assertEqual(moved, [part])
-        self.left["echo"] = 0
-        self.assertEqual(self.pulse()["out_of_quota"], ["echo"])
-
-    def test_what_every_agent_does_now(self):
-        before = self.pulse()
-        self.assertEqual(before["doing"], {"nova": ["running", False], "echo": ["running", False]})
-        self.lives["echo"].busy, self.live["main"] = ["quiet", "main"], {"since": 5, "work": 2, "made": 0}
-        after = self.pulse(before["token"])
-        self.assertEqual(after["doing"]["echo"], ["running", True])
-        self.assertEqual(agent_host.doing(self.server, {})["agents"], {
-            "nova": {"state": "running", "problem": None, "busy": False, "live": None},
-            "echo": {"state": "running", "problem": None, "busy": True, "live": {"since": 5, "work": 2, "made": 0}}})
-
-    def test_what_the_person_is_called(self):
-        with mock.patch("harness_agent.memory.state.agents_root", return_value=self.root / "agents"):
-            self.assertEqual(agent_host.owner(self.server, {}), {"name": ""})
-            self.assertEqual(agent_host.owner(self.server, {"name": " Lin "}), {"name": "Lin"})
-            self.assertEqual(agent_host.owner(self.server, {}), {"name": "Lin"})
-            self.assertEqual(agent_host.owner(self.server, {"name": ""}), {"name": ""})  # nobody says any more
-            self.assertEqual(agent_host.owner(self.server, {}), {"name": ""})
+        self.lives["echo"].asleep_since = 1.0
+        self.assertEqual(self.pulse()["asleep"], ["echo"])
 
     def test_it_waits_for_a_change_and_not_longer_than_it_holds(self):
         before = self.pulse()
-        timer = threading.Timer(0.15, lambda: self.lives["echo"].chats.notify())
+        timer = threading.Timer(0.15, lambda: self.lives["echo"].chats.notify("main"))
         started = time.monotonic()
         timer.start()
         after = self.pulse(before["token"])
@@ -117,6 +97,35 @@ class Pulse(unittest.TestCase):
         self.assertIn("immutable", dict(headers)["Cache-Control"])
         with self.assertRaises(agent_host.Problem):
             agent_host.moment_media(self.server, {"name": "../moments.json"})
+
+    def test_a_search_covers_every_partner_the_rooms_and_the_calendars(self):
+        for life in self.lives.values():
+            life.calendar = SimpleNamespace(week=lambda *a, q=None: {"entries": [
+                {"id": "e1", "title": "Harbor walk", "at": 1.0}] if q == "harbor" else []})
+        self.lives["nova"].chats.record("main", "user", text="Meet at the HARBOR gate")
+        self.lives["echo"].chats.record("main", "reply", text="no match")
+        self.space.post_message("lounge", "the harbor is open", sender_id="nova", sender_name="Nova")
+        found = agent_host.find(self.server, {"q": "harbor"})
+        self.assertEqual({(m.get("identity"), m.get("room")) for m in found["messages"]}, {("nova", None), (None, "lounge")})
+        self.assertEqual({e["identity"] for e in found["events"]}, {"nova", "echo"})
+        self.assertEqual(agent_host.find(self.server, {"q": " "}), {"messages": [], "events": [], "chats": []})
+
+    def test_the_owner_reacts_to_a_message_and_takes_it_back(self):
+        chats = self.lives["nova"].chats
+        chats.record("main", "reply", text="done")
+        seq = next(row["seq"] for row in chats.read("main") if row["event"] == "reply")
+
+        def reactions():
+            return next(r for r in chats.read("main") if r["seq"] == seq).get("reactions") or []
+
+        ask = {"identity": "nova", "chat": "main", "seq": seq, "reaction": "👍"}
+        before = self.pulse()
+        agent_host.react(self.server, ask)
+        agent_host.react(self.server, ask)
+        self.assertEqual([(r["reaction"], r["from_owner"]) for r in reactions()], [("👍", True)])
+        self.assertNotEqual(self.pulse()["chats"], before["chats"])
+        agent_host.react(self.server, {**ask, "active": False})
+        self.assertEqual(reactions(), [])
 
     def test_only_what_one_wrote_can_be_deleted(self):
         mine = self.moments.publish("owner", text="mine")["moment_id"]

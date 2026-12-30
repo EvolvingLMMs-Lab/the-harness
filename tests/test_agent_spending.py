@@ -1,12 +1,14 @@
-"""Spending: what a call costs (reported, estimated from prices, local, unpriced) and the
-ledger it is kept in, which limits nothing; when the quota of the agent's model is used up a
-conversation's turn ends while its program goes on, and the agent's dialogue stops calling
-the model (test_world_model.py has the quota itself)."""
+"""Spending: what a call costs (reported, estimated from prices, local, unpriced), an
+identity's daily budget and call cap checked before every model call, a call already made
+finishing over the limit, a raise for today only; at the limit a conversation's turn ends
+while its program goes on, and the agent's dialogue stops calling the model."""
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -18,7 +20,7 @@ from harness.runtime.decision.model import ChatModel, ChatReply, ScriptedChat
 from harness.runtime.decision.thoughts import Thought
 from harness.spending import Account, SpendingLimit
 from harness_agent.memory import state
-from harness_agent.world import Model, open_model
+from harness_agent.runtime.session import Session
 
 
 class Counting(ScriptedChat):
@@ -67,35 +69,64 @@ class AccountTests(TestCase):
         self.paid = SimpleNamespace(model="paid", base_url=None)
         self.local = SimpleNamespace(model="local", base_url="http://127.0.0.1:8000/v1")
 
-    def test_a_call_of_unknown_price_is_not_one_of_this_computer(self):
-        unknown = SimpleNamespace(model="far", base_url="https://api.example.com/v1")
+    def test_budget_checked_before_a_call_and_a_made_call_charged_over_it(self):
+        self.account.set_limits(1.0, 500)
+        self.account.check()
         self.account.charge(self.paid, {"cost_usd": 0.75}, {"kind": "chat", "id": "s1"})
-        self.account.charge(self.local, {"input_tokens": 10}, {"kind": "chat", "id": "s2"})
-        for _ in range(2):
-            self.account.charge(unknown, {"input_tokens": 10}, {"kind": "chat", "id": "s1"})
-        week = self.account.span("week")
-        self.assertEqual(week["calls"], {"total": 4, "priced": 1, "plan": 0, "unpriced": 3, "unknown": 2})
-        self.assertEqual((week["days"][-1]["unpriced_calls"], week["days"][-1]["unknown_calls"]), (3, 2))
-        self.assertEqual({row["id"]: row["unknown_calls"] for row in week["by_source"]}, {"s1": 2, "s2": 0})
-
-    def test_calls_are_kept_and_none_is_limited(self):
-        self.account.charge(self.paid, {"cost_usd": 0.75}, {"kind": "chat", "id": "s1"})
-        self.account.charge(self.paid, {"cost_usd": 50.0}, {"kind": "task", "id": "r1"})
-        self.account.charge(self.local, {"input_tokens": 10})
+        self.account.check()  # $0.75 of $1: the next call may start...
+        self.account.charge(self.paid, {"cost_usd": 0.75}, {"kind": "task", "id": "r1"})  # ...and it is kept
         day = self.account.day()
-        self.assertEqual((day["cost_usd"], day["calls"], day["priced_calls"], day["unpriced_calls"]), (50.75, 3, 2, 1))
-        self.assertEqual({row["kind"] for row in day["by_source"] if "kind" in row}, {"chat", "task"})
-        self.assertEqual(spending.line(day), "today $50.75 · 1 unpriced calls")
-        with mock.patch("harness.spending.today", return_value="2200-01-01"):
+        self.assertEqual((day["cost_usd"], day["calls"], day["left_usd"]), (1.5, 2, 0.0))
+        self.assertEqual({row["kind"] for row in day["by_source"]}, {"chat", "task"})
+        with self.assertRaisesRegex(SpendingLimit, r"budget of \$1.00 is used up"):
+            self.account.check()
+
+    def test_raising_today_changes_today_only(self):
+        self.account.set_limits(1.0, 500)
+        self.account.charge(self.paid, {"cost_usd": 1.0})
+        self.assertIsNotNone(self.account.refusal())
+        with self.assertRaises(ValueError):
+            self.account.raise_today(0.5)
+        self.account.raise_today(3.0)
+        self.assertIsNone(self.account.refusal())
+        self.assertEqual((self.account.limits()["daily_budget"], self.account.limits()["raised"]), (3.0, True))
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        self.assertEqual(self.account.limits(tomorrow)["daily_budget"], 1.0)
+        with mock.patch("harness.spending.today", return_value=tomorrow):
+            self.assertIsNone(self.account.refusal())  # a new day starts at $0
             self.assertEqual(self.account.day()["cost_usd"], 0.0)
 
-    def test_a_thought_is_charged_after_the_world_let_it_execute(self):
+    def test_zero_limits_mean_no_limit_by_default(self):
+        self.paid.provider = "openrouter"
+        self.assertEqual((spending.DAILY_BUDGET, spending.DAILY_CALLS), (0.0, 0))
+        self.account.charge(self.paid, {"cost_usd": 50.0})
+        self.account.charge(self.local, {"input_tokens": 10})
+        self.assertIsNone(self.account.refusal(self.paid))
+        self.assertIsNone(self.account.refusal(self.local))
+        self.assertIsNone(self.account.refusal(self.paid, whose="own"))
+        day = self.account.day()
+        self.assertEqual((day["daily_budget"], day["daily_calls"], day["left_usd"], day["calls_left"]), (0.0, 0, None, None))
+        self.assertNotIn("limit reached", spending.line(day))
+        with self.assertRaisesRegex(ValueError, "no daily budget is set"):
+            self.account.raise_today(5.0)
+
+    def test_local_models_cost_nothing_and_are_capped_by_calls(self):
+        self.account.set_limits(0.01, 2)  # dollar budget exhausted: a local model still works up to its call cap
+        self.paid.provider = "openrouter"
+        self.account.charge(self.paid, {"cost_usd": 0.02})
+        self.assertRegex(self.account.refusal(self.paid), "budget of")
+        self.account.charge(self.local, {"input_tokens": 10})
+        self.assertIsNone(self.account.refusal(self.local))
+        self.account.charge(self.local, {"input_tokens": 10})
+        self.assertRegex(self.account.refusal(self.local), "2 model calls without a price are used up")
+        self.assertIn("2 unpriced calls (limit reached)", spending.line(self.account.day()))
+
+    def test_a_thought_is_refused_without_calling_the_model(self):
+        self.account.set_limits(1.0, 500)
         chat = Counting(["one", "two"], usage={"cost_usd": 1.2}, provider="openrouter")
-        world_model = Model(self.account.directory.parent / "world", clock=time.time, limit=3.0)
-        first = Thought("main", "start", chat, "", [], timeout=10, account=self.account, source={"kind": "task"},
-                        world_model=world_model)
+        first = Thought("main", "start", chat, "", [], timeout=10, account=self.account, source={"kind": "task"})
         self.assertEqual(first.complete().text, "one")
-        second = Thought("main", "start", chat, "", [], timeout=10, account=self.account, world_model=world_model)
+        second = Thought("main", "start", chat, "", [], timeout=10, account=self.account)
         with self.assertRaises(SpendingLimit):
             second.complete()
         self.assertEqual(chat.asked, 1)
@@ -110,7 +141,7 @@ class ConversationTests(TestCase):
         from harness.host.tasks import TaskHost, TaskServer
         program = ("<python>\nuntil(None)\nimport time\nfor tick in range(20):\n    print('tick', tick, flush=True)\n"
                    "    time.sleep(0.25)\n</python>")
-        chat = Counting([program, "never asked"], usage={"cost_usd": 1.0})
+        chat = Counting([program, "never asked"])
         from harness import embodiments
         # The program gives the model its turn back at once: without an environment a
         # conversation would hold the turn 30 s for it, past its end.
@@ -118,8 +149,7 @@ class ConversationTests(TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.dict(grace, {"turn_grace_seconds": 0}), \
                 mock.patch.dict(os.environ, {settings.KEY: "test-no-network", "HARNESS_HOME": str(Path(root) / "home")}):
             account = Account(Path(root) / "home" / "agents" / "work" / "usage")
-            world_model = open_model(state.create("work", root=Path(root) / "home" / "agents"), clock=time.time)
-            world_model.change(limit=1.0)  # the first call uses it up
+            account.set_limits(2.0, 1)  # one call without a price today
             app = TaskHost(Path(root) / "host", chat=chat, verifier=ScriptedChat([]))
             app.settings.update({"learning": {"mode": "frozen"}, "limits": {"agent_depth": 0}})
             server = TaskServer(("127.0.0.1", 0), app, token="test")
@@ -162,3 +192,53 @@ class ConversationTests(TestCase):
         self.assertEqual(meta["identity"], "work")
         self.assertEqual(spent["calls"], 1)
         self.assertEqual(spent["by_source"][0]["kind"], "task")
+
+
+class DialogueTests(TestCase):
+    def test_the_dialogue_stops_calling_the_model_at_the_limit(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, \
+                mock.patch.dict(os.environ, {"HARNESS_DATA": str(Path(root) / "data"), "HARNESS_HOME": str(Path(root) / "home")}):
+            identity = state.create("work", root=Path(root) / "agents")
+            identity.set_setting("daily_budget", 0.5)
+            self.assertEqual(identity.settings()["daily_budget"], 0.5)
+            chat = Counting(["hi"] * 3, usage={"cost_usd": 0.6}, provider="openrouter")
+            session = Session(identity, chat)
+            try:
+                self.assertEqual(session.turn("hello"), "hi")  # the call that crosses the limit finishes
+                with self.assertRaisesRegex(SpendingLimit, r"budget of \$0.50 is used up"):
+                    session.turn("again")
+                self.assertEqual(chat.asked, 1)
+                events = [json.loads(line) for line in (session.directory / "events.jsonl").read_text(
+                    encoding="utf-8").splitlines()]
+                self.assertEqual([row["event"] for row in events if row["event"] in ("user", "spending_limit")],
+                                 ["user", "user", "spending_limit"])
+                account = identity.account()
+                self.assertEqual(account.day()["by_source"], [{"kind": "chat", "id": session.id, "whose": "owner", "cost_usd": 0.6,
+                                                               "calls": 1}])
+                account.raise_today(2.0)
+            finally:
+                session.close()
+            resumed = Session(identity, chat, session=session.id)
+            try:
+                self.assertEqual(resumed.turn("now?"), "hi")
+            finally:
+                resumed.close()
+            identity.set_setting("daily_budget", None)
+            self.assertEqual(identity.settings()["daily_budget"], 0.0)  # the global default (no limit) again
+
+    def test_a_local_model_is_capped_by_calls(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, \
+                mock.patch.dict(os.environ, {"HARNESS_DATA": str(Path(root) / "data"), "HARNESS_HOME": str(Path(root) / "home")}):
+            identity = state.create("work", root=Path(root) / "agents")
+            identity.set_setting("daily_calls", 2)
+            chat = Counting(["ok"] * 3)
+            chat.base_url = "http://localhost:11434/v1"
+            session = Session(identity, chat)
+            try:
+                session.turn("one")
+                session.turn("two")
+                with self.assertRaisesRegex(SpendingLimit, "2 model calls without a price"):
+                    session.turn("three")
+                self.assertEqual((chat.asked, identity.account().day()["cost_usd"]), (2, 0.0))
+            finally:
+                session.close()

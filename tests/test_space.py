@@ -420,12 +420,16 @@ class QQChannel(unittest.TestCase):
 
     def setUp(self):
         import asyncio
+        import tempfile
         from pathlib import Path
 
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "qq"))
         from harness_qq import space as qq
         from harness_qq.simulator import Simulator
 
+        self.folder = tempfile.TemporaryDirectory()
+        config = Path(self.folder.name) / "qq.json"
+        config.write_text(json.dumps({"identity": "default", "groups": {"123": "mention"}}), encoding="utf-8")
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
@@ -434,7 +438,7 @@ class QQChannel(unittest.TestCase):
         async def start():
             holder["sim"] = Simulator()
             await holder["sim"].start()
-            holder["space"] = qq.QQSpace(holder["sim"].address)
+            holder["space"] = qq.QQSpace(holder["sim"].address, settings=qq.Settings(config))
             ready = asyncio.Event()
             self.loop.create_task(holder["space"].serve("ws://127.0.0.1:0", lambda a: (holder.update(address=a), ready.set())))
             await ready.wait()
@@ -465,6 +469,7 @@ class QQChannel(unittest.TestCase):
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(10)
         self.loop.close()
+        self.folder.cleanup()
 
     def test_an_unmentioned_message_lets_the_model_wait_and_an_at_wakes_it(self):
         import tempfile
@@ -530,7 +535,9 @@ class QQMalformedSegments(unittest.TestCase):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "qq"))
         from harness_qq import space as qq
 
-        space = qq.QQSpace("ws://127.0.0.1:0")
+        settings = qq.Settings(None)
+        settings.groups = {"123": "all"}
+        space = qq.QQSpace("ws://127.0.0.1:0", settings=settings)
         space.self_id = "999"
         return space
 
@@ -547,7 +554,8 @@ class QQMalformedSegments(unittest.TestCase):
         ]
         for i, payload in enumerate(malformed):
             space._on_message({**base, "message_id": f"m{i}", "message": payload})  # must not raise
-        self.assertEqual(space.messages, {})  # none of them says anything
+        # None of the malformed payloads carried text.
+        self.assertEqual([t["text"] for t in space.messages.values()], ["" for _ in malformed])
 
     def test_a_string_message_and_well_formed_segments_still_read(self):
         space = self._space()

@@ -24,19 +24,17 @@ SHARED_LOCK_DIR = os.path.join("/dev/shm" if os.path.isdir("/dev/shm") else temp
 # GetExitCodeProcess's code of a process that has not exited (Windows).
 _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
-_WIN32_CREATE_SUSPENDED = 0x00000004
+_ERROR_MORE_DATA = 234
+_SYNCHRONIZE = 0x00100000
 _PROCESS_TERMINATE = 0x0001
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _TH32CS_SNAPPROCESS = 0x2
-_WAIT_TIMEOUT = 0x102
 _WIN32_DETACHED_PROCESS = 0x00000008
 _WIN32_CREATE_NEW_CONSOLE = 0x00000010
 _WIN32_CREATE_NO_WINDOW = 0x08000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
-_ERROR_MORE_DATA = 234
-_SYNCHRONIZE = 0x00100000
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _LIBRARY_INJECTION = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES")
 
@@ -318,15 +316,13 @@ def hidden_window_kwargs(*, new_process_group: bool = False) -> dict[str, int]:
 
 def git_command(*arguments, folder=None):
     """The command line of a git the harness runs by itself in a user's folder (`folder`, or the
-    process's own): the repository's hooks, file system monitor and external diff programs do not run,
-    and one that only reads does not write the index anew.
+    process's own): the repository's hooks, file system monitor and external diff programs do not run.
 
     The remote agent of `ssh.py` carries this function's source, so it uses only `os`."""
     if arguments[0] == "diff":
         arguments = ("diff", "--no-ext-diff", "--no-textconv", *arguments[1:])
     place = () if folder is None else ("-C", str(folder))
-    return ["git", "--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=" + os.devnull,
-            "-c", "core.fsmonitor=false", *place, *arguments]
+    return ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", *place, *arguments]
 
 
 def _apply_hidden_window_flag(flags):
@@ -410,8 +406,6 @@ def _win32_kernel32():
     kernel32.SetInformationJobObject.restype = wintypes.BOOL
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-    kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.LPVOID]
-    kernel32.IsProcessInJob.restype = wintypes.BOOL
     kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateJobObject.restype = wintypes.BOOL
     kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, wintypes.INT, wintypes.LPVOID, wintypes.DWORD,
@@ -496,48 +490,29 @@ def _attach_windows_job(process: subprocess.Popen) -> int | None:
         return None
 
 
-def _resume_windows_process(process: subprocess.Popen) -> None:
-    """Let a process run that was created suspended. Popen gives no handle of its thread; this takes the one of the process."""
+def _open_job_processes(kernel32, job) -> list:
+    """A handle to wait on for each process in `job`."""
     import ctypes
     from ctypes import wintypes
 
-    resume = ctypes.WinDLL("ntdll").NtResumeProcess
-    resume.argtypes, resume.restype = [wintypes.HANDLE], ctypes.c_long
-    if (status := resume(int(process._handle))) < 0:
-        raise OSError(f"the process was not let run (NTSTATUS {status & 0xFFFFFFFF:#x})")
-
-
-def _windows_job_processes(job) -> list:
-    """Handles to wait for the processes that are in the job now. The caller closes them."""
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = _win32_kernel32()
-    size = 64
+    room = 64
     while True:
-        class _ProcessIdList(ctypes.Structure):  # JOBOBJECT_BASIC_PROCESS_ID_LIST
-            _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("pids", ctypes.c_size_t * size)]
+        class _ProcessIds(ctypes.Structure):
+            _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("ids", ctypes.c_size_t * room)]
 
-        found = _ProcessIdList()
-        if kernel32.QueryInformationJobObject(job, _JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(found), ctypes.sizeof(found), None):
-            break
+        found = _ProcessIds()
+        if kernel32.QueryInformationJobObject(job, _JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(found),
+                                              ctypes.sizeof(found), None):
+            handles = (kernel32.OpenProcess(_SYNCHRONIZE, False, pid) for pid in found.ids[:found.listed])
+            return [handle for handle in handles if handle]
         if ctypes.get_last_error() != _ERROR_MORE_DATA:
             return []
-        size *= 4
-    handles = []
-    for pid in found.pids[:found.listed]:
-        handle = kernel32.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        inside = wintypes.BOOL()
-        if handle and kernel32.IsProcessInJob(handle, job, ctypes.byref(inside)) and inside.value:
-            handles.append(handle)
-        elif handle:  # that one is over, and its number is of another
-            kernel32.CloseHandle(handle)
-    return handles
+        room = max(room * 2, found.assigned)
 
 
 def _open_descendants(kernel32, pid: int, handle) -> list:
     """A handle to end and wait on for each process that descends from `pid` (open as
-    `handle`, so its id is not another process's) and is not gone. The caller closes them."""
+    `handle`, so its id is not another process's)."""
     import ctypes
     from ctypes import wintypes
 
@@ -565,7 +540,7 @@ def _open_descendants(kernel32, pid: int, handle) -> list:
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
-    found, over, parents = [], [], [(pid, began(handle))]
+    found, parents = [], [(pid, began(handle))]
     while parents:
         parent, since = parents.pop()
         for child in children.get(parent, ()):
@@ -578,11 +553,8 @@ def _open_descendants(kernel32, pid: int, handle) -> list:
             if since is None or start is None or start < since:
                 kernel32.CloseHandle(process)
                 continue
-            # One that is over keeps its id for as long as somebody has it open.
-            (found if kernel32.WaitForSingleObject(process, 0) == _WAIT_TIMEOUT else over).append(process)
+            found.append(process)
             parents.append((child, start))
-    for process in over:
-        kernel32.CloseHandle(process)
     return found
 
 
@@ -597,19 +569,19 @@ def _terminate_windows_job(job: int, *, process: subprocess.Popen | None = None,
         handle = wintypes.HANDLE(job)
         try:
             if process is not None:
-                until = time.monotonic() + wait
-                while True:  # once more, if one has started another before it was ended
-                    # What it started before the job was attached to it is outside the job.
-                    descendants = _open_descendants(kernel32, process.pid, wintypes.HANDLE(int(process._handle)))
-                    there = _windows_job_processes(handle) + descendants
+                members = _open_job_processes(kernel32, handle)
+                # What it started before the job was attached to it is outside the job.
+                descendants = _open_descendants(kernel32, process.pid, wintypes.HANDLE(int(process._handle)))
+                try:
                     kernel32.TerminateJobObject(handle, 1)
-                    for each in descendants:
-                        kernel32.TerminateProcess(each, 1)
-                    for each in there:
-                        kernel32.WaitForSingleObject(each, max(0, int((until - time.monotonic()) * 1000)))
+                    for descendant in descendants:
+                        kernel32.TerminateProcess(descendant, 1)
+                    deadline = time.monotonic() + wait
+                    for each in members + descendants:
+                        kernel32.WaitForSingleObject(each, max(0, int((deadline - time.monotonic()) * 1000)))
+                finally:
+                    for each in members + descendants:
                         kernel32.CloseHandle(each)
-                    if not there or time.monotonic() >= until:
-                        break
         finally:
             kernel32.CloseHandle(handle)
     except Exception:
@@ -640,27 +612,6 @@ class ProcessTree:
         self._own_process_group = bool(own_process_group)
         self._lock = threading.Lock()
         self._job = _attach_windows_job(process) if os.name == "nt" else None
-
-    @classmethod
-    def start(cls, command, *, new_process_group: bool = False, **options) -> tuple[subprocess.Popen, "ProcessTree"]:
-        """Start `command`, without a window, as the root of a tree: `(process, tree)`. On Windows it does not run before it is in its
-        job: what a process starts before that is in none, and is not ended with it."""
-        own = hidden_window_kwargs(new_process_group=new_process_group) if os.name == "nt" else {"start_new_session": True}
-        if os.name == "nt":
-            own["creationflags"] |= _WIN32_CREATE_SUSPENDED
-        process = subprocess.Popen(command, **own, **options)
-        try:
-            tree = cls(process)
-            if os.name == "nt":
-                _resume_windows_process(process)
-        except BaseException:  # nobody else has it yet
-            process.kill()
-            process.wait()
-            for pipe in (process.stdin, process.stdout, process.stderr):
-                if pipe is not None:
-                    pipe.close()
-            raise
-        return process, tree
 
     def terminate(self, *, force: bool = True, grace: float = 0.5) -> None:
         """Terminate the tracked process tree.

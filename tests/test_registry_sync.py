@@ -230,7 +230,6 @@ class SyncRegistryTests(unittest.TestCase):
             self.assertEqual([item["name"] for item in report["failed"]], ["bad-manifest"])
             self.assertFalse((reg / "index.json").exists())
 
-    @unittest.skipUnless(importlib.util.find_spec("pip"), "this Python has no pip")
     def test_clean_install_installs_package_requirements_before_running_tests(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp_path = Path(tmp)
