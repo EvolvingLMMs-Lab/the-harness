@@ -2300,8 +2300,9 @@ class Commands:
                 await self._view(views.tabs("Commons · Shared Files", [("files", flines)]))
                 return
             if parts and parts[0] == "read" and len(parts) >= 2:
-                fpath = parts[1]
-                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?path={fpath}"))
+                fpath = str(words).strip().split(None, 1)[1]
+                query = urlencode({"path": fpath})
+                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?{query}"))
                 f = (res or {}).get("file") or {}
                 lines = [f"{f.get('path', fpath)} ({f.get('size', 0)} B)", ""] + str(f.get("content") or "").splitlines()
                 await self._view(views.tabs(f"Commons · {f.get('path', fpath)}", [("file", lines)]))
