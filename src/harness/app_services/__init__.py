@@ -7,10 +7,11 @@ Pure Python 3.11 standard library. Zero imports of `packages/agent`.
 from __future__ import annotations
 
 import mimetypes
+import os
 from pathlib import Path
 import re
 import secrets
-from typing import Any
+from typing import Any, Callable
 
 from ..host.acl import AclStore, ApprovalStore
 from ..host.auth import AuthStore, NotFoundError, PermissionDeniedError, Principal
@@ -24,6 +25,14 @@ from .partners import PartnerService
 from .search import SearchService
 from .showcase import ShowcaseService
 from .talk import TalkService
+from .task_policies import (
+    BountyOnlyTaskPolicy,
+    DeclarativePackTaskPolicy,
+    NullTaskPolicy,
+    TaskPolicy,
+    TaskPolicyContext,
+    build_task_policy,
+)
 from .tasks_board import TasksBoardService
 from .terminal import TerminalExecService
 
@@ -43,6 +52,8 @@ class AppPlatform:
         approvals: ApprovalStore,
         bootstrap_admin_id: str = "owner",
         clock=None,
+        task_policy: TaskPolicy | str | None = None,
+        task_pack_path: Path | str | None = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.auth = auth
@@ -123,6 +134,63 @@ class AppPlatform:
             tasks=self.tasks,
             partners=self.partners,
         )
+        self._task_policy_ctx = TaskPolicyContext(
+            tasks=self.tasks,
+            db=self.db,
+            auth=self.auth,
+        )
+        self._task_policy: TaskPolicy = NullTaskPolicy()
+        self._task_policy_unsub: Callable[[], None] | None = None
+        initial_policy = task_policy if task_policy is not None else os.environ.get("HARNESS_TASK_POLICY")
+        self.set_task_policy(
+            initial_policy if initial_policy is not None else NullTaskPolicy(),
+            task_pack_path=task_pack_path,
+            run_startup=True,
+        )
+
+    @property
+    def task_policy(self) -> TaskPolicy:
+        return self._task_policy
+
+    def set_task_policy(
+        self,
+        policy: TaskPolicy | str,
+        *,
+        task_pack_path: Path | str | None = None,
+        run_startup: bool = True,
+    ) -> TaskPolicy:
+        """Hot-swap the App task policy at runtime without restart or Agent coupling."""
+        if self._task_policy_unsub is not None:
+            self._task_policy_unsub()
+            self._task_policy_unsub = None
+
+        resolved = build_task_policy(policy, task_pack_path=task_pack_path)
+        self._task_policy = resolved
+
+        def _observer(event: dict[str, Any]) -> None:
+            if event.get("type") == "partner.created":
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                target = event.get("target") if isinstance(event.get("target"), dict) else {}
+                pid = str(payload.get("partner_id") or target.get("id") or "").strip()
+                if pid:
+                    resolved.on_participant_ready(self._task_policy_ctx, pid)
+                    return
+            resolved.on_app_event(self._task_policy_ctx, event)
+
+        self._task_policy_unsub = self.events.subscribe(_observer)
+        self.db.meta_set("task_policy_id", resolved.policy_id)
+        if run_startup:
+            resolved.on_startup(self._task_policy_ctx)
+        return resolved
+
+    def notify_participant_ready(self, participant_id: str) -> None:
+        pid = str(participant_id or "").strip()
+        if pid:
+            self._task_policy.on_participant_ready(self._task_policy_ctx, pid)
+
+    def tick_task_policy(self, now_ts: float | None = None) -> None:
+        ts = float(now_ts) if now_ts is not None else self.db.now()
+        self._task_policy.on_periodic_tick(self._task_policy_ctx, ts)
 
     def save_attachment(
         self,
@@ -206,6 +274,9 @@ class AppPlatform:
         return resolved.read_bytes(), str(row["mime"]), str(row["filename"])
 
     def close(self) -> None:
+        if self._task_policy_unsub is not None:
+            self._task_policy_unsub()
+            self._task_policy_unsub = None
         self.events.close()
         self.terminal.close()
         self.db.close()
@@ -213,16 +284,22 @@ class AppPlatform:
 
 __all__ = [
     "AppPlatform",
+    "BountyOnlyTaskPolicy",
     "BrowserService",
     "CalendarService",
+    "DeclarativePackTaskPolicy",
     "EventBus",
     "LegacyChatsDbAdapter",
     "MomentsService",
+    "NullTaskPolicy",
     "PartnerService",
     "PlatformDB",
     "SearchService",
     "ShowcaseService",
     "TalkService",
+    "TaskPolicy",
+    "TaskPolicyContext",
     "TasksBoardService",
     "TerminalExecService",
+    "build_task_policy",
 ]
