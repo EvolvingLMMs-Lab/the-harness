@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-26T12:42:37Z",
+ "updated": "2026-12-30T05:36:28Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -185,6 +185,43 @@
      "yanked": false,
      "readme": "agent/0.7.0/README.md",
      "changelog": "agent/0.7.0/CHANGELOG.md"
+    }
+   },
+   "latest": "0.7.0"
+  },
+  "app": {
+   "summary": "The Harness app: the chats, the calendar and the settings of every identity, in a page of the session host",
+   "versions": {
+    "0.7.0": {
+     "file": "app/0.7.0/app-0.7.0.tar.gz",
+     "sha256": "126f791d54d8dc655e93d9ba700c28394c81aa873ab4d67fec34b8efc07f7bfa",
+     "size": 3012160,
+     "harness": ">=0.93.0,<2",
+     "depends": {},
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "pages": [
+       "capture",
+       "index"
+      ],
+      "settings": [
+       "app"
+      ],
+      "commands": [
+       "app"
+      ],
+      "host": [
+       "harness_app.host"
+      ]
+     },
+     "published": "2026-12-30T05:36:28Z",
+     "yanked": false,
+     "readme": "app/0.7.0/README.md",
+     "changelog": "app/0.7.0/CHANGELOG.md"
     }
    },
    "latest": "0.7.0"
