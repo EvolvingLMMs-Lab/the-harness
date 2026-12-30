@@ -1015,11 +1015,23 @@ class TestWorldLayer6(unittest.TestCase):
         )
         self.assertEqual(st, 201, m1)
 
-        learned_ok = self._wait_until(lambda: rt.behavior_tree.node("habit_reply_peer") is not None, timeout=6.0)
+        def _phase1_settled() -> bool:
+            if rt.behavior_tree.node("habit_reply_peer") is None:
+                return False
+            tr, _ = _exec_as(
+                rt,
+                caller_path="/Agent",
+                target_path="/Agent/记忆",
+                program_name="读记录",
+                args={"key": "execution_traces"},
+            )
+            return bool(tr.result and tr.result.get("found") and tr.result.get("value"))
+
+        learned_ok = self._wait_until(_phase1_settled, timeout=6.0)
         if not learned_ok:
             agent_client.poll_once()
-            learned_ok = self._wait_until(lambda: rt.behavior_tree.node("habit_reply_peer") is not None, timeout=3.0)
-        self.assertTrue(learned_ok, "Agent failed to grow habit_reply_peer via wrap during Phase 1")
+            learned_ok = self._wait_until(_phase1_settled, timeout=3.0)
+        self.assertTrue(learned_ok, "Agent failed to grow habit_reply_peer and settle trace during Phase 1")
         self.assertEqual(backend.call_count, 1)
         self.assertEqual(rt.behavior_tree.node("wake_on_local_field")["parent"], "dm_habit_router")
 
