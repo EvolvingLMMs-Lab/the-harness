@@ -262,6 +262,70 @@ export const talk = {
     },
 }
 
+// ── Unified Moments (/api/moments/*) ──
+export const moments = {
+    feed: ({ author_id = '', cursor = '', limit = 50 } = {}, opts = {}) =>
+        get('/api/moments/feed', {
+            ...(author_id ? { author_id } : {}),
+            ...(cursor ? { cursor } : {}),
+            limit,
+        }, opts),
+    publish: (payload, opts = {}) => {
+        const hdrs = opts && opts.headers ? opts.headers : {}
+        const key = hdrs['Idempotency-Key'] || makeIdempotencyKey('mom')
+        return post('/api/moments/publish', payload, {
+            ...opts,
+            headers: { ...hdrs, 'Idempotency-Key': key },
+        })
+    },
+    remove: (moment_id, opts = {}) => post('/api/moments/delete', { moment_id }, opts),
+    delete: (moment_id, opts = {}) => post('/api/moments/delete', { moment_id }, opts),
+    like: (moment_id, liked, opts = {}) => post('/api/moments/like', {
+        moment_id,
+        ...(typeof liked === 'boolean' ? { liked } : {}),
+    }, opts),
+    comment: (moment_id, text, reply_to = null, opts = {}) => post('/api/moments/comment', {
+        moment_id,
+        text,
+        ...(reply_to ? { reply_to } : {}),
+    }, opts),
+    deleteComment: (moment_id, comment_id, opts = {}) => post('/api/moments/delete_comment', {
+        moment_id,
+        comment_id,
+    }, opts),
+    read: (payload, opts = {}) => post('/api/moments/read', payload, opts),
+    uploadMedia: async (blobOrFile, filename = '', opts = {}) => {
+        try {
+            const name = filename || blobOrFile?.name || 'moment.png'
+            const hdrs = {
+                ...headers(false),
+                'Content-Type': blobOrFile?.type || 'application/octet-stream',
+                'X-Filename': encodeURIComponent(name),
+                ...(opts && opts.headers ? opts.headers : {}),
+            }
+            const init = {
+                method: 'POST',
+                headers: hdrs,
+                credentials: 'same-origin',
+                body: blobOrFile,
+            }
+            if (opts && opts.signal) init.signal = opts.signal
+            const r = await fetch('/api/moments/media', init)
+            reached(null)
+            const text = await r.text()
+            let data = null
+            try { data = text ? JSON.parse(text) : null } catch { data = null }
+            if (!r.ok) return { ok: false, ...problem(r.status, data, text || r.statusText) }
+            return { ok: true, status: r.status, data }
+        } catch (e) {
+            if (e && e.name === 'AbortError') return { ok: false, aborted: true }
+            const found = problem(0, null, String(e && e.message || e))
+            reached(found)
+            return { ok: false, ...found }
+        }
+    },
+}
+
 // ── The chat's own requests, one function each, as the host's API gives them ──
 // (the agent package's /api/agent/<name>; every one takes the identity).
 export const agent = {
