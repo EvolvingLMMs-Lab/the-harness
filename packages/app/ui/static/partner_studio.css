@@ -123,6 +123,13 @@
 .ps-card .ps-pop .ps-mini button.btn { border-color: var(--ps-line) }
 .ps-card .ps-pop .ps-mini button.btn[data-ps=done] { color: var(--ar-accent) }
 .ps-preview .ps-status:empty { display: none }
+.ps-studio button:focus-visible, .ps-studio input:focus-visible { outline: 2px solid var(--ar-accent); outline-offset: 2px }
+.ps-studio header .btn:disabled, .ps-preview .btn:disabled { opacity: .45; cursor: default }
+.ps-studio.is-readonly .ps-options button, .ps-studio.is-readonly .ps-inks .btn, .ps-studio.is-readonly .ps-inks input { cursor: default; opacity: .72 }
+.ps-studio.is-readonly .ps-options button:hover { background: var(--ps-subtle); color: var(--ar-muted) }
+.ps-studio.is-readonly .ps-options button[aria-pressed=true]:hover { background: var(--ps-tint); color: var(--ar-accent) }
+.ps-studio.is-readonly .ps-inks .btn:hover { outline: none }
+.ps-studio.is-readonly .ps-inks .btn[aria-pressed=true]:hover { outline: 2px solid var(--ar-accent); outline-offset: 1px }
 @container (max-width: 620px) {
     .ps-studio header { padding: 0 13px }
     .ps-studio .ps-controls nav > button.btn.quiet { padding: 5px 7px }
