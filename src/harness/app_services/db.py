@@ -112,7 +112,6 @@ CREATE TABLE IF NOT EXISTS moments (
     moment_id  TEXT PRIMARY KEY,
     author_id  TEXT NOT NULL,
     text       TEXT NOT NULL DEFAULT '',
-    location   TEXT,
     image_url  TEXT,
     image_kind TEXT,
     media_id   TEXT,

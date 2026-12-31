@@ -80,7 +80,7 @@ test('A4.2 validateMomentImageFile: rejects > 4 MB, 0-byte, non-image/SVG/PDF, a
     assert.equal(validateMomentImageFile([], MAX_MOMENT_IMAGE_BYTES, { tt: zh }).ok, false)
 })
 
-test('A4.2 formatComposeDraftPreview: empty prompt vs text/image/location draft summaries', () => {
+test('A4.2 formatComposeDraftPreview: empty prompt vs text/image draft summaries', () => {
     const empty = formatComposeDraftPreview({ prompt: '此刻想记点什么…', tt: zh })
     assert.deepEqual(empty, { text: '此刻想记点什么…', hasDraft: false })
 
@@ -92,13 +92,9 @@ test('A4.2 formatComposeDraftPreview: empty prompt vs text/image/location draft 
     assert.equal(imgOnly.hasDraft, true)
     assert.equal(imgOnly.text, '[草稿] [图片]')
 
-    const locOnly = formatComposeDraftPreview({ location: '上海 · 静安', tt: zh })
-    assert.equal(locOnly.hasDraft, true)
-    assert.equal(locOnly.text, '[草稿] · 上海 · 静安')
-
-    const all = formatComposeDraftPreview({ text: '咖啡不错', hasImage: true, location: '上海 · 静安', tt: en })
-    assert.equal(all.hasDraft, true)
-    assert.equal(all.text, '[Draft] 咖啡不错 [Photo] · 上海 · 静安')
+    const both = formatComposeDraftPreview({ text: '咖啡不错', hasImage: true, tt: en })
+    assert.equal(both.hasDraft, true)
+    assert.equal(both.text, '[Draft] 咖啡不错 [Photo]')
 })
 
 test('A4.2 buildMomentContextMenuSpec: full-surface menu routing for avatar, image, comment, and post', () => {
@@ -206,14 +202,13 @@ test('A4.2 static guards: no legacy rotate patch or 750KB canvas compression, 4M
     assert.equal(momentsSrc.includes('MAX_PICTURE'), false, 'must not use legacy 750 KB base64 compression')
     assert.equal(momentsSrc.includes('function fitted('), false, 'must remove legacy canvas white-fill fitted()')
 
-    // 4 MB direct upload + ObjectURL lifecycle + clipboard items + location field + Ctrl+Enter
+    // 4 MB direct upload + ObjectURL lifecycle + clipboard items + Ctrl+Enter (no location field)
     assert.match(momentsSrc, /momentsApi\.uploadMedia\(/)
     assert.match(momentsSrc, /URL\.createObjectURL\(/)
     assert.match(momentsSrc, /URL\.revokeObjectURL\(/)
     assert.match(momentsSrc, /getAsFile/)
-    assert.match(momentsSrc, /class="mom-location"[^>]*maxlength="200"/)
+    assert.equal(momentsSrc.includes('mom-location'), false, 'moments composer must not render a location input')
     assert.match(momentsSrc, /maxlength="4000"/)
-    assert.match(momentsSrc, /\[input,\s*locationInput,/)
     assert.match(momentsSrc, /e\.key === 'Enter' && \(e\.ctrlKey \|\| e\.metaKey\)/)
 
     // Left-click opens lightbox for both .mom-image and .mom-sticker, while wide-image detection stays .mom-image only
@@ -234,9 +229,9 @@ test('A4.2 static guards: no legacy rotate patch or 750KB canvas compression, 4M
     assert.equal(replyWellRender.includes('<img'), false, 'reply well must never render <img>')
     assert.match(momentsSrc, /querySelectorAll\('\.mom-reply'\)/)
 
-    // CSS contracts: border-left-width: 0 on .mom-reply-well, box-sizing & width on .mom-location, sticker & dropping states, zero hex colors
+    // CSS contracts: border-left-width: 0 on .mom-reply-well, sticker & dropping states, zero hex colors, no .mom-location
     assert.match(momentsCss, /\.mom-reply-well\s*\{[^}]*border:\s*0;[^}]*border-left-width:\s*0;/)
-    assert.match(momentsCss, /\.mom-location\s*\{[^}]*box-sizing:\s*border-box;[^}]*width:\s*100%;/)
+    assert.equal(momentsCss.includes('.mom-location'), false)
     assert.match(momentsCss, /\.mom-compose\.is-dropping\s*\{/)
     assert.match(momentsCss, /\.mom-prompt\.has-draft\s*\{/)
     assert.match(momentsCss, /\.mom-sticker\s*\{[^}]*max-width:\s*120px;[^}]*max-height:\s*120px;/)

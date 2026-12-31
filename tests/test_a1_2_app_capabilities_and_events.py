@@ -365,9 +365,9 @@ class A12AppCapabilitiesAndEventsTests(unittest.TestCase):
             ["legacy hello from before upgrade", "legacy reply from mika", "continued after v2 migration"],
         )
 
-    # ── T3: Moments full lifecycle (media validation, location, watermarks, interactions) ──
+    # ── T3: Moments full lifecycle (media validation, watermarks, interactions) ──
 
-    def test_t3_moments_full_lifecycle_media_location_watermarks(self) -> None:
+    def test_t3_moments_full_lifecycle_media_watermarks(self) -> None:
         tok_a = self._create_participant("p_alice", "Alice")
         tok_b = self._create_participant("p_bob", "Bob")
 
@@ -386,17 +386,17 @@ class A12AppCapabilitiesAndEventsTests(unittest.TestCase):
         st, bad_size, _ = _http_bytes(self.base_url, "POST", "/api/moments/media", token=tok_a, data=too_big, content_type="image/png")
         self.assertEqual(st, 400, bad_size)
 
-        # 2. Publish with location + image_url
+        # 2. Publish with text + image_url
         st, pub, _ = _http_json(
             self.base_url,
             "POST",
             "/api/moments/publish",
             token=tok_a,
-            body={"text": "Evening walk", "location": "Kyoto · Kamogawa", "image_url": media_url, "image_kind": "image"},
+            body={"text": "Evening walk", "image_url": media_url, "image_kind": "image"},
         )
         self.assertEqual(st, 201, pub)
         mid = pub["moment"]["moment_id"]
-        self.assertEqual(pub["moment"]["location"], "Kyoto · Kamogawa")
+        self.assertNotIn("location", pub["moment"])
 
         # 3. Bob likes & comments; Alice gets unread interactions
         st, like_res, _ = _http_json(self.base_url, "POST", "/api/moments/like", token=tok_b, body={"moment_id": mid})
@@ -421,13 +421,14 @@ class A12AppCapabilitiesAndEventsTests(unittest.TestCase):
         self.assertEqual(st, 200, clr_inter)
         self.assertEqual(clr_inter["unread_interaction_count"], 0)
 
-        # 4. Restart server -> verify persistence of moment, location, watermarks, comments
+        # 4. Restart server -> verify persistence of moment, watermarks, comments
         self._restart_server()
         st, feed_b, _ = _http_json(self.base_url, "GET", "/api/moments/feed", token=tok_b)
         self.assertEqual(st, 200, feed_b)
         self.assertEqual(feed_b["read_watermark_by_author"]["p_alice"], mid)
         post = next(m for m in feed_b["items"] if m["moment_id"] == mid)
-        self.assertEqual(post["location"], "Kyoto · Kamogawa")
+        self.assertEqual(post["text"], "Evening walk")
+        self.assertNotIn("location", post)
         self.assertEqual(len(post["comments"]), 1)
 
         # Bob deletes own comment, Alice deletes own moment

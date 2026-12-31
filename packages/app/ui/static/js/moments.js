@@ -54,7 +54,6 @@ function imageDownloadName(post, url) {
 export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     const publishing = tt('发布', 'Publish')
     const prompt = tt('此刻想记点什么…', 'What’s on your mind?')
-    const locationPrompt = tt('添加地点（可选）', 'Location (optional)')
     host.innerHTML = `<section class="mom-canvas" aria-label="${esc(tt('动态', 'Moments'))}">
         <div class="mom-stream-col">
             <div data-mom-top></div>
@@ -64,7 +63,6 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
                 <div class="mom-editor" hidden>
                     <textarea rows="3" maxlength="4000" placeholder="${esc(prompt)}" aria-label="${esc(prompt)}"></textarea>
                     <div class="mom-preview" hidden><img alt="${esc(photoLabel())}">${ic('close', tt('移除图片', 'Remove image'), { attrs: 'data-remove-photo' })}</div>
-                    <input type="text" class="mom-location" maxlength="200" placeholder="${esc(locationPrompt)}" aria-label="${esc(locationPrompt)}">
                     <div class="mom-controls">
                         <button type="button" class="btn quiet" data-discard>${esc(tt('取消', 'Cancel'))}</button>
                         <button type="button" class="btn" data-publish disabled>${esc(publishing)}</button>
@@ -81,7 +79,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     const canvas = find('.mom-canvas'), top = find('[data-mom-top]'), feed = find('.mom-feed')
     const compose = find('.mom-compose'), notice = find('.mom-notice')
     const editor = find('.mom-editor'), start = find('.mom-prompt'), publish = find('[data-publish]')
-    const picker = find('input[type=file]'), input = find('textarea'), locationInput = find('.mom-location')
+    const picker = find('input[type=file]'), input = find('textarea')
     const photo = find('.mom-preview img'), remove = find('[data-remove-photo]')
     const replyDrafts = new Map()
     const pendingWatermarks = new Map()
@@ -125,7 +123,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }))
     }
 
-    const hasDraft = () => Boolean(input.value.trim() || pendingFile || locationInput.value.trim())
+    const hasDraft = () => Boolean(input.value.trim() || pendingFile)
     function revokePreviewUrl() {
         if (!previewUrl) return
         try { URL.revokeObjectURL(previewUrl) } catch { /* ignore */ }
@@ -135,14 +133,13 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         const draft = formatComposeDraftPreview({
             text: input.value,
             hasImage: Boolean(pendingFile),
-            location: locationInput.value,
             prompt,
             tt,
         })
         start.textContent = draft.text
         start.classList.toggle('has-draft', draft.hasDraft)
         publish.disabled = !connected || pending || !(pendingFile || input.value.trim())
-        for (const el of [input, locationInput, find('[data-discard]'), remove, find('[data-photo]')]) {
+        for (const el of [input, find('[data-discard]'), remove, find('[data-photo]')]) {
             el.disabled = pending
         }
     }
@@ -247,7 +244,6 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     remove.onclick = () => setPendingFile(null)
     function clearDraft() {
         input.value = ''
-        locationInput.value = ''
         setPendingFile(null)
         edit(false)
     }
@@ -277,10 +273,8 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
                 }
             }
             const text = input.value.trim()
-            const loc = locationInput.value.trim()
             const payload = {
                 text,
-                ...(loc ? { location: loc } : {}),
                 ...(mediaPayload ? {
                     image_url: mediaPayload.image_url || mediaPayload.url,
                     image_kind: mediaPayload.image_kind || 'image',
@@ -384,7 +378,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }).join('')
         const card = sharedCard('moment', p)
         const source = sourceLabel(p.source_ref)
-        const stamp = [when(momentSeconds(p.created_at), { age: true }), p.location].filter(Boolean)
+        const stamp = [when(momentSeconds(p.created_at), { age: true })].filter(Boolean)
         const sticker = isStickerPost(p)
         const mediaHtml = image
             ? (sticker

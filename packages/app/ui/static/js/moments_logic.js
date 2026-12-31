@@ -62,21 +62,18 @@ export function validateMomentImageFile(fileOrFiles, maxBytesOrOpts = MAX_MOMENT
 export function formatComposeDraftPreview({
     text = '',
     hasImage = false,
-    location = '',
     prompt = '',
     tt = DEFAULT_TT,
 } = {}) {
     const t = typeof tt === 'function' ? tt : DEFAULT_TT
     const cleanText = String(text || '').replace(/\s+/g, ' ').trim()
-    const cleanLoc = String(location || '').replace(/\s+/g, ' ').trim()
     const fallbackPrompt = prompt || t('此刻想记点什么…', 'What’s on your mind?')
-    if (!cleanText && !hasImage && !cleanLoc) {
+    if (!cleanText && !hasImage) {
         return { text: fallbackPrompt, hasDraft: false }
     }
     const parts = []
     if (cleanText) parts.push(cleanText.slice(0, 80))
     if (hasImage) parts.push(t('[图片]', '[Photo]'))
-    if (cleanLoc) parts.push(`· ${cleanLoc.slice(0, 40)}`)
     return {
         text: `${t('[草稿] ', '[Draft] ')}${parts.join(' ')}`,
         hasDraft: true,

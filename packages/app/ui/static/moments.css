@@ -141,7 +141,6 @@
 .mom-canvas .mom-prompt.has-draft { color: var(--ar-fg); }
 .mom-compose > [data-photo] { margin-top: 4px; }
 .mom-editor textarea,
-.mom-location,
 .mom-reply input {
     box-sizing: border-box;
     width: 100%;
@@ -156,13 +155,6 @@
     padding: 7px 10px;
 }
 .mom-editor textarea { resize: vertical; min-height: 76px; max-height: 40vh; }
-.mom-location {
-    box-sizing: border-box;
-    width: 100%;
-    margin-top: 8px;
-    padding: 5px 10px;
-    font-size: var(--fs-12);
-}
 .mom-source { display: block; font-size: var(--fs-12); color: var(--ar-dim); margin-top: 6px; }
 .mom-preview { display: flex; gap: 6px; align-items: start; margin-top: 6px; }
 .mom-preview img { border-radius: var(--r-sm); object-fit: cover; width: 86px; height: 86px; }
