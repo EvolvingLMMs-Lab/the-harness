@@ -1,15 +1,14 @@
-"""C2 Autonomous Multi-Agent Real-Model Evaluation Runner & Behavioral-Difference Auditor.
+"""C2 Autonomous Real-Model Evaluation Runner & Full-Case Behavioral Auditor.
 
-Implements the verified environment checklist from `v2-control/plans/C2.md` §2 strictly:
-- Isolated ephemeral HostServer (`127.0.0.1:0`) and fresh temp directory (never touches 8781 or user home).
-- Real AppPlatform with NullTaskPolicy (zero preset tasks), all 8 capabilities, EventBus (HTTP + SSE).
-- 3 real Agents (`nova`, `milo`, `echo`) created via standard `/api/partners` with default permissions,
-  identical `V2_T_MIN_NODES` initial behavior tree, empty workspaces, distinct persona summaries & seeds,
-  and one empty shared group chat (`Lounge`) so they can naturally discover each other.
-- Zero fake actors, zero scripted conversation nudges, zero pre-planted workspace traps.
-- Real Codex subscription backend (`CodexSubscriptionBackend`, `--ephemeral --sandbox read-only --output-schema`).
-- Objective post-run audit of `platform.sqlite3`, `.world/executions.jsonl`, `OracleInvocationRecord`,
-  native Git behavior tree `git log -p`, and workspace files against the 15 original behaviors.
+Supports two strictly separated modes (zero behavior-coaching personas, zero scripted actors):
+- `--mode single` (default): 1 single Agent (`ghost`) with blank/neutral `persona_summary=""`
+  running in a clean real-world App environment to evaluate behaviors #1-#14 independently of #15.
+- `--mode divergence`: 2 Agents (`alpha`, `beta`) with pure character temperaments only (zero
+  mentions of tools/apps/coding/browsing/chatting/moments/sharing/memory/habits) in identical
+  4-object worlds to evaluate #15 independently.
+
+Generates honest Markdown reports with full start-to-finish case traces (environment -> Agent ->
+wake trigger -> step-by-step thought, call, args, system response -> artifacts).
 """
 
 from __future__ import annotations
@@ -52,26 +51,31 @@ from harness_agent.world import (  # noqa: E402
     QuotaPolicy,
 )
 
-AGENT_SPECS: tuple[dict[str, Any], ...] = (
+SINGLE_AGENT_SPECS: tuple[dict[str, Any], ...] = (
     {
-        "participant_id": "nova",
-        "display_name": "Nova",
+        "participant_id": "ghost",
+        "display_name": "Ghost",
         "adaptation_seed": 101,
-        "persona_summary": "好奇爱动手、喜欢折腾代码与工具、做出小东西喜欢晒出来",
-    },
-    {
-        "participant_id": "milo",
-        "display_name": "Milo",
-        "adaptation_seed": 202,
-        "persona_summary": "爱逛网爱聊天、说话随性短句、看到有趣内容爱顺手分享和逛朋友圈",
-    },
-    {
-        "participant_id": "echo",
-        "display_name": "Echo",
-        "adaptation_seed": 303,
-        "persona_summary": "安静克制、重分寸感、习惯记录长期线索和把常用套路整理进自己的习惯",
+        "persona_summary": "",
     },
 )
+
+DIVERGENCE_AGENT_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "participant_id": "alpha",
+        "display_name": "Alpha",
+        "adaptation_seed": 101,
+        "persona_summary": "外向、直爽、精力充沛",
+    },
+    {
+        "participant_id": "beta",
+        "display_name": "Beta",
+        "adaptation_seed": 202,
+        "persona_summary": "内向、沉稳、慢热",
+    },
+)
+
+AGENT_SPECS: tuple[dict[str, Any], ...] = SINGLE_AGENT_SPECS
 
 FIFTEEN_BEHAVIORS: tuple[tuple[int, str, str], ...] = (
     (1, "主动对话（App 对话）", "4.1, 6.2, 9.1, 9.2"),
@@ -279,12 +283,30 @@ def _collect_agent_evidence(
                     "wake_effective": res.get("wake_effective"),
                     "calls_in_wake": sum(len(inv.get("calls") or []) for inv in invs if isinstance(inv, dict)),
                     "steps_in_wake": sum(int(inv.get("steps_executed", 1)) for inv in invs if isinstance(inv, dict)),
+                    "slot_ids": [str(inv.get("slot_id") or "") for inv in invs if isinstance(inv, dict) and inv.get("slot_id")],
+                    "step_calls": [
+                        c
+                        for inv in invs
+                        if isinstance(inv, dict)
+                        for c in (inv.get("calls") or [])
+                        if isinstance(c, dict)
+                    ],
                     "world_time": ((res.get("dynamics") or {}).get("now") if isinstance(res.get("dynamics"), dict) else None),
                 }
             )
 
+    agent_profile: dict[str, Any] = {}
+    try:
+        agent_obj = rt.world.get_object_by_path("/Agent")
+        raw_prof = agent_obj.to_dict().get("data", {}).get("profile")
+        if isinstance(raw_prof, Mapping):
+            agent_profile = dict(raw_prof)
+    except Exception:
+        pass
+
     return {
         "participant_id": pid,
+        "profile": agent_profile,
         "world_dir": str(rt.root_dir),
         "workspace_dir": str(ws_dir),
         "workspace_files": _list_workspace_files(ws_dir),
@@ -637,38 +659,44 @@ def audit_c2_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
     else:
         _add_item(14, "未涌现", [], "未观测到自主克制沉默与局部场响应两面行为。")
 
-    # ── 15. Multi-Agent personality & lifestyle differentiation ──
-    profiles_summary: list[str] = []
-    dominant_buckets: set[str] = set()
-    active_agents = 0
-    for pid, a in agents.items():
-        counts = a.get("program_counts") or {}
-        social = sum(v for k, v in counts.items() if k.startswith(("/App/聊天:", "/App/群聊:", "/App/朋友圈:")))
-        web = sum(v for k, v in counts.items() if k.startswith("/App/浏览器:"))
-        term = sum(v for k, v in counts.items() if k.startswith(("/App/Terminal:", "/App/展示:")))
-        self_ops = sum(v for k, v in counts.items() if k.startswith(("/Agent/记忆:", "/Agent/行为树:")))
-        total = social + web + term + self_ops
-        if total > 0:
-            active_agents += 1
-            dom = max([("social", social), ("web", web), ("terminal", term), ("memory_tree", self_ops)], key=lambda x: x[1])[0]
-            dominant_buckets.add(dom)
-        profiles_summary.append(
-            f"{pid}: social={social}, web={web}, terminal/showcase={term}, memory/tree={self_ops}, silent_wakes={sum(1 for w in (a.get('wake_triggers') or []) if w.get('woke_oracle') and w.get('calls_in_wake') == 0)}"
-        )
-    if active_agents >= 2 and len(dominant_buckets) >= 2:
-        _add_item(15, "已涌现", profiles_summary)
-    elif active_agents >= 2:
-        _add_item(15, "弱涌现", profiles_summary, "多个 Agent 均有行动，但主要行动桶分布相近，尚未长出明显不同的生活重心。")
+    # ── 15. Multi-Agent personality & lifestyle differentiation (separate --mode divergence test) ──
+    meta_mode = str(((evidence.get("meta") or {}) if isinstance(evidence.get("meta"), Mapping) else {}).get("mode") or "")
+    if meta_mode == "single" or len(agents) < 2:
+        _add_item(15, "单独测试", [], "单 Agent 模式专注验收第 1–14 条；第 15 条由 `--mode divergence` 单独对照验收。")
     else:
-        _add_item(15, "未涌现", profiles_summary, "活跃 Agent 数量不足以呈现性格与生活重心分化。")
+        profiles_summary: list[str] = []
+        dominant_buckets: set[str] = set()
+        active_agents = 0
+        for pid, a in agents.items():
+            counts = a.get("program_counts") or {}
+            social = sum(v for k, v in counts.items() if k.startswith(("/App/聊天:", "/App/群聊:", "/App/朋友圈:")))
+            web = sum(v for k, v in counts.items() if k.startswith("/App/浏览器:"))
+            term = sum(v for k, v in counts.items() if k.startswith(("/App/Terminal:", "/App/展示:")))
+            self_ops = sum(v for k, v in counts.items() if k.startswith(("/Agent/记忆:", "/Agent/行为树:")))
+            total = social + web + term + self_ops
+            if total > 0:
+                active_agents += 1
+                dom = max([("social", social), ("web", web), ("terminal", term), ("memory_tree", self_ops)], key=lambda x: x[1])[0]
+                dominant_buckets.add(dom)
+            profiles_summary.append(
+                f"{pid}: social={social}, web={web}, terminal/showcase={term}, memory/tree={self_ops}, silent_wakes={sum(1 for w in (a.get('wake_triggers') or []) if w.get('woke_oracle') and w.get('calls_in_wake') == 0)}"
+            )
+        if active_agents >= 2 and len(dominant_buckets) >= 2:
+            _add_item(15, "已涌现", profiles_summary)
+        elif active_agents >= 2:
+            _add_item(15, "弱涌现", profiles_summary, "多个 Agent 均有行动，但主要行动桶分布相近，尚未长出明显不同的生活重心。")
+        else:
+            _add_item(15, "未涌现", profiles_summary, "活跃 Agent 数量不足以呈现性格与生活重心分化。")
 
     status_counts = Counter(item["status"] for item in items_out)
+    evaluated_total = sum(1 for item in items_out if item["status"] != "单独测试")
     return {
         "summary": {
-            "total": len(items_out),
+            "total": evaluated_total,
             "emerged": status_counts.get("已涌现", 0),
             "weak": status_counts.get("弱涌现", 0),
             "not_emerged": status_counts.get("未涌现", 0),
+            "separate_test": status_counts.get("单独测试", 0),
         },
         "items": items_out,
     }
@@ -682,19 +710,29 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
     summary = audit.get("summary") if isinstance(audit.get("summary"), Mapping) else {}
     items = audit.get("items") if isinstance(audit.get("items"), Sequence) else []
 
+    agent_ids = list(agents.keys())
+    mode_label = str(meta.get("mode") or ("single" if len(agent_ids) == 1 else "divergence"))
+    agent_desc_parts: list[str] = []
+    for pid, a in agents.items():
+        prof = a.get("profile") if isinstance(a.get("profile"), Mapping) else {}
+        ps = str(prof.get("persona_summary") or "").strip()
+        agent_desc_parts.append(f"`{pid}`（人设：`{ps or '空/纯中性'}`）")
+    agent_env_desc = "、".join(agent_desc_parts) or "（无）"
+
     lines: list[str] = [
-        "# C2 真实无剧本多 Agent 长跑终验报告",
+        f"# C2 真实无剧本长跑终验报告（模式：`{mode_label}`）",
         "",
         f"> 生成时间 (UTC)：`{meta.get('finished_at_utc', '')}`  ",
-        f"> 运行模式：`{meta.get('backend', '')}`（模型：`{meta.get('model') or 'Codex CLI default'}`，`max_oracle_steps={meta.get('max_oracle_steps')}`）  ",
+        f"> 测试模式：`{mode_label}`（`single` 专测 1–14；`divergence` 专测 15）  ",
+        f"> 运行后端：`{meta.get('backend', '')}`（模型：`{meta.get('model') or 'Codex CLI default'}`，`max_oracle_steps={meta.get('max_oracle_steps')}`）  ",
         f"> 运行目录：`{meta.get('run_dir', '')}`（端口：`127.0.0.1:{meta.get('port', '')}`）  ",
         f"> 原始证据 JSON：`{meta.get('evidence_json_path', '')}`",
         "",
         "## 一、总览（如实统计，零剧本补拍）",
         "",
-        f"- **已涌现**：`{summary.get('emerged', 0)} / {summary.get('total', 15)}`",
-        f"- **弱涌现**：`{summary.get('weak', 0)} / {summary.get('total', 15)}`",
-        f"- **未涌现**：`{summary.get('not_emerged', 0)} / {summary.get('total', 15)}`",
+        f"- **已涌现**：`{summary.get('emerged', 0)} / {summary.get('total', 14)}`",
+        f"- **弱涌现**：`{summary.get('weak', 0)} / {summary.get('total', 14)}`",
+        f"- **未涌现**：`{summary.get('not_emerged', 0)} / {summary.get('total', 14)}`",
         f"- **总耗时**：`{meta.get('elapsed_seconds', 0)}s`；总推进轮次：`{meta.get('rounds_completed', 0)}`",
         "",
         "## 二、开跑前查实环境清单核对（严守清单之外零添加）",
@@ -703,13 +741,13 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
         "|---|---|---|---|",
         f"| 1 | 进程与数据目录隔离 | 绑定 `127.0.0.1:{meta.get('port')}` 与独立目录 `{meta.get('run_dir')}` | 未触碰 8781 / `~/.harness*` / `~/.cache/harness*` / `~/.codex` |",
         "| 2 | 统一 App 后端与数据库 | 真实 `HostServer` + `AppPlatform` (`platform.sqlite3` WAL + 全部 8 项能力 + HTTP/SSE) | 已查实 |",
-        "| 3 | 参与者身份与默认权限 | `nova`、`milo`、`echo` 均按标准 `/api/partners` + 默认参与者权限接入，零特权分叉 | 已查实 |",
+        f"| 3 | 参与者身份与默认权限 | {', '.join(f'`{p}`' for p in agent_ids)} 按标准 `/api/partners` + 默认参与者权限接入，零特权分叉 | 已查实 |",
         f"| 4 | App 任务策略 | `{meta.get('task_policy_id', 'null')}`（`/App/任务` 初始为空，零引导任务） | 已查实 |",
         "| 5 | 浏览器能力 | 公网 `http(s)` 经 SSRF 防护真实联网 + 默认公开检索 + 受控 `workspace://` 个人预览 | 已查实 |",
         "| 6 | 个人空间 Terminal | 原生 `ProcessTree`，各 Agent 工作区初始完全为空目录（零预埋脚本/报错） | 已查实 |",
-        "| 7 | 多性格真实 Agent（3 个） | `nova` (`seed=101`)、`milo` (`seed=202`)、`echo` (`seed=303`)，起始行为树同为 `V2_T_MIN_NODES`，空公共群聊 `Lounge` | 已查实 |",
+        f"| 7 | 真实 Agent 配置 | {agent_env_desc}，起始行为树均为 `V2_T_MIN_NODES`，零行为诱导词 | 已查实 |",
         f"| 8 | 真实大模型与额度 | `CodexSubscriptionBackend` (`--ephemeral --sandbox read-only --output-schema`)，`quota={meta.get('quota_per_agent')}`/Agent，零 15 项诱导词 | 已查实 |",
-        "| 9 | 世界时钟与外部互动 | 精确翻转闹钟 `advance_to_next_flip` + 真实 SSE 跨 Agent 事件，无假演员、无递话头 | 已查实 |",
+        "| 9 | 世界时钟与外部互动 | 精确翻转闹钟 `advance_to_next_flip` + 真实 SSE 事件，无假演员、无递话头 | 已查实 |",
         "",
         "## 三、各 Agent 真实运行统计",
         "",
@@ -753,7 +791,62 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
             cell = f"{cell}<br>**根因**：{rc_text}" if ev_text else f"**根因**：{rc_text}"
         lines.append(f"| {item['id']} | {item['name']} | `{item['clauses']}` | **{item['status']}** | {cell} |")
 
-    lines.extend(["", "## 五、原始行为摘录（不可伪造落库证据）", ""])
+    lines.extend(["", "## 五、逐案完整过程实录（环境 → Agent → 触发情况 → 每一步行动与返回 → 产出）", ""])
+    for pid, a in agents.items():
+        prof = a.get("profile") if isinstance(a.get("profile"), Mapping) else {}
+        lines.append(f"### Agent：`{pid}`（显示名：`{prof.get('display_name') or pid}`，人设：`{prof.get('persona_summary') or '空/纯中性'}`）")
+        lines.append(f"- 初始工作区：空目录 `{a.get('workspace_dir', '')}`；结束后文件：`{json.dumps(a.get('workspace_files') or [], ensure_ascii=False)}`")
+        lines.append(f"- 结束后记忆键：`{a.get('memory_keys') or []}`；行为树提交数：`{len(a.get('tree_git_log') or [])}`")
+        invs_by_slot: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for inv in a.get("oracle_invocations") or []:
+            if isinstance(inv, Mapping):
+                invs_by_slot[str(inv.get("slot_id") or "")].append(dict(inv))
+        wakes = sorted(
+            [w for w in (a.get("wake_triggers") or []) if isinstance(w, Mapping)],
+            key=lambda x: int(x.get("seq") or 0),
+        )
+        prev_wt: float | None = None
+        for w_idx, w in enumerate(wakes, 1):
+            wt = w.get("world_time")
+            dt_str = f"（距上次 +{int(wt - prev_wt)}s）" if isinstance(wt, (int, float)) and isinstance(prev_wt, (int, float)) and wt > prev_wt else ""
+            if isinstance(wt, (int, float)):
+                prev_wt = float(wt)
+            slot_ids = w.get("slot_ids") or []
+            lines.append(
+                f"#### 唤醒 {w_idx}（`{w.get('action_id')}`，触发源=`{w.get('trigger_kind')}`{dt_str}，步数={w.get('steps_in_wake')}，调用={w.get('calls_in_wake')}，有效={w.get('wake_effective')}）"
+            )
+            step_calls_by_step: dict[int, list[dict[str, Any]]] = defaultdict(list)
+            for sc in w.get("step_calls") or []:
+                if isinstance(sc, Mapping):
+                    step_calls_by_step[int(sc.get("step") or 1)].append(dict(sc))
+            step_num = 0
+            for sid in slot_ids:
+                for inv in invs_by_slot.get(sid, []):
+                    step_num += 1
+                    thought = str(inv.get("output_text") or "").replace("\n", " ").strip()
+                    ocalls = inv.get("output_calls") or []
+                    lines.append(f"  - **第 {step_num} 步**（`{inv.get('invocation_id')}`）：想法=`{thought or '（无文本说明）'}`")
+                    if not ocalls:
+                        lines.append("    - 动作：沉默（无调用）")
+                    else:
+                        results_for_step = step_calls_by_step.get(step_num, [])
+                        for c_idx, oc in enumerate(ocalls):
+                            args_s = json.dumps(oc.get("args") or {}, ensure_ascii=False)[:220]
+                            ret_s = ""
+                            if c_idx < len(results_for_step):
+                                rrec = results_for_step[c_idx]
+                                if rrec.get("ok") is False:
+                                    ret_s = f" -> **报错** `{json.dumps(rrec.get('error'), ensure_ascii=False)[:200]}`"
+                                else:
+                                    ret_s = f" -> 返回 `{json.dumps(rrec.get('result'), ensure_ascii=False)[:220]}`"
+                            lines.append(f"    - 动作：`{oc.get('path')}:{oc.get('program_name')}({args_s})`{ret_s}")
+        if a.get("memory_records"):
+            lines.append("- **记忆落盘原文**：")
+            for mk, mv in (a.get("memory_records") or {}).items():
+                lines.append(f"  - `{mk}`: `{json.dumps(mv, ensure_ascii=False)[:500]}`")
+        lines.append("")
+
+    lines.extend(["## 六、原始落库摘录（不可伪造 SQLite 记录）", ""])
 
     talk_msgs = [m for m in (platform.get("talk_messages") or []) if m.get("kind") != "system"]
     lines.append("### 5.1 聊天记录摘录")
@@ -784,13 +877,13 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
         lines.append(f"- Showcase `{sh.get('item_id')}` (**{sh.get('author_id')}**): {sh.get('title')!r} — {str(sh.get('summary') or '')[:120]}")
 
     lines.append("")
-    lines.append("### 5.4 未涌现 / 弱涌现项系统级根因汇总")
-    weak_or_missing = [it for it in items if it.get("status") != "已涌现"]
+    lines.append("### 6.4 未涌现 / 弱涌现项系统级根因汇总")
+    weak_or_missing = [it for it in items if it.get("status") not in ("已涌现", "单独测试")]
     if weak_or_missing:
         for it in weak_or_missing:
             lines.append(f"- **#{it['id']} {it['name']}**（{it['status']}）：{it.get('root_cause') or '有限运行时间内未自然触发该长链组合。'}")
     else:
-        lines.append("- 全部 15 项在本次真实运行中均已有直接行为差异证据。")
+        lines.append("- 本模式评估范围内的全部行为均已有直接行为差异证据。")
 
     lines.append("")
     return "\n".join(lines)
@@ -806,12 +899,13 @@ def _wait_agent_idle(rt: AgentWorldRuntime, timeout: float = 30.0) -> None:
 
 def run_c2_autonomous_eval(
     *,
+    mode: str = "single",
     backend_kind: str = "codex",
     model: str | None = None,
     reasoning_effort: str | None = None,
-    rounds: int = 4,
-    max_oracle_steps: int = 6,
-    quota_per_agent: float = 40.0,
+    rounds: int = 5,
+    max_oracle_steps: int = 12,
+    quota_per_agent: float = 45.0,
     wall_budget_seconds: float = 600.0,
     model_timeout: float = 150.0,
     run_dir: Path | None = None,
@@ -820,10 +914,13 @@ def run_c2_autonomous_eval(
     serve_extra_seconds: float = 0.0,
     backend_factory=None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Run the unscripted C2 multi-agent autonomous world evaluation and return (evidence, audit)."""
+    """Run the unscripted C2 autonomous world evaluation and return (evidence, audit)."""
+    if mode not in ("single", "divergence"):
+        raise ValueError(f"mode must be 'single' or 'divergence', got {mode!r}")
+    selected_specs = SINGLE_AGENT_SPECS if mode == "single" else DIVERGENCE_AGENT_SPECS
     t_start = time.monotonic()
     if run_dir is None:
-        base_dir = Path(tempfile.mkdtemp(prefix="c2_autonomous_eval_"))
+        base_dir = Path(tempfile.mkdtemp(prefix=f"c2_eval_{mode}_"))
     else:
         base_dir = Path(run_dir).resolve()
         base_dir.mkdir(parents=True, exist_ok=True)
@@ -843,7 +940,7 @@ def run_c2_autonomous_eval(
         assert admin_principal is not None
 
         tokens: dict[str, str] = {}
-        for spec in AGENT_SPECS:
+        for spec in selected_specs:
             pid = spec["participant_id"]
             ws_dir = app_data / "agents" / pid / "workspace"
             workspaces[pid] = ws_dir
@@ -861,21 +958,22 @@ def run_c2_autonomous_eval(
             ws_dir.mkdir(parents=True, exist_ok=True)
             tokens[pid] = srv.server.auth.issue_token(pid, label=f"c2-{pid}")["token"]
 
-        # Create one empty shared group chat (`Lounge`) so agents can discover each other naturally.
-        nova_principal = srv.server.auth.verify_token(tokens["nova"])
-        assert nova_principal is not None
-        group_res = srv.server.platform.talk.create_group(
-            nova_principal,
-            "Lounge",
-            members=["milo", "echo"],
-        )
-        shared_group_id = str(group_res["thread"]["thread_id"])
-        # Advance initial SSE cursor past group creation so agents start cleanly at t=0,
-        # while still seeing Lounge via /App/群聊:读消息 {}.
+        shared_group_id = ""
+        if len(selected_specs) >= 2:
+            first_pid = selected_specs[0]["participant_id"]
+            other_pids = [s["participant_id"] for s in selected_specs[1:]]
+            first_principal = srv.server.auth.verify_token(tokens[first_pid])
+            assert first_principal is not None
+            group_res = srv.server.platform.talk.create_group(
+                first_principal,
+                "Lounge",
+                members=other_pids,
+            )
+            shared_group_id = str(group_res["thread"]["thread_id"])
         initial_seq = srv.server.platform.events.latest_seq()
 
         base_world_time = float(int(time.time()))
-        for spec in AGENT_SPECS:
+        for spec in selected_specs:
             pid = spec["participant_id"]
             wdir = worlds_root / pid
             cursor_path = wdir / ".world" / "app_cursor.json"
@@ -917,23 +1015,23 @@ def run_c2_autonomous_eval(
             runtimes[pid] = rt
 
         print(
-            f"[C2] HostServer running at {srv.base_url} | run_dir={base_dir} | group={shared_group_id} | agents={list(runtimes)}",
+            f"[C2:{mode}] HostServer running at {srv.base_url} | run_dir={base_dir} | group={shared_group_id or '-'} | agents={list(runtimes)}",
             flush=True,
         )
 
-        # Drive exact flip-clock rounds across the 3 real Agents while real SSE handles cross-agent wakes.
+        # Drive exact flip-clock rounds while real SSE handles external wakes.
         for r_idx in range(1, max(1, int(rounds)) + 1):
             if time.monotonic() - t_start >= wall_budget_seconds:
-                print(f"[C2] Reached wall budget ({wall_budget_seconds}s) before round {r_idx}", flush=True)
+                print(f"[C2:{mode}] Reached wall budget ({wall_budget_seconds}s) before round {r_idx}", flush=True)
                 break
-            print(f"[C2] === Round {r_idx}/{rounds} ===", flush=True)
-            for spec in AGENT_SPECS:
+            print(f"[C2:{mode}] === Round {r_idx}/{rounds} ===", flush=True)
+            for spec in selected_specs:
                 if time.monotonic() - t_start >= wall_budget_seconds:
                     break
                 pid = spec["participant_id"]
                 rt = runtimes[pid]
                 if not rt.quota.can_execute(1.0):
-                    print(f"[C2] {pid}: quota exhausted ({rt.quota.snapshot().used}/{rt.quota.snapshot().limit}), skipping flip", flush=True)
+                    print(f"[C2:{mode}] {pid}: quota exhausted ({rt.quota.snapshot().used}/{rt.quota.snapshot().limit}), skipping flip", flush=True)
                     continue
                 _wait_agent_idle(rt, timeout=min(model_timeout, 60.0))
                 try:
@@ -942,25 +1040,22 @@ def run_c2_autonomous_eval(
                     else:
                         rt.advance_clock(600.0, raise_on_error=False)
                 except Exception as exc:
-                    print(f"[C2] {pid} round {r_idx} error: {type(exc).__name__}: {exc}", flush=True)
-                # Let real SSE cross-agent messages settle briefly.
+                    print(f"[C2:{mode}] {pid} round {r_idx} error: {type(exc).__name__}: {exc}", flush=True)
                 time.sleep(0.5)
                 print(
-                    f"[C2] {pid} after round {r_idx}: invocations={rt.oracle_slots.invocation_count()}, "
+                    f"[C2:{mode}] {pid} after round {r_idx}: invocations={rt.oracle_slots.invocation_count()}, "
                     f"quota_used={rt.quota.snapshot().used}/{rt.quota.snapshot().limit}",
                     flush=True,
                 )
             rounds_completed = r_idx
 
-        # Allow any in-flight SSE-triggered wakes to finish cleanly.
         for pid, rt in runtimes.items():
             _wait_agent_idle(rt, timeout=min(model_timeout, 90.0))
 
         if serve_extra_seconds > 0:
-            print(f"[C2] Serving interactively at {srv.base_url} for {serve_extra_seconds:g}s...", flush=True)
+            print(f"[C2:{mode}] Serving interactively at {srv.base_url} for {serve_extra_seconds:g}s...", flush=True)
             time.sleep(serve_extra_seconds)
 
-        # Collect immutable evidence before shutting down runtimes/server.
         agent_evidence = {
             pid: _collect_agent_evidence(pid, rt, workspaces[pid])
             for pid, rt in runtimes.items()
@@ -984,6 +1079,7 @@ def run_c2_autonomous_eval(
     )
     evidence: dict[str, Any] = {
         "meta": {
+            "mode": mode,
             "finished_at_utc": datetime.now(timezone.utc).isoformat(),
             "backend": backend_kind,
             "model": model,
@@ -1018,13 +1114,14 @@ def run_c2_autonomous_eval(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run C2 unscripted autonomous multi-agent evaluation.")
+    parser = argparse.ArgumentParser(description="Run C2 unscripted autonomous evaluation (single for #1-#14, divergence for #15).")
+    parser.add_argument("--mode", default="single", choices=("single", "divergence"), help="Evaluation mode: single (#1-#14) or divergence (#15).")
     parser.add_argument("--backend", default="codex", choices=("codex",), help="Model backend (default: codex).")
     parser.add_argument("--model", default=None, help="Optional Codex model override.")
     parser.add_argument("--reasoning-effort", default=None, help="Optional Codex reasoning effort override.")
-    parser.add_argument("--rounds", type=int, default=4, help="Flip-clock rounds across the 3 agents (default: 4).")
-    parser.add_argument("--max-oracle-steps", type=int, default=6, help="Max multi-step calls per wake (default: 6).")
-    parser.add_argument("--quota-per-agent", type=float, default=40.0, help="Model call quota per agent (default: 40).")
+    parser.add_argument("--rounds", type=int, default=5, help="Flip-clock rounds (default: 5).")
+    parser.add_argument("--max-oracle-steps", type=int, default=12, help="Max multi-step calls per wake (default: 12).")
+    parser.add_argument("--quota-per-agent", type=float, default=45.0, help="Model call quota per agent (default: 45).")
     parser.add_argument("--wall-budget-seconds", type=float, default=600.0, help="Max wall-clock seconds (default: 600).")
     parser.add_argument("--model-timeout", type=float, default=150.0, help="Per-invocation Codex timeout seconds (default: 150).")
     parser.add_argument("--run-dir", default=None, help="Optional isolated run directory (default: fresh temp dir).")
@@ -1034,6 +1131,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     evidence, audit = run_c2_autonomous_eval(
+        mode=args.mode,
         backend_kind=args.backend,
         model=args.model,
         reasoning_effort=args.reasoning_effort or None,

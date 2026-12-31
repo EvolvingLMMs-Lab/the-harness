@@ -301,7 +301,11 @@ def build_agent_handlers(
     """Build isolated handler functions for /Agent and its appearance components."""
     trace_lock = threading.RLock()
     self_echo_lock = threading.RLock()
-    self_echo_state: dict[str, int | None] = {"last_decide_version": None}
+    self_echo_state: dict[str, Any] = {
+        "last_decide_version": None,
+        "active_decisions": 0,
+        "in_flight_prefixes": [],
+    }
 
     def agent_boot(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         wid = ctx.register_wait("clock", "on_clock")
@@ -339,6 +343,7 @@ def build_agent_handlers(
             step_res = ctx.call(ctx.self_path, "on_clock_step", {"clock": payload_dict, "ticks": ticks})
             results.append(step_res)
 
+        ran_flip_decision = False
         timers = payload_dict.get("timers")
         if isinstance(timers, Sequence) and not isinstance(timers, (str, bytes)):
             for item in timers:
@@ -356,9 +361,16 @@ def build_agent_handlers(
                     }
                     flip_res = ctx.call(ctx.self_path, "决策", {"trigger": flip_trigger})
                     results.append(flip_res)
+                    ran_flip_decision = True
 
         if results:
             ctx.write_data("last_clock_results", results)
+        if ran_flip_decision and get_world_state_version is not None:
+            # agent_on_clock always wrote clock_ticks/last_clock in its staging frame,
+            # so committing this handler advances world_state_version by +1 right before
+            # deferred local_field callbacks execute.
+            with self_echo_lock:
+                self_echo_state["last_decide_version"] = get_world_state_version() + 1
         return {"clock_ticks": ticks, "clock": payload_dict, "results": results}
 
     def agent_on_local_field(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -391,6 +403,29 @@ def build_agent_handlers(
                 internal_ids = _internal_agent_component_ids(ctx)
                 if internal_ids and changed_ids.issubset(internal_ids):
                     return {"ignored": True, "reason": "internal_component_delta"}
+                with self_echo_lock:
+                    active_now = int(self_echo_state.get("active_decisions") or 0)
+                    prefixes = tuple(self_echo_state.get("in_flight_prefixes") or ())
+                if active_now > 0 and prefixes:
+                    all_self_called = True
+                    for sid in changed_ids:
+                        if sid in internal_ids:
+                            continue
+                        try:
+                            spath = ctx.canonical_path(sid)
+                        except Exception:
+                            all_self_called = False
+                            break
+                        if not any(
+                            spath == pref
+                            or spath.startswith(pref + "/")
+                            or pref.startswith(spath + "/")
+                            for pref in prefixes
+                        ):
+                            all_self_called = False
+                            break
+                    if all_self_called:
+                        return {"ignored": True, "reason": "in_flight_self_call_echo"}
 
         trigger = {
             "kind": "local_field_changed",
@@ -403,6 +438,19 @@ def build_agent_handlers(
         return ctx.call(ctx.self_path, "决策", {"trigger": trigger})
 
     def agent_decide(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+        with self_echo_lock:
+            self_echo_state["active_decisions"] = int(self_echo_state.get("active_decisions") or 0) + 1
+        try:
+            return _agent_decide_inner(ctx, args)
+        finally:
+            with self_echo_lock:
+                self_echo_state["active_decisions"] = max(
+                    0, int(self_echo_state.get("active_decisions") or 0) - 1
+                )
+                if get_world_state_version is not None:
+                    self_echo_state["last_decide_version"] = get_world_state_version()
+
+    def _agent_decide_inner(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         # 1. Strictly local spatial-field observation (clause 5.4).
         local_field = ctx.observe_local_field()
         local_field_dict = local_field.to_dict()
@@ -765,6 +813,7 @@ def build_agent_handlers(
         total_calls_executed = 0
         quota_stopped = False
 
+        added_prefixes: list[str] = []
         try:
             for step_idx in range(1, steps_limit + 1):
                 clear_now = step_idx >= steps_limit
@@ -792,6 +841,11 @@ def build_agent_handlers(
                 step_results: list[dict[str, Any]] = []
                 for mcall in output.calls:
                     total_calls_executed += 1
+                    norm_prefix = str(mcall.path or "").strip().rstrip("/")
+                    if norm_prefix.startswith("/"):
+                        with self_echo_lock:
+                            self_echo_state["in_flight_prefixes"].append(norm_prefix)
+                            added_prefixes.append(norm_prefix)
                     try:
                         res = ctx.call(mcall.path, mcall.program_name, copy.deepcopy(mcall.args))
                         item_rec: dict[str, Any] = {
@@ -833,6 +887,13 @@ def build_agent_handlers(
                     },
                 )
         finally:
+            if added_prefixes:
+                with self_echo_lock:
+                    cur = list(self_echo_state.get("in_flight_prefixes") or ())
+                    for pref in added_prefixes:
+                        if pref in cur:
+                            cur.remove(pref)
+                    self_echo_state["in_flight_prefixes"] = cur
             slots.clear_slot(slot_id, holder_object_id=ctx.object_id)
 
         if total_calls_executed == 0:

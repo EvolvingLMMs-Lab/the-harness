@@ -45,7 +45,12 @@ for _p in (
 
 import helpers  # noqa: F401,E402
 
-from c2_autonomous_eval import audit_c2_evidence, render_report_markdown  # noqa: E402
+from c2_autonomous_eval import (  # noqa: E402
+    DIVERGENCE_AGENT_SPECS,
+    SINGLE_AGENT_SPECS,
+    audit_c2_evidence,
+    render_report_markdown,
+)
 from harness.app_services.browser import (  # noqa: E402
     default_public_web_search,
     parse_ddg_html_search_results,
@@ -559,11 +564,100 @@ class TestC2RealModelHarness(unittest.TestCase):
         audit = audit_c2_evidence(numeric_only_evidence)
         self.assertEqual(audit["summary"]["emerged"], 0)
         self.assertEqual(audit["summary"]["weak"], 0)
-        self.assertEqual(audit["summary"]["not_emerged"], 15)
+        self.assertEqual(audit["summary"]["not_emerged"], 14)
+        self.assertEqual(audit["summary"]["separate_test"], 1)
 
         report_md = render_report_markdown(numeric_only_evidence, audit)
         self.assertIn("未涌现", report_md)
         self.assertIn("原版十五项期望涌现行为逐条取证结果", report_md)
+        self.assertIn("逐案完整过程实录", report_md)
+
+    # ── 6. Eval persona neutrality (never coach target behaviors) & browser obj_id resolution ──
+
+    def test_eval_personas_never_coach_target_behaviors(self) -> None:
+        self.assertEqual(len(SINGLE_AGENT_SPECS), 1)
+        self.assertEqual(SINGLE_AGENT_SPECS[0]["persona_summary"], "")
+
+        self.assertGreaterEqual(len(DIVERGENCE_AGENT_SPECS), 2)
+        forbidden_coaching = (
+            "代码",
+            "工具",
+            "晒",
+            "逛网",
+            "聊天",
+            "短句",
+            "分享",
+            "朋友圈",
+            "记录",
+            "习惯",
+            "行为树",
+            "浏览器",
+            "终端",
+            "展示",
+        )
+        for spec in (*SINGLE_AGENT_SPECS, *DIVERGENCE_AGENT_SPECS):
+            ps = str(spec.get("persona_summary") or "")
+            for bad in forbidden_coaching:
+                self.assertNotIn(bad, ps, f"Persona must not coach target behavior {bad!r}: {ps!r}")
+
+    def test_browser_read_page_resolves_world_object_id(self) -> None:
+        class _StubClient:
+            connected = True
+
+            def __init__(self) -> None:
+                self.read_ids: list[str] = []
+
+            def connect(self, on_event: Any = None) -> None:
+                return None
+
+            def disconnect(self) -> None:
+                return None
+
+            def browser_open(self, url: str) -> dict[str, Any]:
+                return {"page": {"page_id": "pg_real_42", "id": "pg_real_42", "url": url, "title": "Example", "text": "hello"}}
+
+            def browser_read_page(self, page_id: str, **_kw: Any) -> dict[str, Any]:
+                self.read_ids.append(page_id)
+                return {"page": {"page_id": page_id, "id": page_id, "url": "https://example.org", "title": "Example", "text": "body"}}
+
+        stub = _StubClient()
+        step_counter = {"n": 0}
+        rt_holder: dict[str, AgentWorldRuntime] = {}
+
+        class _TwoStepBrowserBackend:
+            def invoke(self, context: Any, *, cancellation: Any = None) -> ModelOutput:
+                step_counter["n"] += 1
+                if step_counter["n"] == 1:
+                    return ModelOutput(
+                        text="open page",
+                        calls=(ModelCall(path="/App/浏览器", program_name="打开网址", args={"url": "https://example.org"}),),
+                        metadata={"continue": True},
+                    )
+                page_obj = rt_holder["rt"].world.get_object_by_path("/App/浏览器/pg_real_42")
+                return ModelOutput(
+                    text="read via world obj_id",
+                    calls=(ModelCall(path="/App/浏览器", program_name="读页面", args={"page_id": page_obj.object_id}),),
+                    metadata={"continue": False},
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            rt = AgentWorldRuntime(
+                world_id="c2-browser-resolve",
+                root_dir=Path(td),
+                participant_id="ghost",
+                app_client=stub,
+                model_backend=_TwoStepBrowserBackend(),
+                max_oracle_steps=4,
+            )
+            rt_holder["rt"] = rt
+            rt.start(connect_app=True)
+            try:
+                rt.advance_to_next_flip(raise_on_error=True)
+                page_obj = rt.world.get_object_by_path("/App/浏览器/pg_real_42")
+                self.assertEqual(page_obj.data.get("page_id"), "pg_real_42")
+                self.assertEqual(stub.read_ids, ["pg_real_42"])
+            finally:
+                rt.stop()
 
 
 if __name__ == "__main__":

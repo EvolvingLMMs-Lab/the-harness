@@ -1273,6 +1273,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if not pid:
             raise ProgramError("Browser server did not return a page_id", code="invalid_response")
         page_dict["id"] = pid
+        page_dict["page_id"] = pid
         page_dict["kind"] = "page"
         p_name = _safe_child_name(pid, "page")
         p_path = f"/App/浏览器/{p_name}"
@@ -1324,9 +1325,20 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
 
     def browser_read_page(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         client = _require_client()
-        page_id = str(args.get("page_id") or args.get("id") or "").strip()
-        if not page_id:
+        raw_ref = str(args.get("page_id") or args.get("id") or args.get("path") or "").strip()
+        if not raw_ref:
             raise ProgramError("读页面 requires 'page_id'", code="invalid_args")
+        page_id = raw_ref
+        if raw_ref.startswith("obj_") or raw_ref.startswith("/App/浏览器/"):
+            try:
+                obj_path = raw_ref if raw_ref.startswith("/") else ctx.canonical_path(raw_ref)
+                if obj_path.startswith("/App/浏览器/"):
+                    view = ctx.read_object(obj_path)
+                    resolved = str(view.data.get("page_id") or view.data.get("id") or "").strip()
+                    if resolved:
+                        page_id = resolved
+            except Exception:
+                pass
         resp = client.browser_read_page(
             page_id,
             offset=args.get("offset"),
@@ -1336,6 +1348,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         page = resp.get("page") if isinstance(resp.get("page"), Mapping) else resp
         page_dict = copy.deepcopy(dict(page))
         page_dict["id"] = page_id
+        page_dict["page_id"] = page_id
         p_path = _sync_browser_page(ctx, page_dict)
         return {"page_path": p_path, "page": page_dict}
 
@@ -1377,6 +1390,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             p_path = f"/App/浏览器/{p_name}"
             data = copy.deepcopy(dict(inner))
             data["id"] = pid
+            data["page_id"] = pid
             data["kind"] = "page"
             if not _child_exists(ctx, p_path):
                 ctx.create_child(p_name, data=data, programs=_browser_page_programs())
