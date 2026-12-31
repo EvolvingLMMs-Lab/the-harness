@@ -516,11 +516,12 @@
     left: 64px;
     bottom: 14px;
     width: min(370px, 78vw);
-    max-height: 76vh;
+    max-width: calc(100vw - 76px);
+    max-height: min(76vh, calc(100vh - 28px));
     overflow: auto;
     padding: 14px 16px;
     color: var(--ar-fg);
-    z-index: var(--z-palette, 40);
+    z-index: calc(var(--z-palette, 40) - 2);
     font: 400 var(--fs-13)/1.55 var(--ar-body);
 }
 .rail-requests-head {

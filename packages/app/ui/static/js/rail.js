@@ -1,7 +1,8 @@
 import { agent, approvals as fetchApprovals, decideApproval as sendApprovalDecision, updateMe as sendUpdateMe } from './api.js'
 import { tt, esc } from './i18n.js'
 import { keysOf, run, isStarted as keysStarted } from './keys.js'
-import { menu, menuOpen, said } from './ui.js'
+import { menu, menuOpen, dialogOpen, said, setNotificationMuted } from './ui.js'
+import { paletteOpen } from './palette.js'
 import * as update from './update.js'
 import { SHELL_PAGES } from './shell_logic.js'
 
@@ -38,6 +39,11 @@ export function mountRail(app, body, go, openWork, deps = {}) {
     const decideApprovalFn = deps.decideApproval || sendApprovalDecision
     const agentApi = deps.agent || agent
     const menuFn = deps.menu || menu
+    const isMenuOpen = deps.menuOpen || menuOpen
+    const isPaletteOpen = deps.paletteOpen || paletteOpen
+    const isDialogOpen = deps.dialogOpen || dialogOpen
+    const isKeysStarted = deps.keysStarted || keysStarted
+    const setNotificationMutedFn = deps.setNotificationMuted || setNotificationMuted
     const saidFn = deps.said || said
     const updateMod = deps.update || update
     const debounceMs = deps.debounceMs !== undefined ? deps.debounceMs : 80
@@ -79,9 +85,9 @@ export function mountRail(app, body, go, openWork, deps = {}) {
     const meBtn = find('.rail-me')
     const meAv = find('.rail-me-av')
     const selectableStates = () => [
-        ['online', tt('在线', 'Online'), 'normal'],
-        ['focus', tt('专注中', 'Focus'), 'silent'],
-        ['away', tt('离开', 'Away'), 'normal'],
+        ['online', tt('在线', 'Online'), 'normal', ''],
+        ['focus', tt('专注中', 'Focus'), 'silent', tt('静默提醒，保留未读', 'Silence alerts, keep unread')],
+        ['away', tt('离开', 'Away'), 'normal', ''],
     ]
     const statusLabels = () => ({
         online: tt('在线', 'Online'),
@@ -116,6 +122,7 @@ export function mountRail(app, body, go, openWork, deps = {}) {
         meBtn.dataset.status = st
         meBtn.dataset.tip = `${name} · ${labels[st]}`
         app.focusMuted = st === 'focus' || app.me?.presence?.delivery_mode === 'silent'
+        setNotificationMutedFn(app.focusMuted)
     }
     drawMe()
 
@@ -153,8 +160,9 @@ export function mountRail(app, body, go, openWork, deps = {}) {
         const head = (st === 'resting' || st === 'offline') ? `${name} · ${labels[st]}` : name
         menuFn(meBtn, [
             { label: head, disabled: true },
-            ...selectableStates().map(([id, label]) => ({
+            ...selectableStates().map(([id, label, _mode, sub]) => ({
                 label,
+                ...(sub ? { sub } : {}),
                 icon: st === id ? 'check' : '',
                 run: () => setStatus(id),
             })),
@@ -197,7 +205,9 @@ export function mountRail(app, body, go, openWork, deps = {}) {
             },
             command('keyboard', tt('快捷键', 'Keyboard shortcuts'), 'shortcuts'),
             command('settings', tt('系统设置', 'Settings'), 'settings'),
-            updateMod.menuItem(app) || { icon: 'retry', label: tt('检查更新', 'Check for updates'), run: () => updateMod.check(app) },
+            typeof updateMod.moreMenuItem === 'function'
+                ? updateMod.moreMenuItem(app)
+                : (updateMod.menuItem(app) || { icon: 'retry', label: tt('检查更新', 'Check for updates'), run: () => updateMod.check(app, { notify: true }) }),
         ], { side: 'top' })
     }
 
@@ -239,8 +249,9 @@ export function mountRail(app, body, go, openWork, deps = {}) {
         return { identity, chat: payload?.chat || 'main' }
     }
 
-    function close(refocus = false) {
+    function close(refocus = false, { force = false } = {}) {
         if (!panel) return false
+        if (!force && (isPaletteOpen() || isDialogOpen())) return false
         listener?.abort()
         listener = null
         panel.remove()
@@ -329,7 +340,7 @@ export function mountRail(app, body, go, openWork, deps = {}) {
                     if (!button || button.disabled) return
                     if (button.hasAttribute('data-jump')) {
                         const target = jumpTargetForA1(item)
-                        close()
+                        close(false, { force: true })
                         if (target) return openWork(target.identity, target.chat)
                         return
                     }
@@ -371,7 +382,7 @@ export function mountRail(app, body, go, openWork, deps = {}) {
             section.onclick = async e => {
                 const button = e.target.closest('button')
                 if (!button || button.disabled) return
-                if (button.hasAttribute('data-jump')) { close(); return openWork(i.id, item.chat || 'main') }
+                if (button.hasAttribute('data-jump')) { close(false, { force: true }); return openWork(i.id, item.chat || 'main') }
                 if (!canDecideLegacy()) return
                 const disable = state => section.querySelectorAll('button').forEach(b => { b.disabled = state })
                 disable(true)
@@ -449,7 +460,7 @@ export function mountRail(app, body, go, openWork, deps = {}) {
     }
 
     function inbox() {
-        if (panel) return close()
+        if (panel) return close(false, { force: true })
         panel = document.createElement('div')
         panel.className = 'rail-requests'
         panel.role = 'dialog'
@@ -468,10 +479,34 @@ export function mountRail(app, body, go, openWork, deps = {}) {
         }, opts)
         window.addEventListener('keydown', e => {
             if (e.key === 'Escape') {
-                if (menuOpen() || keysStarted()) return
+                if (isMenuOpen() || isPaletteOpen() || isDialogOpen() || isKeysStarted()) return
                 e.preventDefault()
                 e.stopPropagation()
                 close(true)
+                return
+            }
+            if (e.key === 'Tab') {
+                if (isMenuOpen() || isPaletteOpen() || isDialogOpen()) return
+                const focusables = [...panel.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+                    .filter(n => !n.disabled && !n.hidden && n.type !== 'hidden' && (n.offsetParent === undefined || n.offsetParent !== null))
+                if (!focusables.length) {
+                    e.preventDefault()
+                    panel.focus()
+                    return
+                }
+                const first = focusables[0]
+                const last = focusables[focusables.length - 1]
+                const active = document.activeElement
+                if (!panel.contains(active) || active === panel) {
+                    e.preventDefault()
+                    ;(e.shiftKey ? last : first).focus()
+                } else if (e.shiftKey && active === first) {
+                    e.preventDefault()
+                    last.focus()
+                } else if (!e.shiftKey && active === last) {
+                    e.preventDefault()
+                    first.focus()
+                }
             }
         }, opts)
     }
@@ -480,7 +515,7 @@ export function mountRail(app, body, go, openWork, deps = {}) {
         disposed = true
         clearTimeout(refreshTimer)
         refreshTimer = null
-        close()
+        close(false, { force: true })
     }
 
     trigger.onclick = inbox

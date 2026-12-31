@@ -210,6 +210,7 @@ export function refocus(d) {
 }
 
 export function dialog(html, { onClose, label } = {}) {
+    if (menuOpen()) closeMenu(true)
     const layer = $('.pg-layer')
     if (!layer.classList.contains('open')) returnTo = document.activeElement
     else if (layer._onClose) { const f = layer._onClose; layer._onClose = null; f() }
@@ -657,6 +658,22 @@ export function wireSelect(btn, {
 }
 
 // ── feedback ──
+let notificationMuted = false
+export function setNotificationMuted(muted) {
+    notificationMuted = Boolean(muted)
+    return notificationMuted
+}
+export const isNotificationMuted = () => notificationMuted
+export function shouldSilenceNotification(opts = {}, muted = notificationMuted) {
+    if (!muted || !opts || typeof opts !== 'object' || opts.error) return false
+    return opts.incoming === true || opts.kind === 'notification'
+}
+export function playNotificationSound(playFn, opts = {}, muted = notificationMuted) {
+    if (muted && !(opts && (opts.force || opts.error))) return false
+    if (typeof playFn === 'function') playFn()
+    return true
+}
+
 function toasts() {
     const host = overlayHost() || document.body
     let box = typeof host.querySelector === 'function' ? host.querySelector(':scope > .toasts') : null
@@ -669,6 +686,7 @@ function toasts() {
 // and returns a handle `{ element, update(next), close() }` for in-place transitions.
 export function toast(text, opts = {}) {
     if (!text) return null
+    if (shouldSilenceNotification(opts)) return null
     const state = {
         text,
         error: !!opts.error,
@@ -746,6 +764,7 @@ export function toast(text, opts = {}) {
                 ? state.timeout
                 : state.error ? 7000 : hasActs ? 8000 : 3200
             timer = setTimeout(close, ms)
+            timer?.unref?.()
         }
     }
 

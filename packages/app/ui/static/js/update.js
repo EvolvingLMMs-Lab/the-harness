@@ -6,25 +6,82 @@
 // says so. A pip install is updated with `harness update`.
 import { get, post } from './api.js'
 import { esc, tt } from './i18n.js'
-import { $, dialog, closeDialog, closeMenu, said } from './ui.js'
+import { $, dialog, closeDialog, closeMenu, said, toast } from './ui.js'
 import { icon } from './icons.js'
 import { triggerContributionStarPrompt } from './star_prompt.js'
 
 let st = null // the host's answer
 let asked = false // the owner clicked Restart to update, and it has not happened yet
 let timer = null
+let checkingLocal = false
+let lastError = ''
+let checkInFlight = null
 
 const readyVersion = () => (st && st.shell && st.shell.phase === 'ready' ? st.shell.version : null)
 const windows = () => !!(st && st.shell && st.shell.os === 'windows')
 const closesNote = () => tt('应用将短暂关闭并自动重启', 'The app will briefly close and reopen')
 
-const realChat = (app) => (app.isDraft && app.isDraft() ? 'main' : app.chat)
+const realChat = (app) => (app && app.isDraft && app.isDraft() ? 'main' : app && app.chat)
+
+function syncRailBadge(app) {
+    if (typeof app?.syncRail === 'function') app.syncRail()
+    else app?.shell?.syncApprovals?.()
+}
+
+export function classifyUpdateState(state = st, opts = {}) {
+    const localChecking = opts.checkingLocal !== undefined ? Boolean(opts.checkingLocal) : checkingLocal
+    const localError = opts.lastError !== undefined ? String(opts.lastError || '') : lastError
+    const installer = (state && state.installer) || ''
+    if (localChecking) {
+        return { status: 'checking', version: null, detail: '', ready: false, installer }
+    }
+    if (localError) {
+        return { status: 'error', version: null, detail: localError, ready: false, installer }
+    }
+    if (!state || typeof state !== 'object') {
+        return { status: 'idle', version: null, detail: '', ready: false, installer: '' }
+    }
+    if (installer === 'pip') {
+        const p = state.pip || {}
+        if (p.error) return { status: 'error', version: p.version || null, detail: String(p.error), ready: false, installer: 'pip' }
+        if (p.newer) return { status: 'available', version: p.version || null, detail: '', ready: false, installer: 'pip' }
+        if (p.version) return { status: 'latest', version: p.version, detail: '', ready: false, installer: 'pip' }
+        return { status: 'idle', version: null, detail: '', ready: false, installer: 'pip' }
+    }
+    const s = state.shell || {}
+    if (s.phase === 'checking' || s.phase === 'downloading' || s.phase === 'installing') {
+        return { status: 'checking', version: s.version || null, phase: s.phase, detail: '', ready: false, installer: installer || 'desktop' }
+    }
+    if (s.phase === 'ready') {
+        return { status: 'available', version: s.version || null, phase: 'ready', detail: '', ready: true, installer: installer || 'desktop' }
+    }
+    if (s.phase === 'latest') {
+        return { status: 'latest', version: s.version || null, phase: 'latest', detail: '', ready: false, installer: installer || 'desktop' }
+    }
+    if (s.phase === 'error') {
+        return { status: 'error', version: s.version || null, phase: 'error', detail: String(s.error || ''), ready: false, installer: installer || 'desktop' }
+    }
+    return { status: 'idle', version: s.version || null, phase: s.phase || '', detail: '', ready: false, installer: installer || 'desktop' }
+}
+
+export function __setUpdateStateForTest({ state = null, checking = false, error = '' } = {}) {
+    clearTimeout(timer)
+    timer = null
+    st = state
+    asked = false
+    checkingLocal = Boolean(checking)
+    lastError = String(error || '')
+    checkInFlight = null
+}
 
 export async function refresh(app) {
     const got = await get('/api/app/update', { chat: app.view === 'chat' ? realChat(app) : '' })
-    if (got) st = got
-    else if (asked) { installing(); return schedule(app) } // the host stopped: the shell is installing
+    if (got) {
+        st = got
+        lastError = ''
+    } else if (asked) { installing(); return schedule(app) } // the host stopped: the shell is installing
     draw(app)
+    syncRailBadge(app)
     if (st && st.contribution_milestone) void triggerContributionStarPrompt(st.contribution_milestone)
     if (asked && st && st.restart && (st.busy || []).length) waiting(app)
     else if (asked) installing()
@@ -34,8 +91,9 @@ export async function refresh(app) {
 function schedule(app) {
     clearTimeout(timer)
     const phase = st && st.shell ? st.shell.phase : ''
-    const quick = asked || phase === 'checking' || phase === 'downloading' || app.section === 'about'
+    const quick = asked || phase === 'checking' || phase === 'downloading' || (app && app.section === 'about')
     timer = setTimeout(() => refresh(app), quick ? 1000 : 60000)
+    timer?.unref?.()
 }
 export function start(app) { refresh(app) }
 
@@ -51,10 +109,80 @@ export function draw(app) {
         + (windows() ? `<small>${esc(closesNote())}</small>` : '')
 }
 
-// the identity menu's item (always there while an update is ready)
+// the identity menu's item (and rail-more badge indicator: truthy only while an update is ready/available)
 export function menuItem(app) {
     const version = readyVersion()
-    return version ? { label: tt(`重启以更新到 ${version}`, `Restart to update to ${version}`), icon: 'retry', run: () => restart(app) } : null
+    if (version) {
+        return { label: tt(`重启以更新到 ${version}`, `Restart to update to ${version}`), icon: 'retry', run: () => restart(app) }
+    }
+    if (st && st.installer === 'pip' && st.pip && st.pip.newer) {
+        const pv = st.pip.version || ''
+        return {
+            label: pv ? tt(`发现新版本 ${pv}`, `Update available: ${pv}`) : tt('发现新版本', 'Update available'),
+            icon: 'retry',
+            ...(pv ? { right: pv } : {}),
+            run: () => check(app, { notify: true }),
+        }
+    }
+    return null
+}
+
+// More menu item with 4-state distinction: checking / available / latest / error (+ idle)
+export function moreMenuItem(app, opts = {}) {
+    const info = classifyUpdateState(
+        opts.state !== undefined ? opts.state : st,
+        {
+            checkingLocal: opts.checkingLocal !== undefined ? opts.checkingLocal : checkingLocal,
+            lastError: opts.lastError !== undefined ? opts.lastError : lastError,
+        },
+    )
+    if (info.status === 'checking') {
+        return {
+            icon: 'retry',
+            label: tt('正在检查更新…', 'Checking for updates…'),
+            right: tt('检查中', 'Checking'),
+            disabled: true,
+        }
+    }
+    if (info.status === 'available') {
+        if (info.ready && info.version) {
+            return {
+                icon: 'retry',
+                label: tt(`重启以更新到 ${info.version}`, `Restart to update to ${info.version}`),
+                right: info.version,
+                run: () => restart(app),
+            }
+        }
+        return {
+            icon: 'retry',
+            label: info.version
+                ? tt(`发现新版本 ${info.version}`, `Update available: ${info.version}`)
+                : tt('发现新版本', 'Update available'),
+            right: info.version || tt('有更新', 'Available'),
+            run: () => check(app, { notify: true }),
+        }
+    }
+    if (info.status === 'error') {
+        return {
+            icon: 'retry',
+            label: tt('检查更新失败，重试', 'Update check failed — Retry'),
+            right: tt('重试', 'Retry'),
+            run: () => check(app, { notify: true }),
+        }
+    }
+    if (info.status === 'latest') {
+        return {
+            icon: 'retry',
+            label: tt('检查更新', 'Check for updates'),
+            right: tt('已是最新', 'Up to date'),
+            run: () => check(app, { notify: true }),
+        }
+    }
+    return {
+        icon: 'retry',
+        label: tt('检查更新', 'Check for updates'),
+        run: () => check(app, { notify: true }),
+    }
 }
 
 export async function restart(app, interrupt = false) {
@@ -81,12 +209,83 @@ export async function cancel(app) {
     closeDialog(); draw(app)
 }
 
-export async function check(app) {
-    const r = await post('/api/app/update', { action: 'check' })
-    if (!r.ok) return said(r)
-    st = r.data
-    const box = $('.pg-settings [data-upd-about]'); if (box) box.innerHTML = aboutState()
-    schedule(app)
+export async function check(app, { notify = false, postFn = post } = {}) {
+    if (checkingLocal && checkInFlight) {
+        if (notify) toast(tt('正在检查更新…', 'Checking for updates…'), { id: 'app-update-check' })
+        return checkInFlight
+    }
+    checkingLocal = true
+    lastError = ''
+    if (notify) {
+        toast(tt('正在检查更新…', 'Checking for updates…'), { id: 'app-update-check', persistent: true })
+    }
+    checkInFlight = (async () => {
+        let r
+        try {
+            r = await postFn('/api/app/update', { action: 'check' })
+        } catch (err) {
+            r = { ok: false, error: (err && err.message) || tt('检查更新失败', 'Failed to check for updates') }
+        } finally {
+            checkingLocal = false
+            checkInFlight = null
+        }
+        if (!r || !r.ok) {
+            lastError = (r && r.error) || tt('检查更新失败', 'Failed to check for updates')
+            syncRailBadge(app)
+            if (notify) {
+                toast(lastError, {
+                    id: 'app-update-check',
+                    error: true,
+                    fix: (r && r.fix) || '',
+                    action: { label: tt('重试', 'Retry'), run: () => check(app, { notify: true, postFn }) },
+                })
+            } else {
+                said(r)
+            }
+            return r
+        }
+        st = r.data
+        const info = classifyUpdateState(st)
+        if (info.status === 'error') lastError = info.detail || tt('更新失败', 'Update failed')
+        draw(app)
+        const box = $('.pg-settings [data-upd-about]'); if (box) box.innerHTML = aboutState()
+        syncRailBadge(app)
+        schedule(app)
+        if (notify) {
+            if (info.status === 'error') {
+                toast(tt('检查更新失败：', 'Update check failed: ') + (info.detail || ''), {
+                    id: 'app-update-check',
+                    error: true,
+                    action: { label: tt('重试', 'Retry'), run: () => check(app, { notify: true, postFn }) },
+                })
+            } else if (info.status === 'available') {
+                if (info.ready && info.version) {
+                    toast(tt(`发现新版本 ${info.version}，重启即可更新`, `Update ${info.version} is ready to install`), {
+                        id: 'app-update-check',
+                        action: { label: tt('立即重启', 'Restart now'), run: () => restart(app) },
+                    })
+                } else if (info.installer === 'pip') {
+                    toast(tt(`发现新版本 ${info.version || ''}，请在终端运行 the-harness update`, `Update ${info.version || ''} available; run the-harness update`), {
+                        id: 'app-update-check',
+                    })
+                } else {
+                    toast(tt(`发现新版本 ${info.version || ''}`, `Update ${info.version || ''} available`), {
+                        id: 'app-update-check',
+                    })
+                }
+            } else if (info.status === 'latest') {
+                toast(info.version
+                    ? tt(`已是最新版本（${info.version}）`, `Up to date (${info.version})`)
+                    : tt('已是最新版本', 'Already up to date'), { id: 'app-update-check' })
+            } else if (info.status === 'checking') {
+                toast(tt('正在后台检查更新…', 'Checking for updates in background…'), { id: 'app-update-check' })
+            } else {
+                toast(tt('当前构建未启用自动更新', 'Automatic updates are not enabled in this build'), { id: 'app-update-check' })
+            }
+        }
+        return r
+    })()
+    return checkInFlight
 }
 
 // while the agent is at work: what it waits for, and the choice to interrupt
