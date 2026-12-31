@@ -224,21 +224,26 @@ globalThis.localStorage = {
 }
 
 globalThis.fetch = async (url, init = {}) => {
-    const body = init.body ? JSON.parse(init.body) : null
-    requests.push({ url: String(url), method: init.method || 'GET', body })
+    const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : null
+    requests.push({ url: String(url), method: init.method || 'GET', headers: init.headers || {}, body })
     const u = String(url)
     let payload = { ok: true }
+    let status = 200
     if (u.startsWith('/api/agent/presets')) {
         payload = presetsMockHandler ? presetsMockHandler(body, init.method || 'GET') : {}
     } else if (u.startsWith('/api/app/models')) payload = { models: [{ id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet', enabled: true }] }
     else if (u.startsWith('/api/app/elsewhere')) payload = { found: [] }
     else if (u.startsWith('/api/app/github_star')) payload = { available: true, starred: false }
     else if (u.startsWith('/api/app')) payload = { llm: globalModel }
-    else if (u.startsWith('/api/agent/identity')) payload = { ok: true, id: (body && body.id) || 'cloned-bot' }
+    else if (u === '/api/partners' && (init.method || 'GET') === 'POST') {
+        status = 201
+        const pid = (body && (body.partner_id || body.id)) || 'cloned-bot'
+        payload = { ok: true, partner: { id: pid, partner_id: pid, display_name: (body && body.display_name) || pid } }
+    } else if (u.startsWith('/api/agent/identity')) payload = { ok: true, id: (body && body.id) || 'cloned-bot' }
     return {
         ok: true,
-        status: 200,
-        statusText: 'OK',
+        status,
+        statusText: status === 201 ? 'Created' : 'OK',
         json: async () => payload,
         text: async () => JSON.stringify(payload),
     }
@@ -335,24 +340,62 @@ test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-op
     assert.ok(cloneBtn.classList.contains('select-btn'), 'clone source button must carry .select-btn class')
     assert.equal(dlg.querySelector('select'), null, 'wizard dialog must render zero raw <select> elements')
 
-    // Simulate selecting second identity via wireSelect controller / dataset update and submitting Clone.
-    cloneBtn.dataset.value = 'helper'
+    // Clone requires independent source & permissions verification before submitting.
+    const verifyChk = dlg.querySelector('[data-verify-source-perms]')
+    assert.ok(verifyChk, 'clone view must render independent source & permissions verification checkbox')
+    assert.equal(verifyChk.checked, false, 'verification checkbox must start unchecked')
+
     const primaryBtn = dlg.querySelector('[data-primary]')
+    assert.equal(primaryBtn.disabled, true, 'clone submit button must be disabled until source & permissions are verified')
+
+    // Clicking submit before checking must NOT post to /api/partners or /api/agent/identity.
+    cloneBtn.dataset.value = 'helper'
+    await primaryBtn.click()
+    await new Promise((ok) => setTimeout(ok, 0))
+    assert.equal(requests.some((r) => r.url === '/api/partners' && r.method === 'POST'), false)
+    assert.equal(requests.some((r) => r.url === '/api/agent/identity' && r.method === 'POST'), false)
+
+    // Re-selecting a model must never auto-check source & permissions verification.
+    const modelBtn = dlg.querySelector('[data-model]')
+    assert.ok(modelBtn)
+    modelBtn.dataset.value = 'anthropic/claude'
+    assert.equal(verifyChk.checked, false, 'model change must not auto-authorize clone source/permissions')
+    assert.equal(primaryBtn.disabled, true)
+
+    // Checking verification enables submit and routes clone creation through unified POST /api/partners.
+    verifyChk.checked = true
+    verifyChk.onchange()
+    assert.equal(primaryBtn.disabled, false, 'checking verification must enable clone submit button')
     await primaryBtn.click()
     await new Promise((ok) => setTimeout(ok, 0))
 
-    const postReq = requests.find((r) => r.url === '/api/agent/identity' && r.method === 'POST')
-    assert.ok(postReq, 'expected POST /api/agent/identity on clone submit')
-    assert.equal(postReq.body.action, 'new')
-    assert.equal(postReq.body.from, 'helper')
-    assert.equal(postReq.body.daily_budget, 15)
-    assert.equal(postReq.body.daily_calls, 200)
-    assert.equal(postReq.body.reserve, 2)
-    assert.equal(postReq.body.workspace_path, '/tmp/ws')
-    assert.equal(postReq.body.workspace_quota_mb, 2048)
-    assert.equal(postReq.body.improvement_program, false)
+    const postReq = requests.find((r) => r.url === '/api/partners' && r.method === 'POST')
+    assert.ok(postReq, 'expected POST /api/partners on verified clone submit')
+    assert.ok(postReq.headers['Idempotency-Key'], 'POST /api/partners must include Idempotency-Key header')
+    assert.equal(postReq.body.partner_id, 'clone-bot')
+    assert.equal(postReq.body.display_name, 'Clone Bot')
+    assert.equal(postReq.body.clone_from, 'helper')
+    assert.equal(postReq.body.workspace_dir, '/tmp/ws')
     assert.equal('autostart' in postReq.body, false)
     dlg.remove()
+
+    // Import tab also requires independent source & permissions verification before submitting.
+    requests.length = 0
+    const impDlg = new MiniEl('div')
+    doc.body.append(impDlg)
+    await openBotWizard(makeApp(), {
+        mode: 'new',
+        existingDialog: impDlg,
+        initial: { startFrom: 'import', importSource: '/tmp/card.json' },
+    })
+    const impVerify = impDlg.querySelector('[data-verify-source-perms]')
+    const impPrimary = impDlg.querySelector('[data-primary]')
+    assert.ok(impVerify && impVerify.checked === false, 'import view must require unchecked verification')
+    assert.equal(impPrimary.disabled, true)
+    await impPrimary.click()
+    await new Promise((ok) => setTimeout(ok, 0))
+    assert.equal(requests.some((r) => r.url === '/api/agent/take'), false, 'unverified import must not submit')
+    impDlg.remove()
 })
 
 test('bot_wizard renders [data-cancel] on Pages 1, 2, and 3, resolves via findDialogDismiss, and cancels cleanly from Page 2/3', async () => {

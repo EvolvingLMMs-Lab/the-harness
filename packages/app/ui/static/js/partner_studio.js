@@ -1,7 +1,10 @@
 import { Face } from './partner_face.js'
-import { birthFace, faceModel, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
-import { esc, tt, language } from './i18n.js'
-import { post, agent } from './api.js'
+import {
+    applyBirthAvatarAction, applyBirthModelChange, birthFace, canSubmitNewPartner, dataUrlToBlob,
+    faceModel, initialFace, newId, portraitPng, positionPortraitPopover, readRecipe, validUpload,
+} from './partner_recipe.js'
+import { esc, tt } from './i18n.js'
+import { post, agent, partners } from './api.js'
 import { closeDialog, ic, menu, refocus, toast } from './ui.js'
 import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
 import * as models from './models.js'
@@ -225,9 +228,12 @@ export async function mountAppearance(app, host) {
 
 
 export function mountNewPartner(app, d, {
-    initial, allModels, llm, defaultModelLabel, onAddProvider, proactive, reopen,
+    initial, allModels, llm, defaultModelLabel, onAddProvider, reopen,
 }) {
     const $ = selector => d.querySelector(selector)
+    const canCreate = typeof app?.hasPermission === 'function'
+        ? app.hasPermission('partner.create')
+        : (Array.isArray(app?.me?.permissions) ? app.me.permissions.includes('partner.create') : true)
     const model = () => draft.modelId
         ? allModels.find(m => m.id === draft.modelId) || { id: draft.modelId }
         : models.resolveDefaultEntry(allModels, { llm })
@@ -236,55 +242,119 @@ export function mountNewPartner(app, d, {
         folder: initial.folder || '',
     }
     let state = initial.appearance || fresh(initialFace(modelName(model())))
-    state.face = switchFace(state.face, modelName(model()), state.manual)
-    let busy = false, created = '', targetId = '', revision = 0
+    state = applyBirthModelChange(state, modelName(model()))
+    let busy = false, created = '', avatarDone = false, targetId = '', idempotencyKey = '', revision = 0, cachedPngBlob = null
     const capture = () => ({ ...draft, appearance: state })
+    const resetCreateSession = () => {
+        if (created) return
+        idempotencyKey = ''
+        cachedPngBlob = null
+    }
     const finish = async () => {
+        idempotencyKey = ''
+        cachedPngBlob = null
         if (d.isConnected) closeDialog()
         toast(tt(`已创建 ${draft.name.trim()}`, `Created ${draft.name.trim()}`))
         if (app.shell?.page === 'messages') {
-            await app.reloadIdentities()
+            await app.reloadIdentities?.()
             app.shell.openDirect(created)
         } else if (app.switchIdentity) await app.switchIdentity(created)
         else await app.reloadIdentities?.()
     }
+    const makeKey = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `prt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`)
+    const recipeMeta = face => ({
+        version: face.version,
+        variation: face.variation,
+        seed: face.seed,
+        birthSeed: face.birthSeed,
+        template: face.template,
+        hair: face.hair,
+        bangs: face.bangs,
+        coveredHair: face.coveredHair,
+        wear: face.wear,
+        face: face.face,
+        eyes: face.eyes,
+        decor: face.decor,
+        colors: face.colors,
+    })
     const submit = async () => {
         if (busy || !d.isConnected) return
-        if (!draft.name.trim()) return $('[data-name]').focus()
         const result = $('.ps-status')
+        if (!created && !canCreate) {
+            if (result) result.textContent = tt('没有创建伙伴的权限', 'No permission to create partners')
+            return
+        }
+        const trimmedName = draft.name.trim()
+        if (!created && !trimmedName) {
+            if (result) result.textContent = tt('请输入伙伴名字', 'Enter a partner name')
+            $('[data-name]')?.focus()
+            return
+        }
         ++revision
         busy = true
         d.inert = true
         result.textContent = tt('正在保存…', 'Saving…')
+        let failedStep = ''
         try {
-            if (!created) {
-                targetId ||= newId(draft.name, app.identities || [])
-                const png = state.upload || await portraitPng(state.face)
+            if (!cachedPngBlob) {
+                const pngDataUrl = state.upload || await portraitPng(state.face)
                 if (!d.isConnected) return
-                const response = await post('/api/agent/identity', {
-                    action: 'new', id: targetId, name: draft.name.trim(),
-                    ...avatarPayload({ upload: state.upload, recipe: png }),
-                    lang: language(), proactive, improvement_program: false,
-                    ...(draft.modelId ? { model: draft.modelId } : {}),
-                    ...(draft.soul.trim() ? { soul: draft.soul.trim() } : {}),
-                })
-                if (!response.ok) throw new Error([response.error, response.fix].filter(Boolean).join(' '))
-                created = targetId
+                cachedPngBlob = dataUrlToBlob(pngDataUrl)
+            }
+            if (!created) {
+                targetId ||= newId(trimmedName, app.identities || [])
+                idempotencyKey ||= makeKey()
+                const response = await partners.create({
+                    partner_id: targetId,
+                    display_name: trimmedName,
+                    ...(draft.modelId ? { default_model: draft.modelId } : {}),
+                    ...(draft.soul.trim() ? { persona_summary: draft.soul.trim() } : {}),
+                    ...(draft.folder ? { workspace_dir: draft.folder } : {}),
+                    avatar: {
+                        kind: state.upload ? 'uploaded' : 'generated',
+                        source: state.upload ? 'uploaded' : 'generated',
+                        preset: 'ghost-cyan',
+                    },
+                    ...(state.upload ? {} : { appearance: { recipe: recipeMeta(state.face) } }),
+                }, { headers: { 'Idempotency-Key': idempotencyKey } })
+                if (!response.ok) {
+                    failedStep = 'create'
+                    throw new Error([response.error, response.fix].filter(Boolean).join(' ') || tt('创建失败，请重试', 'Could not create. Try again'))
+                }
+                created = response.data?.partner?.partner_id || response.data?.partner?.id || targetId
+            }
+            if (!avatarDone) {
+                const avRes = await partners.putAvatar(created, cachedPngBlob)
+                if (!avRes.ok) {
+                    failedStep = 'avatar'
+                    throw new Error([avRes.error, avRes.fix].filter(Boolean).join(' ') || tt('头像上传失败', 'Could not upload avatar'))
+                }
+                avatarDone = true
             }
             if (draft.folder) {
-                const linked = await agent.places(created, { action: 'project', folder: draft.folder })
-                if (!linked.ok) throw new Error(linked.error || tt('未能关联项目', 'Could not link project'))
+                try {
+                    await agent.places(created, { action: 'project', folder: draft.folder })
+                } catch { /* pure App mode persists workspace_dir directly in /api/partners */ }
             }
             if (d.isConnected) await finish()
             else await app.reloadIdentities?.()
         } catch (err) {
             if (!d.isConnected) return toast(err.message)
-            if (created) {
+            if (created && failedStep === 'avatar') {
                 $('.ps-body').inert = true
-                result.textContent = tt('伙伴已创建，项目关联失败。', 'Partner created. Project not linked. ') + err.message
-                $('[data-create]').textContent = tt('重试关联','Retry link')
-                $('[data-cancel]').textContent = tt('暂不关联','Skip')
-            } else result.textContent = err.message || tt('创建失败，请重试','Could not create. Try again')
+                result.textContent = tt('伙伴已创建，头像上传失败。', 'Partner created. Avatar upload failed. ') + err.message
+                const createBtn = $('[data-create]')
+                if (createBtn) {
+                    createBtn.textContent = tt('重试上传头像', 'Retry avatar')
+                    createBtn.disabled = false
+                }
+                const cancelBtn = $('[data-cancel]')
+                if (cancelBtn) cancelBtn.textContent = tt('跳过', 'Skip')
+            } else {
+                result.textContent = err.message || tt('创建失败，请重试', 'Could not create. Try again')
+            }
         } finally {
             busy = false
             d.inert = false
@@ -297,17 +367,22 @@ export function mountNewPartner(app, d, {
         const color = colors.find(c => c.tab + '.' + c.id === miniChoice) || colors[0]
         ++revision
         const m = model()
+        const submitReady = canSubmitNewPartner({ name: draft.name, busy, canCreate })
         d.classList.remove('bw-dlg', 'ps-wide')
         d.classList.add('ps-card')
         d.setAttribute('aria-label', tt('新建伙伴', 'New partner'))
         d.innerHTML = `<h5><span>${tt('新建伙伴','New partner')}</span>${ic('moreVert', tt('更多', 'More'), { attrs: 'data-ps="more"' })}</h5>
           <div class="ps-body">
+            <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
+                label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
+                attrs: `data-model data-value="${esc(draft.modelId)}"`,
+            })}</label>
             <div class="ps-name">
               <button type="button" data-portrait aria-label="${tt('更换头像','Change avatar')}" aria-expanded="false">
                 <img alt="" src="${esc(state.upload || Face.url(state.face, 132, document.documentElement.dataset.theme === 'dark'))}">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>
               </button>
-              <div class="ps-pop" hidden>
+              <div class="ps-pop" role="dialog" aria-label="${tt('更换头像','Change avatar')}" hidden>
                 <div class="ps-mini">${label('free',tt('随机形象','Shuffle'))}
                   <img alt="" src="${esc(state.upload || Face.url(state.face, 180, document.documentElement.dataset.theme === 'dark'))}">${label('done',tt('完成','Done'))}</div>
                 ${!state.upload && color ? `<nav>${colors.map(v => label('mini', esc(nameOf(v)),
@@ -318,12 +393,8 @@ export function mountNewPartner(app, d, {
               </div>
               <input class="field" data-name maxlength="80" value="${esc(draft.name)}" aria-label="${tt('名字','Name')}" placeholder="${tt('伙伴的名字','Partner name')}">
             </div>
-            <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
-                label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
-                attrs: `data-model data-value="${esc(draft.modelId)}"`,
-            })}</label>
-            <label class="ps-soul"><span>${tt('性格','Personality')}</span>
-              <textarea class="field" rows="3" data-soul placeholder="${tt('可选，描述一下 TA 的个性和工作习惯','Optional personality and habits')}">${esc(draft.soul)}</textarea></label>
+            <label class="ps-soul"><span>${tt('人设','Persona')}</span>
+              <textarea class="field" rows="3" data-soul placeholder="${tt('可选，描述一下 TA 的人设和工作习惯','Optional persona and habits')}">${esc(draft.soul)}</textarea></label>
             <div class="ps-project"><span>${tt('项目','Project')}</span>${label('folder', esc(draft.folder || tt('选择文件夹…','Choose folder…')))}
               ${draft.folder ? ic('close', tt('取消关联','Unlink'), { attrs: 'data-ps="unlink"' }) : ''}
             </div>
@@ -331,37 +402,46 @@ export function mountNewPartner(app, d, {
           <div class="ps-status" role="status"></div>
           <div class="ps-foot">
             ${label('cancel', tt('取消','Cancel'), 'data-cancel')}
-            <button type="button" class="btn" data-create ${draft.name.trim() ? '' : 'disabled'}>${tt('创建','Create')}</button>
+            <button type="button" class="btn" data-create ${submitReady ? '' : 'disabled'}>${tt('创建','Create')}</button>
           </div>`
         const pop = $('.ps-pop')
         const toggle = open => {
             pop.hidden = !open
             if (open) {
                 const trigger = $('[data-portrait]').getBoundingClientRect()
-                const bounds = d.getBoundingClientRect()
-                const h = pop.getBoundingClientRect().height
-                const top = Math.max(bounds.top + 6, Math.min(trigger.bottom + 6, bounds.bottom - h - 6))
-                pop.style.top = (top - trigger.top) + 'px'
-                pop.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest', inline:'nearest'})
+                const dialogRect = d.getBoundingClientRect()
+                const bounds = {
+                    top: 0,
+                    bottom: globalThis.innerHeight || dialogRect.bottom || 760,
+                }
+                const h = pop.getBoundingClientRect().height || pop.offsetHeight || 280
+                const pos = positionPortraitPopover(trigger, h, bounds, 6)
+                pop.style.top = pos.offsetTop + 'px'
+                pop.dataset.placement = pos.placement
+                pop.querySelector('[aria-pressed=true]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
             }
             $('[data-portrait]').setAttribute('aria-expanded', String(open))
         }
         if (show) {
             toggle(true)
-            pop.querySelector('[data-ps=done]').focus({ preventScroll: true })
-        } else $('[data-name]').focus({ preventScroll: true })
+            pop.querySelector('[data-ps=done]')?.focus({ preventScroll: true })
+        } else $('[data-name]')?.focus({ preventScroll: true })
         const tint = value => {
-            state.face = Face.tint(state.face, color.tab, color.id, value)
-            state.manual = true
+            state = applyBirthAvatarAction(state, 'tint', { tab: color.tab, channel: color.id, value })
+            cachedPngBlob = null
             render(true)
         }
         if (pop.querySelector('input[type=color]')) pop.querySelector('input[type=color]').onchange = e => tint(e.target.value)
         $('[data-name]').oninput = e => {
             draft.name = e.target.value
             targetId = ''
-            $('[data-create]').disabled = !draft.name.trim()
+            resetCreateSession()
+            $('[data-create]').disabled = !canSubmitNewPartner({ name: draft.name, busy, canCreate })
         }
-        $('[data-soul]').oninput = e => { draft.soul = e.target.value }
+        $('[data-soul]').oninput = e => {
+            draft.soul = e.target.value
+            resetCreateSession()
+        }
         $('[data-ps-upload]').onchange = async e => {
             const file = e.target.files[0]
             if (!file) return
@@ -370,8 +450,8 @@ export function mountNewPartner(app, d, {
                 if (!validUpload(file)) throw new Error(uploadError())
                 const png = await imageFileToPngDataUrl(file, 512)
                 if (d.isConnected && id === revision) {
-                    state.upload = png
-                    state.manual = true
+                    state = applyBirthAvatarAction(state, 'upload', { dataUrl: png })
+                    cachedPngBlob = null
                     render()
                 }
             } catch (err) {
@@ -391,15 +471,16 @@ export function mountNewPartner(app, d, {
             onSelect: (chosen, updated) => {
                 if (Array.isArray(updated)) allModels = updated
                 draft.modelId = chosen?.id || ''
-                state.face = switchFace(state.face, modelName(model()), state.manual)
+                resetCreateSession()
+                state = applyBirthModelChange(state, modelName(model()))
                 render()
-                $('[data-model]').focus()
+                $('[data-model]')?.focus()
             },
         })
         d.onkeydown = e => {
             if (e.key === 'Enter') {
                 e.stopPropagation()
-                if ((e.metaKey || e.ctrlKey) && !e.isComposing) {
+                if ((e.metaKey || e.ctrlKey) && !e.isComposing && e.keyCode !== 229) {
                     e.preventDefault()
                     submit()
                 }
@@ -407,7 +488,7 @@ export function mountNewPartner(app, d, {
             if (e.key === 'Escape' && !pop.hidden) {
                 e.stopPropagation()
                 toggle(false)
-                $('[data-portrait]').focus()
+                $('[data-portrait]')?.focus()
             }
         }
         d.onclick = async e => {
@@ -424,7 +505,7 @@ export function mountNewPartner(app, d, {
             if (action === 'tint') return tint(e.target.closest('button').dataset.value)
             if (action === 'done') {
                 toggle(false)
-                return $('[data-portrait]').focus()
+                return $('[data-portrait]')?.focus()
             }
             if (action === 'edit') {
                 ++revision
@@ -434,17 +515,28 @@ export function mountNewPartner(app, d, {
                 const copy = structuredClone(state)
                 editor(d, copy, {
                     title: draft.name.trim() || tt('装扮','Customize'),
-                    onSave: () => { state = copy; render() }, onBack: render,
+                    onSave: () => {
+                        state = applyBirthAvatarAction(state, 'customize', { state: copy })
+                        cachedPngBlob = null
+                        render()
+                    },
+                    onBack: () => render(),
                 })
                 return refocus(d)
             }
-            if (action === 'random' || action === 'free') {
-                state = { ...fresh(randomize(state.face, action === 'free' ? undefined : modelName(model()))), manual: true }
+            if (action === 'random') {
+                state = applyBirthAvatarAction(state, 'generate', { model: modelName(model()) })
+                cachedPngBlob = null
+                return render(true)
+            }
+            if (action === 'free') {
+                state = applyBirthAvatarAction(state, 'shuffle')
+                cachedPngBlob = null
                 return render(true)
             }
             if (action === 'upload') {
                 toggle(false)
-                return $('[data-ps-upload]').click()
+                return $('[data-ps-upload]')?.click()
             }
             if (action === 'folder') {
                 const id = ++revision
@@ -453,11 +545,13 @@ export function mountNewPartner(app, d, {
                 if (!picked.ok) $('.ps-status').textContent = picked.error || ''
                 else if (picked.data?.path) {
                     draft.folder = picked.data.path
+                    resetCreateSession()
                     render()
                 }
             }
             if (action === 'unlink') {
                 draft.folder = ''
+                resetCreateSession()
                 render()
             }
             if (action === 'more') menu($('[data-ps=more]'), [

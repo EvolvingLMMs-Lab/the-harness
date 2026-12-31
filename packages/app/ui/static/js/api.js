@@ -172,6 +172,68 @@ function makeIdempotencyKey(prefix = 'req') {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
+function toBinaryBlob(blobOrDataUrl, fallbackMime = 'image/png') {
+    if (blobOrDataUrl instanceof Blob) return blobOrDataUrl
+    const raw = String(blobOrDataUrl || '')
+    const match = raw.match(/^data:([^;,]+);base64,(.+)$/i)
+    if (!match) throw new Error('Invalid avatar binary payload')
+    const mime = match[1] || fallbackMime
+    const b64 = match[2]
+    const bin = typeof atob === 'function'
+        ? atob(b64)
+        : Buffer.from(b64, 'base64').toString('binary')
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return new Blob([bytes], { type: mime })
+}
+
+// ── Unified Partners Directory (/api/partners*) ──
+export const partners = {
+    list: (opts = {}) => get('/api/partners', undefined, opts),
+    get: (partner_id, opts = {}) => get(`/api/partners/${encodeURIComponent(partner_id)}`, undefined, opts),
+    create: (payload, opts = {}) => {
+        const hdrs = opts && opts.headers ? opts.headers : {}
+        const key = hdrs['Idempotency-Key'] || makeIdempotencyKey('prt')
+        return post('/api/partners', payload, {
+            ...opts,
+            headers: { ...hdrs, 'Idempotency-Key': key },
+        })
+    },
+    update: (partner_id, payload, opts = {}) => patch(`/api/partners/${encodeURIComponent(partner_id)}`, payload, opts),
+    remove: (partner_id, opts = {}) => del(`/api/partners/${encodeURIComponent(partner_id)}`, undefined, opts),
+    putAvatar: async (partner_id, blobOrDataUrl, opts = {}) => {
+        try {
+            const blob = toBinaryBlob(blobOrDataUrl, 'image/png')
+            const hdrs = {
+                ...headers(false),
+                'Content-Type': blob.type || 'image/png',
+                ...(opts && opts.headers ? opts.headers : {}),
+            }
+            const init = {
+                method: 'PUT',
+                headers: hdrs,
+                credentials: 'same-origin',
+                body: blob,
+            }
+            if (opts && opts.signal) init.signal = opts.signal
+            const r = await fetch(`/api/partners/${encodeURIComponent(partner_id)}/avatar`, init)
+            reached(null)
+            const text = await r.text()
+            let data = null
+            try { data = text ? JSON.parse(text) : null } catch { data = null }
+            if (!r.ok) return { ok: false, ...problem(r.status, data, text || r.statusText) }
+            return { ok: true, status: r.status, data }
+        } catch (e) {
+            if (e && e.name === 'AbortError') return { ok: false, aborted: true }
+            const found = problem(0, null, String(e && e.message || e))
+            reached(found)
+            return { ok: false, ...found }
+        }
+    },
+    putAppearance: (partner_id, appearance, opts = {}) =>
+        put(`/api/partners/${encodeURIComponent(partner_id)}/appearance`, { appearance }, opts),
+}
+
 function readBlobBase64(blob) {
     return new Promise((resolve, reject) => {
         if (typeof FileReader !== 'undefined') {
