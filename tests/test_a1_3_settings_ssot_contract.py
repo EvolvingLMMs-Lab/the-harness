@@ -384,7 +384,13 @@ console.log(JSON.stringify({{
     partnerFlags,
 }}));
 """
-            proc = subprocess.run([node_bin, "--input-type=module", "-e", probe], capture_output=True, text=True, check=True)
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", probe],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
             js_data = json.loads(proc.stdout)
 
             self.assertEqual(js_data["globalPages"], http_global)
