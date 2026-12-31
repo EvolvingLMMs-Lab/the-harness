@@ -34,6 +34,8 @@ export const SHORTCUTS = [
     { id: 'newline', keys: ['shift+enter'], where: 'composer', group: 'chat', zh: '换行', en: 'New line' },
     { id: 'history', keys: ['up', 'down'], where: 'composer', group: 'chat', zh: '空输入框时浏览历史发送记录', en: 'Recall sent messages when input is empty' },
     { id: 'find', keys: ['mod+f'], where: 'app', group: 'chat', zh: '在当前对话中查找', en: 'Find in conversation' },
+    { id: 'talk-prev', keys: ['mod+up'], where: 'app', group: 'chat', zh: '消息页：上一条会话', en: 'Messages: previous thread' },
+    { id: 'talk-next', keys: ['mod+down'], where: 'app', group: 'chat', zh: '消息页：下一条会话', en: 'Messages: next thread' },
     { id: 'find-next', keys: ['enter', 'shift+enter'], where: 'find', group: 'chat', zh: '查找时：下一个、上一个', en: 'While finding: next, previous match' },
     { id: 'approve', keys: ['1', '2', '3'], where: 'approval', group: 'chat', zh: '审批卡片：选择对应选项', en: 'Approval card: select option' },
     { id: 'chat-menu', keys: ['shift+f10'], where: 'list', group: 'list', zh: '对话菜单：置顶、重命名、归档、删除', en: 'Conversation menu: pin, rename, archive, delete' },
@@ -80,11 +82,31 @@ export const nameOf = (s) => tt(s.zh, s.en)
 const bound = new Map()
 export function bind(id, run) { bound.set(id, run) }
 export function run(id) { const f = bound.get(id); return f ? f() : undefined }
+export function boundIds() { return new Set(bound.keys()) }
 
 // What Esc does, asked in order: the first part that had something to close or cancel
 // answers true and the rest are not asked (a dialog before the settings before the turn).
 const escapes = []
-export function onEscape(order, close) { escapes.push([order, close]); escapes.sort((a, b) => a[0] - b[0]) }
+let started = false
+export const isStarted = () => started
+export function onEscape(order, close) {
+    const entry = [order, close]
+    escapes.push(entry)
+    escapes.sort((a, b) => a[0] - b[0])
+    return () => {
+        const idx = escapes.indexOf(entry)
+        if (idx >= 0) escapes.splice(idx, 1)
+    }
+}
+export function triggerEscape(event = { preventDefault() {} }) {
+    for (const [, close] of escapes) {
+        if (close(event)) {
+            event?.preventDefault?.()
+            return true
+        }
+    }
+    return false
+}
 
 // The key of an event as the table writes it. Shift is part of it only for letters and named
 // keys: "/" and "," are typed with Shift on some keyboards.
@@ -150,12 +172,13 @@ function isNativeEditableOrTerm(el) {
 let lastPointerTarget = null
 
 export function start({ blocked }) {
+    started = true
     document.addEventListener('pointerdown', (e) => { lastPointerTarget = e.target }, true)
     document.addEventListener('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229) return // an input method is composing: the key is its own
         const pressed = combo(e)
         if (pressed === 'escape') {
-            for (const [, close] of escapes) if (close(e)) { e.preventDefault(); return }
+            triggerEscape(e)
             return
         }
         if (pressed === 'mod+a') {
@@ -169,8 +192,11 @@ export function start({ blocked }) {
         }
         const found = SHORTCUTS.find((s) => s.where === 'app' && s.keys.includes(pressed))
         if (!found || !bound.has(found.id)) return
-        e.preventDefault() // also keeps the browser's own Ctrl+F, Ctrl+P and Ctrl+J away
-        if (blocked(found.id)) return
-        bound.get(found.id)()
+        if (blocked(found.id)) {
+            e.preventDefault() // also keeps the browser's own Ctrl+F, Ctrl+P and Ctrl+J away
+            return
+        }
+        const result = bound.get(found.id)(e)
+        if (result !== false) e.preventDefault()
     })
 }

@@ -18,7 +18,7 @@
 import { mountUnifiedShell } from './unified_shell.js'
 import { isPartnerPage } from './shell_logic.js'
 import { SHELL_PAGES } from './shell_logic.js'
-import { get, post, patch, me, eventsStream, failed, onReach, unreachable, agent } from './api.js'
+import { get, post, patch, me, search as apiSearch, eventsStream, failed, onReach, unreachable, agent } from './api.js'
 import { esc, tt, when, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
@@ -26,7 +26,7 @@ import * as models from './models.js'
 import { sortIdentities, slugifyIdentityId, identitySubtitle, resolveSection, isIdentityPage, isGlobalPage } from './settings_logic.js'
 import { prefs, perIdentity, resolveRestoredChat } from './prefs.js'
 import * as keys from './keys.js'
-import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands } from './palette.js'
+import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands, runUnifiedSearch } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
 import { reconcilePending, collectPreviewHandoff, mergeChatRecords, inspectErrorTurn, formatErrorCopy } from './chat.js'
@@ -971,6 +971,10 @@ async function toggleTimeline() {
     panel.toggleTimeline(app)
 }
 async function find() {
+    if (app.shell?.page === 'messages' && !app.section) {
+        app.shell.findInMessages?.()
+        return
+    }
     if (app.view !== 'chat' || app.section) await openChat(app.chat)
     thread.openFind()
 }
@@ -1495,24 +1499,25 @@ async function openLogs(seq) {
 }
 
 // ── the palette: every place and action by name, and what was said or planned anywhere ──
-async function findEverywhere(words, signal) {
-    const got = await agent.find(words, { signal })
-    if (!got) return []
-    const name = (id) => { const i = app.identities.find((x) => x.id === id); return (i && i.name) || id }
-    const own = new Set(app.chats.map((c) => c.chat))
-    return [
-        ...got.chats.filter((c) => c.identity !== app.identity.id || !own.has(c.chat)).map((c) => ({ title: c.title, icon: 'folder', group: name(c.identity), run: () => app.shell?.openWork(c.identity, c.chat) })),
-        ...got.messages.map((m) => ({
-            title: m.text, icon: m.room ? 'chat' : m.chat === 'main' ? 'chat' : 'folder',
-            group: `${m.room ? '#' + m.title : m.chat === 'main' ? name(m.identity) : `${name(m.identity)} · ${m.title}`} · ${when(m.time, { brief: true })}`,
-            run: async () => {
-                if (m.room || m.chat === 'main') return app.shell?.reveal(m)
-                await app.shell?.openWork(m.identity, m.chat)
-                thread.focusRecord(m.seq)
-            },
-        })),
-        ...got.events.map((e) => ({ title: e.title, icon: 'calendar', group: `${name(e.identity)} · ${when(e.start, { brief: true })}`, run: () => app.shell?.openEvent(e) })),
-    ]
+function findEverywhere(words, signal) {
+    return runUnifiedSearch(words, {
+        signal,
+        searchApi: apiSearch,
+        legacyFind: agent.find,
+        identities: app.identities,
+        currentIdentityId: app.identity?.id || '',
+        ownChats: app.chats,
+        tt,
+        when,
+        onOpenDirect: (id) => app.shell?.openDirect(id),
+        onReveal: (hit) => app.shell?.reveal(hit),
+        onOpenWork: (id, chat) => app.shell?.openWork(id, chat),
+        onFocusRecord: (seq) => thread.focusRecord(seq),
+        onOpenEvent: (e) => app.shell?.openEvent(e),
+        onOpenMomentAuthor: (id) => app.shell?.openMomentAuthor(id),
+        onOpenCommons: (tab) => openCommons(tab),
+        onGoPage: (page) => app.shell?.go(page),
+    })
 }
 function commands() {
     const go = tt('前往', 'Go to'), act = tt('操作', 'Action'), look = tt('外观', 'Appearance')
@@ -1532,6 +1537,9 @@ function commands() {
         ...buildViewCommands({
             tt,
             go,
+            shellPages: SHELL_PAGES,
+            openPage: (id) => app.shell?.go(id),
+            pageKeys: (id) => keys.keysOf('page-' + id),
             commonsTabs: commons.TABS,
             openCalendar,
             openCommons,
@@ -1763,15 +1771,21 @@ function shortcuts() {
     keys.bind('nav-back', () => app.navBack())
     keys.bind('nav-forward', () => app.navForward())
     keys.bind('find', find)
+    keys.bind('talk-prev', () => (app.shell?.page === 'messages' && !app.section ? (app.shell.stepThread?.(-1), true) : false))
+    keys.bind('talk-next', () => (app.shell?.page === 'messages' && !app.section ? (app.shell.stepThread?.(1), true) : false))
     keys.bind('search-chats', () => { app.shell?.go('work'); sidebar.search(app) })
     keys.bind('inbox', () => app.shell?.inbox())
-    // Esc, asked in this order: what is open over the page, then what has the keyboard, then
-    // the views, and with nothing left the turn at work
+    // Esc, asked in this order: context menu -> floating popovers -> palette -> dialog ->
+    // messages (multi-select -> quote -> drawer) -> moments (editor -> reply -> author) ->
+    // workspace/calendar/settings/narrow drawers -> stop generation.
     const within = (selector) => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(selector))
     keys.onEscape(5, () => plugins.handleEscape())
-    keys.onEscape(10, closePalette)
-    keys.onEscape(20, () => closeMenu(true))
+    keys.onEscape(10, () => closeMenu(true))
+    keys.onEscape(15, () => models.closeModelConfigPopover(true) || !!app.shell?.closeFloat?.())
+    keys.onEscape(20, closePalette)
     keys.onEscape(30, closeDialog)
+    keys.onEscape(35, () => app.shell?.page === 'messages' && !app.section && !!app.shell.escapeMessages?.())
+    keys.onEscape(38, () => app.shell?.page === 'moments' && !app.section && !!app.shell.escapeMoments?.())
     keys.onEscape(40, () => within('.pg-findbar') && thread.closeFind())
     keys.onEscape(42, () => thread.escapeCard((code) => answer(code, false)))
     keys.onEscape(44, () => (within('.pe-unread-wrap.editing') || within('.pg-queue')) && composer.queueCancel(app))

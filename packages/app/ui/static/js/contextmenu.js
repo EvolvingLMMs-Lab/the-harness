@@ -156,6 +156,7 @@ export function buildContextMenuSpec(ctx = {}) {
             { id: 'edit-cut', label: tt('剪切', 'Cut'), icon: 'cut', keys: k('mod+x'), disabled: !hasSelection || !canModify },
             { id: 'edit-copy', label: tt('复制', 'Copy'), icon: 'copy', keys: k('mod+c'), disabled: !hasSelection },
             { id: 'edit-paste', label: tt('粘贴', 'Paste'), icon: 'paste', keys: k('mod+v'), disabled: !canModify },
+            { id: 'edit-paste-plain', label: tt('粘贴为纯文本', 'Paste as plain text'), icon: 'paste', keys: k('mod+shift+v'), disabled: !canModify },
             '-',
             { id: 'edit-select-all', label: tt('全选', 'Select All'), icon: 'selectAll', keys: k('mod+a'), disabled: valueLength === 0 },
         ]
@@ -393,6 +394,21 @@ export function mount(app) {
                     valueLength: isInput ? ed.value.length : (ed.textContent || '').length,
                 },
             })
+            const pasteText = async ({ plain = false } = {}) => {
+                if (!navigator.clipboard || !navigator.clipboard.readText) {
+                    toast(tt('无法读取剪贴板，请使用快捷键粘贴', 'Clipboard read unavailable; use keyboard paste'), { error: true })
+                    return
+                }
+                try {
+                    const raw = await navigator.clipboard.readText()
+                    const text = plain ? String(raw || '').replace(/\r\n?/g, '\n') : raw
+                    if (!text) return
+                    if (isInput) replaceEditableRange(ed, start, end, text)
+                    else try { document.execCommand('insertText', false, text) } catch {}
+                } catch {
+                    toast(tt('剪贴板权限被拒绝', 'Clipboard permission denied'), { error: true })
+                }
+            }
             const handlers = {
                 'edit-cut': async () => {
                     if (!selected) return
@@ -401,20 +417,8 @@ export function mount(app) {
                     else try { document.execCommand('delete') } catch {}
                 },
                 'edit-copy': () => { if (selected) copy(selected, tt('已复制', 'Copied')) },
-                'edit-paste': async () => {
-                    if (!navigator.clipboard || !navigator.clipboard.readText) {
-                        toast(tt('无法读取剪贴板，请使用快捷键粘贴', 'Clipboard read unavailable; use keyboard paste'), { error: true })
-                        return
-                    }
-                    try {
-                        const text = await navigator.clipboard.readText()
-                        if (!text) return
-                        if (isInput) replaceEditableRange(ed, start, end, text)
-                        else try { document.execCommand('insertText', false, text) } catch {}
-                    } catch {
-                        toast(tt('剪贴板权限被拒绝', 'Clipboard permission denied'), { error: true })
-                    }
-                },
+                'edit-paste': () => pasteText({ plain: false }),
+                'edit-paste-plain': () => pasteText({ plain: true }),
                 'edit-select-all': () => {
                     ed.focus()
                     if (typeof ed.select === 'function') ed.select()
@@ -552,7 +556,7 @@ export function mount(app) {
             }
         }
 
-        const cbEl = target.closest('.md .cb')
+        const cbEl = target.closest('.md .cb, .cb') || target.closest('pre code')?.closest('pre')
         const inlineArtifactPath = target.closest('[data-artifact-path]')?.dataset.artifactPath
         const viewing = panelInfo.artifactViewing
         let artifact = null
@@ -646,7 +650,7 @@ export function mount(app) {
             },
             'revert-diff': () => diffPath && panel.revertFile(app, diffPath),
             'copy-code': () => {
-                const pre = cbEl && cbEl.querySelector('pre')
+                const pre = cbEl && (cbEl.tagName === 'PRE' ? cbEl : cbEl.querySelector('pre'))
                 if (pre) copy(pre.textContent || '', tt('代码已复制', 'Code copied'))
             },
             'artifact-copy': () => panel.copyViewingArtifact(app),

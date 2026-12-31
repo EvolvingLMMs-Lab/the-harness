@@ -8,7 +8,8 @@ import { openAttachmentPreview } from './attachments.js'
 import { tt, esc, when } from './i18n.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
-import { confirm, copy, copyImage, ic, menu, said, MODAL_OVERLAY_SELECTOR } from './ui.js'
+import { confirm, copy, copyImage, ic, menu, menuOpen, said, MODAL_OVERLAY_SELECTOR } from './ui.js'
+import { isStarted as keysStarted } from './keys.js'
 import {
     filterMomentsByAuthor, getUnreadMomentAuthors, interactions, isOwner, momentImage, momentRequests, momentSeconds, timeline, matchesDirect, visibleUnread,
 } from './moments_logic.js'
@@ -159,6 +160,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     compose.oninput = syncComposer
     compose.onkeydown = e => {
         if (e.key === 'Escape' && !e.isComposing && !editor.hidden) {
+            if (menuOpen() || keysStarted()) return
             e.preventDefault()
             e.stopPropagation()
             edit(false)
@@ -439,6 +441,16 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             drawFeed()
         } else nextPage()
     }
+    function closeReply() {
+        const form = find('.mom-reply')
+        if (!form && !reply) return false
+        reply = null
+        if (form) {
+            form.closest('.mom-post')?.querySelector('[data-reply]')?.focus()
+            form.remove()
+        }
+        return true
+    }
     function startReply(row, post, comment) {
         const draftsForView = replyDrafts
         const key = JSON.stringify([post.id, comment?.id])
@@ -463,11 +475,10 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         field.onkeydown = e => {
             if (e.isComposing) return
             if (e.key === 'Escape') {
+                if (menuOpen() || keysStarted()) return
                 e.preventDefault()
                 e.stopPropagation()
-                reply = null
-                form.closest('.mom-post')?.querySelector('[data-reply]')?.focus()
-                form.remove()
+                closeReply()
             }
         }
         form.onsubmit = async e => {
@@ -545,10 +556,16 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         e.preventDefault()
         menu(null, items, { point: { x: e.clientX, y: e.clientY }, label: name(source) })
     }
+    function escape() {
+        if (!editor.hidden) { edit(false); return true }
+        if (closeReply()) return true
+        if (active !== null) { openAuthor(null); return true }
+        return false
+    }
     drawTop()
     refresh()
     return {
-        refresh, openAuthor,
+        refresh, openAuthor, escape,
         pause() { navigation++; observer.disconnect() },
         dispose() {
             navigation++

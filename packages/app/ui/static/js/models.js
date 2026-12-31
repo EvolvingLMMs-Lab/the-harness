@@ -9,8 +9,9 @@
 // lists its catalog), and keeps a model of a source when it is picked (action "use").
 import { esc, tt, language, modelName } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $$, el, overlayHost, dialog, closeDialog, radios, empty, problem, loading, menu, closeMenu, toast } from './ui.js'
+import { $$, el, overlayHost, dialog, closeDialog, radios, empty, problem, loading, menu, closeMenu, menuOpen, toast } from './ui.js'
 import { icon } from './icons.js'
+import { isStarted as keysStarted } from './keys.js'
 import { modelVariantTags } from './settings_logic.js'
 
 export const isAgent = (m) => String((typeof m === 'string' ? m : (m && m.provider)) || '').startsWith('acp:')
@@ -1355,7 +1356,13 @@ export function openModelConfigPopover(anchor, {
     const onOutside = (e) => {
         if (!root.contains(e.target) && !(subEl && subEl.contains(e.target)) && !(anchor && anchor.contains(e.target))) closeModelConfigPopover()
     }
-    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeModelConfigPopover(true) } }
+    const onKey = (e) => {
+        if (e.key === 'Escape') {
+            if (menuOpen() || keysStarted()) return
+            e.preventDefault()
+            closeModelConfigPopover(true)
+        }
+    }
     const onGone = () => closeModelConfigPopover()
     document.addEventListener('mousedown', onOutside, true)
     document.addEventListener('keydown', onKey, true)

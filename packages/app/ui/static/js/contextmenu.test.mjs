@@ -50,10 +50,11 @@ test('editable context menu follows T3 Code / OpenCode Cut-Copy-Paste-SelectAll 
     const empty = buildContextMenuSpec({
         editable: { readOnly: false, disabled: false, hasSelection: false, valueLength: 0 },
     })
-    assert.deepEqual(ids(empty), ['edit-cut', 'edit-copy', 'edit-paste', '-', 'edit-select-all'])
+    assert.deepEqual(ids(empty), ['edit-cut', 'edit-copy', 'edit-paste', 'edit-paste-plain', '-', 'edit-select-all'])
     assert.equal(byId(empty, 'edit-cut').disabled, true)
     assert.equal(byId(empty, 'edit-copy').disabled, true)
     assert.equal(byId(empty, 'edit-paste').disabled, false)
+    assert.equal(byId(empty, 'edit-paste-plain').disabled, false)
     assert.equal(byId(empty, 'edit-select-all').disabled, true)
 
     const selected = buildContextMenuSpec({
@@ -69,6 +70,7 @@ test('editable context menu follows T3 Code / OpenCode Cut-Copy-Paste-SelectAll 
     assert.equal(byId(ro, 'edit-cut').disabled, true)
     assert.equal(byId(ro, 'edit-copy').disabled, false)
     assert.equal(byId(ro, 'edit-paste').disabled, true)
+    assert.equal(byId(ro, 'edit-paste-plain').disabled, true)
     assert.equal(byId(ro, 'edit-select-all').disabled, false)
 })
 

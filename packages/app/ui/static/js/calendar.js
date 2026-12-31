@@ -147,11 +147,35 @@ async function readRange(params) {
 }
 
 // ── the frame ──
-export async function open(given) {
+function armTimers() {
+    clearInterval(clock)
+    clock = setInterval(() => { if (app.view === 'calendar') nowLine(); else clearInterval(clock) }, 30000)
+    clearInterval(reloading)
+    reloading = setInterval(() => {
+        if (app.view !== 'calendar') return clearInterval(reloading)
+        if (!pop && !dragging && !dialogOpen() && !document.hidden) load(true)
+    }, 30000)
+}
+
+export async function open(given, { force = false } = {}) {
     app = given
-    ++loadVersion; query = ''
     const host = $('.pc')
+    const alreadyMounted = !force && host && host.dataset?.mounted === '1' && host.querySelector('.pc-body')
+    if (alreadyMounted) {
+        if (calendarFor !== app.identity.id) {
+            selectSource(app.identity.id)
+            calendarFor = app.identity.id
+        }
+        armTimers()
+        updatePicker()
+        if (query) await search()
+        else await load(true)
+        budget()
+        return
+    }
+    ++loadVersion; query = ''; found = null
     host.innerHTML = frameHtml()
+    host.dataset.mounted = '1'
     wireFrame(host)
     await load()
     budget()
@@ -214,8 +238,7 @@ function wireFrame(host) {
         if (app.view === 'calendar' && col && !pop && !dragging && laneCapacity(col.clientWidth, view) !== gridCapacity) draw()
     })
     resizing.observe(body)
-    clearInterval(clock); clock = setInterval(() => { if (app.view === 'calendar') nowLine(); else clearInterval(clock) }, 30000)
-    clearInterval(reloading); reloading = setInterval(() => { if (app.view !== 'calendar') return clearInterval(reloading); if (!pop && !dragging && !dialogOpen() && !document.hidden) load(true) }, 30000)
+    armTimers()
 }
 
 export async function load(quiet = false) {

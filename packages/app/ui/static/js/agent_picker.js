@@ -1,17 +1,21 @@
 import { esc, tt } from './i18n.js'
-import { overlayHost } from './ui.js'
+import { overlayHost, menuOpen } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 import { matchingRows, pickerRows } from './shell_logic.js'
 import { modelLabel } from './models.js'
+import { isStarted as keysStarted } from './keys.js'
 
 let active
-export function closeAgentPicker() {
-    if (!active) return
-    active.controller.abort()
-    active.anchor.setAttribute('aria-expanded', 'false')
-    active.pop.remove()
+export function closeAgentPicker(refocus = false) {
+    if (!active) return false
+    const { controller, anchor, pop } = active
     active = null
+    controller.abort()
+    anchor.setAttribute('aria-expanded', 'false')
+    pop.remove()
+    if (refocus && anchor && (typeof document.contains !== 'function' || document.contains(anchor))) anchor.focus()
+    return true
 }
 
 function content(row, size) {
@@ -111,7 +115,10 @@ export function mountPicker(slot, app, { calendar = false, selected = app.identi
                 el.focus()
                 el.scrollIntoView?.({ block: 'nearest' })
             }
-            if (e.key === 'Escape') { closeAgentPicker(); anchor.focus() }
+            if (e.key === 'Escape') {
+                if (menuOpen() || keysStarted()) return
+                closeAgentPicker(true)
+            }
             else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 const next = e.key === 'ArrowDown' ? index + 1 : index < 0 ? opts.length - 1 : index - 1
                 const target = opts[next]

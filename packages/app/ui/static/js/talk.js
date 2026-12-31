@@ -11,7 +11,7 @@ import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
 import { renderMarkdown } from './markdown.js'
 import { capture, connect } from './capture.js'
-import { drop, keysOf } from './keys.js'
+import { drop, keysOf, isStarted as keysStarted } from './keys.js'
 import { REACTIONS, WAVE, isWave, isSticker, stickerFile, filePayload, pickExpression, mergedText, forwardDialog } from './talk_extras.js'
 import { renderAttachments, isImageAttachment, attachmentUrl } from './attachments.js'
 import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrigger, mentionCandidates } from './commons.js'
@@ -625,7 +625,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     input.onkeydown = e => {
         if (e.isComposing) return
         if (mention) {
-            if (e.key === 'Escape') { e.preventDefault(); hideMentions(); return }
+            if (e.key === 'Escape') {
+                if (menuOpen()) return
+                e.preventDefault()
+                e.stopPropagation()
+                hideMentions()
+                return
+            }
             if (e.key === 'Tab' || e.key === 'Enter') { e.preventDefault(); choose(mention.index); return }
             if (['ArrowDown','ArrowUp'].includes(e.key)) {
                 e.preventDefault()
@@ -765,7 +771,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             if (!menuOpen() && !dialogOpen() && !drawer.contains(e.target) && !detail.contains(e.target)) openDetails(false)
         }, options)
         document.addEventListener('keydown', e => {
-            if (e.key !== 'Escape' || e.isComposing || menuOpen() || dialogOpen()) return
+            if (e.key !== 'Escape' || e.isComposing || menuOpen() || dialogOpen() || keysStarted()) return
             e.preventDefault()
             e.stopPropagation()
             openDetails(false)
@@ -871,7 +877,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const row = e.target.closest('.tk-thread')
         const node = e.target.closest('.tk-entry')
         const sender = e.target.closest('[data-sender]')?.dataset.sender
-        if (e.target.closest('[data-act], a, img[data-att-img]')) return
+        if (e.target.closest('[data-act], a, img[data-att-img], .cb, pre code')) return
         if (node && picked) return
         const m = node && current.messages.find(m => m.id === node.dataset.message)
         const items = row ? threadActions(threads.get(row.dataset.tkKey)) :
@@ -1007,9 +1013,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             togglePicked(id)
             return [...rows.children].find(x => x.dataset.message === id)?.focus()
         }
-        if (e.key !== 'Escape' || e.defaultPrevented) return
-        if (picked) { e.preventDefault(); return pick(null) }
-        if (current?.quote) { e.preventDefault(); current.quote = null; return composeUI() }
     })
     return {
         refresh, openDirect, screenshot, pause:stream.pause,
@@ -1023,7 +1026,41 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             if (!t) return
             search.value = ''
             await select(t)
-            await locate(t, m => hit.room ? m.id === hit.id : m.seq === hit.seq)
+            if (hit.room ? hit.id != null : hit.seq != null) {
+                await locate(t, m => hit.room ? m.id === hit.id : m.seq === hit.seq)
+            }
+        },
+        stepThread(delta = 1) {
+            const all = visibleThreads([...threads.values()], search.value)
+            if (!all.length) return false
+            const curIdx = all.indexOf(current)
+            const nextIdx = curIdx < 0
+                ? (delta > 0 ? 0 : all.length - 1)
+                : (curIdx + delta + all.length) % all.length
+            const target = all[nextIdx]
+            if (!target || target === current) return false
+            select(target)
+            showCurrent()
+            return true
+        },
+        openFind() {
+            if (current) {
+                searchHistory(current)
+                return true
+            }
+            if (search) {
+                search.focus()
+                search.select?.()
+                return true
+            }
+            return false
+        },
+        escape() {
+            if (mention) { hideMentions(); return true }
+            if (picked) { pick(null); return true }
+            if (current?.quote) { current.quote = null; composeUI(); return true }
+            if (!drawer.hidden) { openDetails(false); detail.focus(); return true }
+            return false
         },
         nextUnread() {
             const all = visibleThreads([...threads.values()])
