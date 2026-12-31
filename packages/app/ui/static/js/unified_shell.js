@@ -1,8 +1,11 @@
 import { tt, language, sectionName } from './i18n.js'
-import { menu, ic } from './ui.js'
+import { menu, ic, toast } from './ui.js'
 import { icon } from './icons.js'
 import { sashHtml } from './sash.js'
-import { keysOf } from './keys.js'
+import { drop, keysOf } from './keys.js'
+import { prefs } from './prefs.js'
+import { capture, connect, resolveCaptureTarget } from './capture.js'
+import * as composer from './composer.js'
 import { mountPicker, closeAgentPicker } from './agent_picker.js'
 import { mountTalk } from './talk.js'
 import { mountMoments } from './moments.js'
@@ -152,6 +155,51 @@ export function mountUnifiedShell(app, first = 'messages') {
         root.classList.remove('side-open')
         app.openCustomizations(next)
     }
+    const CAPTURE_HIDE_MAIN_KEY = 'capture.hideMain'
+    let shortcutRefusedNotified = false
+    function screenshot() {
+        const target = resolveCaptureTarget({
+            page: current(),
+            focused: typeof document.hasFocus === 'function' ? document.hasFocus() : true,
+            hidden: !!document.hidden,
+            hasTalkThread: Boolean(talk.hasThread?.()),
+            canWorkAttach: composer.canAttach(app),
+        })
+        const insert = target === 'talk'
+            ? (file => talk.attachScreenshot(file))
+            : target === 'work'
+                ? (file => composer.attachFiles(app, [file]))
+                : undefined
+        return capture({ insert, hideMain: Boolean(prefs.get(CAPTURE_HIDE_MAIN_KEY, false)) })
+    }
+    function captureMenu(anchor, point = null) {
+        const hideMain = Boolean(prefs.get(CAPTURE_HIDE_MAIN_KEY, false))
+        menu(anchor, [
+            {
+                label: tt('截图', 'Screenshot'),
+                icon: 'cut',
+                keys: keysOf('capture'),
+                run: () => screenshot(),
+            },
+            '-',
+            {
+                label: tt('截图时隐藏主窗口', 'Hide main window when capturing'),
+                checked: hideMain,
+                run: () => {
+                    prefs.set(CAPTURE_HIDE_MAIN_KEY, !hideMain)
+                },
+            },
+        ], { point, side: 'top', label: tt('截图选项', 'Screenshot options') })
+    }
+    connect(screenshot, () => {
+        drop('capture')
+        talk.setCaptureShortcutAvailable?.(false)
+        composer.setCaptureShortcutAvailable?.(false)
+        if (!shortcutRefusedNotified) {
+            shortcutRefusedNotified = true
+            toast(tt('全局截图快捷键已被占用，仍可点击工具栏截图按钮', 'Global screenshot shortcut is in use; use the toolbar button instead'))
+        }
+    })
     app.refreshShell = sync
     app.shell = {
         show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, inbox: rail.inbox,
@@ -170,7 +218,7 @@ export function mountUnifiedShell(app, first = 'messages') {
         escapeMessages: talk.escape,
         escapeMoments: feed.escape,
         closeFloat: () => Boolean(closeAgentPicker(true) || rail.close(true)),
-        openWork, screenshot: talk.screenshot,
+        openWork, screenshot, captureMenu,
         openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },
         // Two answers of the host's pulse. No `before`: the first one, or (`all`) the first after a gap.
         changed(now, before, all = false) {

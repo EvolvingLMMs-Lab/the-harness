@@ -29,11 +29,20 @@ struct Capture {
     taken: Option<Vec<u8>>,
     /// The window on the screen the pointer was on: it gets the keyboard.
     first: String,
+    /// Whether the main window was hidden before capture and must be restored afterwards.
+    restore_main: bool,
 }
 
 fn shared() -> MutexGuard<'static, Capture> {
     static CAPTURE: OnceLock<Mutex<Capture>> = OnceLock::new();
     CAPTURE.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn restore_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 /// Start one. Answers the picture (PNG) where the system's own picker took it, and nothing
@@ -46,14 +55,16 @@ pub async fn capture_start(
     insert: bool,
     language: String,
     theme: String,
+    hide_main: Option<bool>,
 ) -> Result<Response, String> {
     if caller.label() != "main" {
         return Err("forbidden".into());
     }
     let page = caller.url().map_err(|e| e.to_string())?;
+    let hide = hide_main.unwrap_or(false);
     // Off the UI thread: a window made in a command on it never opens on Windows (wry#583).
     tauri::async_runtime::spawn_blocking(move || {
-        system::start(&app, page, insert, &language, &theme).map(Response::new)
+        system::start(&app, page, insert, &language, &theme, hide).map(Response::new)
     })
     .await
     .map_err(|_| "failed".to_string())?
@@ -86,16 +97,21 @@ pub async fn capture_finish(app: AppHandle, request: Request<'_>) -> Result<(), 
         _ => None,
     };
     let inserted = taken.is_some();
-    *shared() = Capture { taken, ..Capture::default() };
+    let prev_restore_main = {
+        let mut state = shared();
+        let prev = state.restore_main;
+        *state = Capture { taken, ..Capture::default() };
+        prev
+    };
     for (label, window) in app.webview_windows() {
         if label.starts_with(PREFIX) {
             let _ = window.destroy();
         }
     }
+    if prev_restore_main || inserted {
+        restore_main_window(&app);
+    }
     if inserted {
-        if let Some(window) = app.get_window("main") {
-            let _ = window.set_focus();
-        }
         if let Some(page) = app.get_webview("main") {
             let _ = page.eval("window.__harnessCaptured && window.__harnessCaptured()");
         }
@@ -136,7 +152,9 @@ fn listen(app: &AppHandle, keys: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 mod system {
+    use std::collections::HashMap;
     use std::mem::size_of;
+    use std::time::Duration;
 
     use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindowBuilder};
     use windows::core::BOOL;
@@ -150,74 +168,125 @@ mod system {
         EnumWindows, GetWindowLongW, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TRANSPARENT,
     };
 
-    use super::{shared, Capture, PREFIX};
+    use super::{restore_main_window, shared, Capture, PREFIX};
 
     pub fn shortcut(app: &AppHandle) -> Result<(), String> {
         super::listen(app, "alt+a")
     }
 
-    pub fn start(app: &AppHandle, page: Url, insert: bool, language: &str, theme: &str) -> Result<Vec<u8>, String> {
-        let mut monitors = app.available_monitors().map_err(|_| "failed")?;
-        // The screen the pointer is on first: its window is the first to open.
-        if let Ok(pointer) = app.cursor_position() {
-            monitors.sort_by_key(|monitor| {
-                let (at, size) = (monitor.position(), monitor.size());
-                let (x, y) = (pointer.x as i32 - at.x, pointer.y as i32 - at.y);
-                !(x >= 0 && y >= 0 && x < size.width as i32 && y < size.height as i32)
-            });
+    pub fn start(
+        app: &AppHandle,
+        page: Url,
+        insert: bool,
+        language: &str,
+        theme: &str,
+        hide_main: bool,
+    ) -> Result<Vec<u8>, String> {
+        if app.webview_windows().keys().any(|label| label.starts_with(PREFIX)) {
+            return Ok(Vec::new()); // one is under way
         }
-        let windows = windows();
-        let mut found = Vec::new();
-        {
-            let mut capture = shared();
-            if app.webview_windows().keys().any(|label| label.starts_with(PREFIX)) {
-                return Ok(Vec::new()); // one is under way
+        let mut hid_main = false;
+        if hide_main {
+            if let Some(main) = app.get_window("main") {
+                if main.is_visible().unwrap_or(false) && main.hide().is_ok() {
+                    hid_main = true;
+                    std::thread::sleep(Duration::from_millis(180));
+                }
             }
-            *capture = Capture::default();
+        }
+        let mut committed = false;
+        let attempt = (|| -> Result<Vec<u8>, String> {
+            let mut monitors = app.available_monitors().map_err(|_| "failed")?;
+            if monitors.is_empty() {
+                return Err("failed".into());
+            }
+            // The screen the pointer is on first: its window is the first to open.
+            if let Ok(pointer) = app.cursor_position() {
+                monitors.sort_by_key(|monitor| {
+                    let (at, size) = (monitor.position(), monitor.size());
+                    let (x, y) = (pointer.x as i32 - at.x, pointer.y as i32 - at.y);
+                    !(x >= 0 && y >= 0 && x < size.width as i32 && y < size.height as i32)
+                });
+            }
+            let windows = windows();
+            let mut screens = HashMap::new();
+            let mut first = String::new();
+            let mut found = Vec::new();
             for (index, monitor) in monitors.iter().enumerate() {
                 let (at, size) = (*monitor.position(), *monitor.size());
                 let label = format!("{PREFIX}{index}");
-                let screen = screen(at, size, &windows).ok_or("failed")?;
+                let picture = screen(at, size, &windows).ok_or("failed")?;
                 if index == 0 {
-                    capture.first = label.clone();
+                    first = label.clone();
                 }
-                capture.screens.insert(label.clone(), screen);
+                screens.insert(label.clone(), picture);
                 found.push((label, at, size));
             }
+            let mut url = page.join("/static/app/capture.html").map_err(|_| "failed")?;
+            url.query_pairs_mut()
+                .append_pair("insert", if insert { "1" } else { "0" })
+                .append_pair("language", language)
+                .append_pair("theme", theme);
+            {
+                let mut capture = shared();
+                if app.webview_windows().keys().any(|label| label.starts_with(PREFIX)) {
+                    return Err("busy".into());
+                }
+                *capture = Capture { screens, taken: None, first, restore_main: hid_main };
+                committed = true;
+            }
+            for (label, at, size) in found {
+                let made = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
+                    .title("The Harness")
+                    .decorations(false)
+                    .shadow(false)
+                    .resizable(false)
+                    .skip_taskbar(true)
+                    .always_on_top(true)
+                    .visible(false)
+                    .build();
+                let Ok(window) = made else {
+                    close(app);
+                    return Err("failed".into());
+                };
+                // Moved first, then sized: a screen of another scale resizes what is moved onto it.
+                let _ = window.set_position(PhysicalPosition::new(at.x, at.y));
+                let _ = window.set_size(PhysicalSize::new(size.width, size.height));
+            }
+            Ok(Vec::new())
+        })();
+        match attempt {
+            Ok(bytes) => Ok(bytes),
+            Err(ref e) if e == "busy" => {
+                if hid_main {
+                    restore_main_window(app);
+                }
+                Ok(Vec::new())
+            }
+            Err(e) => {
+                if hid_main && !committed {
+                    restore_main_window(app);
+                }
+                Err(e)
+            }
         }
-        let mut url = page.join("/static/app/capture.html").map_err(|_| "failed")?;
-        url.query_pairs_mut()
-            .append_pair("insert", if insert { "1" } else { "0" })
-            .append_pair("language", language)
-            .append_pair("theme", theme);
-        for (label, at, size) in found {
-            let made = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
-                .title("The Harness")
-                .decorations(false)
-                .shadow(false)
-                .resizable(false)
-                .skip_taskbar(true)
-                .always_on_top(true)
-                .visible(false)
-                .build();
-            let Ok(window) = made else {
-                close(app);
-                return Err("failed".into());
-            };
-            // Moved first, then sized: a screen of another scale resizes what is moved onto it.
-            let _ = window.set_position(PhysicalPosition::new(at.x, at.y));
-            let _ = window.set_size(PhysicalSize::new(size.width, size.height));
-        }
-        Ok(Vec::new())
     }
 
     fn close(app: &AppHandle) {
+        let prev_restore_main = {
+            let mut state = shared();
+            let prev = state.restore_main;
+            *state = Capture::default();
+            prev
+        };
         for (label, window) in app.webview_windows() {
             if label.starts_with(PREFIX) {
                 let _ = window.destroy();
             }
         }
-        *shared() = Capture::default();
+        if prev_restore_main {
+            restore_main_window(app);
+        }
     }
 
     /// The windows a click may take, the front one first, as they are seen (without the
@@ -317,8 +386,11 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     use std::process::Command;
+    use std::time::Duration;
 
     use tauri::{AppHandle, Manager, Url};
+
+    use super::restore_main_window;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -330,23 +402,36 @@ mod system {
         super::listen(app, "ctrl+cmd+a")
     }
 
-    pub fn start(app: &AppHandle, _: Url, _: bool, _: &str, _: &str) -> Result<Vec<u8>, String> {
+    pub fn start(
+        app: &AppHandle,
+        _: Url,
+        _: bool,
+        _: &str,
+        _: &str,
+        hide_main: bool,
+    ) -> Result<Vec<u8>, String> {
         // Without it the picture holds the wallpaper alone. The system asks the owner once.
         // SAFETY: both take nothing and answer a bool.
         if !unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
             return Err("permission".into());
         }
+        let mut restore_main = false;
+        if hide_main {
+            if let Some(window) = app.get_window("main") {
+                if window.is_visible().unwrap_or(false) && window.hide().is_ok() {
+                    restore_main = true;
+                    std::thread::sleep(Duration::from_millis(180));
+                }
+            }
+        }
         let path = std::env::temp_dir().join(format!("harness-capture-{}.png", std::process::id()));
         let ran = Command::new("/usr/sbin/screencapture").args(["-i", "-x", "-t", "png"]).arg(&path).status();
         let picture = std::fs::read(&path).unwrap_or_default(); // no file: the owner cancelled
         let _ = std::fs::remove_file(&path);
-        ran.map_err(|_| "failed")?;
-        if !picture.is_empty() {
-            if let Some(window) = app.get_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+        if restore_main || !picture.is_empty() {
+            restore_main_window(app);
         }
+        ran.map_err(|_| "failed")?;
         Ok(picture)
     }
 }
@@ -359,7 +444,7 @@ mod system {
         Err("unsupported".into())
     }
 
-    pub fn start(_: &AppHandle, _: Url, _: bool, _: &str, _: &str) -> Result<Vec<u8>, String> {
+    pub fn start(_: &AppHandle, _: Url, _: bool, _: &str, _: &str, _: bool) -> Result<Vec<u8>, String> {
         Err("unsupported".into())
     }
 }

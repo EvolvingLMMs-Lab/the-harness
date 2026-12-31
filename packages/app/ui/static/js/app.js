@@ -1667,6 +1667,7 @@ function actions() {
     on('starter', (n) => composer.send(app, n.dataset.arg))
     on('turn-stop', () => composer.stop(app))
     on('attach', () => composer.attachPick())
+    on('capture', () => app.shell?.screenshot?.())
     on('attach-remove', (n) => composer.attachRemove(app, +n.dataset.arg))
     on('attach-retry', (n) => composer.attachRetry(app, +n.dataset.arg))
     on('queue-toggle', () => composer.queueToggle(app))
