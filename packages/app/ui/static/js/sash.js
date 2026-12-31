@@ -1,6 +1,6 @@
-// Resizable sashes between workbench regions: the unified primary left rail (shared by the
-// main sidebar and Settings nav), the right side panel, the bottom terminal drawer, the
-// Calendar secondary rail, and the Customizations split list (Skills, Rules, Memory, Tree).
+// Resizable sashes between workbench regions: the unified primary left rail (shared across
+// Messages, Workspace, Calendar, Customize, and Settings nav), the right side panel, the
+// bottom terminal drawer, and the Customizations split list (Skills, Rules, Memory, Tree).
 import { tt } from './i18n.js'
 import { prefs } from './prefs.js'
 
@@ -8,8 +8,21 @@ export const PARTS = {
     side: { axis: 'x', base: 232, min: 180, max: 440, grows: 1, of: '.pg-settings.open nav, .pg-side, .msg-side, .cust-nav-col, .pc-left', zh: '侧边栏', en: 'the sidebar' },
     panel: { axis: 'x', base: 540, min: 360, max: 1100, grows: -1, of: '.pg-panel', zh: '右侧边栏', en: 'the right side panel' },
     terminal: { axis: 'y', base: 240, min: 140, max: 620, grows: -1, of: '.pg-term-drawer', zh: '终端高度', en: 'the terminal height' },
-    calendar: { axis: 'x', base: 204, min: 170, max: 440, grows: 1, of: '.pc-left', zh: '日历左栏', en: "the calendar's left column" },
     custom: { axis: 'x', base: 280, min: 200, max: 560, grows: 1, of: '.cu-left', zh: '自定义左栏', en: 'the customizations list' },
+}
+
+export function defaultSize(part) {
+    const p = PARTS[part]
+    if (!p) return 0
+    if (part === 'side') {
+        if (typeof getComputedStyle === 'function' && typeof document !== 'undefined' && document.documentElement) {
+            const raw = getComputedStyle(document.documentElement).getPropertyValue('--side-width')
+            const parsed = parseFloat(raw)
+            if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed)
+        }
+        if (typeof innerWidth === 'number' && innerWidth <= 1020) return 204
+    }
+    return p.base
 }
 
 function activePart(s) {
@@ -71,7 +84,7 @@ export function limit(part, sashEl = null) {
     }
     const inSettings = !!(node && node.closest && node.closest('.pg-settings.open'))
     const others = part === 'side' ? (inSettings ? 0 : rect('.pg-panel')) : part === 'panel' ? rect('.pg-side') : 0
-    const all = (inSettings || part === 'calendar' || part === 'custom') && node && node.parentElement
+    const all = (inSettings || part === 'custom') && node && node.parentElement
         ? node.parentElement.getBoundingClientRect().width
         : innerWidth - (part === 'side' || part === 'panel' ? rect('.pg-rail') : 0)
     const room = part === 'custom' ? Math.min(ROOM_X, Math.floor(all * 0.4)) : ROOM_X
@@ -86,13 +99,14 @@ function now(part, sashEl = null) {
         const r = node.getBoundingClientRect()
         return p.axis === 'y' ? r.height : r.width
     }
-    return prefs.get(`layout.${part}`, p.base)
+    return prefs.get(`layout.${part}`, defaultSize(part))
 }
 
 function keep(part, size) {
     set(part, size)
     prefs.set(`layout.${part}`, size)
-    for (const s of document.querySelectorAll(`.sash[data-sash="${part}"]`)) s.setAttribute('aria-valuenow', size === null ? PARTS[part].base : size)
+    const value = size === null ? defaultSize(part) : size
+    for (const s of document.querySelectorAll(`.sash[data-sash="${part}"]`)) s.setAttribute('aria-valuenow', value)
     dispatchEvent(new Event('resize'))
 }
 

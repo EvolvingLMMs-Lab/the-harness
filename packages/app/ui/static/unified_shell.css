@@ -252,6 +252,7 @@
     display: flex;
     flex-direction: column;
     padding: 7px 8px 10px;
+    overflow: hidden;
 }
 .app[data-unified-page="work"] .pg-side .pg-top { margin-bottom: 7px; }
 .app[data-unified-page="work"] .pg-side .pg-top .inbox-btn,
@@ -378,6 +379,7 @@
 .us-agent-list {
     max-height: min(300px, 46vh);
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 5px;
     display: flex;
     flex-direction: column;
@@ -385,6 +387,7 @@
 }
 .us-agent-opt {
     width: 100%;
+    min-width: 0;
     border: 0;
     border-radius: var(--r-sm);
     padding: 6px 8px;
@@ -433,6 +436,8 @@
     flex-direction: column;
     padding: 10px 8px;
     gap: 8px;
+    min-height: 0;
+    overflow: hidden;
 }
 .cust-nav-head {
     display: flex;
@@ -465,8 +470,22 @@
     margin: 0;
 }
 .app[data-unified-page] .pc-main { background: var(--ar-surface); margin-left:0 !important; }
-.app[data-unified-page] .pc-left { display:flex; padding:10px 8px; min-height:0; }
-.app[data-unified-page] .pc-left .pc-agent-slot { position:sticky; bottom:0; background:var(--ar-surface); }
+.app[data-unified-page] .pc-left {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 8px;
+    min-height: 0;
+    overflow: hidden;
+}
+.pc-left-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
 .app[data-unified-page] .pc > .cu-head,
 .app.side-hidden .pc-main > .sash[data-sash="side"],
 .app .us-page .cust-stage:not([data-tab="tree"]) .pg-custom,

@@ -59,7 +59,7 @@ globalThis.document = {
     },
 }
 
-const { PARTS, activeNode, limit, sashHtml, start } = await import('./sash.js')
+const { PARTS, activeNode, defaultSize, limit, sashHtml, start } = await import('./sash.js')
 const { prefs } = await import('./prefs.js')
 
 function emitDoc(type, ev) {
@@ -93,11 +93,15 @@ function makeSash(part, sibling) {
 
 start()
 
-test('primary left rail has a single shared sash part (no separate settings width)', () => {
+test('primary left rail has a single shared sash part (no separate settings or calendar width)', () => {
     assert.ok(PARTS.side)
     assert.equal('settings' in PARTS, false)
+    assert.equal('calendar' in PARTS, false)
     assert.match(PARTS.side.of, /\.pg-settings\.open nav/)
     assert.match(PARTS.side.of, /\.pg-side/)
+    assert.match(PARTS.side.of, /\.msg-side/)
+    assert.match(PARTS.side.of, /\.pc-left/)
+    assert.match(PARTS.side.of, /\.cust-nav-col/)
     assert.match(sashHtml('side'), /data-sash="side"/)
 })
 
@@ -155,8 +159,13 @@ test('CSS & JS layout primitives enforce single source of truth across views', (
         assert.ok(tokens.includes(token), `tokens.css missing ${token}`)
     }
 
-    // Main sidebar and Settings nav share the exact same width & horizontal padding rule; --w-settings is gone.
+    // Main sidebar and Settings nav share the exact same width & horizontal padding rule; --w-settings and --w-calendar are gone.
     assert.equal(css.includes('--w-settings'), false, 'app.css must not keep a separate --w-settings width')
+    assert.equal(css.includes('--w-calendar'), false, 'app.css must not keep a separate --w-calendar width')
+    assert.match(css, /\.pc-left\s*\{[^}]*width:\s*var\(--w-side,\s*var\(--side-width,\s*232px\)\)/)
+    const shellCss = readFileSync(new URL('../unified_shell.css', import.meta.url), 'utf8')
+    assert.match(shellCss, /\.pc-left-scroll\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;/)
+    assert.doesNotMatch(shellCss, /\.pc-agent-slot\s*\{[^}]*position:\s*sticky/)
     assert.match(css, /\.pg-side,\s*\.pg-settings nav\s*\{[^}]*width:\s*var\(--w-side,\s*var\(--side-width,\s*232px\)\)/)
     assert.match(css, /\.pg-side,\s*\.pg-settings nav\s*\{[^}]*padding:\s*6px var\(--side-pad-x,\s*8px\) 10px/)
 
@@ -215,4 +224,86 @@ test('customizations split sash resizes --w-custom, persists layout.custom, and 
     assert.equal(cssVars.has('--w-custom'), false)
     assert.equal(prefs.get('layout.custom', 'missing'), 'missing')
     assert.equal(customSash.getAttribute('aria-valuenow'), String(PARTS.custom.base))
+})
+
+test('A2.2: 4 level-2 pages sync layout.side, enforce >=400px stage at 1440/960, and reset aria-valuenow to 204 at <=1020px', () => {
+    store.clear()
+    cssVars.clear()
+    const rail = makeNode({ width: 60, visible: true, selectorMatches: ['.pg-rail'] })
+    const msgSide = makeNode({ width: 232, visible: true, selectorMatches: ['.msg-side'] })
+    const workSide = makeNode({ width: 232, visible: false, selectorMatches: ['.pg-side'] })
+    const calSide = makeNode({ width: 232, visible: false, selectorMatches: ['.pc-left'] })
+    const custSide = makeNode({ width: 232, visible: false, selectorMatches: ['.cust-nav-col'] })
+    const msgSash = makeSash('side', msgSide)
+    const workSash = makeSash('side', workSide)
+    const calSash = makeSash('side', calSide)
+    const custSash = makeSash('side', custSide)
+    msgSash.closest = (sel) => (sel === '.sash' ? msgSash : null)
+
+    domQuery = (sel) => {
+        if (sel === PARTS.side.of) return [msgSide, workSide, calSide, custSide]
+        if (sel === '.pg-rail') return [rail]
+        if (sel === '.sash[data-sash="side"]') return [msgSash, workSash, calSash, custSash]
+        return []
+    }
+
+    const prevW = globalThis.innerWidth
+    const prevGCS = globalThis.getComputedStyle
+    try {
+        // 1440 viewport: rail 60 + max side 440 => stage 940 >= 400
+        globalThis.innerWidth = 1440
+        assert.equal(limit('side', msgSash), 440)
+        assert.ok(1440 - 60 - limit('side', msgSash) >= 400)
+
+        // 960 viewport: rail 60 + max side 440 => stage 460 >= 400
+        globalThis.innerWidth = 960
+        assert.equal(limit('side', msgSash), 440)
+        assert.ok(960 - 60 - limit('side', msgSash) >= 400)
+
+        // Tighter viewport (780): rail 60 + side 320 => stage exactly 400
+        globalThis.innerWidth = 780
+        assert.equal(limit('side', msgSash), 320)
+        assert.equal(780 - 60 - limit('side', msgSash), 400)
+
+        // Dragging on Messages syncs all 4 pages via --w-side and layout.side
+        globalThis.innerWidth = 1440
+        emitDoc('pointerdown', { target: msgSash, button: 0, clientX: 232, pointerId: 3, preventDefault() {} })
+        emitDoc('pointermove', { clientX: 292 })
+        emitDoc('pointerup', {})
+        assert.equal(cssVars.get('--w-side'), '292px')
+        assert.equal(prefs.get('layout.side', null), 292)
+        for (const s of [msgSash, workSash, calSash, custSash]) {
+            assert.equal(s.getAttribute('aria-valuenow'), '292')
+        }
+
+        // Narrow viewport (960px) with computed --side-width: 204px: double-click resets aria-valuenow to 204
+        globalThis.innerWidth = 960
+        globalThis.getComputedStyle = () => ({ getPropertyValue: (k) => (k === '--side-width' ? ' 204px ' : '') })
+        assert.equal(defaultSize('side'), 204)
+        emitDoc('dblclick', { target: msgSash })
+        assert.equal(cssVars.has('--w-side'), false)
+        assert.equal(prefs.get('layout.side', 'missing'), 'missing')
+        for (const s of [msgSash, workSash, calSash, custSash]) {
+            assert.equal(s.getAttribute('aria-valuenow'), '204')
+        }
+
+        // Narrow viewport fallback without getComputedStyle still reports 204 on Enter reset
+        delete globalThis.getComputedStyle
+        emitDoc('keydown', { target: msgSash, key: 'Enter', preventDefault() {} })
+        assert.equal(defaultSize('side'), 204)
+        assert.equal(msgSash.getAttribute('aria-valuenow'), '204')
+
+        // Desktop viewport (1440px) resets aria-valuenow back to 232
+        globalThis.innerWidth = 1440
+        globalThis.getComputedStyle = () => ({ getPropertyValue: (k) => (k === '--side-width' ? '232px' : '') })
+        emitDoc('dblclick', { target: msgSash })
+        assert.equal(defaultSize('side'), 232)
+        for (const s of [msgSash, workSash, calSash, custSash]) {
+            assert.equal(s.getAttribute('aria-valuenow'), '232')
+        }
+    } finally {
+        globalThis.innerWidth = prevW
+        if (prevGCS === undefined) delete globalThis.getComputedStyle
+        else globalThis.getComputedStyle = prevGCS
+    }
 })

@@ -143,7 +143,7 @@ async function readRange(params) {
         const names = result.unavailable.join(tt('、', ', '))
         return { error: tt(`无法加载日历：${names}`, `Could not load calendars: ${names}`) }
     }
-    return { entries: calendarScope(result.entries, source === null) }
+    return { entries: calendarScope(result.entries, source === null, app.me?.participant_id) }
 }
 
 // ── the frame ──
@@ -160,12 +160,15 @@ export async function open(given) {
 export function frameHtml() {
     return `${pageHeader(tt('日历', 'Calendar'))}
 <div class="pc-main">
-  <div class="pc-left"><button type="button" class="pc-create" data-act="cal-create" data-tip="${tt('新建', 'Create')}" data-keys="C">${icon('plus', 14)}<span>${tt('创建', 'Create')}</span></button>
-    <div class="pc-mini"></div>
-    <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
-      ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
-        .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
-    <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
+  <div class="pc-left">
+    <div class="pc-left-scroll">
+      <button type="button" class="pc-create" data-act="cal-create" data-tip="${tt('新建', 'Create')}" data-keys="C">${icon('plus', 14)}<span>${tt('创建', 'Create')}</span></button>
+      <div class="pc-mini"></div>
+      <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
+        ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
+          .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
+      <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
+    </div>
     <div class="pc-agent-slot"></div>
   </div>
   ${sashHtml('side')}
