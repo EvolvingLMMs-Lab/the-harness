@@ -1821,6 +1821,11 @@ const PLATFORM_EVENT_TYPES = [
     'group.updated',
     'group.member.joined',
     'group.member.left',
+    'moments.post.created',
+    'moments.post.deleted',
+    'moments.liked',
+    'moments.comment.created',
+    'moments.comment.deleted',
 ]
 
 function stopPlatformEvents() {
@@ -1837,7 +1842,7 @@ function startPlatformEvents() {
     stopPlatformEvents()
     let es
     try {
-        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval,system,talk,group' })
+        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval,system,talk,group,moments' })
     } catch {
         return
     }

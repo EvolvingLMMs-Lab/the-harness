@@ -9,6 +9,7 @@
     overflow-y: auto;
     scrollbar-gutter: stable both-edges;
     overscroll-behavior: contain;
+    border-radius: 0;
     background: var(--ar-surface);
     color: var(--ar-fg);
 }
@@ -191,7 +192,7 @@
 .mom-actions { display: flex; gap: 18px; margin-top: 8px; color: var(--ar-dim); font-size: var(--fs-12); }
 .mom-canvas .mom-actions button { display: inline-flex; gap: 5px; align-items: center; min-height: 24px; min-width: 24px; }
 .mom-canvas .mom-actions [data-direct] { margin-left: auto; color: var(--ar-muted); }
-.mom-canvas .mom-actions [aria-pressed=true] { color: #e95771; }
+.mom-canvas .mom-actions [aria-pressed=true] { color: var(--ar-outcome-failed); }
 .mom-actions [aria-pressed=true] svg { fill: currentColor; }
 .mom-canvas :is(.mom-actions, .mom-author-bar, .mom-content > header, .mom-unread-strip) button:hover,
 .mom-canvas .mom-prompt:hover { color: var(--ar-accent); }

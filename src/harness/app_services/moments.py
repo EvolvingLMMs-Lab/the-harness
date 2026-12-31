@@ -283,10 +283,13 @@ class MomentsService:
         comment_rows = conn.execute(
             "SELECT c.comment_id, c.moment_id, c.author_id, c.text, c.created_at "
             "FROM moment_comments c JOIN moments m ON m.moment_id = c.moment_id "
-            "WHERE m.author_id = ? AND m.deleted_at IS NULL AND c.deleted_at IS NULL "
+            "WHERE (m.author_id = ? OR EXISTS ("
+            "SELECT 1 FROM moment_comments parent "
+            "WHERE parent.comment_id = c.reply_to_id AND parent.author_id = ? AND parent.deleted_at IS NULL"
+            ")) AND m.deleted_at IS NULL AND c.deleted_at IS NULL "
             "AND c.author_id != ? AND c.created_at > ? "
             "ORDER BY c.created_at DESC LIMIT 50",
-            (viewer_id, viewer_id, since),
+            (viewer_id, viewer_id, viewer_id, since),
         ).fetchall()
         for r in comment_rows:
             out.append({
