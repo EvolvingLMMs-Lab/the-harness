@@ -121,19 +121,317 @@ export function groupMessages(data, room) {
 }
 
 export function visibleThreads(threads, search = '') {
-    const q = search.trim().toLowerCase()
+    const q = String(search || '').trim().toLowerCase()
     return threads.filter(t => q
-        ? [t.name, t.id, t.draft, t.preview].some(s => String(s || '').toLowerCase().includes(q))
-        : !t.hidden).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
+        ? [t.name, t.id, t.threadId, t.peerId, t.draft, t.preview].some(s => String(s || '').toLowerCase().includes(q))
+        : !t.hidden).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)
+            || (Number(b.updated_ts ?? b.time ?? 0) - Number(a.updated_ts ?? a.time ?? 0)))
 }
 
 export function unread(t) {
-    if (t.flagged) return Math.max(1, t.unread)
-    return t.unread
+    const base = Number(t?.unread || 0)
+    if (t?.marked_unread || t?.flagged) return Math.max(1, base)
+    return base
 }
 
 export function unreadTotal(threads) {
     return threads.reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)), 0)
+}
+
+const DEFAULT_TT = (zh) => zh
+const WAVE_TEXTS = new Set(['👋 向你挥了挥手', '👋 拍了拍你'])
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic|heif)$/i
+
+function isStickerAttachment(att) {
+    if (!att || typeof att !== 'object') return false
+    const name = String(att.name || att.file_name || '')
+    return name.startsWith('sticker-') && /\.webp$/i.test(name)
+}
+
+function isImageAttachmentMeta(att) {
+    if (!att || typeof att !== 'object') return false
+    const mime = String(att.mime || att.type || '')
+    if (mime.startsWith('image/')) return true
+    const name = String(att.name || att.file_name || '')
+    return IMAGE_EXT_RE.test(name)
+}
+
+export function formatLastMessagePreview(lastMsg, { nameOf, isGroup = false, myId = '', tt = DEFAULT_TT } = {}) {
+    if (!lastMsg || typeof lastMsg !== 'object') return ''
+    const kind = String(lastMsg.kind || '').toLowerCase()
+    if (lastMsg.recalled || kind === 'recalled') {
+        return tt('已撤回一条消息', 'Recalled a message')
+    }
+    const rawText = String(lastMsg.text || '')
+    const isWaveMsg = WAVE_TEXTS.has(rawText)
+    const atts = Array.isArray(lastMsg.attachments) ? lastMsg.attachments
+        : Array.isArray(lastMsg.files) ? lastMsg.files : []
+    const plainText = plain(rawText)
+
+    let core = ''
+    if (isWaveMsg) {
+        core = rawText
+    } else if (kind === 'sticker' || Boolean(lastMsg.sticker_id) || (atts.length > 0 && isStickerAttachment(atts[0]))) {
+        core = tt('[表情]', '[Sticker]')
+    } else if (kind === 'task_ref' || Boolean(lastMsg.task_ref || lastMsg.task)) {
+        core = tt('[工作区]', '[Workspace]')
+    } else if (kind === 'image' || (atts.length > 0 && !plainText && isImageAttachmentMeta(atts[0]))) {
+        core = tt('[图片]', '[Image]')
+    } else if (kind === 'file' || (atts.length > 0 && !plainText)) {
+        core = tt('[文件]', '[File]')
+    } else if (plainText) {
+        core = plainText.slice(0, 120)
+    } else if (previewQuery('message', lastMsg)) {
+        core = tt('[共享文件]', '[Shared file]')
+    }
+
+    if (!core) return ''
+    if (isGroup && kind !== 'system' && !isWaveMsg && typeof nameOf === 'function') {
+        const senderId = String(lastMsg.sender_id ?? lastMsg.sender ?? '')
+        const isMine = lastMsg.mine === true || (Boolean(myId) && senderId === myId)
+        if (!isMine && senderId) {
+            const who = nameOf(senderId, lastMsg)
+            if (who) return `${who}${tt('：', ': ')}${core}`
+        }
+    }
+    return core
+}
+
+// Strict 1.2 §2 summary priority:
+// (1) [草稿] + draft > (2) [有人@你] (unread mention) > (3) muted unread [N条] > (4) preview.
+export function formatThreadSummary(thread, { tt = DEFAULT_TT } = {}) {
+    const t = thread || {}
+    const n = unread(t)
+    const draftRaw = String(t.draft || '')
+    const draftClean = draftRaw.replace(/\s+/g, ' ').trim()
+    const preview = String(t.preview || '')
+
+    if (draftClean) {
+        return {
+            badgeText: tt('[草稿]', '[Draft]'),
+            badgeHot: true,
+            countPrefix: '',
+            bodyText: draftClean,
+        }
+    }
+    if ((t.mention_me || t.mentioned) && n > 0) {
+        return {
+            badgeText: tt('[有人@你]', '[Mentioned]'),
+            badgeHot: true,
+            countPrefix: '',
+            bodyText: preview,
+        }
+    }
+    if (t.muted && n > 0) {
+        return {
+            badgeText: '',
+            badgeHot: false,
+            countPrefix: tt(`[${n}条]`, `[${n}]`),
+            bodyText: preview,
+        }
+    }
+    return {
+        badgeText: '',
+        badgeHot: false,
+        countPrefix: '',
+        bodyText: preview,
+    }
+}
+
+export function groupAvatarMembers(thread, myId = '') {
+    const raw = Array.isArray(thread?.memberIds) && thread.memberIds.length
+        ? thread.memberIds
+        : Array.isArray(thread?.members)
+            ? thread.members.map(m => typeof m === 'string' ? m : m?.id).filter(Boolean)
+            : []
+    const seen = new Set()
+    const result = []
+    for (const id of raw) {
+        const clean = String(id || '').trim()
+        if (!clean || (myId && clean === myId) || seen.has(clean)) continue
+        seen.add(clean)
+        result.push(clean)
+        if (result.length >= 4) break
+    }
+    if (result.length) return result
+    if (Array.isArray(thread?.messages)) {
+        for (let i = thread.messages.length - 1; i >= 0; i--) {
+            const m = thread.messages[i]
+            const sid = String(m?.sender_id ?? m?.sender ?? '').trim()
+            if (!sid || m?.mine || (myId && sid === myId) || seen.has(sid)) continue
+            seen.add(sid)
+            result.push(sid)
+            if (result.length >= 4) break
+        }
+    }
+    return result
+}
+
+export function canCreateGroup(app) {
+    if (typeof app?.hasPermission === 'function') {
+        return app.hasPermission('talk.group.create') !== false
+    }
+    if (Array.isArray(app?.me?.permissions)) {
+        return app.me.permissions.includes('talk.group.create')
+    }
+    return true
+}
+
+// Strict 1.2 §2 thread-row context menu: no dead items ("独立窗口显示", "收藏").
+export function buildThreadMenuSpec(thread, { tt = DEFAULT_TT } = {}) {
+    const t = thread || {}
+    const n = unread(t)
+    return [
+        { action: 'pin', label: t.pinned ? tt('取消置顶', 'Unpin') : tt('置顶', 'Pin') },
+        { action: n > 0 ? 'mark_read' : 'mark_unread', label: n > 0 ? tt('标为已读', 'Mark read') : tt('标为未读', 'Mark unread') },
+        { action: 'mute', label: t.muted ? tt('取消免打扰', 'Unmute notifications') : tt('消息免打扰', 'Mute notifications') },
+        '-',
+        { action: 'hide', label: tt('不显示', 'Hide') },
+        '-',
+        { action: 'delete', label: tt('删除', 'Delete'), danger: true },
+    ]
+}
+
+function presenceStatusText(presence, tt) {
+    if (!presence || typeof presence !== 'object') return ''
+    const status = String(presence.effective_status || presence.status || '').toLowerCase()
+    if (status === 'online') return tt('在线', 'Online')
+    if (status === 'focus') return tt('专注中', 'Focus')
+    if (status === 'resting') return tt('睡眠中', 'Asleep')
+    if (status === 'away') return tt('离开', 'Away')
+    if (status === 'offline') return tt('离线', 'Offline')
+    return ''
+}
+
+export function projectServerThread(row, { existing, draft, nameOf, myId = '', tt = DEFAULT_TT } = {}) {
+    const threadId = String(row?.thread_id || row?.id || '')
+    const group = String(row?.thread_type || '') === 'group'
+    const memberIds = Array.isArray(row?.members) ? row.members.map(String).filter(Boolean) : []
+    const peerId = group ? null : String(
+        row?.peer_id
+        || row?.legacy_partner_id
+        || memberIds.find(m => m !== myId)
+        || ''
+    )
+    const legacyPartnerId = row?.legacy_partner_id ? String(row.legacy_partner_id) : null
+    const legacyChatId = row?.legacy_chat_id ? String(row.legacy_chat_id) : null
+    const legacyRoomId = group && threadId.startsWith('th_commons_') ? threadId.slice('th_commons_'.length) : null
+
+    const rawTitle = String(row?.title || '').trim()
+    let name = rawTitle
+    if (group) {
+        name = rawTitle || legacyRoomId || threadId
+    } else {
+        const peerName = (typeof nameOf === 'function' && peerId ? nameOf(peerId) : '') || peerId
+        if (legacyChatId && legacyChatId !== 'main' && rawTitle && rawTitle !== peerId) {
+            name = `${peerName} · ${rawTitle}`
+        } else {
+            name = peerName || rawTitle || threadId
+        }
+    }
+
+    const updatedTs = Number(row?.updated_ts || row?.last_message?.created_at || row?.created_at || 0)
+    const lastMessage = row?.last_message && typeof row.last_message === 'object' ? row.last_message : null
+    const preview = formatLastMessagePreview(lastMessage, { nameOf, isGroup: group, myId, tt })
+    const markedUnread = Boolean(row?.marked_unread)
+    const mentionMe = Boolean(row?.mention_me)
+    const members = existing?.members?.length && group && existing.legacyRoomId
+        ? existing.members
+        : memberIds.map(id => ({ id, name: (typeof nameOf === 'function' ? nameOf(id) : '') || id }))
+
+    return {
+        ...(existing || {}),
+        key: threadId,
+        threadId,
+        id: group ? (legacyRoomId || threadId) : (legacyPartnerId || peerId || threadId),
+        chat: group ? 'main' : (legacyChatId || 'main'),
+        group,
+        name,
+        title: rawTitle,
+        peerId,
+        creatorId: String(row?.creator_id || ''),
+        legacyPartnerId,
+        legacyChatId,
+        legacyRoomId,
+        memberIds,
+        members,
+        pinned: Boolean(row?.pinned),
+        muted: Boolean(row?.muted),
+        hidden: Boolean(row?.hidden),
+        marked_unread: markedUnread,
+        flagged: markedUnread,
+        unread: Number(row?.unread || 0),
+        mention_me: mentionMe,
+        mentioned: mentionMe,
+        lastReadMsgId: row?.last_read_msg_id || null,
+        lastReadSeq: Number(row?.last_read_seq || 0),
+        lastMessage,
+        preview,
+        updated_ts: updatedTs,
+        time: updatedTs,
+        created_at: Number(row?.created_at || 0),
+        peerPresence: row?.peer_presence || null,
+        status: group ? '' : (presenceStatusText(row?.peer_presence, tt) || existing?.status || ''),
+        draft: draft !== undefined ? String(draft || '') : String(existing?.draft || ''),
+        messages: existing?.messages || [],
+        pending: existing?.pending || [],
+        files: existing?.files || [],
+        generation: existing?.generation || 0,
+        limit: existing?.limit || 100,
+    }
+}
+
+export function normalizeTalkReactions(raw) {
+    if (Array.isArray(raw)) return raw
+    if (!raw || typeof raw !== 'object') return []
+    const out = []
+    for (const [emoji, senders] of Object.entries(raw)) {
+        if (!Array.isArray(senders)) continue
+        for (const sender of senders) {
+            if (sender) out.push({ reaction: emoji, sender: String(sender) })
+        }
+    }
+    return out
+}
+
+export function projectTalkMessages(items, { myId = '', tt = DEFAULT_TT } = {}) {
+    const out = []
+    for (const m of items || []) {
+        if (!m || typeof m !== 'object') continue
+        const id = String(m.msg_id || m.id || '')
+        if (!id) continue
+        const senderId = String(m.sender_id || m.sender || '')
+        const mine = myId ? senderId === myId : senderId === 'owner'
+        const recalled = Boolean(m.recalled || m.kind === 'recalled')
+        const files = Array.isArray(m.attachments)
+            ? m.attachments.filter(f => f && (f.id || f.attachment_id)).map(f => ({
+                id: f.id || f.attachment_id,
+                name: f.name || f.file_name || f.id || f.attachment_id,
+                type: f.type || f.mime || '',
+                mime: f.mime || f.type || '',
+                size: f.size || 0,
+            }))
+            : []
+        out.push({
+            id,
+            message_id: id,
+            seq: Number.isFinite(Number(m.msg_seq)) ? Number(m.msg_seq) : undefined,
+            time: Number(m.created_at || m.ts || 0),
+            mine,
+            sender: senderId,
+            sender_id: senderId,
+            kind: recalled ? 'recalled' : String(m.kind || 'text'),
+            recalled,
+            legacy: Boolean(m.legacy),
+            text: recalled ? tt('已撤回一条消息', 'Recalled a message') : String(m.text || ''),
+            reply_to: m.reply_to_id || undefined,
+            mentions: Array.isArray(m.mentions) ? m.mentions : [],
+            files,
+            task: m.task_ref || undefined,
+            reactions: normalizeTalkReactions(m.reactions),
+        })
+    }
+    return out
 }
 
 export function newGroupPosts(messages, seen) {

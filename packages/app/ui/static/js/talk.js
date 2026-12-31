@@ -1,6 +1,6 @@
 // The owner inbox. A DM maps to exactly one identity and chat. Rooms are
 // shared Commons rooms; their presence list is not a membership ACL.
-import { agent, post } from './api.js'
+import { agent, post, talk as talkApi } from './api.js'
 import { esc, tt, when } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
@@ -16,9 +16,14 @@ import { REACTIONS, WAVE, isWave, isSticker, stickerFile, filePayload, pickExpre
 import { renderAttachments, isImageAttachment, attachmentUrl } from './attachments.js'
 import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrigger, mentionCandidates } from './commons.js'
 import { modelLabel } from './models.js'
-import { roomAccess, roomPeople, roomWorkspaces, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
+import { roomAccess, roomPeople, roomWorkspaces, newTalkGroupDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
 import { historyDialog } from './talk_history.js'
-import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
+import {
+    plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal,
+    newGroupPosts, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey,
+    formatLastMessagePreview, formatThreadSummary, groupAvatarMembers, canCreateGroup, buildThreadMenuSpec,
+    projectServerThread, projectTalkMessages,
+} from './talk_logic.js'
 
 const btn = (command, glyph, title) => `<button type="button" class="tk-icon" data-tk="${command}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
 const report = r => toast(r.error || r.data?.error || tt('请求失败', 'Request failed'), { error: true, fix: r.fix })
@@ -61,36 +66,147 @@ function reconcile(parent, rows, html) {
 export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const find = s => host.querySelector(s)
     const threads = new Map()
-    const owner = () => app.ownerProfile?.owner_name || tt('主人', 'Owner')
-    const activeAgents = () => app.identities.filter(i => i.id && !i.moved)
+    const myId = () => app.me?.participant_id || ''
+    const owner = () => app.me?.display_name || app.ownerProfile?.owner_name || tt('主人', 'Owner')
+    const isMe = id => Boolean(id) && (myId() ? id === myId() : id === 'owner')
+    const activeAgents = () => (app.identities || []).filter(i => i.id && !i.moved)
     const byId = id => activeAgents().find(i => i.id === id)
-    const nameOf = m => m.sender === 'owner' || m.mine ? owner() : m.name || byId(m.sender)?.name || m.sender
+    const displayNameOf = (id, m) => (m?.mine || isMe(id)) ? owner() : m?.name || byId(id)?.name || id
+    const nameOf = m => displayNameOf(m?.sender_id ?? m?.sender, m)
     const visible = () => host.getClientRects().length && !document.hidden
     let picked = null, sleeping = new Set()
     let current, refreshing, poll = 0, previousUnread, mention, ctrlSend = prefs.get('talk.ctrl', false)
+
+    const draftStorageKey = t => t.threadId ? 'talk.draft.' + t.threadId : 'talk.draft.' + t.key
+    const loadDraft = (threadId, fallbackKey = '') => {
+        const saved = (threadId && prefs.get('talk.draft.' + threadId))
+            || (fallbackKey && prefs.get('talk.draft.' + fallbackKey))
+        if (saved && typeof saved === 'object') {
+            return { draft: String(saved.draft || ''), reference: saved.reference || null }
+        }
+        const legacy = fallbackKey && prefs.get('talk.' + fallbackKey)
+        if (legacy && typeof legacy === 'object' && legacy.draft) {
+            return { draft: String(legacy.draft || ''), reference: legacy.reference || null }
+        }
+        return { draft: '', reference: null }
+    }
+    const saveDraft = t => {
+        if (!t) return
+        const draft = t.draft || ''
+        const reference = !t.group && draft ? (t.reference || null) : null
+        prefs.set(draftStorageKey(t), { draft, reference })
+    }
+
     const ensure = (id, group, name, chat = 'main') => {
         const key = threadKey(id, group, chat)
         if (!threads.has(key)) {
-            const saved = prefs.get('talk.' + key, {})
+            const saved = loadDraft(null, key)
             threads.set(key, {
-                ...saved,
-                id, key, group, name, chat, messages: [], pending: [], members: [], files: [], draft: saved.draft || '',
-                time: 0, preview: '', unread: 0, generation: 0, limit: 100,
+                id, key, threadId: null, group, name, title: group ? name : '',
+                peerId: group ? null : id,
+                legacyPartnerId: group ? null : id,
+                legacyChatId: group ? null : chat,
+                legacyRoomId: group ? id : null,
+                chat, messages: [], pending: [], members: [], memberIds: [], files: [],
+                draft: saved.draft, reference: saved.reference,
+                pinned: false, muted: false, hidden: false, marked_unread: false, flagged: false,
+                mention_me: false, mentioned: false,
+                time: 0, updated_ts: 0, preview: '', unread: 0, generation: 0, limit: 100,
             })
         }
         const t = threads.get(key)
         t.name = name
         return t
     }
-    const save = t => {
-        const { pinned, muted, hidden, flagged, draft, seen } = t
-        const reference = !t.group && draft ? t.reference : null
-        prefs.set('talk.' + t.key, { pinned, muted, hidden, flagged, draft, seen, reference })
+
+    function findThreadByPeer(peerId, chat = 'main') {
+        for (const t of threads.values()) {
+            if (!t.group && (t.peerId === peerId || t.legacyPartnerId === peerId || t.id === peerId) && (t.chat || 'main') === chat) {
+                return t
+            }
+        }
+        return null
+    }
+
+    function applyServerThread(t, row) {
+        const fallbackKey = row.thread_type === 'group'
+            ? (t.legacyRoomId ? threadKey(t.legacyRoomId, true) : '')
+            : threadKey(row.legacy_partner_id || row.peer_id || t.id, false, row.legacy_chat_id || 'main')
+        const saved = loadDraft(row.thread_id || row.id, fallbackKey)
+        const draft = t.draft !== undefined ? t.draft : saved.draft
+        const projected = projectServerThread(row, {
+            existing: t,
+            draft,
+            nameOf: displayNameOf,
+            myId: myId(),
+            tt,
+        })
+        Object.assign(t, projected)
+        if (!t.reference && saved.reference) t.reference = saved.reference
+        return t
+    }
+
+    function upsertServerThread(row) {
+        const tid = String(row?.thread_id || row?.id || '')
+        if (!tid) return null
+        let existing = threads.get(tid)
+        if (!existing && row.thread_type !== 'group') {
+            const peerId = row.legacy_partner_id || row.peer_id
+            const chatId = row.legacy_chat_id || 'main'
+            const placeholder = peerId && threads.get(threadKey(peerId, false, chatId))
+            if (placeholder && !placeholder.threadId) {
+                threads.delete(placeholder.key)
+                existing = placeholder
+            }
+        }
+        const fallbackKey = row.thread_type === 'group'
+            ? (tid.startsWith('th_commons_') ? threadKey(tid.slice('th_commons_'.length), true) : '')
+            : threadKey(row.legacy_partner_id || row.peer_id || '', false, row.legacy_chat_id || 'main')
+        const saved = loadDraft(tid, fallbackKey)
+        const draft = existing ? existing.draft : saved.draft
+        const projected = projectServerThread(row, {
+            existing,
+            draft,
+            nameOf: displayNameOf,
+            myId: myId(),
+            tt,
+        })
+        if (existing) {
+            const prevKey = existing.key
+            Object.assign(existing, projected)
+            if (!existing.reference && saved.reference) existing.reference = saved.reference
+            threads.set(existing.key, existing)
+            if (current === existing && prevKey !== existing.key) {
+                prefs.set('talk.current', existing.key)
+            }
+            return existing
+        }
+        if (!projected.reference && saved.reference) projected.reference = saved.reference
+        threads.set(projected.key, projected)
+        return projected
+    }
+
+    async function ensureServerThread(t) {
+        if (!t) return null
+        if (t.threadId) return t.threadId
+        if (t.group || !(t.peerId || t.id)) return null
+        const res = await talkApi.dm(t.peerId || t.id)
+        if (!res.ok || !res.data?.thread) {
+            report(res)
+            return null
+        }
+        const prevKey = t.key
+        const promoted = upsertServerThread(res.data.thread)
+        if (promoted && promoted !== t) {
+            threads.delete(prevKey)
+            if (current === t) current = promoted
+        }
+        return (promoted || t).threadId || null
     }
     host.innerHTML = `
         <aside class="msg-side">
           <div class="tk-search"><label>${icon('search', 14)}<input class="msg-search-input" type="search" aria-label="${tt('搜索会话','Search chats')}" placeholder="${tt('搜索','Search')}"></label>
-          ${btn('create', 'plus', tt('新建', 'New'))}</div>
+          ${btn('create', 'plus', tt('发起群聊', 'New group'))}</div>
           <div class="tk-list"></div>
         </aside>
         ${sashHtml('side')}
@@ -122,25 +238,36 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const feed = find('.tk-feed'), rows = find('.tk-rows'), drawer = find('.tk-drawer')
     const mentions = find('.tk-mentions'), files = find('[type=file]'), compose = find('.tk-compose')
     const first = find('.tk-first'), end = find('.tk-end'), strip = find('.tk-strip'), detail = find('[data-tk=detail]')
+    const createBtn = find('[data-tk=create]')
+    const updateCreateButton = () => {
+        const allowed = canCreateGroup(app)
+        if (createBtn) {
+            createBtn.hidden = !allowed
+            createBtn.disabled = !allowed
+        }
+    }
+    updateCreateButton()
     host.addEventListener('error', e => {
         if (e.target.matches?.('.tk-face img')) e.target.parentElement.innerHTML = icon('user', 16)
     }, true)
 
     function thumb(t) {
-        if (!t.group) return tile(byId(t.id) || t, 38)
-        const people = t.access?.membership_mode === 'explicit' ? t.members.map(m => m.id).filter(id => id !== 'owner').slice(0,4)
-            : [...new Set([...t.messages].reverse().filter(m => !m.mine).map(m => m.sender))].slice(0,4)
+        if (!t.group) return tile(byId(t.peerId || t.id) || t, 38)
+        const people = groupAvatarMembers(t, myId())
         return `<span class="tk-grid">${people.length ? people.map(id => tile(byId(id) || { id }, people.length === 1 ? 26 : 18)).join('') : icon('chat', 19)}</span>`
     }
 
     function threadRow(t) {
         const n = unread(t)
-        const intro = t.draft ? tt('[草稿]', '[Draft]') : t.mentioned && n ? tt('@你', '@you') : ''
+        const summary = formatThreadSummary(t, { tt })
+        const prefix = summary.badgeText
+            ? `<em>${esc(summary.badgeText)} </em>`
+            : (summary.countPrefix ? `${esc(summary.countPrefix)} ` : '')
         return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${current === t}">
             <span class="tk-pic">${thumb(t)}${n && t.muted ? '<i></i>' : ''}</span>
             <span class="tk-summary">
-              <span><b title="${esc(t.name)}">${esc(t.name)}</b><time>${esc(when(t.time, { age: true, brief: true }))}</time></span>
-              <span><small>${intro ? `<em>${intro} </em>` : ''}${n && t.muted && !intro ? tt('[' + n + '条] ', '[' + n + '] ') : ''}${esc(t.draft || t.preview)}</small>
+              <span><b title="${esc(t.name)}">${esc(t.name)}</b><time>${esc(when(t.updated_ts ?? t.time, { age: true, brief: true }))}</time></span>
+              <span><small>${prefix}${esc(summary.bodyText)}</small>
               ${t.muted ? `<span class="tk-muted" role="img" aria-label="${tt('已静音','Muted')}">${icon('mute', 13)}</span>` : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
             </span></button>`
     }
@@ -153,7 +280,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (total !== previousUnread) { previousUnread = total; onUnread(total) }
     }
 
-    const named = text => text.replace(/@([\w-]+)/g, (all,id) => id === 'owner' ? '@' + owner() : byId(id)?.name ? '@' + byId(id).name : all)
+    const named = text => text.replace(/@([\w-]+)/g, (all, id) => isMe(id) ? '@' + owner() : byId(id)?.name ? '@' + byId(id).name : all)
     // Tools, thinking and other records never come here: only what was said (talk_logic.js).
     function body(m) {
         if (!m.text) return ''
@@ -177,7 +304,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             : renderAttachments(m.files, 'message', { identity: t.id, chat: t.chat })
         const reply = m.reply_preview || (m.reply_to && t.messages.find(r => r.id === m.reply_to))
         const quote = reply ? `<button data-tk="quote" data-ref="${esc(m.reply_to)}" class="tk-quote">${esc(nameOf(reply))} · ${esc((reply.text || reply.excerpt || '').slice(0,96))}</button>` : ''
-        const senderName = id => id === 'owner' ? owner() : byId(id)?.name || id
+        const senderName = id => isMe(id) ? owner() : byId(id)?.name || id
         const reactions = groupReactions(m.reactions).map(g => `<button class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" title="${esc(g.senders.map(senderName).join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`).join('')
         const stamp = m.time ? new Date(m.time * 1000).toLocaleString() : ''
         const moment = m.source_moment_id ? `<small class="tk-quote" data-source-moment="${esc(m.source_moment_id)}">${tt('来自动态','From Moments')}${m.moment_excerpt ? ` · ${esc(m.moment_excerpt)}` : ''}</small>` : ''
@@ -259,15 +386,36 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         end.setAttribute('aria-label', label || tt('回到底部','Latest'))
     }
 
-    function mark(t) {
+    async function mark(t) {
+        if (!t) return
+        const hadUnread = unread(t) > 0 || t.mention_me || t.mentioned || t.marked_unread || t.flagged
+        const prev = {
+            unread: t.unread,
+            marked_unread: t.marked_unread,
+            flagged: t.flagged,
+            mention_me: t.mention_me,
+            mentioned: t.mentioned,
+        }
         const through = last(t.messages)?.seq
         if (through != null) t.seen = through
-        if (!t.group && t.unread && through === t.lastUnread) {
-            post('/api/agent/opened', { identity:t.id, chat:t.chat, through }).then(r => { if (!r.ok) report(r) })
-        }
-        t.flagged = t.mentioned = false
+        t.marked_unread = false
+        t.flagged = false
+        t.mention_me = false
+        t.mentioned = false
         t.unread = 0
-        save(t)
+        drawList()
+        if (t.threadId && hadUnread) {
+            const res = await talkApi.read({ thread_id: t.threadId })
+            if (!res.ok) {
+                Object.assign(t, prev)
+                drawList()
+                report(res)
+                return
+            }
+        }
+        if (!t.group && t.legacyPartnerId && hadUnread && through != null && through === t.lastUnread) {
+            post('/api/agent/opened', { identity: t.id, chat: t.chat, through }).then(r => { if (!r.ok) report(r) })
+        }
     }
 
     const stream = directStream((id,chat,after) => agent.chatStream(id,chat,after,{ dialogue:1 }),(t,data) => {
@@ -281,12 +429,55 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     async function load(t, supplied, older = false) {
         const token = ++t.generation
         const requestedAt = t.cursor || 0
+        const useLegacyCommons = Boolean(t.group && t.legacyRoomId)
+        const useLegacyChat = Boolean(!t.group && t.legacyPartnerId)
+
+        if (t.threadId && !useLegacyCommons && !useLegacyChat) {
+            const data = await talkApi.messages(t.threadId, { limit: t.limit })
+            if (t.generation !== token || threads.get(t.key) !== t) return
+            const listItems = data?.items || data?.messages
+            if (!Array.isArray(listItems)) {
+                t.error = true
+                if (current === t) drawFlow()
+                return
+            }
+            t.error = false
+            t.ready = true
+            t.more = Boolean(data.has_more)
+            const messages = projectTalkMessages(listItems, { myId: myId(), tt })
+            showMessages(t, data, messages, older, { fromTalkApi: true })
+            return
+        }
+
         const data = supplied || await (t.group
-            ? agent.commons(t.id, { limit:t.limit })
-            : agent.chat(t.id, t.chat, 0, { limit:t.limit, dialogue:1 }))
+            ? agent.commons(t.legacyRoomId || t.id, { limit: t.limit })
+            : agent.chat(t.id, t.chat, 0, { limit: t.limit, dialogue: 1 }))
         if (t.generation !== token || threads.get(t.key) !== t) return
-        const page = !t.group && data?.chat === t.chat && Array.isArray(data.records) && directPage(t,data,requestedAt)
-        const messages = t.group ? groupMessages(data,t.id) : page?.messages
+        const page = !t.group && data?.chat === t.chat && Array.isArray(data.records) && directPage(t, data, requestedAt)
+        let messages = t.group ? groupMessages(data, t.legacyRoomId || t.id) : page?.messages
+
+        const hasPlatformMsg = Boolean(t.threadId && t.lastMessage && !t.lastMessage.legacy)
+        if (t.threadId && (!messages || hasPlatformMsg)) {
+            const talkData = await talkApi.messages(t.threadId, { limit: t.limit })
+            if (t.generation !== token || threads.get(t.key) !== t) return
+            const talkItems = talkData?.items || talkData?.messages
+            if (Array.isArray(talkItems)) {
+                const talkMsgs = projectTalkMessages(talkItems, { myId: myId(), tt })
+                if (!messages) {
+                    t.error = false
+                    t.ready = true
+                    t.more = Boolean(talkData.has_more)
+                    showMessages(t, talkData, talkMsgs, older, { fromTalkApi: true })
+                    return
+                }
+                const existingIds = new Set(messages.map(m => m.id))
+                const extra = talkMsgs.filter(m => !m.legacy && !existingIds.has(m.id))
+                if (extra.length) {
+                    messages = [...messages, ...extra].sort((a, b) => (a.time || 0) - (b.time || 0))
+                }
+            }
+        }
+
         if (!messages) {
             t.error = true
             if (current === t) drawFlow()
@@ -294,20 +485,21 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
         t.error = false
         t.ready = true
-        t.more = t.group ? messages.length < t.count : page.more
-        if (!t.group) {
+        t.more = t.group ? messages.length < (t.count || 0) : Boolean(page?.more)
+        if (!t.group && page) {
             if (t === current && page.cursor < requestedAt) stream.pause()
             t.cursor = page.cursor
             if (t === current && visible() && typeof EventSource === 'function') stream.watch(t)
         }
-        if (t.group) {
-            t.access = roomAccess(data,t.id)
-            t.members = roomPeople(data,activeAgents())
+        if (t.group && data) {
+            t.access = roomAccess(data, t.legacyRoomId || t.id)
+            const people = roomPeople(data, activeAgents())
+            if (people.length) t.members = people
         }
-        showMessages(t,data,messages,older)
+        showMessages(t, data || {}, messages, older, { fromTalkApi: false })
     }
 
-    function showMessages(t,data,messages,older) {
+    function showMessages(t, data, messages, older, { fromTalkApi = false } = {}) {
         t.live = !!data.live
         t.busy = !!data.busy
         t.lastUnread = data.meta?.last_unread_seq
@@ -315,61 +507,96 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (t.recalled && last(messages)?.time > t.recalled.time) t.recalled = null
         t.pending = t.pending.filter(item => !messages.some(m => m.mine && (m.client === item.client || m.id === item.serverId)))
         const tail = last(messages)
-        t.time = tail?.time || data.room?.created || 0
-        t.preview = !tail ? '' : t.group ? (tail.mine || isWave(tail) ? '' : nameOf(tail) + tt('：',': ')) + named(snippet(tail)) : snippet(tail)
-        if (t.seen == null) {
-            const n = data.meta?.unread || 0
-            const firstReply = messages.filter(m => !m.mine).slice(-n)[0]
-            t.seen = n && firstReply ? firstReply.seq - 1 : tail?.seq || 0
-            save(t)
+        if (tail && (!t.threadId || Number(tail.time || 0) > Number(t.updated_ts || 0))) {
+            t.time = tail.time || t.time || 0
+            t.updated_ts = Math.max(Number(t.updated_ts || 0), Number(tail.time || 0))
+            t.preview = fromTalkApi
+                ? formatLastMessagePreview(tail, { nameOf: displayNameOf, isGroup: t.group, myId: myId(), tt })
+                : (t.group ? (tail.mine || isWave(tail) ? '' : nameOf(tail) + tt('：', ': ')) + named(snippet(tail)) : snippet(tail))
         }
-        const fresh = newGroupPosts(messages,t.seen)
-        t.unread = fresh.length
-        t.mentioned = t.group && fresh.some(m => m.mentions?.some(id => ['owner','all'].includes(id)) || /(?:^|\s)@(owner|all|主人)(?:\s|$)/i.test(m.text))
-        if (fresh.length && t.hidden) { t.hidden = false; save(t) }
+        // Only fall back to local unread math when this thread is not backed by /api/talk/*
+        if (!t.threadId) {
+            if (t.seen == null) {
+                const n = data.meta?.unread || 0
+                const firstReply = messages.filter(m => !m.mine).slice(-n)[0]
+                t.seen = n && firstReply ? firstReply.seq - 1 : tail?.seq || 0
+            }
+            const fresh = newGroupPosts(messages, t.seen)
+            t.unread = fresh.length
+            t.mention_me = t.mentioned = false
+        }
         if (t === current) {
             const follow = visible() && nearEnd(feed)
             drawFlow({ older })
-            if (follow && t.unread && !older && !t.flagged) mark(t)
+            if (follow && unread(t) > 0 && !older && !t.marked_unread) mark(t)
         }
         if (poll) drawList()
     }
 
     // `chats`: the partners whose conversations moved, null for all; `rooms`: whether any room did.
-    const everything = { chats:null, rooms:true }
-    async function sync({ chats, rooms: moved }) {
+    const everything = { chats: null, rooms: true }
+    async function sync({ chats, rooms: moved, eventThreads } = everything) {
+        updateCreateButton()
         const roster = activeAgents()
-        const available = new Set(roster.map(i => threadKey(i.id,false)))
-        const dm = roster.map(i => ensure(i.id, false, label(i)))
-        const rooms = moved || !poll ? await agent.commons('lounge', { limit:100 }) : null
-        if (rooms) {
-            for (const info of rooms.rooms) {
-                const t = ensure(info.id, true, '#' + (info.title || info.id).replace(/^#/, ''))
-                t.changed = t.count !== info.message_count || t.time !== info.last_at
-                t.count = info.message_count
-                available.add(t.key)
+        const res = await talkApi.threads({ type: 'all', include_hidden: true, limit: 200 })
+        const seenKeys = new Set()
+        const coveredPeers = new Set()
+        let currentChanged = false
+
+        if (res && Array.isArray(res.items || res.threads)) {
+            const serverRows = res.items || res.threads
+            for (const row of serverRows) {
+                const tid = String(row?.thread_id || row?.id || '')
+                if (!tid) continue
+                const before = threads.get(tid)
+                const prevUpdated = before?.updated_ts || 0
+                const prevLastId = before?.lastMessage?.msg_id || before?.lastMessage?.id || ''
+                const t = upsertServerThread(row)
+                if (!t) continue
+                seenKeys.add(t.key)
+                if (!t.group && t.peerId && (!t.legacyChatId || t.legacyChatId === 'main')) {
+                    coveredPeers.add(t.peerId)
+                }
+                if (t === current) {
+                    const nextLastId = t.lastMessage?.msg_id || t.lastMessage?.id || ''
+                    if (t.updated_ts !== prevUpdated || nextLastId !== prevLastId || (eventThreads && eventThreads.has(tid))) {
+                        currentChanged = true
+                    }
+                }
             }
-            for (const t of dm) {
-                const status = rooms.members?.find(m => m.id === t.id)
-                t.status = status ? (status.online ? tt('在线','Online') : tt('离线','Offline')) : ''
+            for (const ag of roster) {
+                if (coveredPeers.has(ag.id)) continue
+                const t = ensure(ag.id, false, label(ag), 'main')
+                seenKeys.add(t.key)
             }
+            for (const [k, t] of threads) {
+                if (!seenKeys.has(k)) {
+                    threads.delete(k)
+                    if (t === current) select(visibleThreads([...threads.values()])[0] || null)
+                }
+            }
+        } else {
+            for (const ag of roster) ensure(ag.id, false, label(ag), 'main')
         }
-        for (const [k,t] of threads) {
-            if (t.group ? rooms && !available.has(k) : !byId(t.id)) {
-                threads.delete(k)
-                if (t === current) select(null)
-            }
-        }
-        // The first list waits for every thread's last time, so no row moves once it is on screen.
-        if (poll) drawList()
-        await Promise.all([...threads.values()].filter(t => !t.ready || (t.group
-            ? moved && (t.changed || t === current)
-            : (!chats || chats.includes(t.id) || (t === current && visible())) && !stream.watching(t))).map(t =>
-            load(t, t.group && rooms?.room?.id === t.id && t.limit === 100 ? rooms : null)))
-        if (!poll++) { find('.msg-side').dataset.ready = ''; drawList() }
+
+        if (!poll++) find('.msg-side').dataset.ready = ''
+        drawList()
+
         if (!current && visible()) {
-            const restored = threads.get(prefs.get('talk.current'))
-            await select(restored && !restored.hidden ? restored : visibleThreads([...threads.values()])[0])
+            const savedKey = prefs.get('talk.current')
+            const restored = savedKey ? (threads.get(savedKey) || [...threads.values()].find(t => t.threadId === savedKey)) : null
+            const initial = restored && !restored.hidden ? restored : visibleThreads([...threads.values()])[0]
+            if (initial) await select(initial)
+            return
+        }
+
+        if (current && visible()) {
+            const pulseHit = current.group
+                ? Boolean(moved)
+                : (!chats || chats.includes(current.id))
+            if (!current.ready || currentChanged || (pulseHit && !stream.watching(current))) {
+                await load(current)
+            }
         }
     }
 
@@ -377,8 +604,11 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     let next = null
     function refresh(changed = everything) {
         if (refreshing) {
+            const mergedEvents = new Set([...(next?.eventThreads || []), ...(changed?.eventThreads || [])])
             next = !next ? changed : {
-                chats: next.chats && changed.chats && [...next.chats, ...changed.chats], rooms: next.rooms || changed.rooms,
+                chats: next.chats && changed.chats && [...next.chats, ...changed.chats],
+                rooms: next.rooms || changed.rooms,
+                ...(mergedEvents.size ? { eventThreads: mergedEvents } : {}),
             }
             return refreshing
         }
@@ -391,7 +621,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         return refreshing
     }
 
-    function select(t, reference) {
+    async function select(t, reference) {
         if (t !== current) stream.pause()
         openDetails(false)
         hideMentions()
@@ -400,39 +630,72 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         find('.msg-main-wrap').toggleAttribute('data-open', !!t)
         input.value = t?.draft || ''
         if (t) {
+            if (!t.threadId && !t.group && (t.peerId || t.id)) {
+                await ensureServerThread(t)
+                if (current && threads.has(current.key)) t = current
+            }
+            if (t.hidden) {
+                t.hidden = false
+                drawList()
+                if (t.threadId) {
+                    const unhideRes = await talkApi.threadAct(t.threadId, 'unhide')
+                    if (!unhideRes.ok) {
+                        t.hidden = true
+                        drawList()
+                        report(unhideRes)
+                    } else if (unhideRes.data?.thread) {
+                        applyServerThread(t, unhideRes.data.thread)
+                    }
+                }
+            }
             if (reference) {
                 t.reference = reference
-                save(t)
+                saveDraft(t)
             }
-            prefs.set('talk.current',t.key)
-            t.hidden = false
-            t.startCount = t.unread
-            t.hadMention = t.mentioned
-            t.divider = t.unread ? newGroupPosts(t.messages,t.seen)[0]?.id : null
-            if (visible()) mark(t)
+            prefs.set('talk.current', t.key)
+            t.startCount = unread(t)
+            t.hadMention = Boolean(t.mention_me || t.mentioned)
+            t.divider = unread(t) ? newGroupPosts(t.messages, t.seen || 0)[0]?.id : null
+            if (visible() && (unread(t) > 0 || t.mention_me || t.mentioned || t.marked_unread || t.flagged)) {
+                mark(t)
+            }
             composeUI()
         }
         drawList()
-        drawFlow({ reset:true })
+        drawFlow({ reset: true })
         if (t) return load(t)
     }
 
-    const showCurrent = () => list.querySelector('[aria-current=true]')?.scrollIntoView({ block:'nearest' })
-    function openDirect(id, receipt) {
+    const showCurrent = () => list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+    async function openDirect(id, receipt) {
         const agentRow = byId(id)
-        if (!agentRow) return toast(tt('伙伴不可用','Partner unavailable'))
-        const route = directRoute(id,receipt)
-        if (!route) return toast(tt('私聊入口无效','Invalid conversation'))
+        if (!agentRow) return toast(tt('伙伴不可用', 'Partner unavailable'))
+        const route = directRoute(id, receipt)
+        if (!route) return toast(tt('私聊入口无效', 'Invalid conversation'))
         search.value = ''
-        const suffix = route.chat === 'main' ? '' : tt(' · 动态',' · Moments')
-        const loaded = select(ensure(id,false,label(agentRow) + suffix,route.chat), route.reference)
+        let target = null
+        if (route.chat === 'main') {
+            const res = await talkApi.dm(id)
+            if (res.ok && res.data?.thread) {
+                target = upsertServerThread(res.data.thread)
+            } else {
+                target = findThreadByPeer(id, 'main') || ensure(id, false, label(agentRow), 'main')
+            }
+        } else {
+            const suffix = tt(' · 动态', ' · Moments')
+            target = findThreadByPeer(id, route.chat) || ensure(id, false, label(agentRow) + suffix, route.chat)
+        }
+        const loaded = await select(target, route.reference)
         showCurrent()
         input.focus()
         return loaded
     }
     search.oninput = drawList
     feed.onscroll = () => {
-        if (visible() && current?.unread && nearEnd(feed)) { mark(current); drawList() }
+        if (visible() && current && unread(current) > 0 && !current.marked_unread && nearEnd(feed)) {
+            mark(current)
+            drawList()
+        }
         updateEnd()
     }
     list.onclick = e => {
@@ -441,25 +704,124 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         search.value = ''
         select(t)
     }
-    const toggle = (t, key) => { t[key] = !t[key]; save(t); drawList(); if (!drawer.hidden) details() }
+
+    async function actPin(t) {
+        const tid = await ensureServerThread(t)
+        if (!tid) return
+        const prev = t.pinned
+        const nextVal = !prev
+        t.pinned = nextVal
+        drawList()
+        if (!drawer.hidden && current === t) details()
+        const res = await talkApi.threadAct(tid, 'pin', { value: nextVal })
+        if (!res.ok) {
+            t.pinned = prev
+            drawList()
+            if (!drawer.hidden && current === t) details()
+            return report(res)
+        }
+        if (res.data?.thread) applyServerThread(t, res.data.thread)
+        drawList()
+        if (!drawer.hidden && current === t) details()
+    }
+
+    async function actMute(t) {
+        const tid = await ensureServerThread(t)
+        if (!tid) return
+        const prev = t.muted
+        const nextVal = !prev
+        t.muted = nextVal
+        drawList()
+        if (!drawer.hidden && current === t) details()
+        const res = await talkApi.threadAct(tid, 'mute', { value: nextVal })
+        if (!res.ok) {
+            t.muted = prev
+            drawList()
+            if (!drawer.hidden && current === t) details()
+            return report(res)
+        }
+        if (res.data?.thread) applyServerThread(t, res.data.thread)
+        drawList()
+        if (!drawer.hidden && current === t) details()
+    }
+
+    async function actMarkUnread(t) {
+        const tid = await ensureServerThread(t)
+        if (!tid) return
+        const prev = { marked_unread: t.marked_unread, flagged: t.flagged, unread: t.unread }
+        t.marked_unread = true
+        t.flagged = true
+        t.unread = Math.max(1, t.unread || 0)
+        drawList()
+        const res = await talkApi.threadAct(tid, 'mark_unread')
+        if (!res.ok) {
+            Object.assign(t, prev)
+            drawList()
+            return report(res)
+        }
+        if (res.data?.thread) applyServerThread(t, res.data.thread)
+        drawList()
+    }
+
+    async function actHide(t) {
+        const tid = await ensureServerThread(t)
+        if (!tid) return
+        const prev = t.hidden
+        t.hidden = true
+        if (t === current) select(visibleThreads([...threads.values()], search.value)[0] || null)
+        else drawList()
+        const res = await talkApi.threadAct(tid, 'hide')
+        if (!res.ok) {
+            t.hidden = prev
+            drawList()
+            return report(res)
+        }
+        if (res.data?.thread) applyServerThread(t, res.data.thread)
+        drawList()
+    }
+
+    async function actDelete(t) {
+        const ok = await confirm({
+            title: tt(`删除会话「${t.name}」？`, `Delete "${t.name}"?`),
+            text: tt('删除后将移出列表并清空当前可见聊天记录，不能恢复。', 'Removes it from your list and clears its visible history. This cannot be undone.'),
+            yes: tt('删除', 'Delete'),
+            danger: true,
+        })
+        if (!ok) return
+        const tid = await ensureServerThread(t)
+        if (!tid) return
+        const res = await talkApi.threadAct(tid, 'delete')
+        if (!res.ok) return report(res)
+        t.draft = ''
+        t.reference = null
+        saveDraft(t)
+        t.messages = []
+        t.pending = []
+        t.preview = ''
+        t.hidden = true
+        t.unread = 0
+        t.marked_unread = false
+        t.flagged = false
+        t.mention_me = false
+        t.mentioned = false
+        if (res.data?.thread) applyServerThread(t, res.data.thread)
+        if (t === current) select(visibleThreads([...threads.values()])[0] || null)
+        drawList()
+    }
+
     function threadActions(t) {
-        return [
-            { label:t.pinned ? tt('取消置顶','Unpin') : tt('置顶','Pin'), run:() => toggle(t,'pinned') },
-            { label:unread(t) ? tt('标为已读','Mark read') : tt('标为未读','Mark unread'), run:() => {
-                if (unread(t)) mark(t)
-                else toggle(t,'flagged')
-                drawList()
-            } },
-            { label:t.muted ? tt('取消静音','Unmute') : tt('静音','Mute'), run:() => toggle(t,'muted') },
-            '-',
-            { label:tt('不显示','Hide'), run:() => {
-                mark(t)
-                toggle(t,'hidden')
-                if (t === current) select(visibleThreads([...threads.values()])[0])
-            } },
-            !t.group && { label:tt('清空对话','Clear chat'), danger:true, disabled:!t.messages.length, run:() => clear(t) },
-            deletable(t) && { label:tt('删除群聊','Delete room'), danger:true, run:() => removeRoom(t) },
-        ].filter(Boolean)
+        if (!t) return []
+        const handlers = {
+            pin: () => actPin(t),
+            mark_read: () => mark(t),
+            mark_unread: () => actMarkUnread(t),
+            mute: () => actMute(t),
+            hide: () => actHide(t),
+            delete: () => actDelete(t),
+        }
+        return buildThreadMenuSpec(t, { tt }).map(item =>
+            item === '-' ? '-' : { label: item.label, danger: !!item.danger, run: handlers[item.action] },
+        )
     }
     // The first room is the host's own and stays.
     const deletable = t => t.group && t.access?.can_manage && t.id !== 'lounge'
@@ -587,7 +949,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
     function edited() {
         current.draft = input.value
-        save(current)
+        saveDraft(current)
         composeUI()
         drawList()
     }
@@ -687,17 +1049,25 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             else upload(current,[...e.clipboardData.files])
         }
     }
-    async function deliver(t,m) {
+    async function deliver(t, m) {
         m.failed = false
         if (t === current) { drawFlow(); feed.scrollTop = feed.scrollHeight }
-        const res = await dispatch(agent,t,m,owner())
-        if (!res.ok || res.data?.ok === false || res.data?.error || (t.group && !res.data?.message?.id)) {
+        const useTalkSend = Boolean(t.threadId && ((t.group && !t.legacyRoomId) || (!t.group && !t.legacyPartnerId)))
+        const res = useTalkSend
+            ? await post('/api/talk/send', {
+                thread_id: t.threadId,
+                kind: 'text',
+                text: m.text,
+                ...(m.reply_to ? { reply_to_id: m.reply_to } : {}),
+            })
+            : await dispatch(agent, t, m, owner())
+        if (!res.ok || res.data?.ok === false || res.data?.error || (t.group && !useTalkSend && !res.data?.message?.id)) {
             m.failed = true
             report(res)
             if (t === current) drawFlow()
             return
         }
-        confirmDelivery(t,m,res.data)
+        confirmDelivery(t, m, res.data)
         if (t === current) drawFlow()
         await load(t)
     }
@@ -731,7 +1101,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             .map(([kind,glyph,name]) => go('history',glyph,name,'',`data-kind="${kind}"`)).join('')
         const inside = t.group ? t.members : [], out = new Set(removable(t.access))
         const member = p => {
-            const me = p.id === 'owner', row = byId(p.id) || p, name = me ? owner() : label(p)
+            const me = isMe(p.id), row = byId(p.id) || p, name = me ? owner() : label(p)
             return `<li><button type="button"${me ? ' disabled' : ` data-person="${esc(p.id)}"`}>${me ? `<span class="tk-owner">${esc([...name][0])}</span>` : tile(row,28)}<span title="${esc(name)}">${esc(name)}</span></button>
                 ${out.has(p.id) ? `<button type="button" class="tk-icon" data-expel="${esc(p.id)}" aria-label="${tt('移出','Remove')} ${esc(name)}">${icon('close',11)}</button>` : ''}</li>`
         }
@@ -743,7 +1113,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
               ${rename ? btn('rename','edit',tt('重命名','Rename')) : ''}</div>
              <div class="tk-keys">${key('history','search',tt('搜索','Search'))}${key('mute','mute',tt('静音','Mute'),t.muted)}${key('pin','pin',tt('置顶','Pin'),t.pinned)}${t.group ? '' : key('workspace','folder',tt('工作区','Workspace'))}</div>`,
             kinds + (t.group ? t.access?.can_manage ? go('bind','folder',tt('工作区','Workspace'),app.life?.places?.find(p => p.id === workspace)?.title || workspace || tt('未绑定','Not linked')) : ''
-                : go('profile','user',tt('档案','Profile')) + go('invite','userPlus',tt('新建群聊','New group'))),
+                : go('profile','user',tt('档案','Profile')) + (canCreateGroup(app) ? go('invite','userPlus',tt('发起群聊','New group')) : '')),
             t.group ? `<header><span>${tt('成员','Members')}</span>${canAdd(t.access) ? btn('invite','plus',tt('添加成员','Add members')) : ''}</header><ul>${inside.map(member).join('')}</ul>` : '',
             !t.group ? go('clear','trash',tt('清空对话','Clear chat'),'',t.messages.length ? '' : 'disabled')
                 : deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete room')) : '',
@@ -797,15 +1167,23 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             },
         })
     }
-    async function newRoom(members) {
-        const info = await newRoomDialog(app, { members })
-        if (!info) return
-        // An older room listing must not evict the newly created thread.
+    async function newGroup(members = []) {
+        if (!canCreateGroup(app)) return
+        const taken = [...threads.values()].filter(t => t.group).map(t => t.name)
+        const serverThread = await newTalkGroupDialog(app, {
+            members,
+            taken,
+            createGroup: (title, ids) => talkApi.createGroup(title, ids),
+        })
+        if (!serverThread) return
         if (refreshing) await refreshing
+        const t = upsertServerThread(serverThread)
+        if (!t) return
         search.value = ''
-        await select(ensure(info.id,true,'#' + (info.title || info.id)))
+        drawList()
+        await select(t)
         showCurrent()
-        return refresh()
+        return t
     }
     async function bind(t, workspace) {
         try { await updateRoom(agent, t.id, 'set_room_workspace', workspace) }
@@ -881,7 +1259,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (node && picked) return
         const m = node && current.messages.find(m => m.id === node.dataset.message)
         const items = row ? threadActions(threads.get(row.dataset.tkKey)) :
-            sender && sender !== 'owner' ? personActions(sender) :
+            sender && !isMe(sender) ? personActions(sender) :
             m ? messageActions(current,m,node) : null
         if (!items?.length) return
         e.preventDefault()
@@ -891,7 +1269,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     host.addEventListener('dblclick', e => {
         const sender = e.target.closest('.tk-author')?.dataset.sender
-        if (!sender || sender === 'owner' || picked || current.group) return
+        if (!sender || isMe(sender) || picked || current.group) return
         window.getSelection()?.removeAllRanges()
         wave(current)
     })
@@ -914,15 +1292,12 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 if (item) return showSharedPreview('message', item)
                 return
             }
-            case 'create': return menu(b,[
-                { label:tt('新建群聊','New group'), icon:'chat', run:() => newRoom() },
-                { label:tt('新建伙伴','New partner'), icon:'userPlus', run:() => app.newIdentity() },
-            ], { align:'end', label:tt('新建','New') })
+            case 'create': return newGroup()
             case 'detail': return openDetails(drawer.hidden)
             case 'history': return searchHistory(t,b.dataset.kind)
             case 'profile': return openProfile(t.id)
             case 'invite':
-                if (!t.group) return newRoom([t.id])
+                if (!t.group) return newGroup([t.peerId || t.id])
                 return addMembersDialog(app,t.id,t.access,t.members,() => load(t))
             case 'bind': return menu(b, roomWorkspaces(app.life?.places).map(w => ({
                 label:w.label, sub:w.sub, checked:w.value === (t.access.workspace || ''), run:() => bind(t,w.value),
@@ -936,8 +1311,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 if (m && !t.group) return openWork(t.id,m.task.chat || m.task.chat_id || t.chat)
                 return
             }
-            case 'pin': return toggle(t,'pinned')
-            case 'mute': return toggle(t,'muted')
+            case 'pin': return actPin(t)
+            case 'mute': return actMute(t)
             case 'send': return send()
             case 'retry': {
                 const m = t.pending.find(m => m.id === id)
@@ -971,7 +1346,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 load(t)
             })()
             case 'unquote': t.quote = null; return composeUI()
-            case 'unreference': t.reference = null; save(t); return composeUI()
+            case 'unreference': t.reference = null; saveDraft(t); return composeUI()
             case 'key':
                 return menu(b,[false,true].map(value => ({ label:value ? 'Ctrl + Enter' : 'Enter',checked:value === ctrlSend, run:() => {
                     prefs.set('talk.ctrl', value)
@@ -1014,20 +1389,78 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             return [...rows.children].find(x => x.dataset.message === id)?.focus()
         }
     })
+    let eventRefreshTimer = null
+    const pendingEventThreads = new Set()
+    function scheduleEventRefresh(threadId = '') {
+        if (threadId) pendingEventThreads.add(threadId)
+        if (eventRefreshTimer) return
+        eventRefreshTimer = setTimeout(() => {
+            eventRefreshTimer = null
+            const eventThreads = new Set(pendingEventThreads)
+            pendingEventThreads.clear()
+            refresh({ chats: null, rooms: true, eventThreads })
+        }, 60)
+    }
+
+    function onEvent(evt) {
+        if (!evt || typeof evt !== 'object') return
+        const type = String(evt.type || '')
+        const cap = String(evt.capability || '')
+        if (type === 'presence.updated') {
+            const pid = String(evt.target?.id || evt.actor_id || '')
+            const status = String(evt.payload?.effective_status || evt.payload?.status || '').toLowerCase()
+            if (pid) {
+                if (status === 'resting') sleeping.add(pid)
+                else sleeping.delete(pid)
+                const dm = findThreadByPeer(pid, 'main')
+                if (dm) {
+                    dm.peerPresence = { ...(dm.peerPresence || {}), ...(evt.payload || {}) }
+                    dm.status = status === 'online' ? tt('在线', 'Online')
+                        : status === 'focus' ? tt('专注中', 'Focus')
+                            : status === 'resting' ? tt('睡眠中', 'Asleep')
+                                : status === 'away' ? tt('离开', 'Away')
+                                    : status === 'offline' ? tt('离线', 'Offline') : dm.status
+                    if (current === dm) drawFlow()
+                }
+            }
+            return
+        }
+        if (cap === 'talk' || cap === 'group' || type.startsWith('talk.') || type.startsWith('group.')) {
+            const tid = String(evt.target?.id || evt.payload?.thread_id || '')
+            if (type === 'talk.message.created' && tid) {
+                const existing = threads.get(tid)
+                if (existing && existing.hidden) {
+                    existing.hidden = false
+                    drawList()
+                }
+            }
+            scheduleEventRefresh(tid)
+        }
+    }
+
     return {
-        refresh, openDirect, screenshot, pause:stream.pause,
+        refresh, openDirect, screenshot, pause: stream.pause, onEvent,
         asleep(ids) {
             sleeping = new Set(ids)
             if (current && !current.group) drawFlow()
         },
-        // `hit`: a message the host found ({identity, chat, seq} or {room, id}).
+        // `hit`: a message the host found ({identity, chat, seq} or {room, id} or {thread_id, id}).
         async reveal(hit) {
-            const t = hit.room ? threads.get(threadKey(hit.room,true)) : ensure(hit.identity,false,label(byId(hit.identity) || { id:hit.identity }),hit.chat)
+            const tid = hit?.thread_id || hit?.threadId
+            let t = tid ? threads.get(tid) : null
+            if (!t && hit?.room) {
+                t = threads.get(hit.room)
+                    || [...threads.values()].find(x => x.group && (x.threadId === hit.room || x.legacyRoomId === hit.room || x.id === hit.room))
+            }
+            if (!t && hit?.identity) {
+                t = findThreadByPeer(hit.identity, hit.chat || 'main')
+                    || ensure(hit.identity, false, label(byId(hit.identity) || { id: hit.identity }), hit.chat || 'main')
+            }
             if (!t) return
             search.value = ''
             await select(t)
-            if (hit.room ? hit.id != null : hit.seq != null) {
-                await locate(t, m => hit.room ? m.id === hit.id : m.seq === hit.seq)
+            if (hit.room || tid ? hit.id != null : hit.seq != null) {
+                await locate(t, m => (hit.room || tid) ? m.id === hit.id : m.seq === hit.seq)
             }
         },
         stepThread(delta = 1) {
@@ -1064,13 +1497,35 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         },
         nextUnread() {
             const all = visibleThreads([...threads.values()])
-            const start = all.indexOf(current)+1
-            const next = [...all.slice(start), ...all.slice(0,start)].find(t => unread(t) && !t.muted)
+            const start = all.indexOf(current) + 1
+            const next = [...all.slice(start), ...all.slice(0, start)].find(t => unread(t) && !t.muted)
             if (next) { search.value = ''; select(next); showCurrent() }
         },
-        markAllRead() {
-            for (const t of threads.values()) if (unread(t)) mark(t)
+        async markAllRead() {
+            const snapshots = []
+            for (const t of threads.values()) {
+                if (unread(t) > 0 || t.mention_me || t.mentioned || t.marked_unread || t.flagged) {
+                    snapshots.push([t, {
+                        unread: t.unread,
+                        marked_unread: t.marked_unread,
+                        flagged: t.flagged,
+                        mention_me: t.mention_me,
+                        mentioned: t.mentioned,
+                    }])
+                    t.unread = 0
+                    t.marked_unread = false
+                    t.flagged = false
+                    t.mention_me = false
+                    t.mentioned = false
+                }
+            }
             drawList()
+            const res = await talkApi.read({ all: true })
+            if (!res.ok) {
+                for (const [t, prev] of snapshots) Object.assign(t, prev)
+                drawList()
+                report(res)
+            }
         },
     }
 }

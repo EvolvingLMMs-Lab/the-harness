@@ -167,6 +167,27 @@ export function eventsStream({ after, topics } = {}) {
 
 export const sessionKey = () => token
 
+// ── Unified Talk (DM & Group Chat · /api/talk/*) ──
+export const talk = {
+    threads: ({ type = 'all', include_hidden = true, limit = 200, cursor = '' } = {}, opts = {}) =>
+        get('/api/talk/threads', {
+            type,
+            include_hidden: include_hidden ? 'true' : 'false',
+            limit,
+            ...(cursor ? { cursor } : {}),
+        }, opts),
+    messages: (thread_id, { before = '', after = '', limit = 100 } = {}, opts = {}) =>
+        get(`/api/talk/threads/${encodeURIComponent(thread_id)}/messages`, {
+            ...(before ? { before } : {}),
+            ...(after ? { after } : {}),
+            limit,
+        }, opts),
+    dm: (peer_id, opts = {}) => post('/api/talk/dm', { peer_id }, opts),
+    createGroup: (title, members = [], opts = {}) => post('/api/talk/create_group', { title, members }, opts),
+    threadAct: (thread_id, action, extra = {}, opts = {}) => post('/api/talk/thread_act', { thread_id, action, ...extra }, opts),
+    read: (payload, opts = {}) => post('/api/talk/read', payload, opts),
+}
+
 // ── The chat's own requests, one function each, as the host's API gives them ──
 // (the agent package's /api/agent/<name>; every one takes the identity).
 export const agent = {

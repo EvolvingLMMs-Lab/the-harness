@@ -159,6 +159,7 @@ export function mountUnifiedShell(app, first = 'messages') {
         onEvent(evt) {
             rail.onEvent?.(evt)
             activeTabHandle?.onEvent?.(evt)
+            talk.onEvent?.(evt)
         },
         refreshMe: rail.refreshMe,
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
