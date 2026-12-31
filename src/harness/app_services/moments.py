@@ -1,7 +1,7 @@
 """Capability 3: Moments Service (`/api/moments/*`).
 
 Implements v2 Contract §3.2(3) and Product Handbook 1.3 §5:
-- Posts with optional `location` and at most 1 validated image (PNG/JPEG/WebP/GIF <= 4 MB).
+- Posts with text and at most 1 validated image (PNG/JPEG/WebP/GIF <= 4 MB).
 - Author-scoped read watermarks (`read_watermark_by_author`) and interaction reminder
   watermarks persisted in SQLite WAL.
 - One-time lossless import from legacy `<data>/moments/moments.json` + `media/`.
@@ -124,7 +124,6 @@ class MomentsService:
                 if not mid or not author:
                     continue
                 text = str(p.get("text") or "")
-                location = str(p.get("location") or "").strip() or None
                 created_at = float(p.get("created_at") or p.get("ts") or now)
                 image_url = None
                 image_kind = None
@@ -142,9 +141,9 @@ class MomentsService:
 
                 conn.execute(
                     "INSERT OR IGNORE INTO moments "
-                    "(moment_id, author_id, text, location, image_url, image_kind, media_id, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (mid, author, text, location, image_url, image_kind, media_id, created_at),
+                    "(moment_id, author_id, text, image_url, image_kind, media_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (mid, author, text, image_url, image_kind, media_id, created_at),
                 )
                 for liker in (p.get("likes") or []):
                     lid = str(liker.get("actor_id") if isinstance(liker, dict) else liker or "").strip()
@@ -247,7 +246,6 @@ class MomentsService:
             "moment_id": mid,
             "author_id": str(row["author_id"]),
             "text": str(row["text"] or ""),
-            "location": str(row["location"]) if row["location"] else None,
             "image_url": image_url,
             "image_kind": str(row["image_kind"]) if row["image_kind"] else None,
             "media_id": str(row["media_id"]) if row["media_id"] else None,
@@ -354,8 +352,6 @@ class MomentsService:
         text = str(body.get("text") or "").strip()
         if len(text) > MAX_MOMENT_TEXT_CHARS:
             raise ValueError(f"moment text exceeds {MAX_MOMENT_TEXT_CHARS} characters")
-        location_raw = body.get("location")
-        location = str(location_raw).strip()[:200] if location_raw is not None and str(location_raw).strip() else None
         image_url = _clean_optional_url(body.get("image_url"))
         image_kind = str(body.get("image_kind") or "").strip() or None
         media_id = str(body.get("media_id") or "").strip() or None
@@ -392,9 +388,9 @@ class MomentsService:
         with self.db.transaction() as conn:
             conn.execute(
                 "INSERT INTO moments "
-                "(moment_id, author_id, text, location, image_url, image_kind, media_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (moment_id, principal.participant_id, text, location, image_url, image_kind, media_id, now),
+                "(moment_id, author_id, text, image_url, image_kind, media_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (moment_id, principal.participant_id, text, image_url, image_kind, media_id, now),
             )
             row = conn.execute("SELECT * FROM moments WHERE moment_id = ?", (moment_id,)).fetchone()
             moment = self._format_moment(conn, row, principal.participant_id)
@@ -405,7 +401,7 @@ class MomentsService:
             principal.participant_id,
             "moment",
             moment_id,
-            {"author_id": principal.participant_id, "text": text[:200], "location": location},
+            {"author_id": principal.participant_id, "text": text[:200]},
             audience=None,
         )
         return {"ok": True, "moment": moment}

@@ -117,6 +117,11 @@
     font-weight: 400;
 }
 .mom-compose { --mom-size: 36px; padding: 14px 0; }
+.mom-compose.is-dropping {
+    outline: 1.5px dashed var(--ar-accent);
+    outline-offset: 4px;
+    border-radius: var(--r-sm);
+}
 .mom-canvas .mom-prompt,
 .mom-editor,
 .mom-content {
@@ -133,6 +138,7 @@
     white-space: nowrap;
     overflow: hidden;
 }
+.mom-canvas .mom-prompt.has-draft { color: var(--ar-fg); }
 .mom-compose > [data-photo] { margin-top: 4px; }
 .mom-editor textarea,
 .mom-reply input {
@@ -177,6 +183,21 @@
 .mom-image img { display: block; max-width: 100%; max-height: 420px; border-radius: var(--r-md); }
 .mom-image.wide { width: 100%; }
 .mom-image.wide img { width: 100%; object-fit: cover; }
+.mom-canvas .mom-sticker {
+    display: block;
+    margin-top: 8px;
+    background: transparent;
+    border: 0;
+    cursor: zoom-in;
+    max-width: 120px;
+    max-height: 120px;
+}
+.mom-sticker img {
+    display: block;
+    max-width: 120px;
+    max-height: 120px;
+    object-fit: contain;
+}
 .mom-canvas .mom-stream-col .mom-news { display: flex; align-items: center; gap: 6px; margin: 14px auto; padding: 5px 14px; border: 1px solid var(--mom-line); border-radius: var(--r-pill); font-size: var(--fs-12); color: var(--ar-accent); }
 .mom-canvas .mom-news:hover { background: var(--ar-raise); }
 .mom-news-list { border-bottom: 1px solid var(--mom-line); padding-bottom: 10px; }
@@ -196,7 +217,14 @@
 .mom-actions [aria-pressed=true] svg { fill: currentColor; }
 .mom-canvas :is(.mom-actions, .mom-author-bar, .mom-content > header, .mom-unread-strip) button:hover,
 .mom-canvas .mom-prompt:hover { color: var(--ar-accent); }
-.mom-reply-well { background: var(--mom-inset); border-radius: var(--r-sm); margin-top: 8px; padding: 6px 12px; }
+.mom-reply-well {
+    background: var(--mom-inset);
+    border: 0;
+    border-left-width: 0;
+    border-radius: var(--r-sm);
+    margin-top: 8px;
+    padding: 6px 12px;
+}
 .mom-canvas .mom-reply-well button {
     display: block;
     width: 100%;

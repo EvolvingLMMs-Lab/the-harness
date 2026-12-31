@@ -1,6 +1,129 @@
 // All timeline and unread state is projected from the host's last observation.
 // Moment IDs are opaque. Never infer ordering or a watermark from their spelling.
 export const MAX_UNREAD_MOMENT_AUTHORS = 5
+export const MAX_MOMENT_IMAGE_BYTES = 4 * 1024 * 1024
+
+const DEFAULT_TT = (zh) => zh
+const ALLOWED_MOMENT_IMAGE_MIME_RE = /^image\/(png|jpeg|webp|gif)$/i
+const ALLOWED_MOMENT_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
+
+export function normalizeMomentImageName(file) {
+    const raw = typeof file?.name === 'string' ? file.name.trim() : ''
+    if (raw) return raw
+    const mime = String(file?.type || '').trim().toLowerCase()
+    if (mime === 'image/jpeg') return 'moment.jpg'
+    if (mime === 'image/webp') return 'moment.webp'
+    if (mime === 'image/gif') return 'moment.gif'
+    return 'moment.png'
+}
+
+export function validateMomentImageFile(fileOrFiles, maxBytesOrOpts = MAX_MOMENT_IMAGE_BYTES, maybeOpts = {}) {
+    const isOptsSecond = typeof maxBytesOrOpts === 'object' && maxBytesOrOpts !== null
+    const maxBytes = isOptsSecond ? MAX_MOMENT_IMAGE_BYTES : maxBytesOrOpts
+    const opts = isOptsSecond ? maxBytesOrOpts : (maybeOpts || {})
+    const tt = typeof opts.tt === 'function' ? opts.tt : DEFAULT_TT
+
+    let file = fileOrFiles
+    const isCollection = fileOrFiles && typeof fileOrFiles === 'object'
+        && (Array.isArray(fileOrFiles)
+            || (typeof fileOrFiles.length === 'number' && !('size' in fileOrFiles) && !('type' in fileOrFiles)))
+    if (isCollection) {
+        if (fileOrFiles.length === 0) {
+            return { ok: false, error: tt('请选择一张 PNG、JPEG、GIF 或 WebP 图片', 'Choose one PNG, JPEG, GIF or WebP image') }
+        }
+        if (fileOrFiles.length > 1) {
+            return { ok: false, error: tt('每条动态最多添加 1 张图片', 'Each moment supports at most 1 image') }
+        }
+        file = fileOrFiles[0]
+    }
+    if (!file || typeof file !== 'object') {
+        return { ok: false, error: tt('请选择一张 PNG、JPEG、GIF 或 WebP 图片', 'Choose one PNG, JPEG, GIF or WebP image') }
+    }
+    const mime = String(file.type || '').trim().toLowerCase()
+    const name = typeof file.name === 'string' ? file.name.trim() : ''
+    const mimeOk = mime
+        ? ALLOWED_MOMENT_IMAGE_MIME_RE.test(mime)
+        : (Boolean(name) && ALLOWED_MOMENT_IMAGE_EXT_RE.test(name))
+    if (!mimeOk) {
+        return { ok: false, error: tt('请选择一张 PNG、JPEG、GIF 或 WebP 图片', 'Choose one PNG, JPEG, GIF or WebP image') }
+    }
+    const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : MAX_MOMENT_IMAGE_BYTES
+    const size = Number(file.size)
+    if (Number.isFinite(size) && size <= 0) {
+        return { ok: false, error: tt('图片文件为空', 'Image file is empty') }
+    }
+    if (Number.isFinite(size) && size > limit) {
+        const mb = Math.round((limit / (1024 * 1024)) * 10) / 10
+        return { ok: false, error: tt(`图片不能超过 ${mb} MB`, `Image cannot exceed ${mb} MB`) }
+    }
+    return { ok: true, file, name: normalizeMomentImageName(file), mime: mime || 'image/png' }
+}
+
+export function formatComposeDraftPreview({
+    text = '',
+    hasImage = false,
+    prompt = '',
+    tt = DEFAULT_TT,
+} = {}) {
+    const t = typeof tt === 'function' ? tt : DEFAULT_TT
+    const cleanText = String(text || '').replace(/\s+/g, ' ').trim()
+    const fallbackPrompt = prompt || t('此刻想记点什么…', 'What’s on your mind?')
+    if (!cleanText && !hasImage) {
+        return { text: fallbackPrompt, hasDraft: false }
+    }
+    const parts = []
+    if (cleanText) parts.push(cleanText.slice(0, 80))
+    if (hasImage) parts.push(t('[图片]', '[Photo]'))
+    return {
+        text: `${t('[草稿] ', '[Draft] ')}${parts.join(' ')}`,
+        hasDraft: true,
+    }
+}
+
+export function buildMomentContextMenuSpec(ctx = {}, { tt = DEFAULT_TT } = {}) {
+    const t = typeof tt === 'function' ? tt : DEFAULT_TT
+    const surface = ctx?.surface || ''
+
+    if (surface === 'avatar') {
+        const items = [
+            { id: 'view_timeline', label: t('查看单人时间线', 'View timeline'), icon: 'user' },
+        ]
+        if (!ctx.isMine && ctx.canDirect) {
+            items.push({ id: 'open_direct', label: t('去发私信', 'Send message'), icon: 'chat' })
+        }
+        return items
+    }
+
+    if (surface === 'image') {
+        return [
+            { id: 'view_image', label: t('查看大图', 'View image'), icon: 'image' },
+            { id: 'copy_image', label: t('复制图片', 'Copy image'), icon: 'copy' },
+            { id: 'save_image', label: t('另存为', 'Save as'), icon: 'download' },
+        ]
+    }
+
+    if (surface === 'comment' || surface === 'post') {
+        const items = []
+        const rawSelection = typeof ctx.selectedText === 'string' ? ctx.selectedText : ''
+        const hasSelection = Boolean(rawSelection.trim())
+        const bodyText = typeof ctx.text === 'string' ? ctx.text : ''
+        if (hasSelection) {
+            items.push({ id: 'copy_text', label: t('复制选中', 'Copy selection'), icon: 'copy', copyText: rawSelection })
+        } else if (bodyText.trim()) {
+            items.push({ id: 'copy_text', label: t('复制文字', 'Copy text'), icon: 'copy', copyText: bodyText })
+        }
+        items.push({ id: 'reply', label: t('回复', 'Reply'), icon: 'chat' })
+        if (surface === 'post' && ctx.hasSharedPreview) {
+            items.push({ id: 'preview_shared', label: t('预览共享文件', 'Preview shared file'), icon: 'file' })
+        }
+        if (ctx.isMine) {
+            items.push('-', { id: 'delete', label: t('删除', 'Delete'), icon: 'trash', danger: true })
+        }
+        return items
+    }
+
+    return []
+}
 
 export function isOwner(id, myId = '') {
     const selfId = typeof myId === 'string' ? myId.trim() : ''

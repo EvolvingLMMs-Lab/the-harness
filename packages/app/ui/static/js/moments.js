@@ -11,8 +11,9 @@ import { icon } from './icons.js'
 import { confirm, copy, copyImage, ic, menu, menuOpen, said } from './ui.js'
 import { isStarted as keysStarted } from './keys.js'
 import {
-    computeMomentsBadgeCount, filterMomentsByAuthor, getUnreadMomentAuthors, isOwner,
-    momentImage, momentRequests, momentSeconds, timeline,
+    MAX_MOMENT_IMAGE_BYTES, buildMomentContextMenuSpec, computeMomentsBadgeCount,
+    filterMomentsByAuthor, formatComposeDraftPreview, getUnreadMomentAuthors, isOwner,
+    momentImage, momentRequests, momentSeconds, timeline, validateMomentImageFile,
 } from './moments_logic.js'
 
 const PAGE_SIZE = 24
@@ -20,52 +21,34 @@ const heart = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true
 const list = items => Array.isArray(items) ? items.filter(Boolean) : []
 const author = p => p.author_id
 const imageOf = p => momentImage(p, location.origin, sessionKey() || '')
+const isStickerPost = p => p?.image_kind === 'sticker' || list(p?.media)[0]?.kind === 'sticker'
 const photoLabel = () => tt('配图', 'Photo')
 
 function preview(post) {
-    openAttachmentPreview([{ name: photoLabel(), mime: list(post.media)[0]?.mime || 'image/png', url: imageOf(post) }])
-    const dialog = document.querySelector('dialog.att-lightbox[open]')
-    const toolbar = dialog?.querySelector('.lb-zoom-bar')
-    if (!toolbar) return
-    const rotate = document.createElement('button')
-    rotate.type = 'button'
-    rotate.className = 'lb-zbtn'
-    rotate.setAttribute('aria-label', tt('旋转', 'Rotate'))
-    rotate.innerHTML = icon('retry', 14)
-    let angle = 0
-    rotate.onclick = () => {
-        const img = dialog.querySelector('.lb-img')
-        if (img) img.style.rotate = ((angle += 90) % 360) + 'deg'
-    }
-    toolbar.append(rotate)
-    dialog.addEventListener('close', () => rotate.remove(), { once: true })
+    const url = imageOf(post)
+    if (!url) return
+    const mime = list(post.media)[0]?.mime || (isStickerPost(post) ? 'image/webp' : 'image/png')
+    openAttachmentPreview([{ name: photoLabel(), mime, url }])
 }
 
-// The desktop JSON route allows 1 MiB, including Base64 and the caption: a larger picture is drawn smaller.
-const MAX_PICTURE = 750 * 1024
-async function fitted(file) {
-    let blob = file
-    if (file.size > MAX_PICTURE) {
-        const source = await createImageBitmap(file)
-        for (let side = 1920; ; side = Math.round(side * .75)) {
-            const k = Math.min(1, side / Math.max(source.width, source.height)), canvas = document.createElement('canvas')
-            canvas.width = Math.round(source.width * k)
-            canvas.height = Math.round(source.height * k)
-            const ctx = canvas.getContext('2d')
-            ctx.fillStyle = '#fff'
-            ctx.fillRect(0, 0, canvas.width, canvas.height)
-            ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
-            blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .85))
-            if (!blob) throw new Error('Unable to encode the picture')
-            if (blob.size <= MAX_PICTURE) break
-        }
-    }
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(reader.result)
-        reader.onerror = () => reject(reader.error)
-        reader.readAsDataURL(blob)
-    })
+function selectedTextWithin(root) {
+    if (!root || typeof window === 'undefined' || typeof window.getSelection !== 'function') return ''
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed) return ''
+    const text = String(sel.toString() || '')
+    if (!text.trim()) return ''
+    const anchorIn = sel.anchorNode && root.contains(sel.anchorNode)
+    const focusIn = sel.focusNode && root.contains(sel.focusNode)
+    return (anchorIn || focusIn) ? text : ''
+}
+
+function imageDownloadName(post, url) {
+    if (post?.media_id) return post.media_id
+    try {
+        const seg = new URL(url, location.origin).pathname.split('/').pop()
+        if (seg && /\.[a-z0-9]{2,5}$/i.test(seg)) return seg
+    } catch { /* ignore */ }
+    return 'moment.png'
 }
 
 export function mountMoments(app, host, { onUnread, openDirect } = {}) {
@@ -78,7 +61,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
                 <span class="mom-avatar mom-self"></span>
                 <button type="button" class="mom-prompt"></button>
                 <div class="mom-editor" hidden>
-                    <textarea rows="3" maxlength="2000" placeholder="${esc(prompt)}" aria-label="${esc(prompt)}"></textarea>
+                    <textarea rows="3" maxlength="4000" placeholder="${esc(prompt)}" aria-label="${esc(prompt)}"></textarea>
                     <div class="mom-preview" hidden><img alt="${esc(photoLabel())}">${ic('close', tt('移除图片', 'Remove image'), { attrs: 'data-remove-photo' })}</div>
                     <div class="mom-controls">
                         <button type="button" class="btn quiet" data-discard>${esc(tt('取消', 'Cancel'))}</button>
@@ -103,7 +86,8 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     let posts = [], active = null, limit = PAGE_SIZE, reply = null
     let watermarks = {}, serverInteractions = [], openedNews = null, pendingReadAuthor = null
     let pendingClearInteractions = false
-    let connected = false, pending = false, picture = '', imageVersion = 0, reading = false
+    let connected = false, pending = false
+    let pendingFile = null, pendingFileName = '', previewUrl = '', uploadedMedia = null, dragDepth = 0
     let cursor = null, hasMore = false, pageVersion = 0, fetching = false
     let sseTimer = null, disposed = false
 
@@ -139,10 +123,25 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }))
     }
 
+    const hasDraft = () => Boolean(input.value.trim() || pendingFile)
+    function revokePreviewUrl() {
+        if (!previewUrl) return
+        try { URL.revokeObjectURL(previewUrl) } catch { /* ignore */ }
+        previewUrl = ''
+    }
     function syncComposer() {
-        start.textContent = input.value.trim() || (picture ? tt('[图片]', '[Photo]') : prompt)
-        publish.disabled = !connected || pending || reading || !(picture || input.value.trim())
-        for (const el of [input, find('[data-discard]'), remove, find('[data-photo]')]) el.disabled = pending
+        const draft = formatComposeDraftPreview({
+            text: input.value,
+            hasImage: Boolean(pendingFile),
+            prompt,
+            tt,
+        })
+        start.textContent = draft.text
+        start.classList.toggle('has-draft', draft.hasDraft)
+        publish.disabled = !connected || pending || !(pendingFile || input.value.trim())
+        for (const el of [input, find('[data-discard]'), remove, find('[data-photo]')]) {
+            el.disabled = pending
+        }
     }
     function edit(open) {
         editor.hidden = !open
@@ -151,57 +150,105 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         if (open) input.focus()
         else if (!compose.hidden) start.focus({ preventScroll: true })
     }
-    function setPicture(uri) {
-        ++imageVersion
-        reading = false
-        picture = uri
-        photo.parentElement.hidden = !uri
-        if (uri) photo.src = uri
-        else photo.removeAttribute('src')
+    function setPendingFile(file, normalizedName = '') {
+        revokePreviewUrl()
+        pendingFile = file || null
+        pendingFileName = file ? (normalizedName || 'moment.png') : ''
+        uploadedMedia = null
+        if (pendingFile) {
+            previewUrl = URL.createObjectURL(pendingFile)
+            photo.src = previewUrl
+            photo.parentElement.hidden = false
+        } else {
+            photo.parentElement.hidden = true
+            photo.removeAttribute('src')
+        }
         syncComposer()
+    }
+    function extractClipboardFiles(dt) {
+        if (!dt) return []
+        if (dt.files && dt.files.length) return Array.from(dt.files)
+        const items = dt.items ? Array.from(dt.items) : []
+        const files = []
+        for (const item of items) {
+            if (item && item.kind === 'file') {
+                const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null
+                if (file) files.push(file)
+            }
+        }
+        return files
     }
     function attach(files) {
         if (pending || !files?.length) return
-        const file = files[0]
-        if (files.length !== 1 || !/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {
-            said(null, tt('请选择一张 PNG、JPEG、GIF 或 WebP 图片', 'Choose one PNG, JPEG, GIF or WebP image'))
+        const check = validateMomentImageFile(files, MAX_MOMENT_IMAGE_BYTES, { tt })
+        if (!check.ok) {
+            said(null, check.error)
             return
         }
-        const version = ++imageVersion
-        reading = true
         edit(true)
-        fitted(file).then(uri => { if (imageVersion === version) setPicture(uri) }, () => {
-            if (imageVersion !== version) return
-            reading = false
-            syncComposer()
-            said(null, tt('无法读取图片', 'Could not read image'))
-        })
+        setPendingFile(check.file, check.name)
     }
+    const hasFileDrag = e => Array.from(e.dataTransfer?.types || []).includes('Files')
     start.onclick = () => edit(true)
     find('[data-photo]').onclick = () => { edit(true); picker.click() }
     picker.onchange = () => { attach(picker.files); picker.value = '' }
-    compose.ondragover = e => e.preventDefault()
-    compose.ondrop = e => { e.preventDefault(); attach(e.dataTransfer.files) }
+    compose.ondragenter = e => {
+        if (pending || !hasFileDrag(e)) return
+        e.preventDefault()
+        dragDepth++
+        compose.classList.add('is-dropping')
+    }
+    compose.ondragover = e => {
+        if (pending || !hasFileDrag(e)) return
+        e.preventDefault()
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+        compose.classList.add('is-dropping')
+    }
+    compose.ondragleave = e => {
+        if (!compose.classList.contains('is-dropping')) return
+        dragDepth = Math.max(0, dragDepth - 1)
+        if (dragDepth === 0 || !compose.contains(e.relatedTarget)) {
+            dragDepth = 0
+            compose.classList.remove('is-dropping')
+        }
+    }
+    compose.ondrop = e => {
+        dragDepth = 0
+        compose.classList.remove('is-dropping')
+        if (!hasFileDrag(e) && !e.dataTransfer?.files?.length) return
+        e.preventDefault()
+        attach(e.dataTransfer?.files)
+    }
     compose.onpaste = e => {
-        if (e.clipboardData?.files.length) { e.preventDefault(); attach(e.clipboardData.files) }
+        const files = extractClipboardFiles(e.clipboardData)
+        if (files.length) {
+            e.preventDefault()
+            attach(files)
+        }
     }
     compose.oninput = syncComposer
     compose.onkeydown = e => {
-        if (e.key === 'Escape' && !e.isComposing && !editor.hidden) {
+        if (e.isComposing || editor.hidden) return
+        if (e.key === 'Escape') {
             if (menuOpen() || keysStarted()) return
             e.preventDefault()
             e.stopPropagation()
             edit(false)
+            return
+        }
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault()
+            if (!publish.disabled) publish.click()
         }
     }
-    remove.onclick = () => setPicture('')
+    remove.onclick = () => setPendingFile(null)
     function clearDraft() {
         input.value = ''
-        setPicture('')
+        setPendingFile(null)
         edit(false)
     }
     find('[data-discard]').onclick = async () => {
-        if ((input.value || picture || reading) && !await confirm({
+        if (hasDraft() && !await confirm({
             title: tt('丢弃动态草稿？', 'Discard draft?'), yes: tt('丢弃', 'Discard'), danger: true,
         })) return
         clearDraft()
@@ -210,8 +257,30 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         if (publish.disabled) return
         pending = true
         syncComposer()
-        const payload = { text: input.value.trim(), media: picture ? [{ kind: 'image', uri: picture }] : [] }
         try {
+            let mediaPayload = null
+            if (pendingFile) {
+                if (uploadedMedia && uploadedMedia.file === pendingFile) {
+                    mediaPayload = uploadedMedia.data
+                } else {
+                    const up = await momentsApi.uploadMedia(pendingFile, pendingFileName)
+                    if (!up?.ok || !up.data || up.data.ok === false || (!up.data.image_url && !up.data.url)) {
+                        said(up, tt('图片上传失败，请重试', 'Image upload failed. Please retry.'))
+                        return
+                    }
+                    mediaPayload = up.data
+                    uploadedMedia = { file: pendingFile, data: mediaPayload }
+                }
+            }
+            const text = input.value.trim()
+            const payload = {
+                text,
+                ...(mediaPayload ? {
+                    image_url: mediaPayload.image_url || mediaPayload.url,
+                    image_kind: mediaPayload.image_kind || 'image',
+                    ...(mediaPayload.media_id ? { media_id: mediaPayload.media_id } : {}),
+                } : {}),
+            }
             if (await write('publish', payload)) {
                 clearDraft()
                 if (!active) canvas.scrollTop = 0
@@ -309,14 +378,20 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }).join('')
         const card = sharedCard('moment', p)
         const source = sourceLabel(p.source_ref)
-        const stamp = [when(momentSeconds(p.created_at), { age: true }), p.location].filter(Boolean)
+        const stamp = [when(momentSeconds(p.created_at), { age: true })].filter(Boolean)
+        const sticker = isStickerPost(p)
+        const mediaHtml = image
+            ? (sticker
+                ? `<button type="button" class="mom-sticker"><img src="${esc(image)}" loading="lazy" alt="${esc(photoLabel())}"></button>`
+                : `<button type="button" class="mom-image${wide.has(image) ? ' wide' : ''}"><img src="${esc(image)}" loading="lazy" alt="${esc(photoLabel())}"></button>`)
+            : ''
         return `<article class="mom-post" data-moment="${esc(p.id)}">
             <button type="button" class="mom-avatar" data-writer="${esc(author(p))}" aria-label="${esc(by)}">${avatar(author(p), 38)}</button>
             <div class="mom-content">
                 <header><button type="button" data-writer="${esc(author(p))}">${esc(by)}</button>${stamp.map(x => '<span> · ' + esc(x) + '</span>').join('')}</header>
                 ${p.text ? `<div class="mom-text">${esc(p.text)}</div>` : ''}
                 ${card || (source ? '<small class="mom-source">' + esc(tt('来源 · ', 'Source · ') + source) + '</small>' : '')}
-                ${image ? `<button type="button" class="mom-image${wide.has(image) ? ' wide' : ''}"><img src="${esc(image)}" loading="lazy" alt="${esc(photoLabel())}"></button>` : ''}
+                ${mediaHtml}
                 <div class="mom-actions">
                     <button type="button" data-heart aria-pressed="${liked}" aria-label="${esc(tt('点赞', 'Like'))}" title="${esc(people)}">${heart}${likes.length || ''}</button>
                     <button type="button" data-reply aria-label="${esc(tt('回复', 'Reply'))}">${icon('chat', 16)}${comments.length || ''}</button>
@@ -339,9 +414,16 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         if (hasMore && cursor) feed.insertAdjacentHTML('beforeend', '<button type="button" class="mom-more">' + esc(tt('加载更多', 'Load more')) + '</button>')
         if (reply && previous) {
             const row = Array.from(feed.children).find(el => el.dataset.moment === reply.post)
-            row?.querySelector('.mom-content').append(previous)
-            if (focus && row) previous.querySelector('input').focus({ preventScroll: true })
-            if (!row) reply = null
+            if (row) {
+                for (const extra of host.querySelectorAll('.mom-reply')) {
+                    if (extra !== previous) extra.remove()
+                }
+                row.querySelector('.mom-content').append(previous)
+                if (focus) previous.querySelector('input').focus({ preventScroll: true })
+            } else {
+                previous.remove()
+                reply = null
+            }
         }
     }
 
@@ -530,10 +612,11 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         const key = JSON.stringify([post.id, comment?.id])
         const previous = find('.mom-reply')
         if (previous && reply?.key === key) return previous.querySelector('input').focus()
-        previous?.remove()
+        for (const existing of host.querySelectorAll('.mom-reply')) existing.remove()
         const form = document.createElement('form')
         form.className = 'mom-reply'
-        const promptText = tt('回复 ', 'Reply to ') + name(comment || post)
+        const targetName = name(comment || post)
+        const promptText = tt(`回复 ${targetName}…`, `Reply to ${targetName}…`)
         form.innerHTML = '<input maxlength="1000" aria-label="' + esc(promptText) + '" placeholder="' + esc(promptText) +
             '"><button type="submit" disabled>' + esc(tt('发送', 'Send')) + '</button>'
         row.querySelector('.mom-content').append(form)
@@ -599,39 +682,86 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         if (hit.hasAttribute('data-delete')) return deleteOwn(post, list(post.comments).find(c => c.id === hit.dataset.delete))
         if (hit.hasAttribute('data-heart')) write('like', { moment_id: post.id, liked: hit.getAttribute('aria-pressed') !== 'true' })
         if (hit.hasAttribute('data-reply') || hit.hasAttribute('data-response')) startReply(row, post, commentIn(post, hit))
-        if (hit.matches('.mom-image')) preview(post)
+        if (hit.matches('.mom-image, .mom-sticker')) preview(post)
+    }
+    function openContextMenu(e, spec, handlers, label) {
+        if (!spec.length) return
+        e.preventDefault()
+        e.stopPropagation()
+        menu(null, spec.map(it => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), {
+            point: { x: e.clientX, y: e.clientY },
+            label,
+        })
     }
     canvas.oncontextmenu = e => {
-        const row = e.target.closest('[data-moment]')
+        const target = e.target && e.target.nodeType === 3 ? e.target.parentElement : e.target
+        if (!target || typeof target.closest !== 'function') return
+        if (target.closest('input, textarea')) return
+
+        const unreadAvatar = target.closest('.mom-unread-strip [data-writer]')
+        const postAvatar = target.closest('.mom-post > .mom-avatar')
+        const avatarTrigger = unreadAvatar || postAvatar
+        if (avatarTrigger) {
+            const authorId = avatarTrigger.dataset.writer || ''
+            if (!authorId) return
+            const avatarRow = avatarTrigger.closest('[data-moment]')
+            const avatarPost = postIn(avatarRow)
+            const displayName = avatarPost ? name(avatarPost) : participantName(authorId)
+            const spec = buildMomentContextMenuSpec({
+                surface: 'avatar',
+                isMine: isMine(authorId),
+                canDirect: Boolean(openDirect),
+            }, { tt })
+            openContextMenu(e, spec, {
+                view_timeline: () => openAuthor(authorId),
+                open_direct: () => { if (openDirect && !isMine(authorId)) openDirect(authorId) },
+            }, displayName)
+            return
+        }
+
+        const row = target.closest('[data-moment]')
         const post = postIn(row)
-        if (!post || e.target.closest('input')) return
-        const c = commentIn(post, e.target), source = c || post
-        const url = e.target.closest('.mom-image') && imageOf(post)
-        const items = []
+        if (!post) return
+
+        const mediaBtn = target.closest('.mom-image, .mom-sticker')
+        const url = mediaBtn && imageOf(post)
         if (url) {
-            items.push({ label: tt('查看图片', 'View image'), icon: 'image', run: () => preview(post) },
-                { label: tt('复制图片', 'Copy image'), icon: 'copy', run: () => copyImage(url) },
-                { label: tt('保存图片', 'Save image'), icon: 'download', run: () => {
+            const spec = buildMomentContextMenuSpec({ surface: 'image' }, { tt })
+            openContextMenu(e, spec, {
+                view_image: () => preview(post),
+                copy_image: () => copyImage(url),
+                save_image: () => {
                     const link = document.createElement('a')
                     link.href = url
-                    link.download = 'moment'
+                    link.download = imageDownloadName(post, url)
+                    link.rel = 'noopener noreferrer'
+                    link.style.display = 'none'
+                    document.body.appendChild(link)
                     link.click()
-                } })
-        } else {
-            if (source.text) items.push({ label: tt('复制', 'Copy'), icon: 'copy', run: () => copy(source.text) })
-            items.push({ label: tt('回复', 'Reply'), run: () => startReply(row, post, c) })
-            items.push({ label: tt('查看动态', 'View moments'), run: () => openAuthor(author(source)) })
-            if (!c && previewQuery('moment', post)) items.push({
-                label: tt('预览共享文件', 'Preview shared file'), icon: 'file',
-                run: () => { if (row.isConnected) showSharedPreview('moment', postIn(row)) },
-            })
-            if (openDirect && !c && !isMine(author(post))) items.push({
-                label: tt('发消息', 'Message'), icon: 'chat', run: () => direct(post),
-            })
-            if (isMine(author(source))) items.push('-', { label: tt('删除', 'Delete'), icon: 'trash', danger: true, run: () => deleteOwn(post, c) })
+                    link.remove()
+                },
+            }, photoLabel())
+            return
         }
-        e.preventDefault()
-        menu(null, items, { point: { x: e.clientX, y: e.clientY }, label: name(source) })
+
+        const responseBtn = target.closest('[data-response]')
+        const c = responseBtn ? commentIn(post, responseBtn) : null
+        const source = c || post
+        const selectionText = selectedTextWithin(responseBtn || row)
+        const spec = buildMomentContextMenuSpec({
+            surface: c ? 'comment' : 'post',
+            text: source.text || '',
+            selectedText: selectionText,
+            isMine: isMine(author(source)),
+            hasSharedPreview: !c && Boolean(previewQuery('moment', post)),
+        }, { tt })
+        const copySpec = spec.find(it => it && it.id === 'copy_text')
+        openContextMenu(e, spec, {
+            copy_text: () => copy(copySpec?.copyText || selectionText || source.text || ''),
+            reply: () => startReply(row, post, c),
+            preview_shared: () => { if (row.isConnected) showSharedPreview('moment', postIn(row)) },
+            delete: () => deleteOwn(post, c),
+        }, name(source))
     }
     function escape() {
         if (!editor.hidden) { edit(false); return true }
@@ -649,6 +779,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             disposed = true
             clearTimeout(sseTimer)
             sseTimer = null
+            revokePreviewUrl()
         },
     }
 }
