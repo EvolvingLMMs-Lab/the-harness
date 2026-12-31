@@ -27,6 +27,12 @@ class HostGone(RemoteError):
     """The server stopped answering: no connection for GONE_SECONDS in a row."""
 
 
+def is_auth_or_validation_error(error: BaseException) -> bool:
+    """True when `error` is an explicit server refusal (400/401/403/409/410) that must
+    never be swallowed into a legacy route or local-file fallback."""
+    return isinstance(error, RemoteError) and getattr(error, "status", None) in (400, 401, 403, 409, 410)
+
+
 # How long the records stream tries again, waiting longer each time (RETRY_SECONDS up to
 # RETRY_LIMIT), before it says the server is gone.
 GONE_SECONDS = 15.0
@@ -167,8 +173,11 @@ class RemoteConversation:
                 return
             reason = "the records stream ended before its end event"
             try:
-                with open_url(f"{self.url}/api/stream?run={quote(self.run)}", timeout=self.timeout,
-                              headers={"X-Session-API-Key": self.token, "Last-Event-ID": str(after)}) as response:
+                with open_url(
+                    f"{self.url}/api/stream?run={quote(self.run)}",
+                    timeout=self.timeout,
+                    headers=_auth_headers(self.token, extra_headers={"Last-Event-ID": str(after)}),
+                ) as response:
                     for event, data in read_sse(response):
                         if stop is not None and stop.is_set():
                             return
@@ -233,10 +242,12 @@ def _refused(error: HTTPError, payload: dict | None = None) -> RemoteError:
     return remote
 
 
-def _auth_headers(token: str, *, bearer: bool = False, extra_headers: dict | None = None) -> dict:
-    hdrs = {"X-Session-API-Key": token}
-    if bearer:
-        hdrs["Authorization"] = f"Bearer {token}"
+def _auth_headers(token: str, *, bearer: bool = True, extra_headers: dict | None = None) -> dict:
+    hdrs: dict[str, str] = {}
+    if token:
+        hdrs["X-Session-API-Key"] = token
+        if bearer:
+            hdrs["Authorization"] = f"Bearer {token}"
     if extra_headers:
         hdrs.update(extra_headers)
     return hdrs
@@ -250,7 +261,7 @@ def _request(
     body: dict | None = None,
     timeout: float = 60.0,
     *,
-    bearer: bool = False,
+    bearer: bool = True,
     extra_headers: dict | None = None,
 ) -> dict:
     try:
@@ -273,17 +284,43 @@ def _request(
         raise _refused(error, payload) from None
 
 
-def _get(url: str, token: str, path: str, timeout: float) -> dict:
-    return json.loads(_fetch(url, token, path, timeout))
+def _get(
+    url: str,
+    token: str,
+    path: str,
+    timeout: float,
+    *,
+    extra_headers: dict | None = None,
+) -> dict:
+    return json.loads(_fetch(url, token, path, timeout, extra_headers=extra_headers))
 
 
-def _fetch(url: str, token: str, path: str, timeout: float) -> bytes:
+def _fetch(
+    url: str,
+    token: str,
+    path: str,
+    timeout: float,
+    *,
+    extra_headers: dict | None = None,
+) -> bytes:
     try:
-        with open_url(url + path, headers={"X-Session-API-Key": token}, timeout=timeout) as response:
+        with open_url(
+            url + path,
+            headers=_auth_headers(token, extra_headers=extra_headers),
+            timeout=timeout,
+        ) as response:
             return response.read()
     except HTTPError as error:
         raise _refused(error) from None
 
 
-def _call(url: str, token: str, path: str, body: dict, timeout: float) -> dict:
-    return _request(url, token, "POST", path, body, timeout)
+def _call(
+    url: str,
+    token: str,
+    path: str,
+    body: dict,
+    timeout: float,
+    *,
+    extra_headers: dict | None = None,
+) -> dict:
+    return _request(url, token, "POST", path, body, timeout, extra_headers=extra_headers)

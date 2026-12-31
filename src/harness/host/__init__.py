@@ -44,6 +44,8 @@ from .client import RemoteConversation, RemoteError, _call, _fetch, _get, _reque
 
 IDLE_ENV = "HARNESS_HOST_IDLE"
 PORT_ENV = "HARNESS_HOST_PORT"
+PARTICIPANT_TOKEN_ENV = "HARNESS_PARTICIPANT_TOKEN"
+HOST_URL_ENV = "HARNESS_HOST_URL"
 # Seconds without an open session or a client's request before the host exits.
 IDLE_SECONDS = 30 * 60
 # The port it takes when it is free (the app's; each channel has its own), else any free one.
@@ -141,6 +143,16 @@ def read_address(base: Path | None = None) -> dict | None:
         return None
 
 
+def explicit_connection_configured(*, url: str | None = None, token: str | None = None) -> bool:
+    """True when an explicit participant token or custom host URL was passed or configured in env."""
+    return bool(
+        (url is not None and str(url).strip())
+        or (token is not None and str(token).strip())
+        or (os.environ.get(HOST_URL_ENV) or "").strip()
+        or (os.environ.get(PARTICIPANT_TOKEN_ENV) or "").strip()
+    )
+
+
 class Session:
     """A session as the host listed it: its row's fields as attributes (id, title,
     frontend, status, waiting, live, directory) and the calls on it."""
@@ -201,14 +213,54 @@ class Host:
         self.state = None
 
     @classmethod
-    def connect(cls, start: bool = True, *, port: int | None = None, log=None,
-                app_owner: str | None = None) -> "Host | None":
+    def connect(
+        cls,
+        start: bool = True,
+        *,
+        port: int | None = None,
+        log=None,
+        app_owner: str | None = None,
+        url: str | None = None,
+        token: str | None = None,
+    ) -> "Host | None":
         """The host of this user, started first when none runs (with `start`; else None).
-        A host of other code is replaced only when idle. New work cannot silently run
-        under older code. start=False observes an existing host without replacing it.
-        The macOS shell passes its responsible executable to replace an idle host
-        whose permissions belong to another program."""
+        When `url`/`token` or `HARNESS_HOST_URL`/`HARNESS_PARTICIPANT_TOKEN` are provided,
+        connects directly to that target with the explicit participant credential without
+        reading local `host.json` admin tokens, replacing, or spawning a local host, and
+        propagates 401/403 authentication errors instead of swallowing them."""
         log = log or (lambda message: None)
+        explicit_url = (url if url is not None else os.environ.get(HOST_URL_ENV) or "").strip()
+        explicit_token = (token if token is not None else os.environ.get(PARTICIPANT_TOKEN_ENV) or "").strip()
+        if explicit_url or explicit_token or url is not None or token is not None:
+            target_url = explicit_url
+            if not target_url:
+                addr = read_address()
+                target_url = str((addr or {}).get("url") or "").strip()
+            if not target_url:
+                if not start:
+                    return None
+                raise Problem(
+                    "HARNESS_PARTICIPANT_TOKEN is set without HARNESS_HOST_URL and no local host is running",
+                    "set HARNESS_HOST_URL or start the session host",
+                    code="host_unreachable",
+                )
+            if not explicit_token:
+                err = RemoteError(
+                    "missing participant token for explicit host URL",
+                    "set HARNESS_PARTICIPANT_TOKEN or pass token=",
+                    code="unauthorized",
+                )
+                err.status = 401
+                raise err
+            host = _reachable({"url": target_url, "token": explicit_token}, strict_auth=True)
+            if host is None and start:
+                raise Problem(
+                    f"the host at {target_url} did not answer",
+                    "check HARNESS_HOST_URL and ensure the target host is running",
+                    code="host_unreachable",
+                )
+            return host
+
         if not start:
             return _reachable(read_address())
         check_data()
@@ -230,26 +282,56 @@ class Host:
         """The app's address, with the session key."""
         return f"{self.url}/?token={self.token}"
 
-    def get(self, path: str, timeout: float | None = None) -> dict:
+    def get(self, path: str, timeout: float | None = None, *, headers: dict | None = None) -> dict:
         """GET one of the host's routes (host/http.py, host/tasks.py): its JSON answer.
         `timeout`: seconds for a route that takes long (a source asked what it offers)."""
-        return _get(self.url, self.token, path, timeout or self.timeout)
+        return _get(self.url, self.token, path, timeout or self.timeout, extra_headers=headers)
 
-    def post(self, path: str, body: dict, timeout: float | None = None) -> dict:
+    def post(self, path: str, body: dict, timeout: float | None = None, *, headers: dict | None = None) -> dict:
         """POST `body` to one of the host's routes: its JSON answer."""
-        return _call(self.url, self.token, path, body, timeout or self.timeout)
+        return _call(self.url, self.token, path, body, timeout or self.timeout, extra_headers=headers)
 
-    def patch(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
+    def patch(self, path: str, body: dict | None = None, timeout: float | None = None, *, headers: dict | None = None) -> dict:
         """PATCH `body` to one of the host's routes: its JSON answer."""
-        return _request(self.url, self.token, "PATCH", path, body if body is not None else {}, timeout or self.timeout)
+        return _request(
+            self.url,
+            self.token,
+            "PATCH",
+            path,
+            body if body is not None else {},
+            timeout or self.timeout,
+            extra_headers=headers,
+        )
 
-    def put(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
+    def put(self, path: str, body: dict | None = None, timeout: float | None = None, *, headers: dict | None = None) -> dict:
         """PUT `body` to one of the host's routes: its JSON answer."""
-        return _request(self.url, self.token, "PUT", path, body if body is not None else {}, timeout or self.timeout)
+        return _request(
+            self.url,
+            self.token,
+            "PUT",
+            path,
+            body if body is not None else {},
+            timeout or self.timeout,
+            extra_headers=headers,
+        )
 
-    def delete(self, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
+    def delete(self, path: str, body: dict | None = None, timeout: float | None = None, *, headers: dict | None = None) -> dict:
         """DELETE one of the host's routes (with optional JSON `body`): its JSON answer."""
-        return _request(self.url, self.token, "DELETE", path, body, timeout or self.timeout)
+        return _request(
+            self.url,
+            self.token,
+            "DELETE",
+            path,
+            body,
+            timeout or self.timeout,
+            extra_headers=headers,
+        )
+
+    def app_client(self):
+        """Return a unified AppClient bound to this Host."""
+        from .app_client import AppClient
+
+        return AppClient(self)
 
     def me(self, timeout: float | None = None) -> dict:
         """Return the authenticated participant's profile and active permissions."""
@@ -392,16 +474,31 @@ def connect(start: bool = True, **options) -> Host | None:
     return Host.connect(start, **options)
 
 
-def _reachable(address: dict | None) -> Host | None:
+def _reachable(address: dict | None, *, strict_auth: bool = False) -> Host | None:
     """The host at `address` when it answers (which counts as a client's activity, so it
-    does not exit right after); its answer is kept as `state`."""
-    if not address or not address.get("url") or not address.get("token"):
+    does not exit right after); its answer is kept as `state`.
+
+    When `strict_auth=True`, HTTP 401/403 authentication or permission failures are re-raised
+    rather than treated as an unreachable host."""
+    if not address or not address.get("url"):
         return None
-    host = Host(address["url"], address["token"], pid=address.get("pid"))
+    if not strict_auth and not address.get("token"):
+        return None
+    host = Host(address["url"], str(address.get("token") or ""), pid=address.get("pid"))
     try:
         host.timeout = 5.0
-        host.state = host.info()
-    except (RemoteError, URLError, OSError, ValueError):
+        try:
+            host.state = host.info()
+        except RemoteError as err:
+            if strict_auth and getattr(err, "status", None) == 404:
+                host.state = host.me()
+            else:
+                raise
+    except RemoteError as err:
+        if strict_auth and getattr(err, "status", None) in (401, 403):
+            raise
+        return None
+    except (URLError, OSError, ValueError):
         return None
     host.timeout = 60.0
     return host

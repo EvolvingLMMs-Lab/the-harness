@@ -258,8 +258,9 @@ def package_commands() -> dict:
 
 
 # Commands the core installs a package for on first use: {name: package}.
-FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent", "calendar": "agent", "channels": "agent", "skills": "agent",
+FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent", "channels": "agent", "skills": "agent",
              "agents": "external-agents", "mcp": "mcp-server"}
+CORE_APP_COMMANDS = ("me", "talk", "commons", "moments", "calendar", "partners", "approvals")
 # harness library's words that are an agent identity's (the agent package's library_command).
 AGENT_LIBRARY = ("skills", "tree", "memory", "undo")
 
@@ -464,7 +465,7 @@ def core_commands() -> set:
     """The commands of the core itself (the others are packages')."""
     commands = next(action for action in parser(packages=False)._actions
                     if isinstance(action, argparse._SubParsersAction))
-    return set(commands.choices) - set(FIRST_USE)
+    return (set(commands.choices) - set(FIRST_USE)) | set(CORE_APP_COMMANDS)
 
 
 def _services(args):
@@ -1202,7 +1203,7 @@ def _choose_first_use(choice):
             raise UsageError("choice cancelled; task not started")
         if answer.isdigit() and 1 <= int(answer) <= len(choice["options"]):
             value = choice["options"][int(answer) - 1]["value"]
-            Host.connect().post("/api/app/settings", {choice["section"]: {choice["key"]: value}})
+            Host.connect().patch("/api/settings/global", {choice["section"]: {choice["key"]: value}})
             return
 
 
@@ -1790,34 +1791,70 @@ def _agent_library(words) -> int:
 
 
 def host_lines(host) -> list[str]:
-    """How the session host runs (harness host, /host): its process, the identities it holds
-    with their places, the chats and whether it starts at login."""
+    """How the session host runs (harness host, /host): its process, the participant and
+    partners/identities it holds, threads, pending approvals, and whether it starts at login."""
     import time as clock
 
     info = host.info()
     since = clock.strftime("%m-%d %H:%M", clock.localtime(float(info["started"]))) if info.get("started") else None
     lines = [f"host running{' since ' + since if since else ''} · pid {info.get('pid')} · {host.url} · "
              f"version {info.get('version')}"]
+
+    me = None
+    partners = None
     try:
-        identities = host.get("/api/agent/identities")
-    except Exception:  # no agent package in it: its sessions only
-        identities = None
-    if identities:
-        parts, chats, working = [], 0, 0
-        for row in identities:
-            try:
-                life = host.get(f"/api/agent/life?identity={row['id']}")
-                listed = host.get(f"/api/agent/chats?identity={row['id']}")["chats"]
-            except Exception:
-                life, listed = {}, []
-            chats += len(listed)
-            working += len(life.get("busy") or [])
-            state = " paused" if life.get("paused") else ""
-            parts.append(f"{row['id']} {row.get('name') or ''} ({len(life.get('places') or [])} places{state})")
-        lines.append("  identities  " + " · ".join(parts))
-        lines.append(f"  chats       {chats} · {working} working")
+        cand_me = host.get("/api/me")
+        if isinstance(cand_me, dict) and cand_me.get("participant_id"):
+            me = cand_me
+    except Exception:
+        me = None
+    try:
+        cand_partners = host.get("/api/partners")
+        if isinstance(cand_partners, dict) and isinstance(cand_partners.get("partners"), list):
+            partners = cand_partners["partners"]
+    except Exception:
+        partners = None
+
+    if partners is not None or me is not None:
+        if me is not None:
+            pres = me.get("presence")
+            pres_str = (pres.get("status") if isinstance(pres, dict) else pres) or "online"
+            lines.append(
+                f"  participant {me.get('participant_id')} ({me.get('display_name') or me.get('participant_id')}) · "
+                f"{pres_str}"
+            )
+        if partners is not None:
+            p_parts = [f"{p.get('partner_id') or p.get('id')} {p.get('display_name') or ''}".strip() for p in partners]
+            lines.append("  partners    " + (" · ".join(p_parts) if p_parts else "(none)"))
+        try:
+            threads_res = host.get("/api/talk/threads?limit=50")
+            threads = (threads_res or {}).get("threads") or (threads_res or {}).get("items") or []
+            approvals_res = host.get("/api/approvals?status=pending&limit=50")
+            pending = (approvals_res or {}).get("approvals") or []
+            lines.append(f"  app         {len(threads)} thread(s) · {len(pending)} pending approval(s)")
+        except Exception:
+            pass
     else:
-        lines.append(f"  sessions    {info.get('open', 0)} open · idle {info.get('idle_seconds', 0):.0f} s")
+        try:
+            identities = host.get("/api/agent/identities")
+        except Exception:  # no agent package in it: its sessions only
+            identities = None
+        if identities:
+            parts, chats, working = [], 0, 0
+            for row in identities:
+                try:
+                    life = host.get(f"/api/agent/life?identity={row['id']}")
+                    listed = host.get(f"/api/agent/chats?identity={row['id']}")["chats"]
+                except Exception:
+                    life, listed = {}, []
+                chats += len(listed)
+                working += len(life.get("busy") or [])
+                state = " paused" if life.get("paused") else ""
+                parts.append(f"{row['id']} {row.get('name') or ''} ({len(life.get('places') or [])} places{state})")
+            lines.append("  identities  " + " · ".join(parts))
+            lines.append(f"  chats       {chats} · {working} working")
+        else:
+            lines.append(f"  sessions    {info.get('open', 0)} open · idle {info.get('idle_seconds', 0):.0f} s")
     try:
         from .host.login import status
 
@@ -1945,12 +1982,18 @@ DAILY = (
     ("status", "version, model, identity, session host and what is connected"),
     ("doctor", "what is missing on this computer, each with its fix"),
     ("update", "update The Harness and the installed packages"),
+    ("me", "current participant profile, permissions and presence"),
+    ("talk", "unified DM and group chat: threads | dm | group-new | messages | send | react | recall | read"),
+    ("commons", "group chat via Talk: list | new | show | send | react | rename | delete | delmsg"),
+    ("moments", "Moments feed: feed | publish | delete | like | comment | delete-comment | read"),
+    ("calendar", "calendar events: list | add | update | delete | restore"),
+    ("partners", "partners directory: list | show | create | update | delete"),
+    ("approvals", "approval inbox: list | allow | approve | deny"),
     ("config", "settings: show | get KEY | set KEY VALUE | unset KEY | edit | path"),
     ("sessions", "the chats: list | rename | archive | delete; and the sessions of tasks"),
     ("logs", "the logs: the-harness logs [NAME] [-n N] [-f], the-harness logs list"),
     ("agent", "identities: new | use | list | rename | delete; say, queue, stop; share, backup"),
     ("usage", "what an identity spent: today, --range week | month"),
-    ("calendar", "an identity's calendar: list | add | update | move | remove | restore"),
     ("library", "what it learned: skills | tree | memory | undo"),
 )
 CONNECT = (
@@ -2019,8 +2062,8 @@ def help_text() -> str:
 
 
 def known_commands() -> set:
-    return {*core_commands(), *FIRST_USE, *package_commands(), "host", "setup", "model", "update", "mcp", "config",
-            "status", "logs", "completion", "chat", "rpc", "help"}
+    return {*core_commands(), *CORE_APP_COMMANDS, *FIRST_USE, *package_commands(), "host", "setup", "model", "update",
+            "mcp", "config", "status", "logs", "completion", "chat", "rpc", "help"}
 
 
 # The options of harness itself that take a value (so the word after one is not a command).
@@ -2256,7 +2299,8 @@ def status_report() -> dict:
               "model": {"ready": bool(model["ready"]), "provider": model.get("provider"), "model": model.get("model"),
                         "name": chosen["name"] if chosen else None,
                         "model_name": chosen["model_name"] if chosen else None, "detail": model.get("detail")},
-              "host": None, "identities": [], "channels": [], "mcp": [], "agents": [], "problems": {}}
+              "host": None, "me": None, "partners": [], "talk_threads": 0, "pending_approvals": 0,
+              "identities": [], "channels": [], "mcp": [], "agents": [], "problems": {}}
     host = _host_now()
     if host is not None:
         info = host.info()
@@ -2264,17 +2308,66 @@ def status_report() -> dict:
                           "started": info.get("started"), "open": info.get("open", 0)}
         report["problems"] = dict(info.get("problems") or {})
         try:
-            for row in host.get("/api/agent/identities"):
-                life = host.get(f"/api/agent/life?identity={quote(row['id'])}")
-                report["identities"].append({"id": row["id"], "name": row.get("name"), "current": bool(row.get("current")),
-                                             "paused": life.get("paused"), "asleep": life.get("asleep"),
-                                             "working": len(life.get("busy") or []),
-                                             "spent_today": life.get("spent_today"), "budget": life.get("budget")})
-                for account in host.get(f"/api/agent/channels?identity={quote(row['id'])}")["channels"]:
-                    report["channels"].append({"identity": row["id"], "account": account["account"],
-                                               "kind": account["kind"], "state": account["state"]})
+            me_res = host.get("/api/me")
+            if isinstance(me_res, dict) and me_res.get("participant_id"):
+                report["me"] = me_res
         except (OSError, ValueError, RuntimeError):
-            pass  # a host without the agent package: its sessions only
+            pass
+        try:
+            threads_res = host.get("/api/talk/threads?limit=50")
+            if isinstance(threads_res, dict):
+                report["talk_threads"] = len(threads_res.get("threads") or threads_res.get("items") or [])
+        except (OSError, ValueError, RuntimeError):
+            pass
+        try:
+            approvals_res = host.get("/api/approvals?status=pending&limit=50")
+            if isinstance(approvals_res, dict):
+                report["pending_approvals"] = len(approvals_res.get("approvals") or [])
+        except (OSError, ValueError, RuntimeError):
+            pass
+        unified_partners = None
+        try:
+            p_res = host.get("/api/partners")
+            if isinstance(p_res, dict) and isinstance(p_res.get("partners"), list):
+                unified_partners = p_res["partners"]
+                report["partners"] = unified_partners
+        except (OSError, ValueError, RuntimeError):
+            unified_partners = None
+        if unified_partners is not None:
+            for row in unified_partners:
+                pid = str(row.get("partner_id") or row.get("id") or "")
+                entry = {"id": pid, "name": row.get("display_name") or row.get("name") or pid, "current": False}
+                try:
+                    life = host.get(f"/api/agent/life?identity={quote(pid)}")
+                    entry.update({
+                        "paused": life.get("paused"),
+                        "asleep": life.get("asleep"),
+                        "working": len(life.get("busy") or []),
+                        "spent_today": life.get("spent_today"),
+                        "budget": life.get("budget"),
+                    })
+                except (OSError, ValueError, RuntimeError):
+                    pass
+                report["identities"].append(entry)
+                try:
+                    for account in host.get(f"/api/agent/channels?identity={quote(pid)}")["channels"]:
+                        report["channels"].append({"identity": pid, "account": account["account"],
+                                                   "kind": account["kind"], "state": account["state"]})
+                except (OSError, ValueError, RuntimeError):
+                    pass
+        else:
+            try:
+                for row in host.get("/api/agent/identities"):
+                    life = host.get(f"/api/agent/life?identity={quote(row['id'])}")
+                    report["identities"].append({"id": row["id"], "name": row.get("name"), "current": bool(row.get("current")),
+                                                 "paused": life.get("paused"), "asleep": life.get("asleep"),
+                                                 "working": len(life.get("busy") or []),
+                                                 "spent_today": life.get("spent_today"), "budget": life.get("budget")})
+                    for account in host.get(f"/api/agent/channels?identity={quote(row['id'])}")["channels"]:
+                        report["channels"].append({"identity": row["id"], "account": account["account"],
+                                                   "kind": account["kind"], "state": account["state"]})
+            except (OSError, ValueError, RuntimeError):
+                pass  # a host without the agent package: its sessions only
     else:
         from .extensions import first
         from .packages import activate
@@ -2559,37 +2652,35 @@ def _config(words) -> int:
         return subprocess.call([*shlex.split(editor, posix=os.name != "nt"), str(store.file)])
 
     def _online_host():
-        """Return the already-running local Host when reachable, without implicitly spawning one."""
+        """Return the running Host without implicitly spawning one. When explicit participant
+        credentials or a custom Host URL are configured via env vars, strictly connect and
+        propagate 401/403/connection errors without falling back to local files."""
+        from .host import explicit_connection_configured
+        from .host.client import is_auth_or_validation_error
+
+        if explicit_connection_configured():
+            return Host.connect(start=True)
         try:
             return Host.connect(start=False)
-        except Exception:
+        except Exception as error:
+            if is_auth_or_validation_error(error):
+                raise
             return None
 
     key = getattr(args, "key", None)
     secret = bool(key) and key in providers.KEY_NAMES
     if args.action == "show":
         online = _online_host()
-        values = None
         if online is not None:
-            try:
-                values = online.get("/api/settings/global?surface=cli")["values"]
-            except Exception:
-                values = None
-        if values is None:
+            values = online.get("/api/settings/global?surface=cli")["values"]
+        else:
             values = store.get()
         mine = {}
         if args.identity:
             encoded = quote(str(args.identity), safe="")
-            found = None
             if online is not None:
-                try:
-                    found = online.get(f"/api/settings/identity/{encoded}?surface=cli")
-                except Exception:
-                    try:
-                        found = online.get(f"/api/agent/settings?identity={encoded}")
-                    except Exception:
-                        found = None
-            if found is None:
+                found = online.get(f"/api/settings/identity/{encoded}?surface=cli")
+            else:
                 try:
                     found = IdentitySettings(data(), args.identity).get(global_values=values)
                 except ValueError as error:
@@ -2839,10 +2930,16 @@ def _completion(words) -> int:
     parser.add_argument("shell", choices=("bash", "zsh", "fish"))
     args = parser.parse_args(words)
     second = {"config": CONFIG_COMMANDS, "host": ("status", "start", "stop", "restart", "install", "uninstall"),
+              "me": ("show", "presence", "name"),
+              "talk": ("threads", "dm", "group-new", "messages", "send", "react", "recall", "delete", "read", "search"),
+              "commons": ("list", "new", "show", "send", "react", "unreact", "rename", "delete", "delmsg"),
+              "moments": ("feed", "publish", "delete", "like", "comment", "delete-comment", "read"),
+              "partners": ("list", "show", "create", "update", "delete"),
+              "approvals": ("list", "allow", "approve", "deny", "reject"),
               "mcp": (*MCP_COMMANDS, "serve"), "agents": ("list", "add", "get", "remove", "test", "update"),
               "channels": ("list", "kinds", "add", "set", "groups", "owner-code", "pair", "test", "remove"),
               "skills": ("list", "sources", "add", "test", "update", "remove"),
-              "calendar": ("list", "add", "update", "move", "remove", "restore", "pause"),
+              "calendar": ("list", "add", "update", "delete", "remove", "restore"),
               "sessions": ("list", "rename", "archive", "unarchive", "pin", "unpin", "delete", "ls", "show", "stop",
                            "resume", "attach"),
               "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
@@ -2886,6 +2983,701 @@ compdef _harness the-harness harness""")
             print(f"complete -c {cmd} -n __fish_use_subcommand -a '{' '.join(first)}'")
             for name, found in sorted(second.items()):
                 print(f"complete -c {cmd} -n '__fish_seen_subcommand_from {name}' -a '{' '.join(found)}'")
+    return 0
+
+
+def _app_client():
+    """Return a unified AppClient connected to the Host (honoring HARNESS_PARTICIPANT_TOKEN / HARNESS_HOST_URL)."""
+    from .host import Host
+    from .host.app_client import AppClient
+
+    host = Host.connect(log=_note)
+    return AppClient(host)
+
+
+def _me_cli(words) -> int:
+    """the-harness me [show | presence <online|focus|away> | name <TEXT>]"""
+    p = argparse.ArgumentParser(prog="the-harness me", description="Show or update the current participant profile.")
+    p.add_argument("--json", action="store_true")
+    sub = p.add_subparsers(dest="action")
+    s_show = sub.add_parser("show", help="show current participant profile and permissions")
+    s_show.add_argument("--json", action="store_true")
+    s_pres = sub.add_parser("presence", help="set presence (online, focus, away)")
+    s_pres.add_argument("state", choices=("online", "focus", "away"))
+    s_pres.add_argument("--json", action="store_true")
+    s_name = sub.add_parser("name", help="update display name")
+    s_name.add_argument("text", nargs="+")
+    s_name.add_argument("--json", action="store_true")
+
+    args = p.parse_args(words)
+    client = _app_client()
+    action = args.action or "show"
+    if action == "presence":
+        res = client.update_me(presence=args.state)
+    elif action == "name":
+        res = client.update_me(display_name=" ".join(args.text).strip())
+    else:
+        res = client.me()
+    if args.json:
+        output(res)
+        return 0
+    perms = res.get("permissions") or []
+    pres = res.get("presence")
+    pres_str = (pres.get("status") if isinstance(pres, dict) else pres) or "online"
+    print(f"{res.get('participant_id')} · {res.get('display_name') or ''} · presence: {pres_str} · {len(perms)} permission(s)")
+    return 0
+
+
+def _talk_cli(words) -> int:
+    """the-harness talk: threads | dm | group-new | messages | send | react | recall | delete | read | search"""
+    p = argparse.ArgumentParser(prog="the-harness talk", description="Unified DM and group chat (/api/talk/*).")
+    sub = p.add_subparsers(dest="action")
+
+    s_threads = sub.add_parser("threads", help="list DM and group threads")
+    s_threads.add_argument("--type", dest="thread_type", default="all", choices=("all", "dm", "group"))
+    s_threads.add_argument("--include-hidden", action="store_true")
+    s_threads.add_argument("--limit", type=int, default=50)
+    s_threads.add_argument("--json", action="store_true")
+
+    s_dm = sub.add_parser("dm", help="get or create a DM thread with peer_id")
+    s_dm.add_argument("peer_id")
+    s_dm.add_argument("--json", action="store_true")
+
+    s_grp = sub.add_parser("group-new", help="create a new group thread")
+    s_grp.add_argument("title")
+    s_grp.add_argument("members", nargs="*")
+    s_grp.add_argument("--json", action="store_true")
+
+    s_msgs = sub.add_parser("messages", help="list messages in a thread")
+    s_msgs.add_argument("thread_id")
+    s_msgs.add_argument("--before")
+    s_msgs.add_argument("--after")
+    s_msgs.add_argument("--limit", type=int, default=50)
+    s_msgs.add_argument("--json", action="store_true")
+
+    s_send = sub.add_parser("send", help="send a message to a thread")
+    s_send.add_argument("thread_id")
+    s_send.add_argument("text", nargs="+")
+    s_send.add_argument("--reply-to", dest="reply_to_id")
+    s_send.add_argument("--wake", action="store_true")
+    s_send.add_argument("--json", action="store_true")
+
+    s_react = sub.add_parser("react", help="toggle a reaction emoji on a message")
+    s_react.add_argument("thread_id")
+    s_react.add_argument("msg_id")
+    s_react.add_argument("emoji")
+    s_react.add_argument("--json", action="store_true")
+
+    s_recall = sub.add_parser("recall", help="recall your own message")
+    s_recall.add_argument("thread_id")
+    s_recall.add_argument("msg_id")
+    s_recall.add_argument("--json", action="store_true")
+
+    s_del = sub.add_parser("delete", help="delete a message for yourself")
+    s_del.add_argument("thread_id")
+    s_del.add_argument("msg_id")
+    s_del.add_argument("--json", action="store_true")
+
+    s_read = sub.add_parser("read", help="mark a thread (or --all) read")
+    s_read.add_argument("thread_id", nargs="?")
+    s_read.add_argument("--all", dest="mark_all", action="store_true")
+    s_read.add_argument("--json", action="store_true")
+
+    s_search = sub.add_parser("search", help="search messages within a thread")
+    s_search.add_argument("thread_id")
+    s_search.add_argument("q", nargs="+")
+    s_search.add_argument("--kind", default="all", choices=("all", "image", "file", "link", "task_ref"))
+    s_search.add_argument("--limit", type=int, default=50)
+    s_search.add_argument("--json", action="store_true")
+
+    args = p.parse_args(words or ["threads"])
+    client = _app_client()
+    action = args.action or "threads"
+    if action == "threads":
+        res = client.talk_threads(thread_type=args.thread_type, include_hidden=args.include_hidden, limit=args.limit)
+        if args.json:
+            output(res)
+            return 0
+        rows = res.get("threads") or res.get("items") or []
+        for th in rows:
+            print(f"{th.get('thread_id')}  [{th.get('thread_type', 'dm')}]  {th.get('title') or ','.join(th.get('members') or ())}  unread:{th.get('unread_count', 0)}")
+        if not rows:
+            print("(no threads)")
+        return 0
+    if action == "dm":
+        res = client.talk_dm(args.peer_id)
+        if args.json:
+            output(res)
+            return 0
+        th = res.get("thread") or {}
+        print(f"{th.get('thread_id')}  dm  {','.join(th.get('members') or ())}")
+        return 0
+    if action == "group-new":
+        res = client.talk_create_group(args.title, args.members)
+        if args.json:
+            output(res)
+            return 0
+        th = res.get("thread") or {}
+        print(f"{th.get('thread_id')}  group  {th.get('title')}")
+        return 0
+    if action == "messages":
+        res = client.talk_messages(args.thread_id, before=args.before, after=args.after, limit=args.limit)
+        if args.json:
+            output(res)
+            return 0
+        msgs = res.get("messages") or res.get("items") or []
+        for m in msgs:
+            body = "[recalled]" if m.get("recalled") else m.get("text", "")
+            print(f"{m.get('msg_id')}  {m.get('sender_id')}: {body}")
+        if not msgs:
+            print("(no messages)")
+        return 0
+    if action == "send":
+        res = client.talk_send(
+            args.thread_id,
+            " ".join(args.text),
+            reply_to_id=args.reply_to_id,
+            wake_sleeping=args.wake,
+        )
+        if args.json:
+            output(res)
+            return 0
+        msg = res.get("message") or {}
+        print(f"{msg.get('msg_id')}  sent")
+        return 0
+    if action == "react":
+        res = client.talk_msg_act(args.thread_id, "react", msg_id=args.msg_id, emoji=args.emoji)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.msg_id}  {'+' if res.get('active') else '-'} {args.emoji}")
+        return 0
+    if action == "recall":
+        res = client.talk_msg_act(args.thread_id, "recall", msg_id=args.msg_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.msg_id}  recalled")
+        return 0
+    if action == "delete":
+        res = client.talk_msg_act(args.thread_id, "delete", msg_id=args.msg_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.msg_id}  deleted")
+        return 0
+    if action == "read":
+        if not args.mark_all and not args.thread_id:
+            raise UsageError("provide a thread_id or --all")
+        res = client.talk_read(thread_id=args.thread_id, mark_all=args.mark_all)
+        if args.json:
+            output(res)
+            return 0
+        print(f"marked read: {', '.join(res.get('updated_threads') or ()) or 'none'}")
+        return 0
+    if action == "search":
+        res = client.talk_search(args.thread_id, " ".join(args.q), kind=args.kind, limit=args.limit)
+        if args.json:
+            output(res)
+            return 0
+        for item in res.get("items") or []:
+            print(f"{item.get('msg_id')}  {item.get('sender_id')}: {item.get('text', '')}")
+        return 0
+    return 0
+
+
+def _commons_cli(words) -> int:
+    """the-harness commons: group chat mapped onto unified `/api/talk/*` group threads."""
+    known_sub = {"list", "new", "show", "send", "react", "unreact", "rename", "delete", "delmsg", "-h", "--help"}
+    argv = list(words or [])
+    if argv and argv[0] not in known_sub and not argv[0].startswith("-"):
+        argv = ["show", *argv]
+    p = argparse.ArgumentParser(prog="the-harness commons", description="Group chat rooms backed by unified /api/talk/*.")
+    sub = p.add_subparsers(dest="action")
+
+    s_list = sub.add_parser("list", help="list group rooms")
+    s_list.add_argument("--json", action="store_true")
+
+    s_new = sub.add_parser("new", help="create a group room")
+    s_new.add_argument("title")
+    s_new.add_argument("members", nargs="*")
+    s_new.add_argument("--json", action="store_true")
+
+    s_show = sub.add_parser("show", help="show messages in a group room")
+    s_show.add_argument("room")
+    s_show.add_argument("--limit", type=int, default=50)
+    s_show.add_argument("--json", action="store_true")
+
+    s_send = sub.add_parser("send", help="send a message to a group room")
+    s_send.add_argument("room")
+    s_send.add_argument("text", nargs="+")
+    s_send.add_argument("--reply-to", dest="reply_to_id")
+    s_send.add_argument("--json", action="store_true")
+
+    for verb in ("react", "unreact"):
+        s_r = sub.add_parser(verb, help=f"{verb} on a message in a group room")
+        s_r.add_argument("room")
+        s_r.add_argument("msg_id")
+        s_r.add_argument("emoji")
+        s_r.add_argument("--json", action="store_true")
+
+    s_ren = sub.add_parser("rename", help="rename a group room")
+    s_ren.add_argument("room")
+    s_ren.add_argument("title", nargs="+")
+    s_ren.add_argument("--json", action="store_true")
+
+    s_del = sub.add_parser("delete", help="leave a group room")
+    s_del.add_argument("room")
+    s_del.add_argument("--json", action="store_true")
+
+    s_dm = sub.add_parser("delmsg", help="delete a message in a group room for yourself")
+    s_dm.add_argument("room")
+    s_dm.add_argument("msg_id")
+    s_dm.add_argument("--json", action="store_true")
+
+    args = p.parse_args(argv or ["list"])
+    client = _app_client()
+    action = args.action or "list"
+
+    def _resolve(ref: str) -> str:
+        listed = client.talk_threads(thread_type="group", limit=100)
+        needle = ref.strip().casefold()
+        for g in listed.get("threads") or listed.get("items") or []:
+            if str(g.get("thread_id") or "").casefold() == needle or str(g.get("title") or "").casefold() == needle:
+                return str(g["thread_id"])
+        return ref
+
+    if action == "list":
+        res = client.talk_threads(thread_type="group", limit=100)
+        if args.json:
+            output(res)
+            return 0
+        rows = res.get("threads") or res.get("items") or []
+        for g in rows:
+            print(f"{g.get('thread_id')}  #{g.get('title') or g.get('thread_id')}  members:{len(g.get('members') or ())}")
+        if not rows:
+            print("(no groups)")
+        return 0
+    if action == "new":
+        res = client.talk_create_group(args.title, args.members)
+        if args.json:
+            output(res)
+            return 0
+        th = res.get("thread") or {}
+        print(f"{th.get('thread_id')}  #{th.get('title')}")
+        return 0
+    tid = _resolve(args.room)
+    if action == "show":
+        res = client.talk_messages(tid, limit=args.limit)
+        if args.json:
+            output(res)
+            return 0
+        for m in res.get("messages") or res.get("items") or []:
+            body = "[recalled]" if m.get("recalled") else m.get("text", "")
+            print(f"{m.get('msg_id')}  {m.get('sender_id')}: {body}")
+        return 0
+    if action == "send":
+        res = client.talk_send(tid, " ".join(args.text), reply_to_id=args.reply_to_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{(res.get('message') or {}).get('msg_id', '')}  sent")
+        return 0
+    if action in ("react", "unreact"):
+        res = client.talk_msg_act(tid, "react", msg_id=args.msg_id, emoji=args.emoji)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.msg_id}  {'+' if res.get('active') else '-'} {args.emoji}")
+        return 0
+    if action == "rename":
+        res = client.talk_thread_act(tid, "rename_group", title=" ".join(args.title))
+        if args.json:
+            output(res)
+            return 0
+        print(f"{tid}  renamed")
+        return 0
+    if action == "delete":
+        res = client.talk_thread_act(tid, "leave_group")
+        if args.json:
+            output(res)
+            return 0
+        print(f"{tid}  left")
+        return 0
+    if action == "delmsg":
+        res = client.talk_msg_act(tid, "delete", msg_id=args.msg_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.msg_id}  deleted")
+        return 0
+    return 0
+
+
+def _moments_cli(words) -> int:
+    """the-harness moments: feed | publish | delete | like | comment | delete-comment | read (no location field)."""
+    p = argparse.ArgumentParser(prog="the-harness moments", description="Unified Moments timeline (/api/moments/*).")
+    sub = p.add_subparsers(dest="action")
+
+    s_feed = sub.add_parser("feed", help="list moments feed")
+    s_feed.add_argument("--author", dest="author_id")
+    s_feed.add_argument("--limit", type=int, default=50)
+    s_feed.add_argument("--json", action="store_true")
+
+    s_pub = sub.add_parser("publish", help="publish a moment")
+    s_pub.add_argument("text", nargs="+")
+    s_pub.add_argument("--image-url", dest="image_url")
+    s_pub.add_argument("--json", action="store_true")
+
+    s_del = sub.add_parser("delete", help="delete a moment")
+    s_del.add_argument("moment_id")
+    s_del.add_argument("--json", action="store_true")
+
+    s_like = sub.add_parser("like", help="like or unlike a moment")
+    s_like.add_argument("moment_id")
+    s_like.add_argument("--unlike", action="store_true")
+    s_like.add_argument("--json", action="store_true")
+
+    s_com = sub.add_parser("comment", help="comment on a moment")
+    s_com.add_argument("moment_id")
+    s_com.add_argument("text", nargs="+")
+    s_com.add_argument("--reply-to", dest="reply_to")
+    s_com.add_argument("--json", action="store_true")
+
+    s_dcom = sub.add_parser("delete-comment", help="delete a comment")
+    s_dcom.add_argument("moment_id")
+    s_dcom.add_argument("comment_id")
+    s_dcom.add_argument("--json", action="store_true")
+
+    s_read = sub.add_parser("read", help="advance moments read watermark")
+    s_read.add_argument("--author", dest="author_id")
+    s_read.add_argument("--last", dest="last_moment_id")
+    s_read.add_argument("--interactions", action="store_true")
+    s_read.add_argument("--json", action="store_true")
+
+    args = p.parse_args(words or ["feed"])
+    client = _app_client()
+    action = args.action or "feed"
+    if action == "feed":
+        res = client.moments_feed(author_id=args.author_id, limit=args.limit)
+        if args.json:
+            output(res)
+            return 0
+        items = res.get("moments") or res.get("items") or []
+        for m in items:
+            print(f"{m.get('moment_id')}  {m.get('author_id')}: {m.get('text', '')}  ({m.get('like_count', 0)} likes, {len(m.get('comments') or ())} comments)")
+        if not items:
+            print("(no moments)")
+        return 0
+    if action == "publish":
+        res = client.moments_publish(" ".join(args.text), image_url=args.image_url)
+        if args.json:
+            output(res)
+            return 0
+        m = res.get("moment") or {}
+        print(f"{m.get('moment_id')}  published")
+        return 0
+    if action == "delete":
+        res = client.moments_delete(args.moment_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.moment_id}  deleted")
+        return 0
+    if action == "like":
+        explicit = False if args.unlike else None
+        res = client.moments_like(args.moment_id, liked=explicit)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.moment_id}  {'liked' if res.get('liked') else 'unliked'}")
+        return 0
+    if action == "comment":
+        res = client.moments_comment(args.moment_id, " ".join(args.text), reply_to=args.reply_to)
+        if args.json:
+            output(res)
+            return 0
+        c = res.get("comment") or {}
+        print(f"{c.get('comment_id')}  commented")
+        return 0
+    if action == "delete-comment":
+        res = client.moments_delete_comment(args.moment_id, args.comment_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.comment_id}  deleted")
+        return 0
+    if action == "read":
+        res = client.moments_read(
+            author_id=args.author_id,
+            last_moment_id=args.last_moment_id,
+            interactions=args.interactions,
+        )
+        if args.json:
+            output(res)
+            return 0
+        print("read watermark updated")
+        return 0
+    return 0
+
+
+def _calendar_cli(words) -> int:
+    """the-harness calendar: list | add | update | delete | restore (/api/calendar/events*)."""
+    p = argparse.ArgumentParser(prog="the-harness calendar", description="Unified Calendar (/api/calendar/events*).")
+    sub = p.add_subparsers(dest="action")
+
+    s_list = sub.add_parser("list", help="list calendar events")
+    s_list.add_argument("--scope", default="self", help="self, all, or participant:<id> (bare <id> auto-prefixed)")
+    s_list.add_argument("--from", dest="from_iso")
+    s_list.add_argument("--to", dest="to_iso")
+    s_list.add_argument("--q")
+    s_list.add_argument("--json", action="store_true")
+
+    s_add = sub.add_parser("add", help="create a calendar event")
+    s_add.add_argument("title")
+    s_add.add_argument("--start", required=True)
+    s_add.add_argument("--end")
+    s_add.add_argument("--all-day", action="store_true")
+    s_add.add_argument("--repeat", dest="rrule")
+    s_add.add_argument("--note", default="")
+    s_add.add_argument("--owner", dest="owner_id")
+    s_add.add_argument("--kind", help="accepted for compatibility")
+    s_add.add_argument("--json", action="store_true")
+
+    s_upd = sub.add_parser("update", help="update a calendar event")
+    s_upd.add_argument("event_id")
+    s_upd.add_argument("--title")
+    s_upd.add_argument("--start")
+    s_upd.add_argument("--end")
+    s_upd.add_argument("--repeat", dest="rrule")
+    s_upd.add_argument("--clear-repeat", action="store_true")
+    s_upd.add_argument("--note", dest="notes")
+    s_upd.add_argument("--status")
+    s_upd.add_argument("--json", action="store_true")
+
+    for verb in ("delete", "remove"):
+        s_del = sub.add_parser(verb, help="soft-delete a calendar event")
+        s_del.add_argument("event_id")
+        s_del.add_argument("--json", action="store_true")
+
+    s_rst = sub.add_parser("restore", help="restore a deleted calendar event")
+    s_rst.add_argument("event_id")
+    s_rst.add_argument("--json", action="store_true")
+
+    args = p.parse_args(words or ["list"])
+    client = _app_client()
+    action = args.action or "list"
+    if action == "list":
+        res = client.calendar_events(scope=args.scope, from_iso=args.from_iso, to_iso=args.to_iso, q=args.q)
+        if args.json:
+            output(res)
+            return 0
+        events = res.get("events") or res.get("items") or []
+        for ev in events:
+            print(f"{ev.get('event_id')}  {ev.get('owner_id')}  {ev.get('title')}  ({ev.get('start_ts')})")
+        if not events:
+            print("(no events)")
+        return 0
+    if action == "add":
+        res = client.calendar_create(
+            args.title,
+            args.start,
+            end=args.end,
+            all_day=args.all_day,
+            rrule=args.rrule,
+            notes=args.note,
+            owner_id=args.owner_id,
+        )
+        if args.json:
+            output(res)
+            return 0
+        ev = res.get("event") or {}
+        print(f"{ev.get('event_id')}  {ev.get('title')}")
+        return 0
+    if action == "update":
+        patch = {}
+        if args.title is not None:
+            patch["title"] = args.title
+        if args.start is not None:
+            patch["start"] = args.start
+        if args.end is not None:
+            patch["end"] = args.end
+        if args.clear_repeat:
+            patch["rrule"] = None
+        elif args.rrule is not None:
+            patch["rrule"] = args.rrule
+        if args.notes is not None:
+            patch["notes"] = args.notes
+        if args.status is not None:
+            patch["status"] = args.status
+        res = client.calendar_update(args.event_id, patch)
+        if args.json:
+            output(res)
+            return 0
+        ev = res.get("event") or {}
+        print(f"{ev.get('event_id')}  {ev.get('title')}")
+        return 0
+    if action in ("delete", "remove"):
+        res = client.calendar_delete(args.event_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.event_id}  deleted")
+        return 0
+    if action == "restore":
+        res = client.calendar_restore(args.event_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.event_id}  restored")
+        return 0
+    return 0
+
+
+def _partners_cli(words) -> int:
+    """the-harness partners: list | show | create | update | delete (/api/partners*)."""
+    p = argparse.ArgumentParser(prog="the-harness partners", description="Partners directory (/api/partners*).")
+    sub = p.add_subparsers(dest="action")
+
+    s_list = sub.add_parser("list", help="list partners")
+    s_list.add_argument("--json", action="store_true")
+
+    s_show = sub.add_parser("show", help="show partner details")
+    s_show.add_argument("partner_id")
+    s_show.add_argument("--json", action="store_true")
+
+    s_create = sub.add_parser("create", help="create a partner")
+    s_create.add_argument("display_name")
+    s_create.add_argument("--id", dest="partner_id")
+    s_create.add_argument("--model", dest="default_model")
+    s_create.add_argument("--persona", dest="persona_summary", default="")
+    s_create.add_argument("--clone-from", dest="clone_from")
+    s_create.add_argument("--json", action="store_true")
+
+    s_upd = sub.add_parser("update", help="update a partner")
+    s_upd.add_argument("partner_id")
+    s_upd.add_argument("--name", dest="display_name")
+    s_upd.add_argument("--model", dest="default_model")
+    s_upd.add_argument("--persona", dest="persona_summary")
+    s_upd.add_argument("--json", action="store_true")
+
+    s_del = sub.add_parser("delete", help="delete a partner")
+    s_del.add_argument("partner_id")
+    s_del.add_argument("--json", action="store_true")
+
+    args = p.parse_args(words or ["list"])
+    client = _app_client()
+    action = args.action or "list"
+    if action == "list":
+        res = client.partners_list()
+        if args.json:
+            output(res)
+            return 0
+        rows = res.get("partners") or res.get("items") or []
+        for row in rows:
+            print(f"{row.get('partner_id')}  {row.get('display_name') or ''}  {row.get('default_model') or ''}".rstrip())
+        if not rows:
+            print("(no partners)")
+        return 0
+    if action == "show":
+        res = client.partner_get(args.partner_id)
+        if args.json:
+            output(res)
+            return 0
+        row = res.get("partner") or {}
+        print(f"{row.get('partner_id')}  {row.get('display_name') or ''}  model:{row.get('default_model') or '-'}")
+        return 0
+    if action == "create":
+        res = client.partner_create(
+            args.display_name,
+            partner_id=args.partner_id,
+            default_model=args.default_model,
+            persona_summary=args.persona_summary,
+            clone_from=args.clone_from,
+        )
+        if args.json:
+            output(res)
+            return 0
+        row = res.get("partner") or {}
+        print(f"{row.get('partner_id')}  {row.get('display_name')}")
+        return 0
+    if action == "update":
+        patch = {}
+        if args.display_name is not None:
+            patch["display_name"] = args.display_name
+        if args.default_model is not None:
+            patch["default_model"] = args.default_model
+        if args.persona_summary is not None:
+            patch["persona_summary"] = args.persona_summary
+        res = client.partner_update(args.partner_id, patch)
+        if args.json:
+            output(res)
+            return 0
+        row = res.get("partner") or {}
+        print(f"{row.get('partner_id')}  {row.get('display_name')}")
+        return 0
+    if action == "delete":
+        res = client.partner_delete(args.partner_id)
+        if args.json:
+            output(res)
+            return 0
+        print(f"{args.partner_id}  deleted")
+        return 0
+    return 0
+
+
+def _approvals_cli(words) -> int:
+    """the-harness approvals: list | allow/approve | deny/reject (/api/approvals*)."""
+    p = argparse.ArgumentParser(prog="the-harness approvals", description="Unified approval inbox (/api/approvals*).")
+    sub = p.add_subparsers(dest="action")
+
+    s_list = sub.add_parser("list", help="list approvals")
+    s_list.add_argument("--status", default="pending", choices=("pending", "all", "approved", "denied", "expired"))
+    s_list.add_argument("--limit", type=int, default=100)
+    s_list.add_argument("--json", action="store_true")
+
+    for verb in ("allow", "approve"):
+        s_allow = sub.add_parser(verb, help="approve an approval request")
+        s_allow.add_argument("approval_id")
+        s_allow.add_argument("--reason", default="")
+        s_allow.add_argument("--scope", dest="remember_scope", choices=("once", "session", "always"))
+        s_allow.add_argument("--idempotency-key", dest="idempotency_key")
+        s_allow.add_argument("--json", action="store_true")
+
+    for verb in ("deny", "reject"):
+        s_deny = sub.add_parser(verb, help="deny an approval request")
+        s_deny.add_argument("approval_id")
+        s_deny.add_argument("--reason", default="")
+        s_deny.add_argument("--idempotency-key", dest="idempotency_key")
+        s_deny.add_argument("--json", action="store_true")
+
+    args = p.parse_args(words or ["list"])
+    client = _app_client()
+    action = args.action or "list"
+    if action == "list":
+        res = client.approvals_list(status=args.status, limit=args.limit)
+        if args.json:
+            output(res)
+            return 0
+        rows = res.get("approvals") or []
+        for row in rows:
+            print(f"{row.get('approval_id')}  {row.get('status')}  {row.get('requester_id')}  {row.get('action')}  {row.get('object_kind')}:{row.get('object_id')}")
+        if not rows:
+            print(f"(no {args.status} approvals)")
+        return 0
+    decision = "approve" if action in ("allow", "approve") else "deny"
+    res = client.approval_decide(
+        args.approval_id,
+        decision,
+        reason=args.reason,
+        remember_scope=getattr(args, "remember_scope", None),
+        idempotency_key=args.idempotency_key,
+    )
+    if args.json:
+        output(res)
+        return 0
+    row = res.get("approval") or {}
+    print(f"{row.get('approval_id', args.approval_id)}  {row.get('status', decision)}")
     return 0
 
 
@@ -2943,6 +3735,20 @@ def _main(argv=None):
         return 2
     if words[:1] == ["logs"]:
         return _guarded(lambda: _logs(words[1:]))
+    if words[:1] == ["me"]:
+        return _guarded(lambda: _me_cli(words[1:]))
+    if words[:1] == ["talk"]:
+        return _guarded(lambda: _talk_cli(words[1:]))
+    if words[:1] == ["commons"]:
+        return _guarded(lambda: _commons_cli(words[1:]))
+    if words[:1] == ["moments"]:
+        return _guarded(lambda: _moments_cli(words[1:]))
+    if words[:1] == ["calendar"]:
+        return _guarded(lambda: _calendar_cli(words[1:]))
+    if words[:1] == ["partners"]:
+        return _guarded(lambda: _partners_cli(words[1:]))
+    if words[:1] == ["approvals"]:
+        return _guarded(lambda: _approvals_cli(words[1:]))
     if words[:1] == ["completion"]:
         return _guarded(lambda: _completion(words[1:]))
     if words[:1] == ["sessions"]:
