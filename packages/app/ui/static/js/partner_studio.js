@@ -1,12 +1,14 @@
 import { Face } from './partner_face.js'
 import {
-    applyBirthAvatarAction, applyBirthModelChange, birthFace, canSubmitNewPartner, dataUrlToBlob,
-    faceModel, initialFace, newId, portraitPng, positionPortraitPopover, readRecipe, validUpload,
+    applyBirthAvatarAction, applyBirthModelChange, birthFace, canEditPartnerAppearance,
+    canSubmitNewPartner, dataUrlToBlob, faceModel, initialFace, newId, portraitPng,
+    positionPortraitPopover, readRecipe, resolveGridStepIndex, restorePartnerFace,
+    shouldShowColorChannels, validUpload, validateAppearanceRecipe,
 } from './partner_recipe.js'
 import { esc, tt } from './i18n.js'
 import { get, post, agent, partners } from './api.js'
 import { closeDialog, ic, menu, refocus, selectTriggerHtml, toast, wireSelect } from './ui.js'
-import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
+import { avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
 import * as models from './models.js'
 
 const nameOf = item => tt(item.zh, item.en)
@@ -21,16 +23,81 @@ const randomize = (face, model) => model === undefined
     ? Face.random(face, crypto.randomUUID())
     : { ...initialFace(model), birthSeed: face.birthSeed }
 const sources = new Map()
+const clearPartnerDrafts = partnerId => {
+    const prefix = partnerId + '/'
+    for (const k of [...sources.keys()]) {
+        if (k.startsWith(prefix)) sources.delete(k)
+    }
+}
+const recipeMeta = face => ({
+    version: face.version,
+    variation: face.variation,
+    seed: face.seed,
+    birthSeed: face.birthSeed,
+    template: face.template,
+    hair: face.hair,
+    bangs: face.bangs,
+    coveredHair: face.coveredHair,
+    wear: face.wear,
+    face: face.face,
+    eyes: face.eyes,
+    decor: face.decor,
+    colors: face.colors,
+})
 
 // Inputs and actions belong to this mount, including after an identity switch.
 // A draft becomes visible elsewhere only after the host confirms its write.
-function editor(host, state, { title, onChange, onBack, onSave, existingId = '' }) {
+function editor(host, state, { title, onChange, onBack, onSave, existingId = '', readOnly = false }) {
     const view = document.createElement('section')
-    view.className = 'ps-studio'
+    view.className = readOnly ? 'ps-studio is-readonly' : 'ps-studio'
     const $ = selector => view.querySelector(selector)
-    let pending = false, ticket = 0
-    const active = () => host.contains(view)
+    const isDark = () => document.documentElement?.dataset?.theme === 'dark'
+    const scheduleFrame = typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame
+        : (fn => setTimeout(fn, 0))
+    let pending = false, ticket = 0, paintToken = 0, disposed = false
+    let currentOpts = [], currentTintedEyes = false
+    let observer = null
+    const active = () => !disposed && host.contains(view)
+    const dispose = () => {
+        if (disposed) return
+        disposed = true
+        ++paintToken
+        if (observer) {
+            observer.disconnect()
+            observer = null
+        }
+    }
+    const paintThumbnails = (opts, tintedEyes) => {
+        const myPaint = ++paintToken
+        const images = [...view.querySelectorAll('[data-index]')]
+        const { face, tab } = state
+        const dark = isDark()
+        const paint = () => {
+            if (disposed || myPaint !== paintToken || !images[0]?.isConnected) return
+            const start = performance.now()
+            do {
+                const img = images.shift()
+                const item = opts[Number(img.dataset.index)]
+                if (!item) continue
+                const candidate = item.selected && !tintedEyes ? face : Face.pick(face, tab, item.id)
+                img.src = Face.url(candidate, 132, dark)
+            } while (images.length && performance.now() - start < 9)
+            if (images.length && !disposed && myPaint === paintToken) scheduleFrame(paint)
+        }
+        if (images.length) scheduleFrame(paint)
+    }
+    const repaintThemeSurfaces = () => {
+        if (!active()) return
+        const liveId = !state.manual && state.currentPortrait && existingId
+        const previewImg = $('.ps-preview img')
+        if (previewImg && !state.upload && !liveId) {
+            previewImg.src = Face.url(state.face, 384, isDark())
+        }
+        paintThumbnails(currentOpts, currentTintedEyes)
+    }
     const refresh = (face, upload = '') => {
+        if (readOnly) return
         ++ticket
         state.face = face
         state.currentPortrait = ''
@@ -42,28 +109,43 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
     const draw = () => {
         const { tab, face, upload, filter } = state
         const colors = Face.colors(face, tab)
+        const showChannels = shouldShowColorChannels(colors)
         const tintedEyes = tab === 'eyes' && (face.colors['eyes.left'] || face.colors['eyes.right'])
         const color = colors.find(v => v.id === state.channel) || colors[0]
         const scroll = $('.ps-options')?.scrollTop || 0
         const current = document.activeElement
-        const focus = current && view.contains(current) ? [...view.querySelectorAll('button')].indexOf(current) : -1
+        let focusAnchor = null
+        if (current && view.contains(current)) {
+            if (current.tagName === 'INPUT' && current.type === 'color') {
+                focusAnchor = { isColorInput: true }
+            } else if (current.dataset?.ps) {
+                focusAnchor = { ps: current.dataset.ps, value: current.dataset.value ?? '' }
+            }
+        }
         const tabsLeft = $('.ps-controls nav')?.scrollLeft || 0
         const opts = Face.options(face, tab)
             .filter(v => tab !== 'hair' || !filter || v.family === filter)
+        currentOpts = opts
+        currentTintedEyes = tintedEyes
         const group = (what, rows, value) => rows.map(v =>
             label(what, esc(nameOf(v)), `data-value="${esc(v.id)}" aria-pressed="${v.id === value}"`)).join('')
         const liveId = !state.manual && state.currentPortrait && existingId
         const src = (liveId && ($('.ps-preview img[data-iris-id]')?.src || state.currentPortrait))
-            || upload || Face.url(face, 384, document.documentElement.dataset.theme === 'dark')
+            || upload || Face.url(face, 384, isDark())
+        const backDisabled = existingId ? (readOnly || !state.manual) : false
+        const saveDisabled = readOnly || (existingId && !state.manual)
+        const statusText = readOnly
+            ? tt('仅可查看，无编辑权限', 'View only — no edit permission')
+            : (liveId ? tt('当前佩戴形象', 'Mounted appearance') : '')
         view.innerHTML = `<header><strong>${esc(title)}</strong>
-            ${label('back', existingId ? tt('还原','Revert') : tt('返回','Back'), existingId ? (state.manual ? '' : 'disabled') : 'data-cancel')}
-            <button class="btn" type="button" data-ps="save" ${existingId && !state.manual ? 'disabled' : ''}>${existingId ? tt('保存','Save') : tt('完成','Done')}</button>
+            ${label('back', existingId ? tt('还原','Revert') : tt('返回','Back'), existingId ? (backDisabled ? 'disabled' : '') : 'data-cancel')}
+            <button class="btn" type="button" data-ps="save" ${saveDisabled ? 'disabled' : ''}>${existingId ? tt('保存','Save') : tt('完成','Done')}</button>
             </header>
             <div class="ps-columns">
               <div class="ps-preview">
                 <img src="${esc(src)}" ${liveId ? `data-iris-id="${esc(liveId)}"` : ''} alt="${tt('当前形象','Current look')}">
-                <div>${label('random',tt('随机形象','Randomize'))} ${label('upload',tt('上传','Upload'))}${uploadInput}</div>
-                <div class="ps-status" role="status">${liveId ? tt('当前佩戴形象', 'Mounted appearance') : ''}</div>
+                <div>${label('random', tt('随机形象','Randomize'), readOnly ? 'disabled' : '')} ${label('upload', tt('上传','Upload'), readOnly ? 'disabled' : '')}${uploadInput}</div>
+                <div class="ps-status" role="status">${statusText}</div>
               </div>
               <div class="ps-controls">
                 <nav>${group('tab', Face.tabs, tab)}</nav>
@@ -72,62 +154,125 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
                     {id:'short',zh:'短发',en:'Short'}, {id:'tied',zh:'扎发',en:'Tied'},
                 ],filter)}</nav>`}
                 <div class="ps-options" data-tab="${tab}">${opts.map((item, index) =>
-                    `<button type="button" data-ps="pick" data-value="${esc(item.id)}" aria-pressed="${!upload && !liveId && !tintedEyes && item.selected}">
+                    `<button type="button" data-ps="pick" data-value="${esc(item.id)}" aria-pressed="${!upload && !liveId && !tintedEyes && item.selected}"${readOnly ? ' aria-disabled="true"' : ''}>
                      <span><img alt="" data-index="${index}"></span><small>${esc(nameOf(item))}</small></button>`).join('')}</div>
                 ${!color ? '' : `<div class="ps-colors">
-                  <nav>${colors.map(c => label('channel', `<i style="background:${c.value}"></i>${esc(nameOf(c))}`,
-                    `data-value="${esc(c.id)}" aria-pressed="${c.id === color.id}"`)).join('')}</nav>
-                  <div class="ps-inks">${palette.map(hex => label('color','',`title="${hex}" aria-label="${hex}" data-value="${hex}" style="background:${hex}" aria-pressed="${!liveId && !upload && hex === color.value}"`)).join('')}
-                    <input type="color" value="${color.value}" aria-label="${tt('自定义颜色','Custom color')}">
+                  ${showChannels ? `<nav>${colors.map(c => label('channel', `<i style="background:${c.value}"></i>${esc(nameOf(c))}`,
+                    `data-value="${esc(c.id)}" aria-pressed="${c.id === color.id}"`)).join('')}</nav>` : ''}
+                  <div class="ps-inks">${palette.map(hex => label('color','',`title="${hex}" aria-label="${hex}" data-value="${hex}" style="background:${hex}" aria-pressed="${!liveId && !upload && hex === color.value}"${readOnly ? ' aria-disabled="true"' : ''}`)).join('')}
+                    <input type="color" value="${color.value}" aria-label="${tt('自定义颜色','Custom color')}"${readOnly ? ' disabled' : ''}>
                   </div></div>`}
               </div>
             </div>`
-        if (focus >= 0) view.querySelectorAll('button')[focus]?.focus({ preventScroll: true })
+        if (focusAnchor) {
+            let target = null
+            if (focusAnchor.isColorInput) {
+                target = $('input[type=color]')
+            } else {
+                const buttons = [...view.querySelectorAll('[data-ps]')]
+                target = buttons.find(el => el.dataset.ps === focusAnchor.ps && (el.dataset.value ?? '') === focusAnchor.value)
+                    || buttons.find(el => el.dataset.ps === focusAnchor.ps)
+            }
+            target?.focus?.({ preventScroll: true })
+        }
         $('.ps-options').scrollTop = scroll
         $('.ps-controls nav').scrollLeft = tabsLeft
-        const channel = $('.ps-colors [aria-pressed=true]')
-        if (channel) channel.parentElement.scrollLeft = channel.offsetLeft - channel.parentElement.offsetLeft - 20
+        const channel = $('.ps-colors nav [aria-pressed=true]')
+        if (channel && channel.parentElement) channel.parentElement.scrollLeft = channel.offsetLeft - channel.parentElement.offsetLeft - 20
         // Yield during large accessory sheets. Detached tiles cannot update the next tab.
-        const images = [...view.querySelectorAll('[data-index]')]
-        const paint = () => {
-            if (!images[0]?.isConnected) return
-            const start = performance.now()
-            do {
-                const img = images.shift()
-                const item = opts[Number(img.dataset.index)]
-                const candidate = item.selected && !tintedEyes ? face : Face.pick(face, tab, item.id)
-                img.src = Face.url(candidate, 132, document.documentElement.dataset.theme === 'dark')
-            } while (images.length && performance.now() - start < 9)
-            if (images.length) requestAnimationFrame(paint)
+        paintThumbnails(opts, tintedEyes)
+        const tint = value => {
+            if (readOnly) return
+            refresh(Face.tint(face, tab, color.id, value))
         }
-        requestAnimationFrame(paint)
-        const tint = value => refresh(Face.tint(face, tab, color.id, value))
-        if (color) $('input[type=color]').onchange = e => tint(e.target.value)
-        $('[data-ps-upload]').onchange = async e => {
-            const file = e.target.files[0]
-            if (!file) return
-            const id = ++ticket
-            try {
-                if (!validUpload(file)) throw new Error(uploadError())
-                const png = await imageFileToPngDataUrl(file, 512)
-                if (active() && id === ticket && !pending) refresh(face, png)
-            } catch (err) { if (active() && id === ticket) $('.ps-status').textContent = err.message }
+        if (color) {
+            const colorInput = $('input[type=color]')
+            if (colorInput) colorInput.onchange = e => { if (!readOnly) tint(e.target.value) }
+        }
+        const fileInput = $('[data-ps-upload]')
+        if (fileInput) {
+            fileInput.onchange = async e => {
+                if (readOnly) return
+                const file = e.target.files[0]
+                if (!file) return
+                const id = ++ticket
+                try {
+                    if (!validUpload(file)) throw new Error(uploadError())
+                    const png = await imageFileToPngDataUrl(file, 512)
+                    if (active() && id === ticket && !pending) refresh(face, png)
+                } catch (err) { if (active() && id === ticket) $('.ps-status').textContent = err.message }
+            }
+        }
+        view.onkeydown = e => {
+            if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return
+            const el = e.target?.closest?.('button, input[type=color]') || document.activeElement
+            if (!el || !view.contains(el)) return
+            const grid = el.closest('.ps-options')
+            if (grid) {
+                const items = [...grid.querySelectorAll('button')]
+                const idx = items.indexOf(el)
+                if (idx < 0) return
+                let cols = 1
+                if (typeof getComputedStyle === 'function') {
+                    const tmpl = getComputedStyle(grid)?.gridTemplateColumns || ''
+                    const count = tmpl.trim().split(/\s+/).filter(Boolean).length
+                    if (count > 0) cols = count
+                }
+                if (cols <= 1 && items.length > 1) {
+                    const r0 = items[0].getBoundingClientRect?.()
+                    if (r0 && r0.height > 0) {
+                        const firstRow = items.filter(it => Math.abs((it.getBoundingClientRect?.()?.top ?? r0.top) - r0.top) < 4).length
+                        if (firstRow > 0) cols = firstRow
+                    }
+                }
+                const next = resolveGridStepIndex(idx, e.key, items.length, cols)
+                if (next >= 0 && next !== idx) {
+                    e.preventDefault?.()
+                    items[next]?.focus?.()
+                }
+                return
+            }
+            const nav = el.closest('.ps-controls') ? el.closest('nav') : null
+            if (nav && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+                const items = [...nav.querySelectorAll('button')]
+                const idx = items.indexOf(el)
+                if (idx < 0) return
+                const next = resolveGridStepIndex(idx, e.key, items.length, items.length)
+                if (next >= 0 && next !== idx) {
+                    e.preventDefault?.()
+                    items[next]?.focus?.()
+                }
+                return
+            }
+            const inks = el.closest('.ps-inks')
+            if (inks && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+                const items = [...inks.querySelectorAll('button, input[type=color]')]
+                const idx = items.indexOf(el)
+                if (idx < 0) return
+                const next = resolveGridStepIndex(idx, e.key, items.length, items.length)
+                if (next >= 0 && next !== idx) {
+                    e.preventDefault?.()
+                    items[next]?.focus?.()
+                }
+            }
         }
         view.onclick = async e => {
             const button = e.target.closest('[data-ps]')
             if (!button || pending) return
             const { ps, value } = button.dataset
-            if (ps === 'back') return onBack()
+            if (ps === 'back') return readOnly && existingId ? undefined : onBack()
             if (ps === 'save') {
-                if (existingId && !state.manual) return
+                if (readOnly || (existingId && !state.manual)) return
                 pending = true
                 view.inert = true
                 ++ticket
                 $('.ps-status').textContent = tt('保存中…', 'Saving…')
                 try {
-                    await onSave()
-                    if (active()) {
+                    const saved = await onSave()
+                    if (saved !== false && active()) {
                         button.disabled = existingId && !state.manual
+                        const backBtn = $('[data-ps="back"]')
+                        if (backBtn && existingId) backBtn.disabled = !state.manual
                         $('.ps-status').textContent = tt('已保存', 'Saved')
                     }
                 } catch (err) {
@@ -138,9 +283,10 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
                 }
                 return
             }
-            if (ps === 'random') return refresh(randomize(face))
-            if (ps === 'upload') return $('[data-ps-upload]').click()
+            if (ps === 'random') return readOnly ? undefined : refresh(randomize(face))
+            if (ps === 'upload') return readOnly ? undefined : $('[data-ps-upload]').click()
             if (ps === 'pick') {
+                if (readOnly) return
                 if (tab !== 'decor' && face[tab] === value && !tintedEyes) {
                     if (upload || liveId) refresh(face)
                     return
@@ -151,7 +297,7 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
                     || channels.find(c => c.id === state.channel)?.id || channels[0]?.id || ''
                 return refresh(picked)
             }
-            if (ps === 'color') return tint(value)
+            if (ps === 'color') return readOnly ? undefined : tint(value)
             if (ps === 'tab' || ps === 'filter') $('.ps-options').scrollTop = 0
             if (ps === 'tab') {
                 state.filter = ''
@@ -161,69 +307,140 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
             draw()
         }
     }
+    let lastTheme = document.documentElement?.dataset?.theme || ''
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+        observer = new MutationObserver(() => {
+            if (disposed || !view.isConnected) {
+                dispose()
+                return
+            }
+            const nextTheme = document.documentElement.dataset?.theme || ''
+            if (nextTheme === lastTheme) return
+            lastTheme = nextTheme
+            repaintThemeSurfaces()
+        })
+        observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    }
     host.replaceChildren(view)
     draw()
+    return { dispose, view }
 }
 
 const fresh = (face, upload = '') => ({ face, upload, tab:'hair', channel:'', filter:'', manual:false })
 
-export async function mountAppearance(app, host) {
+export function mountAppearance(app, host) {
     const identity = app.identity
-    if (!identity?.id) return
+    if (!identity?.id) return { dispose() {} }
     const { id } = identity
-    let key = id + '/' + (identity.avatar_mtime || 0)
-    const loading = document.createElement('span')
-    loading.textContent = tt('加载中…', 'Loading…')
-    host.replaceChildren(loading)
-    let state = structuredClone(sources.get(key))
-    if (!state) {
-        const url = avatarUrl(identity)
-        let face = null
-        if (url) {
-            try {
-                const r = await fetch(url, { credentials: 'same-origin' })
-                if (!r.ok) throw new Error()
-                face = readRecipe(new Uint8Array(await r.arrayBuffer()))
-            } catch {
-                if (!host.contains(loading)) return
-                loading.textContent = tt('头像加载失败 ', 'Avatar unavailable ')
-                const retry = document.createElement('button')
-                retry.type = 'button'
-                retry.className = 'btn quiet'
-                retry.textContent = tt('重试','Retry')
-                retry.onclick = () => mountAppearance(app, host)
-                loading.append(retry)
-                return
-            }
-        }
-        if (!host.contains(loading) || app.identity?.id !== id) return
-        state = fresh(face || birthFace(id), face ? '' : url)
-        state.currentPortrait = await currentPortraitUrl(identity, 384)
-        if (!host.contains(loading) || app.identity?.id !== id) return
+    let aborted = false
+    let loadTicket = 0
+    let inner = null
+    const disposeInner = () => {
+        inner?.dispose?.()
+        inner = null
     }
-    editor(host, state, {
-        title: identity.name || id,
-        existingId: id,
-        onChange: () => sources.set(key, structuredClone(state)),
-        onBack: () => {
-            sources.delete(key)
-            return mountAppearance(app, host)
+    const handle = {
+        dispose() {
+            aborted = true
+            disposeInner()
         },
-        onSave: async () => {
-            const png = state.upload || await portraitPng(state.face, await mountFingerprint(identity))
-            if (!png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
-            const result = await post('/api/app/avatar', {
-                identity: id, ...avatarPayload({ upload: state.upload, recipe: png }),
-            })
-            if (!result.ok) throw new Error(result.error || tt('保存失败，请重试', 'Save failed. Try again'))
-            state.manual = false
-            state.currentPortrait = ''
-            sources.delete(key)
-            key = id + '/' + (result.data?.avatar_mtime || 0)
-            await app.reloadIdentities?.()
-            app.refreshShell?.()
-        },
-    })
+    }
+    const load = async () => {
+        const myLoad = ++loadTicket
+        disposeInner()
+        let curIdentity = (app.identities || []).find(i => i.id === id) || app.identity || identity
+        if (aborted || !curIdentity || curIdentity.id !== id) return
+        let key = id + '/' + (curIdentity.avatar_mtime || 0)
+        const loading = document.createElement('span')
+        loading.textContent = tt('加载中…', 'Loading…')
+        host.replaceChildren(loading)
+        let state = structuredClone(sources.get(key))
+        if (!state) {
+            const url = avatarUrl(curIdentity)
+            const isUploadedSaved = curIdentity.appearance?.source === 'uploaded'
+            const serverRecipe = isUploadedSaved ? null : validateAppearanceRecipe(curIdentity.appearance?.recipe)
+            let pngRecipe = null
+            if (!serverRecipe && !isUploadedSaved && url) {
+                try {
+                    const r = await fetch(url, { credentials: 'same-origin' })
+                    if (!r.ok) throw new Error()
+                    pngRecipe = readRecipe(new Uint8Array(await r.arrayBuffer()))
+                } catch {
+                    if (aborted || myLoad !== loadTicket || !host.contains(loading) || app.identity?.id !== id) return
+                    loading.textContent = tt('头像加载失败 ', 'Avatar unavailable ')
+                    const retry = document.createElement('button')
+                    retry.type = 'button'
+                    retry.className = 'btn quiet'
+                    retry.textContent = tt('重试','Retry')
+                    retry.onclick = () => { void load() }
+                    loading.append(retry)
+                    return
+                }
+            }
+            if (aborted || myLoad !== loadTicket || !host.contains(loading) || app.identity?.id !== id) return
+            const face = restorePartnerFace(curIdentity, pngRecipe)
+            const hasRecipe = Boolean(serverRecipe || pngRecipe)
+            state = fresh(face, hasRecipe ? '' : url)
+            state.currentPortrait = await currentPortraitUrl(curIdentity, 384)
+            if (aborted || myLoad !== loadTicket || !host.contains(loading) || app.identity?.id !== id) return
+        }
+        const readOnly = !canEditPartnerAppearance(app, id)
+        inner = editor(host, state, {
+            title: curIdentity.name || id,
+            existingId: id,
+            readOnly,
+            onChange: () => {
+                if (!readOnly && !aborted && app.identity?.id === id) {
+                    sources.set(key, structuredClone(state))
+                }
+            },
+            onBack: () => {
+                if (readOnly) return
+                clearPartnerDrafts(id)
+                disposeInner()
+                void load()
+            },
+            onSave: async () => {
+                if (readOnly) throw new Error(tt('仅可查看，无编辑权限', 'View only — no edit permission'))
+                if (aborted || app.identity?.id !== id) return false
+                const isUploaded = Boolean(state.upload)
+                const fp = await mountFingerprint(curIdentity)
+                if (aborted || app.identity?.id !== id) return false
+                const png = isUploaded ? state.upload : await portraitPng(state.face, fp)
+                if (aborted || app.identity?.id !== id) return false
+                if (!png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
+                const avRes = await partners.putAvatar(id, dataUrlToBlob(png))
+                if (!avRes.ok) {
+                    throw new Error([avRes.error, avRes.fix].filter(Boolean).join(' ') || tt('保存失败，请重试', 'Save failed. Try again'))
+                }
+                const appearancePayload = {
+                    source: isUploaded ? 'uploaded' : 'generated',
+                    recipe: isUploaded ? null : recipeMeta(state.face),
+                    ...(fp ? { mountFingerprint: fp } : {}),
+                }
+                const appRes = await partners.putAppearance(id, appearancePayload)
+                if (!appRes.ok) {
+                    throw new Error([appRes.error, appRes.fix].filter(Boolean).join(' ') || tt('保存失败，请重试', 'Save failed. Try again'))
+                }
+                clearPartnerDrafts(id)
+                if (aborted || app.identity?.id !== id) {
+                    await app.reloadIdentities?.()
+                    app.refreshShell?.()
+                    return false
+                }
+                state.manual = false
+                state.currentPortrait = ''
+                await app.reloadIdentities?.()
+                const refreshed = (app.identities || []).find(i => i.id === id) || (app.identity?.id === id ? app.identity : null)
+                if (refreshed) curIdentity = refreshed
+                key = id + '/' + (refreshed?.avatar_mtime || 0)
+                app.refreshShell?.()
+                return true
+            },
+        })
+    }
+    void load()
+    return handle
 }
 
 
@@ -274,21 +491,6 @@ export function mountNewPartner(app, d, {
     const makeKey = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `prt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`)
-    const recipeMeta = face => ({
-        version: face.version,
-        variation: face.variation,
-        seed: face.seed,
-        birthSeed: face.birthSeed,
-        template: face.template,
-        hair: face.hair,
-        bangs: face.bangs,
-        coveredHair: face.coveredHair,
-        wear: face.wear,
-        face: face.face,
-        eyes: face.eyes,
-        decor: face.decor,
-        colors: face.colors,
-    })
     const canSubmitClone = () => !busy && canCreate && Boolean(draft.cloneSource) && Boolean(draft.name.trim()) && verifiedSourcePerms
     const canSubmitImport = () => !busy && canCreate && Boolean(draft.importSource.trim() || draft.importKind) && verifiedSourcePerms
     const loadElsewhere = async () => {
@@ -827,14 +1029,19 @@ export function mountNewPartner(app, d, {
                 d.onclick = null
                 d.onkeydown = null
                 const copy = structuredClone(state)
-                editor(d, copy, {
+                let editHandle = null
+                editHandle = editor(d, copy, {
                     title: draft.name.trim() || tt('装扮','Customize'),
                     onSave: () => {
+                        editHandle?.dispose?.()
                         state = applyBirthAvatarAction(state, 'customize', { state: copy })
                         cachedPngBlob = null
                         render()
                     },
-                    onBack: () => render(),
+                    onBack: () => {
+                        editHandle?.dispose?.()
+                        render()
+                    },
                 })
                 return refocus(d)
             }

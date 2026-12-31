@@ -234,10 +234,10 @@ export function addRecipe(bytes, face, mountFingerprint) {
     return out
 }
 
-function validate(recipe) {
+export function validateAppearanceRecipe(recipe) {
     if (recipe?.version !== 6 || recipe.variation !== 1 || !Number.isInteger(recipe.template)
-        || recipe.template < -1 || recipe.template > 7 || !/^[a-z0-9-]{1,64}$/i.test(recipe.seed)
-        || typeof recipe.seed !== 'string' || typeof recipe.birthSeed !== 'string'
+        || recipe.template < -1 || recipe.template > 7 || typeof recipe.seed !== 'string'
+        || !/^[a-z0-9-]{1,64}$/i.test(recipe.seed) || typeof recipe.birthSeed !== 'string'
         || !/^[0-9a-f]{64}$/.test(recipe.birthSeed)
         || !Array.isArray(recipe.decor) || recipe.decor.length > 100
         || new Set(recipe.decor).size !== recipe.decor.length || !recipe.colors
@@ -252,10 +252,56 @@ function validate(recipe) {
         if (!/^(hair|eyes|face|wear|decor)\.[a-zA-Z0-9_-]{1,64}$/.test(key)
             || typeof value !== 'string' || !/^#[a-fA-F0-9]{6}$/.test(value)) return null
     }
+    const clean = { ...face, decor: [...face.decor], colors: { ...face.colors } }
     if (typeof recipe.mountFingerprint === 'string' && /^[0-9a-f]{64}$/.test(recipe.mountFingerprint)) {
-        face.mountFingerprint = recipe.mountFingerprint
+        clean.mountFingerprint = recipe.mountFingerprint
     }
-    return face
+    return clean
+}
+
+export function canEditPartnerAppearance(app, partnerId) {
+    const pid = String(partnerId || '').trim()
+    const meId = String(app?.me?.participant_id || '').trim()
+    const isSelf = Boolean(pid && meId && pid === meId)
+    if (typeof app?.hasPermission === 'function') {
+        if (app.me === null) return true
+        return Boolean(app.hasPermission('partner.update') || (isSelf && app.hasPermission('profile.self')))
+    }
+    if (Array.isArray(app?.me?.permissions)) {
+        const perms = app.me.permissions
+        return perms.includes('partner.update') || (isSelf && perms.includes('profile.self'))
+    }
+    return true
+}
+
+export function shouldShowColorChannels(colors) {
+    return Array.isArray(colors) && colors.length > 1
+}
+
+export function restorePartnerFace(identity, pngRecipe = null) {
+    const fromServer = identity?.appearance?.source === 'uploaded'
+        ? null
+        : validateAppearanceRecipe(identity?.appearance?.recipe)
+    if (fromServer) return fromServer
+    const fromPng = validateAppearanceRecipe(pngRecipe)
+    if (fromPng) return fromPng
+    return birthFace(identity?.id || '')
+}
+
+export function resolveGridStepIndex(currentIndex, key, total, columns = 1) {
+    const count = Math.max(0, Math.floor(Number(total) || 0))
+    if (count === 0) return -1
+    const cols = Math.max(1, Math.floor(Number(columns) || 1))
+    const idx = Number.isInteger(currentIndex)
+        ? Math.max(0, Math.min(count - 1, currentIndex))
+        : 0
+    if (key === 'ArrowLeft') return Math.max(0, idx - 1)
+    if (key === 'ArrowRight') return Math.min(count - 1, idx + 1)
+    if (key === 'ArrowUp') return Math.max(0, idx - cols)
+    if (key === 'ArrowDown') return Math.min(count - 1, idx + cols)
+    if (key === 'Home') return 0
+    if (key === 'End') return count - 1
+    return idx
 }
 
 export function readRecipe(bytes) {
@@ -267,7 +313,7 @@ export function readRecipe(bytes) {
         if (view.getUint32(i + 4) === type) {
             if (n > 16384 || crc(bytes.subarray(i + 4, i + 8 + n)) !== view.getUint32(i + 8 + n)) return null
             try {
-                return validate(JSON.parse(new TextDecoder().decode(bytes.subarray(i + 8, i + 8 + n))))
+                return validateAppearanceRecipe(JSON.parse(new TextDecoder().decode(bytes.subarray(i + 8, i + 8 + n))))
             } catch { return null }
         }
         i += 12 + n
