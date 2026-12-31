@@ -20,7 +20,7 @@ import { isPartnerPage } from './shell_logic.js'
 import { SHELL_PAGES } from './shell_logic.js'
 import { get, post, patch, me, search as apiSearch, eventsStream, failed, onReach, unreachable, agent, partners } from './api.js'
 import { esc, tt, when, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
-import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
+import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy, setNotificationMuted } from './ui.js'
 import { icon } from './icons.js'
 import * as models from './models.js'
 import { sortIdentities, slugifyIdentityId, identitySubtitle, resolveSection, isIdentityPage, isGlobalPage } from './settings_logic.js'
@@ -92,6 +92,7 @@ const navHistory = []
 let navIndex = -1
 let navJumping = false
 
+app.syncRail = () => app.shell?.syncApprovals?.()
 app.canNavBack = () => navIndex > 0
 app.canNavForward = () => navIndex >= 0 && navIndex < navHistory.length - 1
 app.navBack = () => {
@@ -1917,6 +1918,7 @@ async function main() {
     ])
     app.me = meRaw && typeof meRaw === 'object' && meRaw.participant_id ? meRaw : null
     app.focusMuted = app.me?.presence?.status === 'focus' || app.me?.presence?.delivery_mode === 'silent'
+    setNotificationMuted(app.focusMuted)
     app.ownerProfile = { owner_name: app.me?.display_name || catalog?.defaults?.owner_name || '' }
     const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []

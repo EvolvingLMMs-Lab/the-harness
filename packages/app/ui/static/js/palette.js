@@ -3,7 +3,7 @@
 // page or settings section, a chat by its title, the model, the theme); the panel lists the
 // shortcuts, from the same table the key handler acts on (keys.js).
 import { esc, tt } from './i18n.js'
-import { $, $$, el, dialog, closeDialog } from './ui.js'
+import { $, $$, el, dialog, closeDialog, menuOpen, closeMenu } from './ui.js'
 import { icon } from './icons.js'
 import { SHORTCUTS, GROUPS, label, nameOf, mac } from './keys.js'
 
@@ -56,6 +56,7 @@ function choose(i) {
 // `find(words, signal)`: more of the same rows, from the host, for what is typed.
 export function openPalette(commands, { find = null } = {}) {
     if (box) { closePalette(); return }
+    if (menuOpen()) closeMenu(true)
     found = []
     returnTo = document.activeElement
     all = commands; at = 0
@@ -309,6 +310,9 @@ export async function runUnifiedSearch(words, {
                 group: `${peer ? name(peer) : t('消息', 'Messages')}${timeSuffix(m.created_at)}`,
                 run: async () => {
                     if (peer && chatId !== 'main') return onOpenWork?.(peer, chatId)
+                    if (chatId === 'main' && m.thread_id && m.msg_id && typeof onReveal === 'function') {
+                        return onReveal({ thread_id: m.thread_id, id: m.msg_id, identity: peer || undefined })
+                    }
                     if (peer) return onOpenDirect?.(peer)
                     return onGoPage?.('messages')
                 },
