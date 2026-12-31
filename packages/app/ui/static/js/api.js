@@ -167,6 +167,33 @@ export function eventsStream({ after, topics } = {}) {
 
 export const sessionKey = () => token
 
+function makeIdempotencyKey(prefix = 'req') {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function readBlobBase64(blob) {
+    return new Promise((resolve, reject) => {
+        if (typeof FileReader !== 'undefined') {
+            const reader = new FileReader()
+            reader.onload = () => {
+                const raw = String(reader.result || '')
+                const idx = raw.indexOf(',')
+                resolve(idx >= 0 ? raw.slice(idx + 1) : raw)
+            }
+            reader.onerror = () => reject(reader.error || new Error('Failed to read file'))
+            reader.readAsDataURL(blob)
+            return
+        }
+        blob.arrayBuffer().then((buf) => {
+            const bytes = new Uint8Array(buf)
+            let bin = ''
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+            resolve(btoa(bin))
+        }, reject)
+    })
+}
+
 // ── Unified Talk (DM & Group Chat · /api/talk/*) ──
 export const talk = {
     threads: ({ type = 'all', include_hidden = true, limit = 200, cursor = '' } = {}, opts = {}) =>
@@ -186,6 +213,53 @@ export const talk = {
     createGroup: (title, members = [], opts = {}) => post('/api/talk/create_group', { title, members }, opts),
     threadAct: (thread_id, action, extra = {}, opts = {}) => post('/api/talk/thread_act', { thread_id, action, ...extra }, opts),
     read: (payload, opts = {}) => post('/api/talk/read', payload, opts),
+    send: (payload, opts = {}) => {
+        const hdrs = opts && opts.headers ? opts.headers : {}
+        const key = hdrs['Idempotency-Key'] || makeIdempotencyKey('talk')
+        return post('/api/talk/send', payload, {
+            ...opts,
+            headers: { ...hdrs, 'Idempotency-Key': key },
+        })
+    },
+    msgAct: (payload, opts = {}) => post('/api/talk/msg_act', payload, opts),
+    search: (thread_id, { q = '', kind = 'all', cursor = '', limit = 50 } = {}, opts = {}) =>
+        get('/api/talk/search', {
+            thread_id,
+            q,
+            kind,
+            ...(cursor ? { cursor } : {}),
+            limit,
+        }, opts),
+    uploadAttachment: async (file, { scope_kind = 'thread', scope_id = '' } = {}, opts = {}) => {
+        const data_b64 = await readBlobBase64(file)
+        const res = await post('/api/app/attachments', {
+            data_b64,
+            filename: file?.name || 'attachment.bin',
+            mime: file?.type || '',
+            scope_kind,
+            scope_id,
+        }, opts)
+        if (res.ok && res.data && typeof res.data === 'object') {
+            const d = res.data
+            const name = d.name || d.filename || file?.name || 'attachment.bin'
+            const size = Number(d.size ?? d.size_bytes ?? file?.size ?? 0)
+            const mime = d.mime || d.type || file?.type || ''
+            return {
+                ...res,
+                data: {
+                    ...d,
+                    id: d.id || d.attachment_id,
+                    name,
+                    filename: d.filename || name,
+                    mime,
+                    type: mime,
+                    size,
+                    size_bytes: size,
+                },
+            }
+        }
+        return res
+    },
 }
 
 // ── The chat's own requests, one function each, as the host's API gives them ──

@@ -334,6 +334,51 @@ export function newTalkGroupDialog(app, { members = [], taken = [], createGroup 
 export const canAdd = info => !!info?.can_manage && info.membership_mode === 'explicit'
 export const removable = info => info ? info.members.filter(id => canEditMember(info,id)) : []
 
+// Unified Talk invite-members dialog backed by POST /api/talk/thread_act { action: 'update_members' }.
+export function addTalkMembersDialog(app, { currentMemberIds = [], onSubmit } = {}) {
+    return new Promise(resolve => {
+        let answer = null, busy = false
+        const myId = app?.me?.participant_id || ''
+        const inside = new Set([myId, ...(currentMemberIds || [])].filter(Boolean))
+        const people = (app?.identities || []).filter(p => p?.id && !p.moved && !inside.has(p.id))
+        const d = dialog(`<h5>${tt('邀请成员', 'Add members')}</h5><div class="ra-pick"></div>${footer(tt('添加', 'Add'))}`, {
+            onClose: () => resolve(answer),
+        })
+        d.classList.add('ra-dialog')
+        const submit = d.querySelector('[data-yes]'), error = d.querySelector('.ra-error')
+        const picker = peoplePicker(d.querySelector('.ra-pick'), {
+            people,
+            onChange: () => { if (picker) submit.disabled = busy || !picker.people.length },
+        })
+        picker.draw()
+        picker.find.focus()
+        d.querySelector('[data-no]').onclick = closeDialog
+        submit.onclick = async () => {
+            if (busy || submit.disabled) return
+            const added = picker.people.map(p => p.id)
+            if (!added.length) return
+            const merged = [...new Set([...(currentMemberIds || []), ...added].filter(Boolean))]
+            busy = true
+            error.textContent = ''
+            d.inert = true
+            submit.disabled = true
+            try {
+                const res = await onSubmit(merged)
+                if (res && res.ok === false) {
+                    throw new Error(res.error || res.data?.error || tt('添加成员失败', 'Failed to add members'))
+                }
+                if (d.isConnected) { answer = res?.data?.thread || merged; closeDialog() }
+            } catch (e) {
+                error.textContent = e?.message || tt('添加成员失败', 'Failed to add members')
+            } finally {
+                d.inert = false
+                busy = false
+                submit.disabled = !picker.people.length
+            }
+        }
+    })
+}
+
 // Each is a write of its own, so who went in stays when a later one is refused.
 export function addMembersDialog(app, room, info, presence, onChanged) {
     const inside = new Set(info.members)

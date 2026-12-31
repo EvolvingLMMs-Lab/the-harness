@@ -44,6 +44,17 @@ THREAD_ACTIONS: frozenset[str] = frozenset({
 })
 SEARCH_KINDS: frozenset[str] = frozenset({"all", "image", "file", "link", "task_ref"})
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_IMAGE_EXT_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|bmp|svg|avif|heic|heif)$", re.IGNORECASE)
+
+
+def _is_image_attachment(att: Any) -> bool:
+    if not isinstance(att, dict):
+        return False
+    mime = str(att.get("mime") or att.get("type") or "").strip().lower()
+    if mime.startswith("image/"):
+        return True
+    fname = str(att.get("filename") or att.get("file_name") or att.get("name") or "")
+    return bool(_IMAGE_EXT_RE.search(fname))
 
 
 def _require_cap(principal: Principal, perm: str, target: str) -> None:
@@ -204,7 +215,8 @@ class TalkService:
             merged.append(self._format_db_message(r, react_map.get(mid)))
         return merged
 
-    def _format_thread(self, conn, thread_row, member_row, viewer_id: str) -> dict[str, Any]:
+    def _format_thread(self, conn, thread_row, member_row, principal: Principal) -> dict[str, Any]:
+        viewer_id = principal.participant_id
         thread_id = str(thread_row["thread_id"])
         members = self._active_member_ids(conn, thread_id)
         cleared_before = int(member_row["cleared_before_seq"] or 0)
@@ -234,20 +246,24 @@ class TalkService:
             if leg:
                 last_message = leg[-1]
 
+        thread_type = str(thread_row["thread_type"])
         peer_id = None
         peer_presence = None
-        if str(thread_row["thread_type"]) == "dm":
+        if thread_type == "dm":
             others = [m for m in members if m != viewer_id]
             peer_id = others[0] if others else viewer_id
             peer_presence = self.events.effective_presence(peer_id)
 
+        can_manage = self.acl.can_manage_object("group", thread_id, principal) if thread_type == "group" else False
+
         return {
             "id": thread_id,
             "thread_id": thread_id,
-            "thread_type": str(thread_row["thread_type"]),
+            "thread_type": thread_type,
             "title": str(thread_row["title"] or ""),
             "creator_id": str(thread_row["creator_id"]),
             "members": members,
+            "can_manage": can_manage,
             "peer_id": peer_id,
             "peer_presence": peer_presence,
             "pinned": bool(member_row["pinned"]),
@@ -320,7 +336,7 @@ class TalkService:
                     "mention_me": r["m_mention_me"],
                     "cleared_before_seq": r["m_cleared_before_seq"],
                 }
-                items.append(self._format_thread(conn, r, member_view, principal.participant_id))
+                items.append(self._format_thread(conn, r, member_view, principal))
 
         next_cursor = encode_cursor({"offset": offset + page_limit}) if has_more else None
         return {"items": items, "threads": items, "next_cursor": next_cursor, "has_more": has_more}
@@ -363,7 +379,7 @@ class TalkService:
                     (thread_id, principal.participant_id, now),
                 )
             member_row = self._require_member(conn, thread_id, principal.participant_id)
-            thread = self._format_thread(conn, row, member_row, principal.participant_id)
+            thread = self._format_thread(conn, row, member_row, principal)
         return {"ok": True, "thread": thread}
 
     def create_group(self, principal: Principal, title: str, members: list[str] | None = None) -> dict[str, Any]:
@@ -408,7 +424,7 @@ class TalkService:
             )
             trow = self._get_thread_row(conn, thread_id)
             mrow = self._require_member(conn, thread_id, principal.participant_id)
-            thread = self._format_thread(conn, trow, mrow, principal.participant_id)
+            thread = self._format_thread(conn, trow, mrow, principal)
 
         self.acl.set_rule(
             "group",
@@ -418,6 +434,7 @@ class TalkService:
             "allow",
             updated_by=principal.participant_id,
         )
+        thread["can_manage"] = self.acl.can_manage_object("group", thread_id, principal)
         self.events.emit(
             "group",
             "group.updated",
@@ -802,7 +819,7 @@ class TalkService:
                 )
                 members = self._active_member_ids(conn, thread_id)
                 mrow = self._require_member(conn, thread_id, principal.participant_id)
-                thread = self._format_thread(conn, trow, mrow, principal.participant_id)
+                thread = self._format_thread(conn, trow, mrow, principal)
                 event_to_emit = ("group", "group.member.joined", "group", thread_id, {"participant_id": principal.participant_id, "thread_type": "group"}, members)
             elif action == "leave_group":
                 if thread_type != "group":
@@ -965,7 +982,7 @@ class TalkService:
 
                 trow2 = self._get_thread_row(conn, thread_id)
                 mrow2 = self._require_member(conn, thread_id, principal.participant_id)
-                thread = self._format_thread(conn, trow2, mrow2, principal.participant_id)
+                thread = self._format_thread(conn, trow2, mrow2, principal)
 
         if event_to_emit is not None:
             ecap, etype, tkind, tid, epayload, aud = event_to_emit
@@ -1045,9 +1062,9 @@ class TalkService:
             mkind = str(m.get("kind") or "text")
             text = str(m.get("text") or "")
             atts = m.get("attachments") or []
-            if k == "image" and mkind != "image" and not any(str(a.get("mime", "")).startswith("image/") for a in atts if isinstance(a, dict)):
+            if k == "image" and mkind != "image" and not any(_is_image_attachment(a) for a in atts):
                 continue
-            if k == "file" and mkind != "file" and not atts:
+            if k == "file" and mkind != "file" and not any(isinstance(a, dict) and not _is_image_attachment(a) for a in atts):
                 continue
             if k == "link" and not _URL_RE.search(text):
                 continue
@@ -1055,8 +1072,14 @@ class TalkService:
                 continue
             if needle:
                 hay = text.casefold()
-                att_names = " ".join(str(a.get("file_name") or a.get("name") or "") for a in atts if isinstance(a, dict)).casefold()
-                if needle not in hay and needle not in att_names:
+                att_names = " ".join(
+                    str(a.get("filename") or a.get("file_name") or a.get("name") or "")
+                    for a in atts
+                    if isinstance(a, dict)
+                ).casefold()
+                tref = m.get("task_ref") if isinstance(m.get("task_ref"), dict) else {}
+                task_label = f"{tref.get('label') or ''} {tref.get('title') or ''}".casefold()
+                if needle not in hay and needle not in att_names and needle not in task_label:
                     continue
             matches.append({
                 "msg_id": m["msg_id"],
@@ -1065,6 +1088,8 @@ class TalkService:
                 "kind": mkind,
                 "text": text,
                 "snippet": text[:200],
+                "attachments": atts,
+                "task_ref": m.get("task_ref"),
                 "created_at": m["created_at"],
             })
 
