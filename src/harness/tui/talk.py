@@ -105,7 +105,7 @@ async def _thread_view(client: AppClient, thread: dict, my_id: str, note) -> Non
             current=min(at, max(len(rows) - 1, 0)),
             back=True,
             hint=THREAD_HINT,
-            empty="No messages yet. Press s to send.",
+            empty="No messages",
         )
         if picked is None:
             return
@@ -214,7 +214,7 @@ async def talk_view(host, note=None, *, target: str | None = None) -> None:
             keys=LIST_KEYS,
             current=min(at, max(len(rows) - 1, 0)),
             hint=LIST_HINT,
-            empty="No threads yet. Press d to open a DM or n to create a group.",
+            empty="No threads",
         )
         if picked is None:
             return

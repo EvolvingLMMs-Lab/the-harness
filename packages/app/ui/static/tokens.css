@@ -127,6 +127,7 @@
 	--user-bubble-line: color-mix(in srgb, var(--ar-line) 75%, transparent);
 	--ov-card-bg: color-mix(in srgb, var(--ar-surface) 72%, var(--ar-raise));
 	--ov-card-shadow: 0 4px 18px rgba(0, 0, 0, 0.32);
+	--swatch-wheel: conic-gradient(from 90deg, #e5484d, #f5a524, #46a758, #3e8bff, #8e4ec6, #e5484d);
 }
 
 :root[data-theme="light"] {

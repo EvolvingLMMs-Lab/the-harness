@@ -74,7 +74,7 @@
 .ps-colors nav i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 4px; border: 1px solid var(--ps-line) }
 .ps-inks { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 7px 3px 2px }
 .ps-inks .btn, .ps-inks input { width: 20px; height: 20px; min-width: 0; min-height: 0; box-sizing: border-box; padding: 0; border: 1px solid var(--ps-line); cursor: pointer; border-radius: 50% }
-.ps-inks input[type=color] { appearance: none; overflow: hidden; background: conic-gradient(from 90deg, #e5484d, #f5a524, #46a758, #3e8bff, #8e4ec6, #e5484d) }
+.ps-inks input[type=color] { appearance: none; overflow: hidden; background: var(--swatch-wheel) }
 .ps-inks input[type=color]::-webkit-color-swatch-wrapper { display: none }
 .ps-inks .btn:hover, .ps-inks [aria-pressed=true] { outline: 2px solid var(--ar-accent); outline-offset: 1px }
 @container (max-width: 620px) {

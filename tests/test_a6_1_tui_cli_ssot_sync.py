@@ -36,14 +36,22 @@ from harness.host.app_client import (
 from harness.host.client import RemoteError
 from harness.host.server import HostServer
 from harness.host.tasks import TaskHost
-from harness.tui import agent as tui_agent
-from harness.tui import approvals as tui_approvals
-from harness.tui import calendar as tui_calendar
-from harness.tui import moments as tui_moments
-from harness.tui import settings as tui_settings
-from harness.tui import talk as tui_talk
-from harness.tui.chat import Chat
-from harness.tui.commands import Commands
+
+try:
+    from harness.tui import agent as tui_agent
+    from harness.tui import approvals as tui_approvals
+    from harness.tui import calendar as tui_calendar
+    from harness.tui import moments as tui_moments
+    from harness.tui import settings as tui_settings
+    from harness.tui import talk as tui_talk
+    from harness.tui.chat import Chat
+    from harness.tui.commands import Commands
+
+    HAS_TUI = True
+except ModuleNotFoundError:  # pure-stdlib CI runners without optional prompt_toolkit
+    tui_agent = tui_approvals = tui_calendar = tui_moments = tui_settings = tui_talk = None
+    Chat = Commands = None
+    HAS_TUI = False
 
 
 class _RunningHost:
@@ -162,15 +170,16 @@ class A61TuiCliSsotSyncTests(unittest.TestCase):
                 self.assertEqual(len(admin_client.partners_list()["partners"]), before_partners)
 
                 # TUI Chat._update_settings must also propagate 403 without writing local config.toml!
-                chat = Chat.__new__(Chat)
-                chat.conversation = None
-                chat.host = Host(srv.base_url, alice_tok)
-                with mock.patch.dict(os.environ, alice_env, clear=False):
-                    with self.assertRaises(RemoteError) as ctx_tui:
-                        chat._update_settings({"general": {"language": "en"}})
-                    self.assertEqual(getattr(ctx_tui.exception, "status", None), 403)
-                after_cfg2 = cfg_path.read_bytes() if cfg_path.exists() else None
-                self.assertEqual(after_cfg2, before_cfg, "TUI _update_settings must NOT bypass 403 to config.toml")
+                if HAS_TUI:
+                    chat = Chat.__new__(Chat)
+                    chat.conversation = None
+                    chat.host = Host(srv.base_url, alice_tok)
+                    with mock.patch.dict(os.environ, alice_env, clear=False):
+                        with self.assertRaises(RemoteError) as ctx_tui:
+                            chat._update_settings({"general": {"language": "en"}})
+                        self.assertEqual(getattr(ctx_tui.exception, "status", None), 403)
+                    after_cfg2 = cfg_path.read_bytes() if cfg_path.exists() else None
+                    self.assertEqual(after_cfg2, before_cfg, "TUI _update_settings must NOT bypass 403 to config.toml")
 
                 # 1d. Grant permissions to Agent participant `bot-ops` -> exact same CLI commands succeed!
                 srv.server.auth.update_permissions(
@@ -238,14 +247,15 @@ class A61TuiCliSsotSyncTests(unittest.TestCase):
                 self.assertEqual(rc, 0, err)
                 self.assertEqual(json.loads(out)["partner"]["display_name"], "Nova Prime")
 
-                seen_partner_rows: list[list[str]] = []
+                if HAS_TUI:
+                    seen_partner_rows: list[list[str]] = []
 
-                async def _capture_partners(_title, rows, **_kw):
-                    seen_partner_rows.append(list(rows))
+                    async def _capture_partners(_title, rows, **_kw):
+                        seen_partner_rows.append(list(rows))
 
-                with mock.patch.object(tui_settings.views, "browse", side_effect=_capture_partners):
-                    asyncio.run(tui_settings.identities_view(admin_host, "nova"))
-                self.assertTrue(any("Nova Prime" in r for r in seen_partner_rows[0]))
+                    with mock.patch.object(tui_settings.views, "browse", side_effect=_capture_partners):
+                        asyncio.run(tui_settings.identities_view(admin_host, "nova"))
+                    self.assertTrue(any("Nova Prime" in r for r in seen_partner_rows[0]))
 
                 # ── 2. Talk & Commons (/api/talk/*) ──
                 dm_tid = gui.talk_dm("peer-1")["thread"]["thread_id"]
@@ -290,27 +300,30 @@ class A61TuiCliSsotSyncTests(unittest.TestCase):
                 self.assertTrue(hit_recalled["recalled"])
 
                 # TUI talk_view sees the same threads & messages.
-                seen_talk: list[list[str]] = []
+                if HAS_TUI:
+                    seen_talk: list[list[str]] = []
 
-                async def _capture_talk(_title, rows, **_kw):
-                    seen_talk.append(list(rows))
+                    async def _capture_talk(_title, rows, **_kw):
+                        seen_talk.append(list(rows))
 
-                with mock.patch.object(tui_talk.views, "browse", side_effect=_capture_talk):
-                    asyncio.run(tui_talk.talk_view(admin_host))
-                self.assertTrue(any("Squad Room" in r for r in seen_talk[0]))
+                    with mock.patch.object(tui_talk.views, "browse", side_effect=_capture_talk):
+                        asyncio.run(tui_talk.talk_view(admin_host))
+                    self.assertTrue(any("Squad Room" in r for r in seen_talk[0]))
 
-                # TUI do_commons routes directly to /api/talk/* on real HostServer.
-                notes_commons: list[str] = []
-                cmd_stub = SimpleNamespace(
-                    identity={},
-                    _host=lambda: admin_host,
-                    note=notes_commons.append,
-                    app=SimpleNamespace(create_background_task=asyncio.run),
-                    _guarded=lambda fn: fn(),
-                    _view=mock.AsyncMock(),
-                )
-                Commands.do_commons(cmd_stub, f"send {grp_tid} from tui commons")
-                self.assertTrue(any(m["text"] == "from tui commons" for m in gui.talk_messages(grp_tid)["messages"]))
+                    # TUI do_commons routes directly to /api/talk/* on real HostServer.
+                    notes_commons: list[str] = []
+                    cmd_stub = SimpleNamespace(
+                        identity={},
+                        _host=lambda: admin_host,
+                        note=notes_commons.append,
+                        app=SimpleNamespace(create_background_task=asyncio.run),
+                        _guarded=lambda fn: fn(),
+                        _view=mock.AsyncMock(),
+                    )
+                    Commands.do_commons(cmd_stub, f"send {grp_tid} from tui commons")
+                    self.assertTrue(
+                        any(m["text"] == "from tui commons" for m in gui.talk_messages(grp_tid)["messages"])
+                    )
 
                 # ── 3. Moments (/api/moments/* · strictly no location field) ──
                 gui_mom = gui.moments_publish("gui moment post")["moment"]
@@ -342,14 +355,15 @@ class A61TuiCliSsotSyncTests(unittest.TestCase):
                 self.assertNotIn("location", synced_mom)
 
                 # TUI moments_view reads the exact same feed.
-                seen_moments: list[list[str]] = []
+                if HAS_TUI:
+                    seen_moments: list[list[str]] = []
 
-                async def _capture_moments(_title, rows, **_kw):
-                    seen_moments.append(list(rows))
+                    async def _capture_moments(_title, rows, **_kw):
+                        seen_moments.append(list(rows))
 
-                with mock.patch.object(tui_moments.views, "browse", side_effect=_capture_moments):
-                    asyncio.run(tui_moments.moments_view(admin_host))
-                self.assertTrue(any("cli moment post" in r for r in seen_moments[0]))
+                    with mock.patch.object(tui_moments.views, "browse", side_effect=_capture_moments):
+                        asyncio.run(tui_moments.moments_view(admin_host))
+                    self.assertTrue(any("cli moment post" in r for r in seen_moments[0]))
 
                 # ── 4. Calendar (/api/calendar/events* + scope normalization + /api/me self) ──
                 self.assertEqual(normalize_calendar_scope("self"), "self")
@@ -388,16 +402,17 @@ class A61TuiCliSsotSyncTests(unittest.TestCase):
                 self.assertEqual(restored["title"], "CLI Review Updated")
 
                 # TUI calendar_view uses `/api/me` participant_id (no "owner" hardcoding).
-                peer_row = tui_calendar.entry_row(
-                    tui_calendar._from_unified_event(peer_ev, "peer-1"),
-                    viewer_id="peer-1",
-                )
-                self.assertIn("yours", peer_row)
-                other_row = tui_calendar.entry_row(
-                    tui_calendar._from_unified_event(gui_ev, "peer-1"),
-                    viewer_id="peer-1",
-                )
-                self.assertNotIn("yours", other_row)
+                if HAS_TUI:
+                    peer_row = tui_calendar.entry_row(
+                        tui_calendar._from_unified_event(peer_ev, "peer-1"),
+                        viewer_id="peer-1",
+                    )
+                    self.assertIn("yours", peer_row)
+                    other_row = tui_calendar.entry_row(
+                        tui_calendar._from_unified_event(gui_ev, "peer-1"),
+                        viewer_id="peer-1",
+                    )
+                    self.assertNotIn("yours", other_row)
 
                 # ── 5. Settings (/api/settings/global & /api/settings/identity/{id}) ──
                 rc, out, err = _run_cli(["config", "set", "general.language", "zh", "--json"], env_extra=admin_env)
@@ -420,10 +435,11 @@ class A61TuiCliSsotSyncTests(unittest.TestCase):
                 self.assertEqual(gui.settings_global()["values"]["general"]["language"], "zh")
 
                 # TUI Chat.settings_values() reads the same global value.
-                chat = Chat.__new__(Chat)
-                chat.conversation = None
-                chat.host = admin_host
-                self.assertEqual(chat.settings_values()["general"]["language"], "zh")
+                if HAS_TUI:
+                    chat = Chat.__new__(Chat)
+                    chat.conversation = None
+                    chat.host = admin_host
+                    self.assertEqual(chat.settings_values()["general"]["language"], "zh")
 
                 # ── 6. Approvals (/api/approvals* + approve/deny enum + idempotency) ──
                 self.assertEqual(normalize_approval_decision("allow"), "approve")
@@ -450,14 +466,15 @@ class A61TuiCliSsotSyncTests(unittest.TestCase):
                 self.assertEqual(rc, 0, err)
                 self.assertTrue(any(a["approval_id"] == apr1["approval_id"] for a in json.loads(out)["approvals"]))
 
-                seen_approvals: list[list[str]] = []
+                if HAS_TUI:
+                    seen_approvals: list[list[str]] = []
 
-                async def _capture_approvals(_title, rows, **_kw):
-                    seen_approvals.append(list(rows))
+                    async def _capture_approvals(_title, rows, **_kw):
+                        seen_approvals.append(list(rows))
 
-                with mock.patch.object(tui_approvals.views, "browse", side_effect=_capture_approvals):
-                    asyncio.run(tui_approvals.approvals_view(admin_host))
-                self.assertTrue(any(apr1["approval_id"][:16] in r for r in seen_approvals[0]))
+                    with mock.patch.object(tui_approvals.views, "browse", side_effect=_capture_approvals):
+                        asyncio.run(tui_approvals.approvals_view(admin_host))
+                    self.assertTrue(any(apr1["approval_id"][:16] in r for r in seen_approvals[0]))
 
                 # CLI approvals allow sends normalized "approve" with Idempotency-Key.
                 idem_key = "cli-apr-idem-001"
@@ -484,13 +501,17 @@ class A61TuiCliSsotSyncTests(unittest.TestCase):
                 self.assertNotEqual(rc_dup, 0)
 
                 # AgentChat.confirm() on apr_* routes directly to /api/approvals/{id}/decide with "approve"/"deny".
-                agent_chat = tui_agent.AgentChat.__new__(tui_agent.AgentChat)
-                agent_chat.host = admin_host
-                agent_chat.client = mock.Mock()
-                agent_chat.pending = {apr2["approval_id"]: {"id": apr2["approval_id"]}}
-                ans = agent_chat.confirm(accept=True, reason="confirmed in chat", request_id=apr2["approval_id"])
-                self.assertEqual(ans["approval"]["status"], "approved")
-                agent_chat.client.post.assert_not_called()
+                if HAS_TUI:
+                    agent_chat = tui_agent.AgentChat.__new__(tui_agent.AgentChat)
+                    agent_chat.host = admin_host
+                    agent_chat.client = mock.Mock()
+                    agent_chat.pending = {apr2["approval_id"]: {"id": apr2["approval_id"]}}
+                    ans = agent_chat.confirm(accept=True, reason="confirmed in chat", request_id=apr2["approval_id"])
+                    self.assertEqual(ans["approval"]["status"], "approved")
+                    agent_chat.client.post.assert_not_called()
+                else:
+                    ans = gui.approval_decide(apr2["approval_id"], "approve", reason="confirmed in api")
+                    self.assertEqual(ans["approval"]["status"], "approved")
 
                 # Pending approvals in GUI are now completely empty!
                 self.assertEqual(gui.approvals_list(status="pending")["approvals"], [])
