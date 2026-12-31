@@ -424,7 +424,8 @@ def _unwrap_ddg_href(raw_href: str) -> str:
     if href.startswith("//"):
         href = "https:" + href
     parsed = urllib.parse.urlsplit(href)
-    if parsed.hostname and "duckduckgo.com" in parsed.hostname.lower():
+    host = (parsed.hostname or "").lower()
+    if host == "duckduckgo.com" or host.endswith(".duckduckgo.com"):
         qs = urllib.parse.parse_qs(parsed.query)
         uddg = qs.get("uddg")
         if uddg and uddg[0]:

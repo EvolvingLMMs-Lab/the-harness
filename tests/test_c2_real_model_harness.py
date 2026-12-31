@@ -25,6 +25,7 @@ import threading
 import time
 from typing import Any
 from urllib.error import HTTPError
+import urllib.parse
 import unittest
 from unittest import mock
 
@@ -499,9 +500,10 @@ class TestC2RealModelHarness(unittest.TestCase):
         self.assertEqual(parsed[0]["snippet"], "Useful guide snippet")
 
         def _fake_net(url: str) -> dict[str, Any]:
-            if "duckduckgo.com" in url:
+            host = (urllib.parse.urlsplit(url).hostname or "").lower()
+            if host == "duckduckgo.com" or host.endswith(".duckduckgo.com"):
                 return {"status": 200, "body": ddg_html.encode("utf-8"), "charset": "utf-8"}
-            if "wikipedia.org" in url:
+            if host == "wikipedia.org" or host.endswith(".wikipedia.org"):
                 return {
                     "status": 200,
                     "body": json.dumps({"query": {"search": [{"title": "Python", "snippet": "<b>Python</b> language"}]}}).encode("utf-8"),
