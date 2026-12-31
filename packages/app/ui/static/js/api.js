@@ -140,6 +140,12 @@ export async function updateMe(body, opts = {}) {
 
 export const approvals = (status = 'pending', opts = {}) => get('/api/approvals', status ? { status } : {}, opts)
 
+export const search = (q, { scopes, limit = 20 } = {}, opts = {}) => get('/api/search', {
+    q,
+    ...(scopes ? { scopes: Array.isArray(scopes) ? scopes.join(',') : scopes } : {}),
+    limit,
+}, opts)
+
 export function decideApproval(approvalId, body = {}, idempotencyKey = '', opts = {}) {
     const key = idempotencyKey
         || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

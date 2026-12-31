@@ -1,7 +1,7 @@
 import { agent, approvals as fetchApprovals, decideApproval as sendApprovalDecision, updateMe as sendUpdateMe } from './api.js'
 import { tt, esc } from './i18n.js'
-import { keysOf, run } from './keys.js'
-import { menu, said } from './ui.js'
+import { keysOf, run, isStarted as keysStarted } from './keys.js'
+import { menu, menuOpen, said } from './ui.js'
 import * as update from './update.js'
 import { SHELL_PAGES } from './shell_logic.js'
 
@@ -239,12 +239,16 @@ export function mountRail(app, body, go, openWork, deps = {}) {
         return { identity, chat: payload?.chat || 'main' }
     }
 
-    function close() {
+    function close(refocus = false) {
+        if (!panel) return false
         listener?.abort()
-        panel?.remove()
+        listener = null
+        panel.remove()
         panel = null
         staleA1.clear()
         trigger.setAttribute('aria-expanded', 'false')
+        if (refocus && trigger && (typeof document.contains !== 'function' || document.contains(trigger))) trigger.focus()
+        return true
     }
 
     function renderA1Section(item, staleInfo) {
@@ -463,7 +467,12 @@ export function mountRail(app, body, go, openWork, deps = {}) {
             if (!panel.contains(e.target) && !trigger.contains(e.target)) close()
         }, opts)
         window.addEventListener('keydown', e => {
-            if (e.key === 'Escape') { e.stopPropagation(); close(); trigger.focus() }
+            if (e.key === 'Escape') {
+                if (menuOpen() || keysStarted()) return
+                e.preventDefault()
+                e.stopPropagation()
+                close(true)
+            }
         }, opts)
     }
 

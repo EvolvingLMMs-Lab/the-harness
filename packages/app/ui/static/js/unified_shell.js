@@ -37,9 +37,15 @@ export function mountUnifiedShell(app, first = 'messages') {
     const stage = customize.querySelector('.cust-stage')
     const tree = body.querySelector('.pg-custom')
     stage.append(tree)
-    let tab = 'appearance', navigation = 0, switching = false, activeTabHandle = null
+    let tab = 'appearance', navigation = 0, switching = false, activeTabHandle = null, mountedKey = null, mountedPanel = null
     root.dataset.unifiedPage = first
     const current = () => root.dataset.unifiedPage
+    function disposeActiveTab() {
+        activeTabHandle?.dispose?.()
+        activeTabHandle = null
+        mountedKey = null
+        mountedPanel = null
+    }
     function show(next, sub = tab) {
         closeAgentPicker()
         rail.close()
@@ -51,6 +57,9 @@ export function mountUnifiedShell(app, first = 'messages') {
             else button.removeAttribute('aria-current')
         }
         if (next === 'customize') {
+            if (sub !== 'appearance' && sub !== 'modules' && activeTabHandle) {
+                disposeActiveTab()
+            }
             tab = sub
             stage.dataset.tab = tab
             for (const btn of customize.querySelectorAll('[data-cust-tab]')) {
@@ -66,14 +75,28 @@ export function mountUnifiedShell(app, first = 'messages') {
         if (next === 'moments') feed.refresh()
         else feed.pause()
     }
-    function drawTab() {
-        activeTabHandle?.dispose?.()
-        activeTabHandle = null
+    function drawTab({ force = false } = {}) {
+        const nextKey = (tab === 'appearance' || tab === 'modules')
+            ? `${app.identity?.id || ''}:${tab}`
+            : null
+        const existingPanel = stage.querySelector('.cust-content')
+        if (!force && nextKey && mountedKey === nextKey && existingPanel && existingPanel === mountedPanel && existingPanel.isConnected !== false) {
+            return activeTabHandle
+        }
+        disposeActiveTab()
         const panel = document.createElement('div')
         panel.className = 'cust-content'
-        stage.querySelector('.cust-content').replaceWith(panel)
-        if (tab === 'appearance') activeTabHandle = mountAppearance(app, panel) || null
-        else if (tab === 'modules') activeTabHandle = mountModules(app, panel) || null
+        if (existingPanel) existingPanel.replaceWith(panel)
+        else stage.append(panel)
+        if (tab === 'appearance') {
+            activeTabHandle = mountAppearance(app, panel) || null
+            mountedKey = nextKey
+            mountedPanel = panel
+        } else if (tab === 'modules') {
+            activeTabHandle = mountModules(app, panel) || null
+            mountedKey = nextKey
+            mountedPanel = panel
+        }
         return activeTabHandle
     }
     function go(next) {
@@ -97,6 +120,9 @@ export function mountUnifiedShell(app, first = 'messages') {
         } finally { switching = false }
     }
     function sync() {
+        if (mountedKey && !mountedKey.startsWith(`${app.identity?.id || ''}:`)) {
+            disposeActiveTab()
+        }
         mountPicker(work, app, { onSelect: id => switchTo(id, 'work') })
         mountPicker(customize.querySelector('.cust-agent-slot'), app, { onSelect: id => switchTo(id, 'customize') })
     }
@@ -136,7 +162,13 @@ export function mountUnifiedShell(app, first = 'messages') {
         },
         refreshMe: rail.refreshMe,
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
+        openMomentAuthor: id => { app.openSocial('moments'); feed.openAuthor(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
+        stepThread: talk.stepThread,
+        findInMessages: talk.openFind,
+        escapeMessages: talk.escape,
+        escapeMoments: feed.escape,
+        closeFloat: () => Boolean(closeAgentPicker(true) || rail.close(true)),
         openWork, screenshot: talk.screenshot,
         openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },
         // Two answers of the host's pulse. No `before`: the first one, or (`all`) the first after a gap.
@@ -150,8 +182,7 @@ export function mountUnifiedShell(app, first = 'messages') {
             if (!before || now.moments !== before.moments || now.life[0] !== before.life[0]) feed.refresh()
         },
         dispose() {
-            activeTabHandle?.dispose?.()
-            activeTabHandle = null
+            disposeActiveTab()
             feed.dispose()
             talk.pause()
             closeAgentPicker()
