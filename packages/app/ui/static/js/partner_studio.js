@@ -4,8 +4,8 @@ import {
     faceModel, initialFace, newId, portraitPng, positionPortraitPopover, readRecipe, validUpload,
 } from './partner_recipe.js'
 import { esc, tt } from './i18n.js'
-import { post, agent, partners } from './api.js'
-import { closeDialog, ic, menu, refocus, toast } from './ui.js'
+import { get, post, agent, partners } from './api.js'
+import { closeDialog, ic, menu, refocus, selectTriggerHtml, toast, wireSelect } from './ui.js'
 import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
 import * as models from './models.js'
 
@@ -240,25 +240,35 @@ export function mountNewPartner(app, d, {
     const draft = {
         name: initial.name || '', modelId: initial.modelId || '', soul: initial.soul || '',
         folder: initial.folder || '',
+        cloneSource: initial.cloneSource || (app.identities?.find(i => !i.retired && i.partner_id)?.id || app.identities?.find(i => !i.retired)?.id || app.identity?.id || ''),
+        clonePersona: initial.clonePersona ?? true,
+        cloneSkills: initial.cloneSkills ?? true,
+        cloneMemory: initial.cloneMemory ?? false,
+        importSource: initial.importSource || '',
+        importKind: initial.importKind || '',
     }
+    let cardMode = initial.startFrom === 'clone' || initial.startFrom === 'import' ? initial.startFrom : 'new'
+    let verifiedSourcePerms = false
+    let elsewhereLoaded = false
+    let elsewhereFound = []
     let state = initial.appearance || fresh(initialFace(modelName(model())))
     state = applyBirthModelChange(state, modelName(model()))
     let busy = false, created = '', avatarDone = false, targetId = '', idempotencyKey = '', revision = 0, cachedPngBlob = null
-    const capture = () => ({ ...draft, appearance: state })
+    const capture = () => ({ ...draft, startFrom: cardMode === 'new' ? 'blank' : cardMode, appearance: state })
     const resetCreateSession = () => {
         if (created) return
         idempotencyKey = ''
         cachedPngBlob = null
     }
-    const finish = async () => {
+    const finish = async (createdId = created, displayName = draft.name.trim()) => {
         idempotencyKey = ''
         cachedPngBlob = null
         if (d.isConnected) closeDialog()
-        toast(tt(`已创建 ${draft.name.trim()}`, `Created ${draft.name.trim()}`))
-        if (app.shell?.page === 'messages') {
+        if (displayName) toast(tt(`已创建 ${displayName}`, `Created ${displayName}`))
+        if (app.shell?.page === 'messages' && createdId) {
             await app.reloadIdentities?.()
-            app.shell.openDirect(created)
-        } else if (app.switchIdentity) await app.switchIdentity(created)
+            app.shell.openDirect(createdId)
+        } else if (createdId && app.switchIdentity) await app.switchIdentity(createdId)
         else await app.reloadIdentities?.()
     }
     const makeKey = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -279,7 +289,115 @@ export function mountNewPartner(app, d, {
         decor: face.decor,
         colors: face.colors,
     })
+    const canSubmitClone = () => !busy && canCreate && Boolean(draft.cloneSource) && Boolean(draft.name.trim()) && verifiedSourcePerms
+    const canSubmitImport = () => !busy && canCreate && Boolean(draft.importSource.trim() || draft.importKind) && verifiedSourcePerms
+    const loadElsewhere = async () => {
+        if (elsewhereLoaded) return
+        elsewhereLoaded = true
+        const id = revision
+        const got = await get('/api/app/elsewhere').catch(() => null)
+        if (!d.isConnected || cardMode !== 'import' || id !== revision) return
+        if (Array.isArray(got?.found)) {
+            elsewhereFound = got.found
+            render()
+        }
+    }
+    const submitClone = async () => {
+        if (busy || !d.isConnected) return
+        const result = $('.ps-status')
+        if (!canCreate) {
+            if (result) result.textContent = tt('没有创建伙伴的权限', 'No permission to create partners')
+            return
+        }
+        if (!verifiedSourcePerms) {
+            if (result) result.textContent = tt('请先核对来源与权限后再继续', 'Verify source and permissions before continuing')
+            $('[data-verify-source-perms]')?.focus()
+            return
+        }
+        const trimmedName = draft.name.trim()
+        if (!trimmedName) {
+            if (result) result.textContent = tt('请输入伙伴名字', 'Enter a partner name')
+            $('[data-name]')?.focus()
+            return
+        }
+        if (!draft.cloneSource) {
+            if (result) result.textContent = tt('请选择克隆来源', 'Choose a source partner')
+            return
+        }
+        ++revision
+        busy = true
+        d.inert = true
+        if (result) result.textContent = tt('正在创建…', 'Creating…')
+        try {
+            targetId ||= newId(trimmedName, app.identities || [])
+            idempotencyKey ||= makeKey()
+            const response = await partners.create({
+                partner_id: targetId,
+                display_name: trimmedName,
+                clone_from: draft.cloneSource,
+                ...(draft.modelId ? { default_model: draft.modelId } : {}),
+                clone_options: {
+                    persona: !!draft.clonePersona,
+                    skills: !!draft.cloneSkills,
+                    memory: !!draft.cloneMemory,
+                },
+            }, { idempotencyKey })
+            if (!d.isConnected) return
+            if (!response.ok) throw new Error(response.error || tt('克隆失败，请重试', 'Could not clone. Try again'))
+            const madeId = response.data?.partner?.partner_id || response.data?.partner?.id || response.data?.id || targetId
+            created = madeId
+            await finish(madeId, trimmedName)
+        } catch (err) {
+            if (d.isConnected && result) {
+                result.textContent = err.message || tt('克隆失败，请重试', 'Could not clone. Try again')
+            }
+        } finally {
+            busy = false
+            d.inert = false
+        }
+    }
+    const submitImport = async () => {
+        if (busy || !d.isConnected) return
+        const result = $('.ps-status')
+        if (!canCreate) {
+            if (result) result.textContent = tt('没有创建伙伴的权限', 'No permission to create partners')
+            return
+        }
+        if (!verifiedSourcePerms) {
+            if (result) result.textContent = tt('请先核对来源与权限后再继续', 'Verify source and permissions before continuing')
+            $('[data-verify-source-perms]')?.focus()
+            return
+        }
+        const source = draft.importSource.trim()
+        if (!source && !draft.importKind) {
+            if (result) result.textContent = tt('请选择检测到的身份或输入角色卡路径', 'Select a detected identity or enter a path')
+            $('[data-imp-source]')?.focus()
+            return
+        }
+        ++revision
+        busy = true
+        d.inert = true
+        if (result) result.textContent = tt('正在导入…', 'Importing…')
+        try {
+            const response = source
+                ? await post('/api/agent/take', { action: 'adopt', source })
+                : await post('/api/app/elsewhere', { kind: draft.importKind })
+            if (!d.isConnected) return
+            if (!response.ok) throw new Error(response.error || tt('导入失败，请重试', 'Import failed. Try again'))
+            const madeId = response.data?.identity || response.data?.id || ''
+            await finish(madeId, madeId || '')
+        } catch (err) {
+            if (d.isConnected && result) {
+                result.textContent = err.message || tt('导入失败，请重试', 'Import failed. Try again')
+            }
+        } finally {
+            busy = false
+            d.inert = false
+        }
+    }
     const submit = async () => {
+        if (cardMode === 'clone') return submitClone()
+        if (cardMode === 'import') return submitImport()
         if (busy || !d.isConnected) return
         const result = $('.ps-status')
         if (!created && !canCreate) {
@@ -360,8 +478,204 @@ export function mountNewPartner(app, d, {
             d.inert = false
         }
     }
+    const renderClone = () => {
+        ++revision
+        const m = model()
+        const cloneList = (app.identities || []).filter(i => !i.retired)
+        if (!draft.cloneSource && cloneList.length) draft.cloneSource = (cloneList.find(i => i.partner_id) || cloneList[0]).id
+        const cloneOpts = cloneList.map(i => ({ value: i.id, label: i.name && i.name !== i.id ? `${i.name} (${i.id})` : i.id }))
+        const curOpt = cloneOpts.find(o => o.value === draft.cloneSource) || cloneOpts[0]
+        const ready = canSubmitClone()
+        d.classList.remove('bw-dlg', 'ps-wide')
+        d.classList.add('ps-card')
+        d.setAttribute('aria-label', tt('从伙伴复制', 'Clone partner'))
+        d.innerHTML = `<h5><span class="ps-title-row">${ic('arrowLeft', tt('返回新建', 'Back'), { attrs: 'data-ps="back-new"' })}<span>${tt('从伙伴复制', 'Clone partner')}</span></span></h5>
+          <div class="ps-body">
+            <label><span>${tt('来源', 'Source')}</span>${selectTriggerHtml({
+                cls: 'field',
+                value: curOpt ? curOpt.value : '',
+                label: curOpt ? curOpt.label : tt('无可用伙伴', 'No partners'),
+                attrs: 'data-clone-src',
+            })}</label>
+            <div class="ps-checks-row">
+              <span>${tt('复制', 'Copy')}</span>
+              <div class="ps-checks">
+                <label class="ps-chk"><input type="checkbox" data-clone-persona${draft.clonePersona ? ' checked' : ''}><span>${tt('人设', 'Persona')}</span></label>
+                <label class="ps-chk"><input type="checkbox" data-clone-skills${draft.cloneSkills ? ' checked' : ''}><span>${tt('技能与行为树', 'Skills & tree')}</span></label>
+                <label class="ps-chk"><input type="checkbox" data-clone-memory${draft.cloneMemory ? ' checked' : ''}><span>${tt('记忆', 'Memory')}</span></label>
+              </div>
+            </div>
+            <label><span>${tt('名字', 'Name')}</span>
+              <input class="field" data-name maxlength="80" value="${esc(draft.name)}" aria-label="${tt('名字', 'Name')}" placeholder="${tt('新伙伴的名字', 'New partner name')}"></label>
+            <label><span>${tt('模型', 'Model')}</span>${models.modelTriggerHtml({
+                label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
+                attrs: `data-model data-value="${esc(draft.modelId)}"`,
+            })}</label>
+            <label class="ps-verify">
+              <input type="checkbox" data-verify-source-perms${verifiedSourcePerms ? ' checked' : ''}>
+              <span>${tt('已核对来源与权限（新伙伴仅授予默认权限，不继承来源特权）', 'Verified source and permissions (new partner starts with default permissions only)')}</span>
+            </label>
+          </div>
+          <div class="ps-status" role="status"></div>
+          <div class="ps-foot">
+            ${label('cancel', tt('取消', 'Cancel'), 'data-cancel')}
+            <button type="button" class="btn" data-create ${ready ? '' : 'disabled'}>${tt('创建', 'Create')}</button>
+          </div>`
+        const syncReady = () => {
+            const btn = $('[data-create]')
+            if (btn) btn.disabled = !canSubmitClone()
+        }
+        const srcTrigger = $('[data-clone-src]')
+        if (srcTrigger && cloneOpts.length) {
+            wireSelect(srcTrigger, {
+                options: cloneOpts,
+                value: curOpt ? curOpt.value : '',
+                label: tt('来源', 'Source'),
+                onChange: val => {
+                    draft.cloneSource = val
+                    verifiedSourcePerms = false
+                    const chk = $('[data-verify-source-perms]')
+                    if (chk) chk.checked = false
+                    resetCreateSession()
+                    syncReady()
+                },
+            })
+        }
+        $('[data-clone-persona]').onchange = e => { draft.clonePersona = e.target.checked; resetCreateSession() }
+        $('[data-clone-skills]').onchange = e => { draft.cloneSkills = e.target.checked; resetCreateSession() }
+        $('[data-clone-memory]').onchange = e => { draft.cloneMemory = e.target.checked; resetCreateSession() }
+        $('[data-name]').oninput = e => {
+            draft.name = e.target.value
+            targetId = ''
+            resetCreateSession()
+            syncReady()
+        }
+        $('[data-verify-source-perms]').onchange = e => {
+            verifiedSourcePerms = Boolean(e.target.checked)
+            syncReady()
+        }
+        const modelBtn = $('[data-model]')
+        modelBtn.onclick = () => models.openModelPicker(modelBtn, {
+            modelsList: allModels, selectedId: draft.modelId, defaultId: llm.id || '',
+            defaultLabel: defaultModelLabel, allowDefault: true,
+            onCatalogModels: list => { allModels = list },
+            onBrowseMore: (provider, source, current) => models.more(provider, source, {
+                current, onCancel: () => reopen(capture()),
+                then: kept => reopen({ ...capture(), modelId: kept?.id || draft.modelId }),
+            }),
+            onAddProvider: () => onAddProvider?.(capture()),
+            onSelect: (chosen, updated) => {
+                if (Array.isArray(updated)) allModels = updated
+                draft.modelId = chosen?.id || ''
+                resetCreateSession()
+                render()
+                $('[data-model]')?.focus()
+            },
+        })
+        d.onkeydown = e => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing && e.keyCode !== 229) {
+                e.preventDefault()
+                e.stopPropagation()
+                submit()
+            }
+        }
+        d.onclick = e => {
+            if (busy) return
+            if (e.target.closest('[data-create]')) return submit()
+            const action = e.target.closest('[data-ps]')?.dataset.ps
+            if (action === 'cancel') return closeDialog()
+            if (action === 'back-new') {
+                cardMode = 'new'
+                verifiedSourcePerms = false
+                resetCreateSession()
+                return render()
+            }
+        }
+        $('[data-name]')?.focus({ preventScroll: true })
+    }
+    const renderImport = () => {
+        ++revision
+        const ready = canSubmitImport()
+        d.classList.remove('bw-dlg', 'ps-wide')
+        d.classList.add('ps-card')
+        d.setAttribute('aria-label', tt('导入伙伴', 'Import partner'))
+        d.innerHTML = `<h5><span class="ps-title-row">${ic('arrowLeft', tt('返回新建', 'Back'), { attrs: 'data-ps="back-new"' })}<span>${tt('导入伙伴', 'Import partner')}</span></span></h5>
+          <div class="ps-body">
+            ${elsewhereFound.length ? `<div class="ps-found-wrap">
+              <div class="ps-sub">${tt('检测到本机已有身份', 'Detected on this computer')}</div>
+              <div class="ps-found-list">${elsewhereFound.map(f => `<button type="button" class="btn quiet${draft.importKind === f.kind ? ' is-picked' : ''}" data-imp-kind="${esc(f.kind)}">${esc(f.name || f.kind)}</button>`).join('')}</div>
+            </div>` : ''}
+            <div class="ps-import-row">
+              <span>${tt('路径', 'Path')}</span>
+              <input class="field" data-imp-source value="${esc(draft.importSource)}" aria-label="${tt('角色卡或文件夹路径', 'Card or folder path')}" placeholder="${tt('角色卡 JSON 或文件夹路径', 'Character card JSON or folder path')}">
+              ${label('browse-import', tt('浏览', 'Browse'))}
+            </div>
+            <label class="ps-verify">
+              <input type="checkbox" data-verify-source-perms${verifiedSourcePerms ? ' checked' : ''}>
+              <span>${tt('已核对来源与权限（导入伙伴仅授予默认权限，不会自动获得外部特权）', 'Verified source and permissions (imported partner starts with default permissions only)')}</span>
+            </label>
+          </div>
+          <div class="ps-status" role="status"></div>
+          <div class="ps-foot">
+            ${label('cancel', tt('取消', 'Cancel'), 'data-cancel')}
+            <button type="button" class="btn" data-create ${ready ? '' : 'disabled'}>${tt('导入', 'Import')}</button>
+          </div>`
+        const syncReady = () => {
+            const btn = $('[data-create]')
+            if (btn) btn.disabled = !canSubmitImport()
+        }
+        $('[data-imp-source]').oninput = e => {
+            draft.importSource = e.target.value
+            if (draft.importSource.trim()) draft.importKind = ''
+            syncReady()
+        }
+        $('[data-verify-source-perms]').onchange = e => {
+            verifiedSourcePerms = Boolean(e.target.checked)
+            syncReady()
+        }
+        d.onkeydown = e => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing && e.keyCode !== 229) {
+                e.preventDefault()
+                e.stopPropagation()
+                submit()
+            }
+        }
+        d.onclick = async e => {
+            if (busy) return
+            const kindBtn = e.target.closest('[data-imp-kind]')
+            if (kindBtn) {
+                draft.importKind = draft.importKind === kindBtn.dataset.impKind ? '' : kindBtn.dataset.impKind
+                if (draft.importKind) draft.importSource = ''
+                return render()
+            }
+            if (e.target.closest('[data-create]')) return submit()
+            const action = e.target.closest('[data-ps]')?.dataset.ps
+            if (action === 'cancel') return closeDialog()
+            if (action === 'back-new') {
+                cardMode = 'new'
+                verifiedSourcePerms = false
+                resetCreateSession()
+                return render()
+            }
+            if (action === 'browse-import') {
+                const id = ++revision
+                const picked = await post('/api/app/pick_folder', draft.importSource ? { initial: draft.importSource } : {})
+                if (!d.isConnected || id !== revision) return
+                if (!picked.ok) $('.ps-status').textContent = picked.error || ''
+                else if (picked.data?.path) {
+                    draft.importSource = picked.data.path
+                    draft.importKind = ''
+                    render()
+                }
+            }
+        }
+        loadElsewhere()
+        $('[data-imp-source]')?.focus({ preventScroll: true })
+    }
     let miniChoice = ''
     const render = (show = false) => {
+        if (cardMode === 'clone') return renderClone()
+        if (cardMode === 'import') return renderImport()
         const colors = Face.tabs.filter(t => t.id !== 'bangs')
             .flatMap(t => Face.colors(state.face, t.id).map(v => ({ ...v, tab: t.id })))
         const color = colors.find(c => c.tab + '.' + c.id === miniChoice) || colors[0]
@@ -555,8 +869,22 @@ export function mountNewPartner(app, d, {
                 render()
             }
             if (action === 'more') menu($('[data-ps=more]'), [
-                ...(app.identities?.length ? [{ label: tt('从伙伴复制', 'Clone partner'), icon: 'copy', run: () => reopen({ startFrom: 'clone' }) }] : []),
-                { label: tt('导入', 'Import'), icon: 'download', run: () => reopen({ startFrom: 'import' }) },
+                ...(app.identities?.length ? [{
+                    label: tt('从伙伴复制', 'Clone partner'), icon: 'copy', run: () => {
+                        cardMode = 'clone'
+                        verifiedSourcePerms = false
+                        resetCreateSession()
+                        render()
+                    },
+                }] : []),
+                {
+                    label: tt('导入', 'Import'), icon: 'download', run: () => {
+                        cardMode = 'import'
+                        verifiedSourcePerms = false
+                        resetCreateSession()
+                        render()
+                    },
+                },
             ], { align: 'end', label: tt('更多', 'More') })
         }
     }

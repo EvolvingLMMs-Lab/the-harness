@@ -209,11 +209,12 @@ export async function openBotWizard(app, {
     }
 
     const d = existingDialog || dialog('', { cls: 'bw-dlg' })
-    if (mode === 'new' && !existingDialog && draft.startFrom === 'blank' && !initial.legacy && !draft.page) {
+    if (mode === 'new' && !existingDialog && !initial.legacy && !draft.page) {
         const { mountNewPartner } = await import('./partner_studio.js')
         if (!d.isConnected) return
         return mountNewPartner(app, d, {
-            initial, allModels, llm, defaultModelLabel, onAddProvider,
+            initial: { ...initial, startFrom: draft.startFrom },
+            allModels, llm, defaultModelLabel, onAddProvider,
             proactive: proactiveSetting(catalog, draft.proactiveMode),
             reopen: next => openBotWizard(app, { mode, found, initial: next, onAddProvider }),
         })

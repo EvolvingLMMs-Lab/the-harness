@@ -16,6 +16,19 @@
     .dlg.ps-card { overflow-y: auto }
 }
 .ps-card h5 { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-16); margin: 0 0 22px }
+.ps-title-row { display: inline-flex; align-items: center; gap: 6px; min-width: 0 }
+.ps-checks-row, .ps-import-row { display: flex; align-items: center; gap: 14px; font-size: var(--fs-13) }
+.ps-checks-row > span:first-child, .ps-import-row > span:first-child { min-width: 48px; color: var(--ar-muted) }
+.ps-checks { display: flex; flex-wrap: wrap; gap: 12px; flex: 1; min-width: 0 }
+.dlg.ps-card .ps-chk { display: inline-flex; align-items: center; gap: 6px; color: var(--ar-fg); cursor: pointer }
+.dlg.ps-card .ps-chk span:first-child { min-width: 0; color: inherit }
+.dlg.ps-card .ps-verify { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: var(--r-md); background: var(--ps-subtle); border: 1px solid var(--ps-line); cursor: pointer; line-height: 1.45 }
+.dlg.ps-card .ps-verify input { margin-top: 2px; flex: none }
+.dlg.ps-card .ps-verify span { min-width: 0; color: var(--ar-fg); font-size: var(--fs-12) }
+.ps-found-wrap { display: grid; gap: 8px }
+.ps-sub { font-size: var(--fs-12); color: var(--ar-muted) }
+.ps-found-list { display: flex; flex-wrap: wrap; gap: 6px }
+.ps-found-list .is-picked { background: var(--ps-tint); color: var(--ar-accent); border-color: var(--ar-accent) }
 .ps-card .ps-body { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr) }
 .dlg.ps-card label { margin: 0; gap: 14px; font-size: var(--fs-13) }
 .dlg.ps-card label>span:first-child { min-width: 48px; color: var(--ar-muted) }

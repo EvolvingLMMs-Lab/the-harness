@@ -719,7 +719,120 @@ test('A5.1 static contract: CSS token cleanliness, unified partners client, SSE 
     assert.ok(studioSrc.includes('partners.create('))
     assert.ok(studioSrc.includes('partners.putAvatar('))
 
-    // bot_wizard.js enforces independent source & permissions verification on clone & import.
+    // bot_wizard.js enforces independent source & permissions verification on clone & import,
+    // and routes daily new/clone/import flows into partner_studio.js unified 438px card.
     assert.ok(wizardSrc.includes('data-verify-source-perms'))
     assert.ok(wizardSrc.includes('partners.create(partnerPayload)'))
+    assert.equal(wizardSrc.includes("draft.startFrom === 'blank' && !initial.legacy"), false, 'daily clone & import must share the unified 438px card')
+    assert.ok(studioSrc.includes('renderClone'))
+    assert.ok(studioSrc.includes('renderImport'))
+    assert.ok(studioSrc.includes('data-verify-source-perms'))
+})
+
+test('mountNewPartner unifies Clone and Import into the same 438px .ps-card without 3-step bar or blank-create tab', async () => {
+    const { doc, layer, MiniEl } = createMiniDom()
+    const prevDoc = globalThis.document
+    const prevWin = globalThis.window
+    const prevFetch = globalThis.fetch
+    const prevInnerH = globalThis.innerHeight
+
+    globalThis.document = doc
+    globalThis.window = globalThis
+    globalThis.innerHeight = 900
+
+    const calls = []
+    let switchedTo = ''
+    globalThis.fetch = async (url, init = {}) => {
+        const method = init.method || 'GET'
+        const headers = init.headers || {}
+        const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body
+        calls.push({ url: String(url), method, headers, body })
+        if (String(url) === '/api/partners' && method === 'POST') {
+            const pid = body.partner_id || 'cloned-reviewer'
+            return {
+                ok: true, status: 201, statusText: 'Created',
+                text: async () => JSON.stringify({ ok: true, partner: { id: pid, partner_id: pid, display_name: body.display_name } }),
+            }
+        }
+        if (String(url) === '/api/app/elsewhere' && method === 'GET') {
+            return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ found: [] }) }
+        }
+        return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ ok: true }) }
+    }
+
+    try {
+        const { mountNewPartner } = await import('./partner_studio.js')
+        const app = {
+            identities: [{ id: 'p_reviewer', name: 'CodeReviewer' }],
+            me: { participant_id: 'owner', permissions: ['partner.create', 'partner.update'] },
+            hasPermission: perm => perm === 'partner.create' || perm === 'partner.update',
+            switchIdentity: async id => { switchedTo = id },
+            reloadIdentities: async () => {},
+        }
+        const dlg = new MiniEl('div', { class: 'dlg' })
+        layer.append(dlg)
+
+        mountNewPartner(app, dlg, {
+            initial: { startFrom: 'clone' },
+            allModels: [{ id: 'openai/gpt-5.4', provider: 'openai', model: 'gpt-5.4', enabled: true }],
+            llm: { id: 'openai/gpt-5.4', provider: 'openai', model: 'gpt-5.4' },
+            defaultModelLabel: 'GPT-5.4',
+            reopen: () => {},
+        })
+
+        // Same 438px card class, zero legacy 3-step bar, zero blank-create tab, zero quota fields
+        assert.equal(dlg.classList.contains('ps-card'), true)
+        assert.equal(dlg.classList.contains('bw-dlg'), false)
+        assert.equal(dlg.querySelector('.bw-seg'), null, 'clone card must not render redundant blank-create tabs')
+        assert.equal(dlg.querySelector('[data-bw-advanced]'), null, 'clone card must not render low-frequency quota fields')
+        assert.ok(dlg.querySelector('[data-ps="back-new"]'), 'clone card must have back button to New Partner card')
+        assert.ok(dlg.querySelector('[data-clone-src]'))
+
+        const nameInput = dlg.querySelector('[data-name]')
+        const verifyChk = dlg.querySelector('[data-verify-source-perms]')
+        const createBtn = dlg.querySelector('[data-create]')
+        assert.ok(verifyChk && verifyChk.checked === false)
+        assert.equal(createBtn.disabled, true)
+
+        // Filling name alone still leaves Create disabled until source & permissions are verified
+        nameInput.value = 'ReviewerCopy'
+        nameInput.oninput({ target: nameInput })
+        assert.equal(createBtn.disabled, true)
+        await dlg.onclick({ target: createBtn })
+        assert.equal(calls.length, 0)
+
+        // Checking verification enables submit and posts to unified /api/partners with clone_from
+        verifyChk.checked = true
+        verifyChk.onchange({ target: verifyChk })
+        assert.equal(createBtn.disabled, false)
+        await dlg.onclick({ target: createBtn })
+        const postReq = calls.find(c => c.url === '/api/partners' && c.method === 'POST')
+        assert.ok(postReq)
+        assert.ok(postReq.headers['Idempotency-Key'])
+        assert.equal(postReq.body.clone_from, 'p_reviewer')
+        assert.equal(postReq.body.display_name, 'ReviewerCopy')
+        assert.equal(switchedTo, 'reviewercopy')
+
+        // Import card uses same 438px .ps-card and enforces verification checkbox
+        const impDlg = new MiniEl('div', { class: 'dlg' })
+        layer.append(impDlg)
+        mountNewPartner(app, impDlg, {
+            initial: { startFrom: 'import' },
+            allModels: [], llm: {}, defaultModelLabel: 'GPT-5.4', reopen: () => {},
+        })
+        assert.equal(impDlg.classList.contains('ps-card'), true)
+        assert.equal(impDlg.querySelector('.bw-seg'), null)
+        assert.ok(impDlg.querySelector('[data-imp-source]'))
+        assert.ok(impDlg.querySelector('[data-verify-source-perms]'))
+        assert.equal(impDlg.querySelector('[data-create]').disabled, true)
+
+        // Clicking back switches smoothly back to New Partner card
+        await impDlg.onclick({ target: impDlg.querySelector('[data-ps="back-new"]') })
+        assert.ok(impDlg.querySelector('[data-portrait]'), 'back button must return to New Partner 438px card')
+    } finally {
+        globalThis.document = prevDoc
+        globalThis.window = prevWin
+        globalThis.fetch = prevFetch
+        globalThis.innerHeight = prevInnerH
+    }
 })
