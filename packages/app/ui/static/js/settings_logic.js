@@ -167,6 +167,102 @@ export function scopeOfSetting(name, schema = null, ownSchema = null) {
     return 'global'
 }
 
+// Per-partner isolated UI state store (search queries, filters, selection, unsaved drafts, snapshots).
+export function createPartnerPageStore(defaultFactory = () => ({})) {
+    const makeDefault = typeof defaultFactory === 'function' ? defaultFactory : () => ({})
+    const keyOf = (id) => {
+        const clean = String(id || '').trim()
+        return clean || '__default__'
+    }
+    const store = new Map()
+    return {
+        get(id) {
+            const key = keyOf(id)
+            if (!store.has(key)) store.set(key, makeDefault(key))
+            return store.get(key)
+        },
+        set(id, patch) {
+            const key = keyOf(id)
+            const cur = store.has(key) ? store.get(key) : makeDefault(key)
+            const nextPatch = typeof patch === 'function' ? patch(cur) : patch
+            const next = (cur && typeof cur === 'object' && !Array.isArray(cur) && nextPatch && typeof nextPatch === 'object' && !Array.isArray(nextPatch))
+                ? { ...cur, ...nextPatch }
+                : nextPatch
+            store.set(key, next)
+            return next
+        },
+        reset(id) {
+            const key = keyOf(id)
+            store.delete(key)
+            return makeDefault(key)
+        },
+        has(id) {
+            return store.has(keyOf(id))
+        },
+        clear() {
+            store.clear()
+        },
+    }
+}
+
+// Returns true when an async request started under `requestPartnerId` completes after switching to a different partner.
+export function isStalePartnerContext(requestPartnerId, currentPartnerId) {
+    const req = String(requestPartnerId || '').trim()
+    const cur = String(currentPartnerId || '').trim()
+    if (!req && !cur) return false
+    return req !== cur
+}
+
+// Unified write permission predicate shared by Global Settings, Partner Customize pages, and Settings Search.
+// Backward-compatible with legacy hosts / unit test mocks that omit explicit permission sources.
+export function canWriteSetting(app, scope = 'global', partnerId = '') {
+    if (!app || typeof app !== 'object') return true
+    const hasFn = typeof app.hasPermission === 'function'
+    const permsList = Array.isArray(app.me?.permissions) ? app.me.permissions : null
+    if (!hasFn && !permsList) return true
+    if (hasFn && app.me === null) return true
+    const check = (perm) => (hasFn ? Boolean(app.hasPermission(perm)) : permsList.includes(perm))
+    if (scope === 'identity') {
+        const pid = String(partnerId || app.identity?.id || '').trim()
+        const meId = String(app.me?.participant_id || '').trim()
+        const isSelf = Boolean(pid && meId && pid === meId)
+        return Boolean(check('partner.update') || (isSelf && check('profile.self')))
+    }
+    return Boolean(check('settings.global.write'))
+}
+
+// Tri-state usage cost formatter (Handbook 1.6 §4):
+// strictly separates `no_data` ("No data"), `unpriced` ("Unpriced" / "In plan" / "Local"), and `priced` (including real `$0.00`).
+export function formatUsageCostState(usage, { tt = null, lang = 'en' } = {}) {
+    const t = typeof tt === 'function' ? tt : (zh, en) => (lang === 'zh' ? zh : en)
+    const row = usage && typeof usage === 'object' ? usage : {}
+    const callsObj = row.calls && typeof row.calls === 'object' ? row.calls : null
+    const totalCalls = callsObj ? (Number(callsObj.total) || 0) : (Number(row.calls) || 0)
+    const pricedCalls = callsObj
+        ? (Number(callsObj.priced) || 0)
+        : (row.priced_calls != null ? (Number(row.priced_calls) || 0) : (row.basis === 'priced' ? totalCalls : 0))
+    const planCalls = callsObj
+        ? (Number(callsObj.plan) || 0)
+        : (row.plan_calls != null ? (Number(row.plan_calls) || 0) : (row.basis === 'plan' ? totalCalls : 0))
+    const costUsd = Number(row.cost_usd) || 0
+    const planUsd = Number(row.plan_usd) || 0
+    const budgetAvailable = row.budget_available !== false && (!row.today || row.today.budget_available !== false)
+
+    if (totalCalls <= 0 && costUsd <= 0 && planUsd <= 0) {
+        return { state: 'no_data', kind: 'no_data', text: t('暂无数据', 'No data'), amount: 0 }
+    }
+    if (costUsd > 0 || (pricedCalls > 0 && budgetAvailable)) {
+        return { state: 'priced', kind: 'priced', text: formatUsd(costUsd), amount: costUsd }
+    }
+    if (row.basis === 'plan' || planCalls > 0 || planUsd > 0) {
+        return { state: 'unpriced', kind: 'plan', text: t('订阅内', 'In plan'), amount: 0, planUsd }
+    }
+    if (row.basis === 'local') {
+        return { state: 'unpriced', kind: 'local', text: t('本地', 'Local'), amount: 0 }
+    }
+    return { state: 'unpriced', kind: 'unpriced', text: t('未计价', 'Unpriced'), amount: 0 }
+}
+
 // Sort identities: active/current first, then non-retired before retired, then most recently active, then display name / id.
 export function sortIdentities(identities, currentId = '') {
     const list = Array.isArray(identities) ? [...identities] : []

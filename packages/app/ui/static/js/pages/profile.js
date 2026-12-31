@@ -1,29 +1,51 @@
 // Settings › Profile & Persona (Identity): display name, id, folder & key fingerprint,
 // per-identity model override (instant save), persona Markdown files, and backup/share/delete.
 import { esc, tt } from '../i18n.js'
-import { post, failed } from '../api.js'
-import { on, flash, lock, row, ic, mark, empty, problem, dialog, closeDialog, press, toast } from '../ui.js'
+import { post, partners } from '../api.js'
+import { on, flash, lock, row, ic, mark, empty, dialog, closeDialog, press, toast } from '../ui.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
 import { renderAvatarHtml } from '../avatars.js'
 import { fetchStarStatus } from '../star_prompt.js'
 import { openPersonalityEditor } from '../bot_wizard.js'
+import { createPartnerPageStore, isStalePartnerContext } from '../settings_logic.js'
 
 export const identity = true
-let c = null
+let activeCtx = null
 let modelsList = []
 let globalLlm = {}
-let lastPersona = null
+const pageStore = createPartnerPageStore(() => ({
+    persona: null,
+    partnerRecord: null,
+    personaSummaryDraft: null,
+}))
+
+function activePartnerIdOf(ctx) {
+    return (activeCtx && activeCtx.id) || (ctx && ctx.app && ctx.app.identity && ctx.app.identity.id) || ''
+}
+
+function isStaleFor(ctx, partnerId) {
+    if (ctx && typeof ctx.isStale === 'function') return ctx.isStale()
+    return isStalePartnerContext(partnerId, activePartnerIdOf(ctx))
+}
 
 export async function draw(ctx) {
-    c = ctx
+    activeCtx = ctx
+    const partnerId = ctx.id
     const [p, about, gotModels, appStatus] = await Promise.all([
-        ctx.get('/api/app/persona', { identity: ctx.id }),
-        ctx.get('/api/app/about', { identity: ctx.id }),
+        ctx.get('/api/app/persona', { identity: partnerId }),
+        ctx.get('/api/app/about', { identity: partnerId }),
         ctx.get('/api/app/models'),
         ctx.get('/api/app'),
     ])
-    lastPersona = p || {}
+    const identRow = ctx.app?.identities?.find((item) => item.id === partnerId) || null
+    const fetchedPartner = (!p && partnerId ? await ctx.get(`/api/partners/${encodeURIComponent(partnerId)}`) : null)
+    const partnerRecord = {
+        ...(identRow && typeof identRow === 'object' ? identRow : {}),
+        ...(fetchedPartner && typeof fetchedPartner === 'object' ? fetchedPartner : {}),
+    }
+    pageStore.set(partnerId, { persona: p || null, partnerRecord })
+    const pState = pageStore.get(partnerId)
     const copy = (text) => (text ? ic('copy', tt('复制', 'Copy'), { act: 'copy-text', attrs: `data-arg="${esc(text)}"` }) : '')
     const fact = (label, value, more = '') => row({ title: esc(label), actions: `<span class="fv">${esc(value || '—')}</span>${more}` })
 
@@ -54,34 +76,45 @@ export async function draw(ctx) {
 
     // Nothing is awaited after the portrait is drawn: it fills its place in the next frame.
     const dataActions = await dataPage.drawIdentityActions(ctx)
-    const face = ctx.app?.identities?.find((item) => item.id === ctx.id) || { ...p, id: ctx.id, name: ctx.name }
+    const retired = dataPage.isIdentityRetired(ctx)
+    const canWrite = ctx.canWriteIdentity !== false && !retired
+    const roAttr = canWrite ? '' : ' disabled aria-disabled="true"'
+    const roCls = canWrite ? '' : ' is-readonly'
+    const face = identRow || { ...(p || {}), id: partnerId, name: ctx.name }
     const wsSnap = (about && about.workspace) || null
     const wsPathVal = ctx.value('agent.workspace_path') || ''
     const wsSub = wsSnap
         ? `${wsSnap.path} · ${wsSnap.used_mb} / ${wsSnap.quota_mb > 0 ? `${wsSnap.quota_mb} MB` : '∞'}`
         : ''
     const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
-        + `<div class="sr" data-avatar-row><div><b id="sr-avatar">${tt('形象', 'Appearance')}</b></div><div class="ctl"><button type="button" class="pf-face" data-face aria-label="${tt('形象装扮', 'Appearance')}"${dataPage.isIdentityRetired(ctx) ? ' disabled' : ''}>${renderAvatarHtml(face, { size: 56 })}</button></div></div>`
-        + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small${ctx.name === ctx.id ? ' hidden' : ''}>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
-        + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
-        + `<div class="sr" data-ws-path-row><div><b id="sr-ws-path">${tt('个人空间目录', 'Personal space folder')}</b>${wsSub ? `<small data-ws-sub>${esc(wsSub)}</small>` : ''}</div><div class="ctl bw-path-row"><input type="text" aria-labelledby="sr-ws-path" data-ws-path value="${esc(wsPathVal)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></div>`
-        + ctx.setting('agent.workspace_quota_mb', { step: 128, resettable: true })
-        + ctx.setting('agent.improvement_program')
+        + `<div class="sr${roCls}" data-avatar-row><div><b id="sr-avatar">${tt('形象', 'Appearance')}</b></div><div class="ctl"><button type="button" class="pf-face" data-face aria-label="${tt('形象装扮', 'Appearance')}"${roAttr}>${renderAvatarHtml(face, { size: 56 })}</button></div></div>`
+        + `<div class="sr${roCls}" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small${ctx.name === partnerId ? ' hidden' : ''}>${esc(partnerId)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"${roAttr}></div></div>`
+        + `<div class="sr${roCls}" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"${roAttr}` })}</div></div>`
+        + `<div class="sr${roCls}" data-ws-path-row><div><b id="sr-ws-path">${tt('个人空间目录', 'Personal space folder')}</b>${wsSub ? `<small data-ws-sub>${esc(wsSub)}</small>` : ''}</div><div class="ctl bw-path-row"><input type="text" aria-labelledby="sr-ws-path" data-ws-path value="${esc(wsPathVal)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"${roAttr}><button type="button" class="btn quiet" data-ws-pick${roAttr}>${tt('浏览', 'Browse')}</button></div></div>`
+        + ctx.setting('agent.workspace_quota_mb', { step: 128, resettable: true, disabled: !canWrite })
+        + ctx.setting('agent.improvement_program', { disabled: !canWrite })
         + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
 
-    const retired = dataPage.isIdentityRetired(ctx)
     const personaFiles = ((p && p.files) || []).filter((f) => f.name !== 'MEMORY.md')
+    const savedSummary = String(partnerRecord?.persona_summary || '')
+    const summaryVal = pState.personaSummaryDraft !== null && pState.personaSummaryDraft !== undefined
+        ? pState.personaSummaryDraft
+        : savedSummary
     const filesHtml = !p
-        ? problem(failed.get('/api/app/persona'), { title: tt('无法加载人设文件', 'Failed to load persona files'), retry: 'settings' })
+        ? `<div class="lg">${tt('人设摘要', 'Persona summary')}</div>`
+            + `<div class="sr long${roCls}" data-persona-summary-row><div><b id="sr-persona-summary">${tt('人设说明', 'Persona')}</b><small>${tt('决定伙伴的语气、风格与职责。', 'Defines this partner’s tone, style, and role.')}</small></div>`
+            + `<div class="ctl"><textarea rows="4" aria-labelledby="sr-persona-summary" data-persona-summary placeholder="${tt('输入伙伴人设摘要…', 'Describe this partner’s persona…')}"${roAttr}>${esc(summaryVal)}</textarea>`
+            + (canWrite ? `<button type="button" class="b" data-persona-summary-save>${tt('保存', 'Save')}</button>` : '')
+            + `</div></div>`
         : `<div class="lg">${tt('人设文件', 'Persona files')}</div>`
             + (personaFiles.length
                 ? personaFiles.map((f) => {
                     const raw = (f.text || '').trim()
                     const lines = raw ? raw.split(/\r?\n/).length : 0
-                    const editAction = retired
+                    const editAction = !canWrite
                         ? ''
                         : `<button type="button" class="lb" data-act="persona-modal-edit" data-arg="${esc(f.name)}">${tt('编辑…', 'Edit…')}</button>`
-                    const wizardAction = !retired && f.name === 'SOUL.md'
+                    const wizardAction = canWrite && f.name === 'SOUL.md'
                         ? `<button type="button" class="lb" data-act="persona-wizard">${tt('性格设置…', 'Personality…')}</button>`
                         : ''
                     return row({
@@ -97,28 +130,73 @@ export async function draw(ctx) {
 }
 
 export function wire(ctx, pane) {
-    const p = lastPersona || {}
+    activeCtx = ctx
+    const partnerId = ctx.id
+    const canWrite = ctx.canWriteIdentity !== false && !dataPage.isIdentityRetired(ctx)
+    const stale = () => isStaleFor(ctx, partnerId)
     const look = pane.querySelector('[data-face]')
-    if (look) look.onclick = () => ctx.app.openCustomizations('appearance')
+    if (look && canWrite && !look.disabled) look.onclick = () => ctx.app.openCustomizations('appearance')
     const name = pane.querySelector('[data-rename] input')
-    if (name) {
+    if (name && canWrite && !name.disabled) {
         const id = pane.querySelector('[data-rename] small')
         name.dataset.was = name.value
-        name.onchange = () => lock(name, post('/api/agent/identity', { action: 'rename', id: ctx.id, name: name.value }).then((r) => {
-            if (!r.ok) { name.value = name.dataset.was; return flash(name.parentElement, r.error || tt('重命名失败', 'Failed to rename'), { error: true, fix: r.fix || '' }) }
-            name.dataset.was = name.value
-            id.hidden = name.value.trim() === ctx.id
-            flash(name.parentElement, tt('已保存', 'Saved'))
-            ctx.app.reloadIdentities()
-        }))
+        name.onchange = () => {
+            const nextName = name.value.trim()
+            if (!nextName) {
+                name.value = name.dataset.was
+                return flash(name.parentElement, tt('显示名不能为空', 'Display name cannot be empty'), { error: true })
+            }
+            if (nextName === name.dataset.was) return
+            return lock(name, (async () => {
+                let r = await partners.update(partnerId, { display_name: nextName })
+                if (!r.ok && (r.status === 404 || r.code === 'no-route')) {
+                    r = await post('/api/agent/identity', { action: 'rename', id: partnerId, name: nextName })
+                } else if (r.ok) {
+                    post('/api/agent/identity', { action: 'rename', id: partnerId, name: nextName }).catch(() => {})
+                }
+                if (stale()) return
+                if (!r.ok) {
+                    name.value = name.dataset.was
+                    return flash(name.parentElement, r.error || tt('重命名失败', 'Failed to rename'), { error: true, fix: r.fix || '' })
+                }
+                name.value = nextName
+                name.dataset.was = nextName
+                if (id) id.hidden = nextName === partnerId
+                flash(name.parentElement, tt('已保存', 'Saved'))
+                if (ctx.app?.reloadIdentities) await ctx.app.reloadIdentities()
+                ctx.app?.refreshShell?.()
+            })())
+        }
+    }
+    const summaryTa = pane.querySelector('[data-persona-summary]')
+    const summarySave = pane.querySelector('[data-persona-summary-save]')
+    if (summaryTa && canWrite && !summaryTa.disabled) {
+        summaryTa.oninput = () => {
+            pageStore.set(partnerId, { personaSummaryDraft: summaryTa.value })
+        }
+    }
+    if (summarySave && summaryTa && canWrite && !summarySave.disabled) {
+        summarySave.onclick = () => lock(summarySave, (async () => {
+            const nextSummary = summaryTa.value.trim()
+            const r = await partners.update(partnerId, { persona_summary: nextSummary })
+            if (r.ok) pageStore.set(partnerId, { personaSummaryDraft: null })
+            if (stale()) return
+            if (!r.ok) {
+                return flash(summarySave.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+            }
+            flash(summarySave.parentElement, tt('已保存', 'Saved'))
+            if (ctx.app?.reloadIdentities) await ctx.app.reloadIdentities()
+            ctx.app?.refreshShell?.()
+        })())
     }
     const wsPathEl = pane.querySelector('[data-ws-path]')
-    if (wsPathEl) {
+    if (wsPathEl && canWrite && !wsPathEl.disabled) {
         wsPathEl.dataset.was = wsPathEl.value
         const saveWsPath = () => {
             const val = wsPathEl.value.trim()
             if (val === wsPathEl.dataset.was) return
             lock(wsPathEl, ctx.save('agent.workspace_path', val).then((r) => {
+                if (stale()) return
                 if (!r.ok) {
                     wsPathEl.value = wsPathEl.dataset.was
                     return flash(wsPathEl.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
@@ -129,10 +207,11 @@ export function wire(ctx, pane) {
         }
         wsPathEl.onchange = saveWsPath
         const wsPickBtn = pane.querySelector('[data-ws-pick]')
-        if (wsPickBtn) {
+        if (wsPickBtn && !wsPickBtn.disabled) {
             wsPickBtn.onclick = async () => {
                 const initPath = wsPathEl.value.trim()
                 const picked = await post('/api/app/pick_folder', initPath ? { initial: initPath } : {})
+                if (stale()) return
                 if (picked.ok && picked.data && picked.data.path) {
                     wsPathEl.value = picked.data.path
                     saveWsPath()
@@ -141,7 +220,7 @@ export function wire(ctx, pane) {
         }
     }
     const btn = pane.querySelector('[data-own-model]')
-    if (btn) {
+    if (btn && canWrite && !btn.disabled) {
         const defaultLabel = models.modelLabel(models.resolveDefaultEntry(modelsList, { llm: globalLlm })) || tt('未配置', 'Not set')
         const resolveEffectiveEntry = (modelId) => {
             const chosen = modelId ? modelsList.find((m) => m.id === modelId) : null
@@ -209,7 +288,7 @@ export function wire(ctx, pane) {
                 allowDefault: true,
                 side: 'bottom',
                 align: 'end',
-                onAddProvider: ctx.app.hasPermission?.('settings.global.write') !== false
+                onAddProvider: ctx.canWriteGlobal !== false && ctx.app.hasPermission?.('settings.global.write') !== false
                     ? () => ctx.app.openSettings('model')
                     : null,
                 onManage: () => ctx.app.openSettings('model'),
@@ -219,6 +298,7 @@ export function wire(ctx, pane) {
                     const val = m ? m.id : ''
                     if (val === (btn.dataset.value || '')) return
                     await lock(btn, ctx.save('agent.model', val).then((r) => {
+                        if (stale()) return
                         if (!r.ok) return flash(btn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
                         btn.dataset.value = val
                         refreshTrigger()
@@ -229,6 +309,7 @@ export function wire(ctx, pane) {
                 },
                 onSelectEffort: async (lvl) => {
                     const r = await ctx.save('agent.reasoning_effort', lvl || null)
+                    if (stale()) return
                     if (!r.ok) return flash(btn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
                     refreshTrigger()
                     flash(btn.parentElement, tt('已保存', 'Saved'))
@@ -239,6 +320,7 @@ export function wire(ctx, pane) {
                     const cur = ctx.value('agent.model_options') || {}
                     const nextMap = { ...(typeof cur === 'object' && cur ? cur : {}), [optId]: optVal }
                     const r = await ctx.save('agent.model_options', nextMap)
+                    if (stale()) return
                     if (!r.ok) return flash(btn.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
                     refreshTrigger()
                     flash(btn.parentElement, tt('已保存', 'Saved'))
@@ -252,6 +334,7 @@ export function wire(ctx, pane) {
     const impRow = impLabel && impLabel.closest('.sr')
     if (impRow) {
         fetchStarStatus().then((st) => {
+            if (stale()) return
             if (st && !st.available && document.contains(impRow)) {
                 const sub = impRow.querySelector('small')
                 const note = tt('未登录 gh', 'gh not signed in')
@@ -265,33 +348,41 @@ export function wire(ctx, pane) {
 
 export function actions(app) {
     const openPersonaModalEdit = (name) => {
-        const entry = ((lastPersona && lastPersona.files) || []).find((f) => f.name === name)
+        const reqCtx = activeCtx
+        if (!reqCtx || reqCtx.canWriteIdentity === false || dataPage.isIdentityRetired(reqCtx)) return
+        const reqPartnerId = reqCtx.id
+        const reqPartnerName = reqCtx.name || reqPartnerId
+        const p = pageStore.get(reqPartnerId).persona
+        const entry = ((p && p.files) || []).find((f) => f.name === name)
         const currentText = (entry && entry.text) || ''
-        const d = dialog(`<h5>${esc(name)} · ${esc((c && c.name) || '')}</h5>`
+        const d = dialog(`<h5>${esc(name)} · ${esc(reqPartnerName)}</h5>`
             + `<textarea class="field persona-ta" rows="12" spellcheck="false" aria-label="${esc(name)}">${esc(currentText)}</textarea>`
             + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('保存', 'Save')}</button></div>`)
         d.classList.add('wide')
         const area = d.querySelector('textarea')
         d.querySelector('[data-no]').onclick = closeDialog
         press(d.querySelector('[data-default]'), async () => {
-            const r = await post('/api/app/persona', { identity: c.id, file: name, text: area.value })
+            const r = await post('/api/app/persona', { identity: reqPartnerId, file: name, text: area.value })
             if (!r.ok) {
                 d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('保存失败', 'Failed to save'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`
                 return
             }
             closeDialog()
+            if (isStalePartnerContext(reqPartnerId, activePartnerIdOf(reqCtx))) return
             toast(tt('已保存', 'Saved'))
-            c.reload()
+            reqCtx.reload()
         })
         if (area) area.focus()
     }
     on('persona-modal-edit', (n) => openPersonaModalEdit(n.dataset.arg))
     on('persona-wizard', () => {
-        if (!c) return
-        const isCurrentActive = c.id === (app && app.identity && app.identity.id) && !dataPage.isIdentityRetired(c)
+        const reqCtx = activeCtx
+        if (!reqCtx || reqCtx.canWriteIdentity === false || dataPage.isIdentityRetired(reqCtx)) return
+        const reqPartnerId = reqCtx.id
+        const isCurrentActive = reqPartnerId === (app && app.identity && app.identity.id) && !dataPage.isIdentityRetired(reqCtx)
         return openPersonalityEditor(app, {
-            identityId: c.id,
-            identityName: c.name,
+            identityId: reqPartnerId,
+            identityName: reqCtx.name,
             onOpenRaw: () => {
                 if (isCurrentActive && app && app.openSettings) {
                     app.openSettings('rules', { rule: 'persona:SOUL.md' })
@@ -301,7 +392,7 @@ export function actions(app) {
             },
             onSaved: async () => {
                 if (app && app.reloadIdentities) await app.reloadIdentities()
-                c.reload()
+                if (!isStalePartnerContext(reqPartnerId, activePartnerIdOf(reqCtx))) reqCtx.reload()
             },
         })
     })

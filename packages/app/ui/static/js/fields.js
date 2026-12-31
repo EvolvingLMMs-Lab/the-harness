@@ -12,18 +12,49 @@ import { count } from './rules.js'
 // of a choice; `tag`: a word beside the title (whom the setting is for); `long`: a text of
 // several lines. A resettable number inherits the host's value when cleared.
 // `choices`: [{value, label}] where the page knows what can be chosen (the models of a list).
-export function settingRow({ name, spec = {}, value, title, only, choices, tag = '', long = false, step, resettable = false }) {
+// `disabled`: read-only state driven by unified permission policy; `unit`/`zeroHint`/`showBounds`:
+// optional numeric field metadata (units, valid range, explicit zero-value meaning).
+export function settingRow({
+    name,
+    spec = {},
+    value,
+    title,
+    only,
+    choices,
+    tag = '',
+    long = false,
+    step,
+    resettable = false,
+    disabled = false,
+    unit = '',
+    zeroHint = '',
+    showBounds = false,
+}) {
     const type = spec.type || spec.kind || (typeof value === 'boolean' ? 'bool' : typeof value === 'number' ? 'float' : value === undefined ? '' : 'text')
     if (!type) return '' // a setting this host does not have
+    const isDisabled = Boolean(disabled || spec.readonly)
+    const disabledAttr = isDisabled ? ' disabled aria-disabled="true"' : ''
     const label = settingTitle(name, spec, title)
-    const hint = settingHint(spec)
+    const baseHint = settingHint(spec)
     const id = `sr-${name}`.replace(/[^A-Za-z0-9_-]/g, '-')
     const offered = choices || choicesOf(spec, only)
     const range = (type === 'int' || type === 'float') && Array.isArray(spec.bounds) ? spec.bounds : []
     const limit = (attribute, v) => (v !== undefined && v !== null ? ` ${attribute}="${esc(v)}"` : '')
     const placeholder = limit('placeholder', said(spec.placeholder) || null)
+    const metaParts = []
+    if (baseHint) metaParts.push(baseHint)
+    if (type === 'int' || type === 'float') {
+        if (showBounds && range.length >= 2 && range[0] !== undefined && range[1] !== undefined) {
+            const rangeText = `${range[0]}–${range[1]}${unit ? ` ${unit}` : ''}`
+            metaParts.push(tt(`范围 ${rangeText}`, `Range ${rangeText}`))
+        } else if (unit) {
+            metaParts.push(unit)
+        }
+        if (zeroHint) metaParts.push(zeroHint)
+    }
+    const hint = metaParts.join(' · ')
     let control
-    if (type === 'bool') control = toggle(!!value, label)
+    if (type === 'bool') control = toggle(!!value, label, isDisabled ? 'disabled aria-disabled="true"' : '')
     else if (offered) {
         const all = value === undefined || value === null || offered.some((c) => String(c.value) === String(value)) ? offered : [{ value, label: String(value) }, ...offered]
         const cur = all.find((c) => String(c.value) === String(value)) || all[0]
@@ -31,11 +62,12 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
         control = selectTriggerHtml({
             value: cur ? String(cur.value) : String(value ?? ''),
             label: cur ? String(cur.label) : String(value ?? ''),
-            attrs: `aria-labelledby="${id}" data-select data-choices="${esc(payload)}"`,
+            disabled: isDisabled,
+            attrs: `aria-labelledby="${id}" data-select data-choices="${esc(payload)}"${isDisabled ? ' aria-disabled="true"' : ''}`,
         })
     } else if (type === 'int' || type === 'float') {
-        control = `<input type="number" aria-labelledby="${id}" step="${esc(step ?? (type === 'int' ? 1 : 'any'))}"${limit('min', range[0])}${limit('max', range[1])}${resettable ? ' data-resettable' : ''}${placeholder} value="${esc(value ?? '')}">`
-    } else if (type === 'rules') control = `<span class="ro" data-count>${esc(count((value || []).length))}</span><button type="button" class="b" data-rules aria-describedby="${id}">${tt('编辑…', 'Edit…')}</button>`
+        control = `<input type="number" aria-labelledby="${id}" step="${esc(step ?? (type === 'int' ? 1 : 'any'))}"${limit('min', range[0])}${limit('max', range[1])}${resettable ? ' data-resettable' : ''}${placeholder}${disabledAttr} value="${esc(value ?? '')}">`
+    } else if (type === 'rules') control = `<span class="ro" data-count>${esc(count((value || []).length))}</span><button type="button" class="b" data-rules aria-describedby="${id}"${disabledAttr}>${tt('编辑…', 'Edit…')}</button>`
     else if (type === 'map') {
         const entries = (value && typeof value === 'object' && !Array.isArray(value))
             ? Object.entries(value).filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== 'default')
@@ -43,9 +75,9 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
         const summary = entries.length ? entries.map(([k, v]) => `${k}=${v}`).join(', ') : tt('默认', 'Default')
         control = `<span class="ro">${esc(summary)}</span>`
     } else if (Array.isArray(value)) control = `<span class="ro">${esc(value.join(', '))}</span>`
-    else if (long) control = `<textarea rows="3" aria-labelledby="${id}"${placeholder}>${esc(value ?? '')}</textarea>`
-    else control = `<input type="text" aria-labelledby="${id}"${placeholder} value="${esc(value ?? '')}">`
-    return `<div class="sr${long ? ' long' : ''}" data-name="${esc(name)}" data-type="${esc(type)}">`
+    else if (long) control = `<textarea rows="3" aria-labelledby="${id}"${placeholder}${disabledAttr}>${esc(value ?? '')}</textarea>`
+    else control = `<input type="text" aria-labelledby="${id}"${placeholder}${disabledAttr} value="${esc(value ?? '')}">`
+    return `<div class="sr${long ? ' long' : ''}${isDisabled ? ' is-readonly' : ''}" data-name="${esc(name)}" data-type="${esc(type)}"${isDisabled ? ' data-disabled="true"' : ''}>`
         + `<div><b id="${id}">${esc(label)}${tag ? `<span class="tag">${esc(tag)}</span>` : ''}</b>${hint ? `<small>${esc(hint)}</small>` : ''}</div><div class="ctl">${control}</div></div>`
 }
 
@@ -53,6 +85,7 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
 // rules(name, told) opens the editor of a list of rules and tells `told` the list after each change.
 export function wireSettings(pane, save, rules) {
     $$('.sr[data-name]', pane).forEach((row) => {
+        if (row.dataset.disabled === 'true') return
         const { name, type } = row.dataset
         const holder = row.querySelector('.ctl')
         const done = (r) => {
@@ -61,17 +94,18 @@ export function wireSettings(pane, save, rules) {
             return !!(r && r.ok)
         }
         const edit = row.querySelector('[data-rules]')
-        if (edit) edit.onclick = () => rules(name, (list) => { row.querySelector('[data-count]').textContent = count(list.length) })
+        if (edit && !edit.disabled) edit.onclick = () => rules(name, (list) => { row.querySelector('[data-count]').textContent = count(list.length) })
         const t = row.querySelector('.tog')
-        if (t) {
+        if (t && !t.disabled) {
             t.onclick = () => {
-                if (t.getAttribute('aria-busy') === 'true') return
+                if (t.disabled || t.getAttribute('aria-disabled') === 'true' || t.getAttribute('aria-busy') === 'true') return
                 const want = !t.classList.contains('on')
                 lock(t, save(name, want).then((r) => { if (done(r)) { t.classList.toggle('on', want); t.setAttribute('aria-checked', want ? 'true' : 'false') } }))
             }
         }
         const selBtn = row.querySelector('[data-select][data-choices]')
         if (selBtn) {
+            if (selBtn.disabled || selBtn.getAttribute('aria-disabled') === 'true') return
             let options = []
             try { options = JSON.parse(selBtn.dataset.choices || '[]') } catch { options = [] }
             const ctrl = wireSelect(selBtn, {
@@ -87,9 +121,10 @@ export function wireSettings(pane, save, rules) {
             return
         }
         const i = row.querySelector('select, input, textarea')
-        if (!i) return
+        if (!i || i.disabled) return
         i.dataset.was = i.value
         i.onchange = () => {
+            if (i.disabled) return
             let v = i.value
             if (type === 'int' || type === 'float') {
                 const reset = !v && i.hasAttribute('data-resettable') && !i.validity.badInput
