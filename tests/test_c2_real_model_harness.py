@@ -642,6 +642,122 @@ class TestC2RealModelHarness(unittest.TestCase):
             finally:
                 rt.stop()
 
+    def test_app_sync_idempotency_and_unread_signal_lifecycle(self) -> None:
+        class _SyncStubClient:
+            connected = True
+            participant_id = "koko"
+
+            def connect(self, on_event: Any = None) -> None:
+                return None
+
+            def disconnect(self) -> None:
+                return None
+
+            def get_talk_messages(self, thread_id: str, **_kw: Any) -> dict[str, Any]:
+                return {
+                    "messages": [
+                        {"id": "m1", "thread_id": thread_id, "sender_id": "owner", "text": "hello"},
+                    ]
+                }
+
+            def send_talk_message(self, thread_id: str, **kw: Any) -> dict[str, Any]:
+                return {
+                    "message": {
+                        "id": "m2",
+                        "thread_id": thread_id,
+                        "sender_id": "koko",
+                        "text": kw.get("text", ""),
+                    }
+                }
+
+            def terminal_exec(self, command: str, **_kw: Any) -> dict[str, Any]:
+                return {"exec_id": "exec_1", "status": "completed", "exit_code": 0, "stdout": "ok"}
+
+        stub = _SyncStubClient()
+        step = {"n": 0}
+
+        class _SyncBackend:
+            def invoke(self, context: Any, *, cancellation: Any = None) -> ModelOutput:
+                step["n"] += 1
+                if step["n"] == 1:
+                    return ModelOutput(
+                        text="read and reply and exec",
+                        calls=(
+                            ModelCall(path="/App/聊天", program_name="读消息", args={"thread_id": "th_dm_1"}),
+                            ModelCall(path="/App/聊天", program_name="发一条消息", args={"thread_id": "th_dm_1", "text": "hi back"}),
+                            ModelCall(path="/App/Terminal", program_name="执行一条命令", args={"command": "echo ok"}),
+                        ),
+                        metadata={"continue": False},
+                    )
+                return ModelOutput(text="quiet", calls=(), metadata={"continue": False})
+
+        with tempfile.TemporaryDirectory() as td:
+            rt = AgentWorldRuntime(
+                world_id="c2-sync-idempotent",
+                root_dir=Path(td),
+                participant_id="koko",
+                app_client=stub,
+                model_backend=_SyncBackend(),
+            )
+            rt.start(connect_app=True)
+            try:
+                # 1. Incoming owner DM marks /App/聊天/owner unread=True (state='unread') and triggers Wake 1.
+                #    During Wake 1, reading & replying by thread_id reuses /App/聊天/owner (no duplicate
+                #    /App/聊天/th_dm_1), clears unread=False, and runs terminal_exec("echo ok").
+                rt.world.dispatch_event(
+                    "app_external",
+                    {
+                        "capability": "talk",
+                        "type": "talk.message.created",
+                        "actor_id": "owner",
+                        "payload": {"id": "m1", "thread_id": "th_dm_1", "sender_id": "owner", "text": "hello"},
+                    },
+                )
+                self.assertEqual(step["n"], 1)
+                from harness_agent.world.errors import PathError
+
+                with self.assertRaises(PathError):
+                    rt.world.resolve_path("/App/聊天/th_dm_1")
+                conv_after_read = rt.world.get_object_by_path("/App/聊天/owner")
+                self.assertFalse(conv_after_read.data.get("unread"))
+
+                # 2. A second incoming owner DM marks unread=True -> signal state='unread'.
+                rt.world.dispatch_event(
+                    "app_external",
+                    {
+                        "capability": "talk",
+                        "type": "talk.message.created",
+                        "actor_id": "owner",
+                        "payload": {"id": "m3", "thread_id": "th_dm_1", "sender_id": "owner", "text": "second msg"},
+                    },
+                )
+                conv_unread = rt.world.get_object_by_path("/App/聊天/owner")
+                self.assertTrue(conv_unread.data.get("unread"))
+                local_field = rt.world.observe_field_at(None)
+                entry = local_field.entries.get(conv_unread.object_id)
+                self.assertIsNotNone(entry)
+                assert entry is not None
+                self.assertEqual(entry.payload.state, "unread")
+
+                # 3. Subsequent SSE terminal.exec.finished echo for already-completed exec_1
+                #    is deduplicated: zero revision bump and zero extra oracle wake.
+                inv_before = rt.oracle_slots.invocation_count()
+                term_rev_before = rt.world.get_object_by_path("/App/Terminal").revision
+                rt.world.dispatch_event(
+                    "app_external",
+                    {
+                        "capability": "terminal",
+                        "type": "terminal.exec.finished",
+                        "actor_id": "koko",
+                        "payload": {"exec_id": "exec_1", "status": "completed", "exit_code": 0},
+                    },
+                )
+                term_rev_after = rt.world.get_object_by_path("/App/Terminal").revision
+                self.assertEqual(term_rev_before, term_rev_after)
+                self.assertEqual(rt.oracle_slots.invocation_count(), inv_before)
+            finally:
+                rt.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
