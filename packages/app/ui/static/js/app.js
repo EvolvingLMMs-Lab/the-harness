@@ -18,7 +18,7 @@
 import { mountUnifiedShell } from './unified_shell.js'
 import { isPartnerPage } from './shell_logic.js'
 import { SHELL_PAGES } from './shell_logic.js'
-import { get, post, patch, me, search as apiSearch, eventsStream, failed, onReach, unreachable, agent } from './api.js'
+import { get, post, patch, me, search as apiSearch, eventsStream, failed, onReach, unreachable, agent, partners } from './api.js'
 import { esc, tt, when, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
@@ -42,6 +42,7 @@ import * as customizations from './customizations.js'
 import * as onboarding from './onboarding.js'
 import { openBotWizard } from './bot_wizard.js'
 import { refreshPortraitTheme, renderAvatarHtml } from './avatars.js'
+import { mergePartnerRoster } from './partner_recipe.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
 import * as sash from './sash.js'
@@ -999,6 +1000,8 @@ function resetIdentitySessionState(nextIdentity = null) {
 
 function avatarFields(current) {
     return {
+        ...(current.partner_id ? { partner_id: current.partner_id } : {}),
+        ...(current.avatar ? { avatar: current.avatar } : {}),
         avatar_source: current.avatar_source,
         iris_skin: current.iris_skin,
         iris_mounts: current.iris_mounts,
@@ -1007,10 +1010,25 @@ function avatarFields(current) {
     }
 }
 
+let preferredIdentityId = ''
+
 async function loadIdentity(preloaded) {
-    const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
-    const raw = Array.isArray(rows) ? rows : rows.identities || []
-    const current = raw.find((i) => i.current && !i.moved) || raw.find((i) => !i.moved) || raw.find((i) => i.current) || raw[0]
+    let partnerRows, legacyRows
+    if (arguments.length && preloaded && typeof preloaded === 'object' && !Array.isArray(preloaded) && ('partners' in preloaded || 'identities' in preloaded)) {
+        partnerRows = preloaded.partners
+        legacyRows = preloaded.identities
+    } else if (arguments.length) {
+        legacyRows = preloaded
+        partnerRows = await partners.list()
+    } else {
+        [partnerRows, legacyRows] = await Promise.all([partners.list(), get('/api/agent/identities')])
+    }
+    const raw = mergePartnerRoster(partnerRows, legacyRows)
+    const current = (preferredIdentityId && raw.find((i) => i.id === preferredIdentityId && !i.moved))
+        || raw.find((i) => i.current && !i.moved)
+        || raw.find((i) => !i.moved)
+        || raw.find((i) => i.current)
+        || raw[0]
     if (current) {
         const prevId = app.identity && app.identity.id
         const prevName = app.identity && app.identity.name
@@ -1053,7 +1071,7 @@ function idMenu(anchor) {
         footer: [
             upd,
             { label: tt('编辑当前 Ghost Bot 与人设…', 'Edit Ghost Bot & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') },
-            { label: tt('新建 Ghost Bot…', 'New Ghost Bot…'), icon: 'plus', run: () => newIdentity() },
+            (!app.me || app.hasPermission('partner.create')) ? { label: tt('新建 Ghost Bot…', 'New Ghost Bot…'), icon: 'plus', run: () => newIdentity() } : null,
             { label: tt('从 OpenClaw 或 Hermes 导入…', 'Import from OpenClaw or Hermes…'), icon: 'latest', run: () => onboarding.importDialog(app) },
         ].filter(Boolean),
     })
@@ -1061,14 +1079,21 @@ function idMenu(anchor) {
 
 async function useIdentity(id, { destination, tab } = {}) {
     const r = await post('/api/agent/identity', { action: 'use', id })
-    if (!r.ok) return said(r)
+    let target = (app.identities || []).find((i) => i.id === id)
+    if (!r.ok && !target) {
+        const got = await partners.get(id)
+        if (got && got.partner) target = mergePartnerRoster([got.partner], [])[0]
+    }
+    const purePartnerSwitch = !r.ok && Boolean(target)
+        && (r.status === 404 || r.status === 400 || r.code === 'no-route' || /no identity|not found/i.test(String(r.error || '')))
+    if (!r.ok && !purePartnerSwitch) return said(r)
+    preferredIdentityId = r.ok ? '' : id
     rememberIdentityChat(app.identity && app.identity.id, app.chat)
     if (app.view === 'chat') composer.leave(app)
-    const target = (app.identities || []).find((i) => i.id === id)
     const savedChat = resolveRestoredChat(lastChats.get(id), null, { draftId: DRAFT_CHAT })
-    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '', effort: (target && target.effort) || '', model_options: (target && target.model_options) || null })
+    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '', effort: (target && target.effort) || '', model_options: (target && target.model_options) || null, ...(target ? avatarFields(target) : {}) })
     settings.follow()
-    const preloaded = r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
+    const preloaded = r.ok && r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
     if (preloaded) await loadIdentity(preloaded)
     else await loadIdentity()
     if (identityEpoch !== epoch) return
@@ -1124,15 +1149,20 @@ app.afterUnretire = async (id) => {
 // An identity was deleted: when it was the one in use, another takes its place.
 app.identityGone = async (id) => {
     lastChats.set(id, null)
+    if (preferredIdentityId === id) preferredIdentityId = ''
     settings.follow()
-    const rows = (await get('/api/agent/identities')) || []
-    const left = (Array.isArray(rows) ? rows : rows.identities || []).filter((i) => i.id !== id)
+    const [partnerRows, legacyRows] = await Promise.all([partners.list(), get('/api/agent/identities')])
+    const left = mergePartnerRoster(partnerRows, legacyRows).filter((i) => i.id !== id)
     if (id !== app.identity.id || !left.length) { await app.reloadIdentities(); return settings.open(app, 'profile') }
     settings.closeSettings(app)
     return useIdentity((left.find((i) => i.current) || left[0]).id)
 }
 
 async function newIdentity(initial = {}) {
+    if (app.me && !app.hasPermission('partner.create')) {
+        toast(tt('没有创建伙伴的权限', 'No permission to create partners'))
+        return null
+    }
     return openBotWizard(app, {
         mode: 'new',
         initial,
@@ -1234,9 +1264,9 @@ async function slow({ skipIdentities = false } = {}) {
     if (!id) return
     if (app.identity.moved) {
         if (!skipIdentities) {
-            const idRows = await get('/api/agent/identities')
-            if (idRows && app.identity.id === id) {
-                const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
+            const [partnerRows, idRows] = await Promise.all([partners.list(), get('/api/agent/identities')])
+            if ((partnerRows || idRows) && app.identity.id === id) {
+                const raw = mergePartnerRoster(partnerRows, idRows)
                 app.identities = sortIdentities(raw, app.identity.id)
                 const cur = app.identities.find((x) => x.id === id)
                 if (cur) app.identity.moved = !!cur.moved
@@ -1246,17 +1276,18 @@ async function slow({ skipIdentities = false } = {}) {
         return
     }
     const reqOpts = { signal: identitySignal() }
-    const [usage, learned, idRows] = await Promise.all([
+    const [usage, learned, partnerRows, idRows] = await Promise.all([
         get('/api/agent/usage', { identity: id }, reqOpts),
         get('/api/agent/learned', { identity: id }, reqOpts),
+        skipIdentities ? null : partners.list(reqOpts),
         skipIdentities ? null : get('/api/agent/identities', null, reqOpts),
         skipIdentities && composer.hasSources() ? null : composer.loadSources(),
     ])
     if (app.identity.id !== id) return
     app.usage = usage || app.usage
     if (learned && Array.isArray(learned.skills)) app.skills = learned.skills
-    if (idRows && snapshot === app.identity) {
-        const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
+    if ((partnerRows || idRows) && snapshot === app.identity) {
+        const raw = mergePartnerRoster(partnerRows, idRows)
         app.identities = sortIdentities(raw, app.identity.id)
         const active = app.identities.find(i => i.id === id)
         if (active) app.identity = { ...app.identity, ...avatarFields(active) }
@@ -1826,6 +1857,9 @@ const PLATFORM_EVENT_TYPES = [
     'moments.liked',
     'moments.comment.created',
     'moments.comment.deleted',
+    'partner.created',
+    'partner.updated',
+    'partner.deleted',
 ]
 
 function stopPlatformEvents() {
@@ -1842,7 +1876,7 @@ function startPlatformEvents() {
     stopPlatformEvents()
     let es
     try {
-        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval,system,talk,group,moments' })
+        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval,system,talk,group,moments,partner' })
     } catch {
         return
     }
@@ -1855,6 +1889,9 @@ function startPlatformEvents() {
         if (!evt || typeof evt !== 'object') return
         const seq = Number(evt.seq || rawEv.lastEventId || 0)
         if (Number.isFinite(seq) && seq > platformEventSeq) platformEventSeq = seq
+        if (evt.type === 'partner.created' || evt.type === 'partner.updated' || evt.type === 'partner.deleted') {
+            app.reloadIdentities?.()
+        }
         app.shell?.onEvent?.(evt)
     }
     for (const evType of PLATFORM_EVENT_TYPES) {
@@ -1875,8 +1912,8 @@ function startPlatformEvents() {
 }
 
 async function main() {
-    const [setRaw, idRows, catalog, meRaw] = await Promise.all([
-        get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'), me(true),
+    const [setRaw, partnerRows, idRows, catalog, meRaw] = await Promise.all([
+        get('/api/app/settings'), partners.list(), get('/api/agent/identities'), get('/api/agent/presets'), me(true),
     ])
     app.me = meRaw && typeof meRaw === 'object' && meRaw.participant_id ? meRaw : null
     app.focusMuted = app.me?.presence?.status === 'focus' || app.me?.presence?.delivery_mode === 'silent'
@@ -1906,7 +1943,7 @@ async function main() {
     plugins.initEarly(app)
     // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it
     get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
-    await loadIdentity(idRows)
+    await loadIdentity({ partners: partnerRows, identities: idRows })
     await plugins.sync(app)
     if (!app.identity.id) {
         // No identity to show: the host says why (a package it left out, or the request's own failure).

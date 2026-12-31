@@ -3,7 +3,7 @@
 // - First-run onboarding (after Step 0: model connection)
 // - Sidebar "+ New Ghost Bot"
 import { esc, tt, language } from './i18n.js'
-import { get, post } from './api.js'
+import { get, post, partners } from './api.js'
 import { $$, dialog, closeDialog, setDialogOnClose, refocus, press, steps, toast, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
 import { fetchStarStatus } from './star_prompt.js'
@@ -191,6 +191,7 @@ export async function openBotWizard(app, {
         clonePersona: initial.clonePersona ?? true,
         cloneSkills: initial.cloneSkills ?? true,
         cloneMemory: initial.cloneMemory ?? false,
+        verifiedSourcePerms: !!initial.verifiedSourcePerms,
         importSource: initial.importSource || '',
         importKind: initial.importKind || (elsewhereFound[0] ? elsewhereFound[0].kind : ''),
         proactiveMode: initial.proactiveMode || defaults.proactive_mode || 'active',
@@ -208,11 +209,12 @@ export async function openBotWizard(app, {
     }
 
     const d = existingDialog || dialog('', { cls: 'bw-dlg' })
-    if (mode === 'new' && !existingDialog && draft.startFrom === 'blank' && !initial.legacy && !draft.page) {
+    if (mode === 'new' && !existingDialog && !initial.legacy && !draft.page) {
         const { mountNewPartner } = await import('./partner_studio.js')
         if (!d.isConnected) return
         return mountNewPartner(app, d, {
-            initial, allModels, llm, defaultModelLabel, onAddProvider,
+            initial: { ...initial, startFrom: draft.startFrom },
+            allModels, llm, defaultModelLabel, onAddProvider,
             proactive: proactiveSetting(catalog, draft.proactiveMode),
             reopen: next => openBotWizard(app, { mode, found, initial: next, onAddProvider }),
         })
@@ -290,6 +292,7 @@ export async function openBotWizard(app, {
         const cloneOpts = existingIdentities.map((i) => ({ value: String(i.id), label: `${i.name || i.id} (${i.id})` }))
         const curCloneOpt = cloneOpts.find((o) => o.value === String(draft.cloneSource)) || cloneOpts[0]
         const hideBudget = isAcpSelection()
+        const needsVerify = draft.startFrom === 'clone' || draft.startFrom === 'import'
 
         d.innerHTML = `${stepBar(0)}<h5 id="dlg-title">${title}</h5>`
             + `<div class="bw-seg" role="tablist" aria-label="${tt('起步方式', 'Start from')}">`
@@ -306,6 +309,7 @@ export async function openBotWizard(app, {
                           }).join('')
                         : '')
                     + `<label><span>${tt('角色卡 / 来源', 'Card / source')}</span><input class="field" data-imp-src value="${esc(draft.importSource)}" placeholder="${tt('角色卡路径（.png / .json）或分享链接', 'Character card path (.png / .json) or share link')}"></label>`
+                    + `<label class="check bw-verify-perms"><input type="checkbox" data-verify-source-perms${draft.verifiedSourcePerms ? ' checked' : ''}><span>${tt('已核对来源与权限（导入伙伴仅授予默认权限，不继承来源特权）', 'Verified source and permissions (imported partner receives default permissions only, never inherited privileges)')}</span></label>`
                     + `</div>`
                 : `<div class="dlg-grid2">`
                   + `<label><span>${tt('显示名', 'Display name')}</span><input class="field" data-name autofocus value="${esc(draft.name)}" placeholder="${tt('例如：Nova、代码助手', 'e.g. Nova, Code Ghost')}"></label>`
@@ -318,6 +322,7 @@ export async function openBotWizard(app, {
                         + `<label class="check"><input type="checkbox" data-clone-skills${draft.cloneSkills ? ' checked' : ''}><span>${tt('技能与行为树', 'Skills & reactions')}</span></label>`
                         + `<label class="check"><input type="checkbox" data-clone-memory${draft.cloneMemory ? ' checked' : ''}><span>${tt('记忆', 'Memory')}</span></label>`
                         + `</div>`
+                        + `<label class="check bw-verify-perms"><input type="checkbox" data-verify-source-perms${draft.verifiedSourcePerms ? ' checked' : ''}><span>${tt('已核对来源与权限（新伙伴仅授予默认权限，不继承来源特权）', 'Verified source and permissions (new partner receives default permissions only, never inherited privileges)')}</span></label>`
                       : '')
                   + (!isOnboarding
                       ? `<label data-model-row><span>${tt('默认模型', 'Model')}</span>${models.modelTriggerHtml({ label: modelTriggerLabel(draft.modelId), attrs: `data-model data-value="${esc(draft.modelId)}"` })}</label>`
@@ -341,10 +346,19 @@ export async function openBotWizard(app, {
                       : ''))
             + `<div class="row bw-foot"><span class="res" role="status"></span>`
             + `<button type="button" class="btn quiet" data-cancel>${cancelLabel()}</button>`
-            + `<button type="button" class="btn" data-primary data-default>${draft.startFrom === 'import' ? tt('导入', 'Import') : draft.startFrom === 'clone' ? tt('创建', 'Create') : tt('下一步', 'Next')}</button>`
+            + `<button type="button" class="btn" data-primary data-default${needsVerify && !draft.verifiedSourcePerms ? ' disabled' : ''}>${draft.startFrom === 'import' ? tt('导入', 'Import') : draft.startFrom === 'clone' ? tt('创建', 'Create') : tt('下一步', 'Next')}</button>`
             + `</div>`
 
         const res = d.querySelector('.res')
+        const primaryBtn = d.querySelector('[data-primary]')
+        const verifyEl = d.querySelector('[data-verify-source-perms]')
+        if (verifyEl) {
+            verifyEl.onchange = () => {
+                draft.verifiedSourcePerms = !!verifyEl.checked
+                if (primaryBtn) primaryBtn.disabled = !draft.verifiedSourcePerms
+                if (draft.verifiedSourcePerms && res) res.innerHTML = ''
+            }
+        }
         const syncPage1Inputs = () => {
             const nameEl = d.querySelector('[data-name]')
             const idEl = d.querySelector('[data-id]')
@@ -374,6 +388,8 @@ export async function openBotWizard(app, {
             if (cpEl) draft.clonePersona = cpEl.checked
             if (ckEl) draft.cloneSkills = ckEl.checked
             if (cmEl) draft.cloneMemory = cmEl.checked
+            const vpEl = d.querySelector('[data-verify-source-perms]')
+            if (vpEl) draft.verifiedSourcePerms = !!vpEl.checked
             const impEl = d.querySelector('[data-imp-src]')
             if (impEl) draft.importSource = impEl.value
         }
@@ -381,6 +397,7 @@ export async function openBotWizard(app, {
         $$('[data-start]', d).forEach((btn) => {
             btn.onclick = () => {
                 syncPage1Inputs()
+                if (draft.startFrom !== btn.dataset.start) draft.verifiedSourcePerms = false
                 draft.startFrom = btn.dataset.start
                 renderPage1()
             }
@@ -487,6 +504,11 @@ export async function openBotWizard(app, {
 
         press(d.querySelector('[data-primary]'), async () => {
             syncPage1Inputs()
+            if ((draft.startFrom === 'clone' || draft.startFrom === 'import') && !draft.verifiedSourcePerms) {
+                res.innerHTML = `<span class="c-failed">✕ ${tt('请先核对来源与权限后再继续', 'Verify source and permissions before continuing')}</span>`
+                d.querySelector('[data-verify-source-perms]')?.focus()
+                return
+            }
             if (draft.startFrom === 'import') {
                 const source = draft.importSource.trim()
                 res.innerHTML = '<span class="spin"></span>'
@@ -676,6 +698,31 @@ export async function openBotWizard(app, {
                     }),
                 ...basePayload,
             }
+        }
+
+        if (!isOnboarding && draft.startFrom === 'clone') {
+            const partnerPayload = {
+                partner_id: targetId,
+                display_name: draft.name.trim() || targetId,
+                clone_from: draft.cloneSource,
+                ...(draft.modelId ? { default_model: draft.modelId } : {}),
+                ...(wsPath ? { workspace_dir: wsPath } : {}),
+            }
+            let r = await partners.create(partnerPayload)
+            if (!r.ok && (r.status === 404 || r.code === 'no-route')) {
+                r = await post('/api/agent/identity', payload)
+            }
+            if (!r.ok) {
+                res.innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('保存失败', 'Could not save'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`
+                return
+            }
+            const createdId = (r.data && r.data.partner && (r.data.partner.partner_id || r.data.partner.id)) || targetId
+            settled = true
+            closeDialog()
+            toast(tt(`已创建 ${partnerPayload.display_name}`, `Created ${partnerPayload.display_name}`))
+            if (app.switchIdentity) await app.switchIdentity(createdId)
+            else if (app.reloadIdentities) await app.reloadIdentities()
+            return
         }
 
         const r = await post('/api/agent/identity', payload)

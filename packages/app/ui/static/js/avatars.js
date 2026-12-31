@@ -5,7 +5,21 @@ import { icon } from './icons.js'
 import { sessionKey } from './api.js'
 
 export function avatarUrl(identity) {
-    if (!identity || !identity.id || !identity.has_avatar) return ''
+    if (!identity || !identity.id) return ''
+    const partnerUrl = typeof identity.avatar?.url === 'string' && identity.avatar.url.startsWith('/api/partners/')
+        ? identity.avatar.url
+        : (identity.partner_id && identity.has_avatar
+            ? `/api/partners/${encodeURIComponent(identity.partner_id)}/avatar`
+            : '')
+    if (partnerUrl) {
+        const q = new URLSearchParams()
+        if (identity.avatar_mtime) q.set('v', String(identity.avatar_mtime))
+        const tok = sessionKey()
+        if (tok) q.set('token', tok)
+        const qs = q.toString()
+        return qs ? `${partnerUrl}?${qs}` : partnerUrl
+    }
+    if (!identity.has_avatar) return ''
     const q = new URLSearchParams({ identity: identity.id })
     if (identity.avatar_mtime) q.set('v', String(identity.avatar_mtime))
     const tok = sessionKey()

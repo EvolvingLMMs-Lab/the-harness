@@ -223,7 +223,7 @@ describe('A3.1 Talk left list: sorting, hidden recovery, summary priority, unrea
         assert.match(talkSrc, /\.cb,\s*pre code/)
 
         // Preserves `system` in SSE topics and registers talk.*/group.* events
-        assert.match(appSrc, /topics:\s*['"]presence,approval,system,talk,group(?:,moments)?['"]/)
+        assert.match(appSrc, /topics:\s*['"]presence,approval,system,talk,group(?:,moments)?(?:,partner)?['"]/)
         for (const evType of [
             'talk.message.created', 'talk.message.recalled', 'talk.message.deleted',
             'talk.message.reacted', 'talk.thread.updated', 'talk.peer.patted',
