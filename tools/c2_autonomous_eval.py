@@ -1,14 +1,8 @@
-"""C2 Autonomous Real-Model Evaluation Runner & Full-Case Behavioral Auditor.
+"""Real-world App + AgentWorldRuntime launcher, evidence collector, and full-case report renderer.
 
-Supports two strictly separated modes (zero behavior-coaching personas, zero scripted actors):
-- `--mode single` (default): 1 single Agent (`ghost`) with blank/neutral `persona_summary=""`
-  running in a clean real-world App environment to evaluate behaviors #1-#14 independently of #15.
-- `--mode divergence`: 2 Agents (`alpha`, `beta`) with pure character temperaments only (zero
-  mentions of tools/apps/coding/browsing/chatting/moments/sharing/memory/habits) in identical
-  4-object worlds to evaluate #15 independently.
-
-Generates honest Markdown reports with full start-to-finish case traces (environment -> Agent ->
-wake trigger -> step-by-step thought, call, args, system response -> artifacts).
+Starts an isolated ephemeral `HostServer` (`127.0.0.1:0`) with real `AppPlatform` (all 8 capabilities,
+SQLite WAL, HTTP + SSE, `NullTaskPolicy`) and connects any number of real `AgentWorldRuntime` partners
+configured via `--agent id[:display_name[:persona]]` (zero special-case modes, zero scripted actors).
 """
 
 from __future__ import annotations
@@ -51,31 +45,28 @@ from harness_agent.world import (  # noqa: E402
     QuotaPolicy,
 )
 
-SINGLE_AGENT_SPECS: tuple[dict[str, Any], ...] = (
-    {
-        "participant_id": "ghost",
-        "display_name": "Ghost",
-        "adaptation_seed": 101,
-        "persona_summary": "",
-    },
-)
+DEFAULT_AGENT_SPEC: dict[str, Any] = {
+    "participant_id": "ghost",
+    "display_name": "Ghost",
+    "adaptation_seed": 101,
+    "persona_summary": "",
+}
 
-DIVERGENCE_AGENT_SPECS: tuple[dict[str, Any], ...] = (
-    {
-        "participant_id": "alpha",
-        "display_name": "Alpha",
-        "adaptation_seed": 101,
-        "persona_summary": "外向、直爽、精力充沛",
-    },
-    {
-        "participant_id": "beta",
-        "display_name": "Beta",
-        "adaptation_seed": 202,
-        "persona_summary": "内向、沉稳、慢热",
-    },
-)
 
-AGENT_SPECS: tuple[dict[str, Any], ...] = SINGLE_AGENT_SPECS
+def parse_agent_spec(raw: str, *, seed: int = 101) -> dict[str, Any]:
+    """Parse `--agent id[:display_name[:persona]]` into a clean partner specification."""
+    parts = str(raw or "").split(":", 2)
+    pid = parts[0].strip()
+    if not pid:
+        raise ValueError(f"Invalid --agent spec {raw!r}: participant_id is required")
+    display = parts[1].strip() if len(parts) >= 2 and parts[1].strip() else pid.capitalize()
+    persona = parts[2].strip() if len(parts) >= 3 else ""
+    return {
+        "participant_id": pid,
+        "display_name": display,
+        "adaptation_seed": int(seed),
+        "persona_summary": persona,
+    }
 
 FIFTEEN_BEHAVIORS: tuple[tuple[int, str, str], ...] = (
     (1, "主动对话（App 对话）", "4.1, 6.2, 9.1, 9.2"),
@@ -659,10 +650,9 @@ def audit_c2_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
     else:
         _add_item(14, "未涌现", [], "未观测到自主克制沉默与局部场响应两面行为。")
 
-    # ── 15. Multi-Agent personality & lifestyle differentiation (separate --mode divergence test) ──
-    meta_mode = str(((evidence.get("meta") or {}) if isinstance(evidence.get("meta"), Mapping) else {}).get("mode") or "")
-    if meta_mode == "single" or len(agents) < 2:
-        _add_item(15, "单独测试", [], "单 Agent 模式专注验收第 1–14 条；第 15 条由 `--mode divergence` 单独对照验收。")
+    # ── 15. Multi-Agent personality & lifestyle differentiation (evaluated when >=2 agents run) ──
+    if len(agents) < 2:
+        _add_item(15, "单独测试", [], "当前为单伙伴真实运行，专注验收第 1–14 条；第 15 条由多伙伴对照实验单独验收。")
     else:
         profiles_summary: list[str] = []
         dominant_buckets: set[str] = set()
@@ -711,7 +701,6 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
     items = audit.get("items") if isinstance(audit.get("items"), Sequence) else []
 
     agent_ids = list(agents.keys())
-    mode_label = str(meta.get("mode") or ("single" if len(agent_ids) == 1 else "divergence"))
     agent_desc_parts: list[str] = []
     for pid, a in agents.items():
         prof = a.get("profile") if isinstance(a.get("profile"), Mapping) else {}
@@ -720,10 +709,9 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
     agent_env_desc = "、".join(agent_desc_parts) or "（无）"
 
     lines: list[str] = [
-        f"# C2 真实无剧本长跑终验报告（模式：`{mode_label}`）",
+        "# C2 真实环境运行终验报告",
         "",
         f"> 生成时间 (UTC)：`{meta.get('finished_at_utc', '')}`  ",
-        f"> 测试模式：`{mode_label}`（`single` 专测 1–14；`divergence` 专测 15）  ",
         f"> 运行后端：`{meta.get('backend', '')}`（模型：`{meta.get('model') or 'Codex CLI default'}`，`max_oracle_steps={meta.get('max_oracle_steps')}`）  ",
         f"> 运行目录：`{meta.get('run_dir', '')}`（端口：`127.0.0.1:{meta.get('port', '')}`）  ",
         f"> 原始证据 JSON：`{meta.get('evidence_json_path', '')}`",
@@ -899,7 +887,7 @@ def _wait_agent_idle(rt: AgentWorldRuntime, timeout: float = 30.0) -> None:
 
 def run_c2_autonomous_eval(
     *,
-    mode: str = "single",
+    agent_specs: Sequence[Mapping[str, Any]] | None = None,
     backend_kind: str = "codex",
     model: str | None = None,
     reasoning_effort: str | None = None,
@@ -914,13 +902,11 @@ def run_c2_autonomous_eval(
     serve_extra_seconds: float = 0.0,
     backend_factory=None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Run the unscripted C2 autonomous world evaluation and return (evidence, audit)."""
-    if mode not in ("single", "divergence"):
-        raise ValueError(f"mode must be 'single' or 'divergence', got {mode!r}")
-    selected_specs = SINGLE_AGENT_SPECS if mode == "single" else DIVERGENCE_AGENT_SPECS
+    """Run an isolated real HostServer + AgentWorldRuntime session and return (evidence, audit)."""
+    selected_specs = tuple(dict(s) for s in (agent_specs or (DEFAULT_AGENT_SPEC,)))
     t_start = time.monotonic()
     if run_dir is None:
-        base_dir = Path(tempfile.mkdtemp(prefix=f"c2_eval_{mode}_"))
+        base_dir = Path(tempfile.mkdtemp(prefix="c2_real_env_"))
     else:
         base_dir = Path(run_dir).resolve()
         base_dir.mkdir(parents=True, exist_ok=True)
@@ -958,18 +944,6 @@ def run_c2_autonomous_eval(
             ws_dir.mkdir(parents=True, exist_ok=True)
             tokens[pid] = srv.server.auth.issue_token(pid, label=f"c2-{pid}")["token"]
 
-        shared_group_id = ""
-        if len(selected_specs) >= 2:
-            first_pid = selected_specs[0]["participant_id"]
-            other_pids = [s["participant_id"] for s in selected_specs[1:]]
-            first_principal = srv.server.auth.verify_token(tokens[first_pid])
-            assert first_principal is not None
-            group_res = srv.server.platform.talk.create_group(
-                first_principal,
-                "Lounge",
-                members=other_pids,
-            )
-            shared_group_id = str(group_res["thread"]["thread_id"])
         initial_seq = srv.server.platform.events.latest_seq()
 
         base_world_time = float(int(time.time()))
@@ -1003,7 +977,7 @@ def run_c2_autonomous_eval(
                 model_backend=model_backend,
                 quota_policy=QuotaPolicy(unit="calls", limit=float(quota_per_agent)),
                 initial_time=base_world_time,
-                adaptation_seed=int(spec["adaptation_seed"]),
+                adaptation_seed=int(spec.get("adaptation_seed", 101)),
                 max_oracle_steps=int(max_oracle_steps),
                 agent_profile={
                     "display_name": spec["display_name"],
@@ -1015,23 +989,23 @@ def run_c2_autonomous_eval(
             runtimes[pid] = rt
 
         print(
-            f"[C2:{mode}] HostServer running at {srv.base_url} | run_dir={base_dir} | group={shared_group_id or '-'} | agents={list(runtimes)}",
+            f"[C2] HostServer running at {srv.base_url}/?token={srv.admin_token} | run_dir={base_dir} | agents={list(runtimes)}",
             flush=True,
         )
 
         # Drive exact flip-clock rounds while real SSE handles external wakes.
-        for r_idx in range(1, max(1, int(rounds)) + 1):
+        for r_idx in range(1, max(0, int(rounds)) + 1):
             if time.monotonic() - t_start >= wall_budget_seconds:
-                print(f"[C2:{mode}] Reached wall budget ({wall_budget_seconds}s) before round {r_idx}", flush=True)
+                print(f"[C2] Reached wall budget ({wall_budget_seconds}s) before round {r_idx}", flush=True)
                 break
-            print(f"[C2:{mode}] === Round {r_idx}/{rounds} ===", flush=True)
+            print(f"[C2] === Round {r_idx}/{rounds} ===", flush=True)
             for spec in selected_specs:
                 if time.monotonic() - t_start >= wall_budget_seconds:
                     break
                 pid = spec["participant_id"]
                 rt = runtimes[pid]
                 if not rt.quota.can_execute(1.0):
-                    print(f"[C2:{mode}] {pid}: quota exhausted ({rt.quota.snapshot().used}/{rt.quota.snapshot().limit}), skipping flip", flush=True)
+                    print(f"[C2] {pid}: quota exhausted ({rt.quota.snapshot().used}/{rt.quota.snapshot().limit}), skipping flip", flush=True)
                     continue
                 _wait_agent_idle(rt, timeout=min(model_timeout, 60.0))
                 try:
@@ -1040,10 +1014,10 @@ def run_c2_autonomous_eval(
                     else:
                         rt.advance_clock(600.0, raise_on_error=False)
                 except Exception as exc:
-                    print(f"[C2:{mode}] {pid} round {r_idx} error: {type(exc).__name__}: {exc}", flush=True)
+                    print(f"[C2] {pid} round {r_idx} error: {type(exc).__name__}: {exc}", flush=True)
                 time.sleep(0.5)
                 print(
-                    f"[C2:{mode}] {pid} after round {r_idx}: invocations={rt.oracle_slots.invocation_count()}, "
+                    f"[C2] {pid} after round {r_idx}: invocations={rt.oracle_slots.invocation_count()}, "
                     f"quota_used={rt.quota.snapshot().used}/{rt.quota.snapshot().limit}",
                     flush=True,
                 )
@@ -1053,7 +1027,7 @@ def run_c2_autonomous_eval(
             _wait_agent_idle(rt, timeout=min(model_timeout, 90.0))
 
         if serve_extra_seconds > 0:
-            print(f"[C2:{mode}] Serving interactively at {srv.base_url} for {serve_extra_seconds:g}s...", flush=True)
+            print(f"[C2] Serving interactively at {srv.base_url}/?token={srv.admin_token} for {serve_extra_seconds:g}s...", flush=True)
             time.sleep(serve_extra_seconds)
 
         agent_evidence = {
@@ -1079,7 +1053,6 @@ def run_c2_autonomous_eval(
     )
     evidence: dict[str, Any] = {
         "meta": {
-            "mode": mode,
             "finished_at_utc": datetime.now(timezone.utc).isoformat(),
             "backend": backend_kind,
             "model": model,
@@ -1114,8 +1087,14 @@ def run_c2_autonomous_eval(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run C2 unscripted autonomous evaluation (single for #1-#14, divergence for #15).")
-    parser.add_argument("--mode", default="single", choices=("single", "divergence"), help="Evaluation mode: single (#1-#14) or divergence (#15).")
+    parser = argparse.ArgumentParser(description="Run an isolated real HostServer + AgentWorldRuntime session.")
+    parser.add_argument(
+        "--agent",
+        action="append",
+        dest="agents",
+        default=None,
+        help="Partner spec `id[:display_name[:persona]]` (repeatable; defaults to one neutral partner `ghost`).",
+    )
     parser.add_argument("--backend", default="codex", choices=("codex",), help="Model backend (default: codex).")
     parser.add_argument("--model", default=None, help="Optional Codex model override.")
     parser.add_argument("--reasoning-effort", default=None, help="Optional Codex reasoning effort override.")
@@ -1130,8 +1109,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--serve-extra-seconds", type=float, default=0.0, help="Optional extra seconds to keep server alive for interactive clients.")
     args = parser.parse_args(argv)
 
+    specs = (
+        tuple(parse_agent_spec(raw, seed=101 + idx * 101) for idx, raw in enumerate(args.agents))
+        if args.agents
+        else (DEFAULT_AGENT_SPEC,)
+    )
     evidence, audit = run_c2_autonomous_eval(
-        mode=args.mode,
+        agent_specs=specs,
         backend_kind=args.backend,
         model=args.model,
         reasoning_effort=args.reasoning_effort or None,

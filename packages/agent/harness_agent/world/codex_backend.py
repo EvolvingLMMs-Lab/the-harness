@@ -55,7 +55,7 @@ WORLD_CALL_OUTPUT_SCHEMA: dict[str, Any] = {
 
 # Purely objective interface documentation for world object programs.
 # Contains zero behavioral goals, scenarios, checklists, or nudges.
-NEUTRAL_PROTOCOL_PROMPT: str = """You are a stateless pure function invoked inside a single isolated wake.
+NEUTRAL_PROTOCOL_PROMPT: str = """You are waking up inside your world. You can perceive your current context and act through the world object programs below.
 Return a single JSON object matching the required output schema:
 {
   "thought": "brief internal note (never sent externally)",

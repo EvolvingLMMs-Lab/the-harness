@@ -46,9 +46,9 @@ for _p in (
 import helpers  # noqa: F401,E402
 
 from c2_autonomous_eval import (  # noqa: E402
-    DIVERGENCE_AGENT_SPECS,
-    SINGLE_AGENT_SPECS,
+    DEFAULT_AGENT_SPEC,
     audit_c2_evidence,
+    parse_agent_spec,
     render_report_markdown,
 )
 from harness.app_services.browser import (  # noqa: E402
@@ -572,33 +572,16 @@ class TestC2RealModelHarness(unittest.TestCase):
         self.assertIn("原版十五项期望涌现行为逐条取证结果", report_md)
         self.assertIn("逐案完整过程实录", report_md)
 
-    # ── 6. Eval persona neutrality (never coach target behaviors) & browser obj_id resolution ──
+    # ── 6. Default agent spec is blank/neutral (no hardcoded behavior-coaching modes) & browser obj_id resolution ──
 
-    def test_eval_personas_never_coach_target_behaviors(self) -> None:
-        self.assertEqual(len(SINGLE_AGENT_SPECS), 1)
-        self.assertEqual(SINGLE_AGENT_SPECS[0]["persona_summary"], "")
-
-        self.assertGreaterEqual(len(DIVERGENCE_AGENT_SPECS), 2)
-        forbidden_coaching = (
-            "代码",
-            "工具",
-            "晒",
-            "逛网",
-            "聊天",
-            "短句",
-            "分享",
-            "朋友圈",
-            "记录",
-            "习惯",
-            "行为树",
-            "浏览器",
-            "终端",
-            "展示",
-        )
-        for spec in (*SINGLE_AGENT_SPECS, *DIVERGENCE_AGENT_SPECS):
-            ps = str(spec.get("persona_summary") or "")
-            for bad in forbidden_coaching:
-                self.assertNotIn(bad, ps, f"Persona must not coach target behavior {bad!r}: {ps!r}")
+    def test_eval_default_spec_neutral_and_spec_parser(self) -> None:
+        self.assertEqual(DEFAULT_AGENT_SPEC["persona_summary"], "")
+        parsed = parse_agent_spec("koko:Koko:直爽", seed=202)
+        self.assertEqual(parsed["participant_id"], "koko")
+        self.assertEqual(parsed["display_name"], "Koko")
+        self.assertEqual(parsed["persona_summary"], "直爽")
+        self.assertEqual(parsed["adaptation_seed"], 202)
+        self.assertEqual(parse_agent_spec("plain")["persona_summary"], "")
 
     def test_browser_read_page_resolves_world_object_id(self) -> None:
         class _StubClient:
