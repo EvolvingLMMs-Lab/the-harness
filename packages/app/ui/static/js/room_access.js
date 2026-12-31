@@ -276,6 +276,61 @@ export function newRoomDialog(app, { members = [] } = {}) {
     })
 }
 
+// Unified Talk group creation dialog backed by POST /api/talk/create_group.
+// Keeps legacy `newRoomDialog` untouched for Commons and existing tests.
+export function newTalkGroupDialog(app, { members = [], taken = [], createGroup } = {}) {
+    return new Promise(resolve => {
+        let answer = null, busy = false, picker
+        const myId = app?.me?.participant_id || ''
+        const people = (app?.identities || []).filter(p => p?.id && !p.moved && (!myId || p.id !== myId))
+        const titleLabel = tt('群聊名称', 'Group name')
+        const d = dialog(`<h5>${tt('发起群聊', 'New group')}</h5>
+            <div class="ra-body">
+              <label class="ra-field"><span>${titleLabel}</span><input class="field ra-name" maxlength="120" autocomplete="off"></label>
+              <div class="ra-pick"></div>
+            </div>
+            ${footer(tt('创建', 'Create'))}`, { onClose: () => resolve(answer) })
+        d.classList.add('ra-dialog')
+        const submit = d.querySelector('[data-yes]'), error = d.querySelector('.ra-error')
+        const name = d.querySelector('.ra-name')
+        function update() {
+            const chosen = picker.people
+            name.placeholder = roomTitle(chosen, false, taken) || tt('群聊名称', 'Group name')
+            submit.disabled = busy || !chosen.length
+        }
+        picker = peoplePicker(d.querySelector('.ra-pick'), { people, chosen: members, all: false, onChange: () => picker && update() })
+        picker.draw()
+        picker.find.focus()
+        d.querySelector('[data-no]').onclick = closeDialog
+        submit.onclick = async () => {
+            if (submit.disabled || busy) return
+            const groupTitle = (name.value.trim() || name.placeholder || '').trim()
+            const ids = picker.people.map(p => p.id)
+            if (!groupTitle || !ids.length) {
+                error.textContent = tt('请填写群名并选择成员', 'Enter a name and select members')
+                return
+            }
+            busy = true
+            error.textContent = ''
+            d.inert = true
+            update()
+            try {
+                const res = await createGroup(groupTitle, ids)
+                if (!res?.ok || !res.data?.thread) {
+                    throw new Error(res?.error || res?.data?.error || tt('创建群聊失败', 'Failed to create group'))
+                }
+                if (d.isConnected) { answer = res.data.thread; closeDialog() }
+            } catch (e) {
+                error.textContent = e?.message || tt('创建群聊失败', 'Failed to create group')
+            } finally {
+                d.inert = false
+                busy = false
+                update()
+            }
+        }
+    })
+}
+
 export const canAdd = info => !!info?.can_manage && info.membership_mode === 'explicit'
 export const removable = info => info ? info.members.filter(id => canEditMember(info,id)) : []
 

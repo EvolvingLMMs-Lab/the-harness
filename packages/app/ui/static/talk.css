@@ -1,13 +1,14 @@
 /* Talk uses the same surface and edge palette as Work and Calendar. */
 .msg-side, .msg-main-wrap { --tk-edge: color-mix(in srgb,var(--ar-line) 55%,transparent); --tk-hot: var(--ar-outcome-failed); color:var(--ar-fg); font:var(--fs-13)/1.45 var(--ar-body); }
-.msg-side { display:flex; flex-direction:column; min-height:0; padding:10px 8px 8px; gap:8px; }
+.msg-side { display:flex; flex-direction:column; min-width:0; min-height:0; padding:10px 8px 8px; gap:8px; overflow-x:hidden; }
 .us-stage-card.msg-main-wrap { display:flex; flex-direction:row; min-width:0; min-height:0; background:var(--ar-bg); overflow:hidden; position:relative; }
 .msg-side [hidden], .msg-main-wrap [hidden] { display:none!important; }
 :is(.msg-side,.msg-main-wrap) button:not(.att-card-main,.att-rm,.msg-att-img,.select-btn,.btn) { cursor:pointer; font:inherit; color:inherit; border:0; background:transparent; padding:0; }
 :is(.msg-side,.msg-main-wrap) button:disabled { cursor:default; }
 .tk-column { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; }
 .tk-search,.tk-search label,.tk-head,.tk-tools,.tk-strip { display:flex; align-items:center; gap:6px; }
-.tk-search label,.tk-search .tk-icon { border:1px solid var(--tk-edge)!important; border-radius:var(--r-sm); height:31px; background:var(--ar-bg)!important; }
+.tk-search { min-width:0; }
+.tk-search label,.tk-search .tk-icon { border:1px solid var(--tk-edge)!important; border-radius:var(--r-sm); height:30px; background:var(--ar-bg)!important; }
 .tk-search label { flex:1; padding:0 9px; gap:8px; min-width:0; color:var(--ar-muted); }
 .tk-search label:focus-within { border-color:var(--ar-accent)!important; }
 .tk-search input,.msg-main-wrap .msg-textarea { background:transparent; border:none; padding:0; min-width:0; flex:1; color:var(--ar-fg); font:inherit; outline:none; box-shadow:none; }
@@ -135,7 +136,7 @@
 .menu.tk-reactions-menu .mi.danger { font-size:var(--fs-12); }
 /* Nothing is open yet: the stage is quiet, with no head, no composer and no Send. */
 .msg-main-wrap:not([data-open]) :is(.tk-head,.tk-compose) { visibility:hidden; }
-.msg-side:not([data-ready]) .tk-list { background:repeating-linear-gradient(to bottom,transparent 0 12px,color-mix(in srgb,var(--ar-raise) 55%,transparent) 12px 44px,transparent 44px 56px); -webkit-mask:linear-gradient(#000,transparent 70%); mask:linear-gradient(#000,transparent 70%); margin:0 8px; }
+.msg-side:not([data-ready]) .tk-list { background:repeating-linear-gradient(to bottom,transparent 0 12px,color-mix(in srgb,var(--ar-raise) 55%,transparent) 12px 44px,transparent 44px 56px); -webkit-mask:linear-gradient(var(--ar-bg),transparent 70%); mask:linear-gradient(var(--ar-bg),transparent 70%); margin:0 8px; }
 
 .menu.tk-express { padding:10px; width:328px; }
 .tk-emoji { display:grid; grid-template-columns:repeat(9,1fr); }
