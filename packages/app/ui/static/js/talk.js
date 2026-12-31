@@ -9,8 +9,7 @@ import { sashHtml } from './sash.js'
 import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
 import { renderMarkdown } from './markdown.js'
-import { capture, connect } from './capture.js'
-import { drop, keysOf, isStarted as keysStarted } from './keys.js'
+import { keysOf, isStarted as keysStarted } from './keys.js'
 import { REACTIONS, STICKERS, isWave, isSticker, pickExpression, mergedText, forwardDialog } from './talk_extras.js'
 import { renderAttachments, isImageAttachment, attachmentUrl, openAttachmentPreview } from './attachments.js'
 import { highlightMentionsHtml, matchMentionTrigger } from './commons.js'
@@ -270,7 +269,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
               <div class="tk-strip"></div>
               <div class="tk-tools">
                 ${btn('emoji', 'smile', tt('表情', 'Emoji'))}
-                ${btn('capture', 'cut', tt('截图', 'Screenshot') + ' · ' + keysOf('capture'))}
+                ${btn('capture', 'cut', tt('截图', 'Screenshot') + (keysOf('capture') ? ' · ' + keysOf('capture') : ''))}
                 ${btn('file', 'attach', tt('添加附件', 'Attach file'))}
                 <input type="file" multiple hidden>
                 ${btn('key', 'keyboard', tt('发送快捷键', 'Send shortcut'))}
@@ -1092,14 +1091,23 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         await postNow(t, { kind: 'sticker', sticker_id: id, text: '' })
     }
 
-    function screenshot() {
-        const t = current
-        return capture({ insert: t && visible() && document.hasFocus() ? file => upload(t, [file]) : undefined })
+    function hasThread() {
+        return Boolean(current)
     }
-    connect(screenshot, () => {
-        drop('capture')
-        find('[data-tk=capture]').title = find('[data-tk=capture]').ariaLabel = tt('截图', 'Screenshot')
-    })
+
+    function attachScreenshot(file) {
+        if (!current || !file) return
+        return upload(current, [file])
+    }
+
+    function setCaptureShortcutAvailable(ok) {
+        const cap = find('[data-tk=capture]')
+        if (!cap) return
+        const key = ok ? keysOf('capture') : ''
+        const title = key ? tt('截图', 'Screenshot') + ' · ' + key : tt('截图', 'Screenshot')
+        cap.title = title
+        cap.setAttribute('aria-label', title)
+    }
 
     function composeUI() {
         const t = current
@@ -1543,6 +1551,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     host.addEventListener('contextmenu', e => {
+        const capBtn = e.target.closest('[data-tk=capture]')
+        if (capBtn) {
+            e.preventDefault()
+            e.stopPropagation()
+            app.shell?.captureMenu?.(capBtn, { x: e.clientX, y: e.clientY })
+            return
+        }
         const row = e.target.closest('.tk-thread')
         const node = e.target.closest('.tk-entry')
         const sender = e.target.closest('[data-sender]')?.dataset.sender
@@ -1630,7 +1645,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             case 'end': feed.scrollTop = feed.scrollHeight; return
             case 'first': jump(t.divider); first.hidden = true; return
             case 'quote': return locate(t, m => m.id === b.dataset.ref)
-            case 'capture': return screenshot()
+            case 'capture': return app.shell?.screenshot?.()
             case 'clear': return clearHistory(t)
             case 'reedit': {
                 const msgId = b.dataset.msgId || id
@@ -1810,7 +1825,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     return {
-        refresh, openDirect, screenshot, pause, onEvent,
+        refresh, openDirect, pause, onEvent, hasThread, attachScreenshot, setCaptureShortcutAvailable,
+        screenshot: () => app.shell?.screenshot?.(),
         asleep(ids) {
             sleeping = new Set(ids)
             if (current && !current.group) drawFlow()

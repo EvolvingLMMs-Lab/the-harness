@@ -18,7 +18,7 @@ import { icon } from './icons.js'
 import { renderAttachments, attachmentUrl, openAttachmentPreview, isImageAttachment } from './attachments.js'
 import { perChat } from './prefs.js'
 import { recordPromptSent } from './star_prompt.js'
-import { label } from './keys.js'
+import { label, keysOf } from './keys.js'
 import * as models from './models.js'
 import * as onboarding from './onboarding.js'
 import * as plugins from './plugins.js'
@@ -39,6 +39,7 @@ export function frameHtml() {
     return `<div class="pg-queue" hidden></div><div class="pg-approval-bar" hidden></div>
     <form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div><textarea rows="1" placeholder="${tt('输入消息，@ 引用上下文，/ 调起命令…', 'Ask anything, @ to mention, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
       <div class="pg-tools">${ic('plus', tt('添加文件', 'Attach files'), { act: 'attach' })}<input type="file" multiple hidden tabindex="-1" aria-hidden="true">`
+        + ic('cut', tt('截图', 'Screenshot'), { act: 'capture', keys: keysOf('capture') })
         + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button><button type="button" class="pick effort" data-act="effort-pick" data-tip="${tt('思考强度', 'Reasoning effort')}" hidden></button>`
         + `<span class="grow"></span>`
         + `<button type="button" class="pick mode" data-act="mode-pick" data-tip="${tt('权限模式', 'Permission mode')}"></button>`
@@ -761,6 +762,13 @@ export function mount(app) {
         e.preventDefault(); attach(app, files)
     })
     form.addEventListener('submit', (e) => { e.preventDefault(); send(app) })
+    form.addEventListener('contextmenu', (e) => {
+        const capBtn = e.target.closest?.('[data-act="capture"]')
+        if (!capBtn) return
+        e.preventDefault()
+        e.stopPropagation()
+        app.shell?.captureMenu?.(capBtn, { x: e.clientX, y: e.clientY })
+    })
     const picker = form.querySelector('input[type=file]')
     picker.addEventListener('change', () => { attach(app, [...picker.files]); picker.value = '' })
     // files dropped anywhere on the chat
@@ -1105,6 +1113,31 @@ export function attachPreview(app, index) {
     openAttachmentPreview(items, Number(index || 0))
 }
 export function attachPick() { $('.pg-compose input[type=file]').click() }
+export function canAttach(app) {
+    if (!app || app.view !== 'chat' || app.section || !app.identity?.id) return false
+    const a = typeof document !== 'undefined' && typeof document.querySelector === 'function' ? area() : null
+    if (a && a.disabled) return false
+    return true
+}
+export function attachFiles(app, files) {
+    const list = Array.isArray(files) ? files.filter(Boolean) : []
+    if (!list.length || !canAttach(app)) return false
+    attach(app, list)
+    focus()
+    return true
+}
+export function setCaptureShortcutAvailable(ok) {
+    const btn = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+        ? $('.pg-tools [data-act="capture"]')
+        : null
+    if (!btn) return
+    const name = tt('截图', 'Screenshot')
+    const key = ok ? keysOf('capture') : ''
+    btn.setAttribute('aria-label', name)
+    btn.dataset.tip = name
+    if (key) btn.dataset.keys = key
+    else delete btn.dataset.keys
+}
 
 // ── inline unread messages (backed by the host queue SSOT; no separate drawer above composer) ──
 const queueOf = (app) => app.queue[app.chat] || { held: false, running: null, queued: [] }
