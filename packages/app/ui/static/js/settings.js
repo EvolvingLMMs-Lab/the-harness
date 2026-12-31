@@ -14,9 +14,11 @@ import { prefs } from './prefs.js'
 import { closeModelConfigPopover, modelConfigPopoverOpen } from './models.js'
 import {
     applyCatalog,
+    canWriteSetting,
     catalogPageTitle,
     getCatalogPages,
     isIdentityPage,
+    isStalePartnerContext,
     resolveSection,
     scopeOfSetting,
     searchSettings,
@@ -67,9 +69,11 @@ let target = null
 let ctx = null
 let navSearch = ''
 let editorDirty = false
+let dirtyPartnerId = null
 
-export function setSettingsDirty(v) {
+export function setSettingsDirty(v, partnerId = null) {
     editorDirty = !!v
+    dirtyPartnerId = editorDirty ? (partnerId || (ctx && ctx.id) || null) : null
 }
 
 export async function guardSettingsUnsaved() {
@@ -80,7 +84,7 @@ export async function guardSettingsUnsaved() {
         yes: tt('放弃修改', 'Discard'),
         danger: true,
     })
-    if (leave) editorDirty = false
+    if (leave) { editorDirty = false; dirtyPartnerId = null }
     return leave
 }
 
@@ -184,8 +188,13 @@ export function createSettingsContext(app, id, {
         const v = ((curCore.values || {})[section] || {})[key]
         return v !== undefined ? v : spec(name).default
     }
+    const canWriteGlobal = canWriteSetting(app, 'global')
+    const canWriteIdentity = canWriteSetting(app, 'identity', who.id)
+    const isStale = () => isStalePartnerContext(who.id, activeIdentityFn(app).id)
+    const canWrite = (name) => canWriteSetting(app, mine(name) ? 'identity' : 'global', who.id)
     const c = {
         app, section: id, id: who.id, name: who.name || who.id, many: (app.identities || []).length > 1, pane: $('.pg-settings .pane'),
+        canWriteGlobal, canWriteIdentity, isStale, canWrite,
         get: readFn, spec, value, core: () => getCore(), own: () => getOwn(),
         seen: seenKeys,
         claim(name) { seenKeys.add(name) },
@@ -194,7 +203,9 @@ export function createSettingsContext(app, id, {
             const s = spec(name)
             if (s.shown === false) return ''
             if (Array.isArray(s.surfaces) && s.surfaces.length && !s.surfaces.includes('app')) return ''
-            const html = settingRow({ name, spec: s, value: value(name), ...options, tag: options.tag ?? '' })
+            const fieldScope = mine(name) ? 'identity' : 'global'
+            const disabled = Boolean(options.disabled) || !canWriteSetting(app, fieldScope, who.id)
+            const html = settingRow({ name, spec: s, value: value(name), ...options, disabled, tag: options.tag ?? '' })
             if (!s.advanced || options.inline) return html
             c.advanced.push(html)
             return ''
@@ -204,7 +215,7 @@ export function createSettingsContext(app, id, {
             return rows ? `<div class="lg">${esc(title)}</div>${rows}` : ''
         },
         advanced: [],
-        setDirty: setSettingsDirty,
+        setDirty: (v) => setSettingsDirty(v, who.id),
         guardUnsaved: guardSettingsUnsaved,
         invalidateCache(prefix = '') {
             for (const key of [...seen.keys()]) {
@@ -218,6 +229,15 @@ export function createSettingsContext(app, id, {
             const [section, key] = split(name)
             const isIdentity = mine(name)
             const savedPartnerId = who.id
+            const fieldScope = isIdentity ? 'identity' : 'global'
+            if (!canWriteSetting(app, fieldScope, savedPartnerId)) {
+                return {
+                    ok: false,
+                    status: 403,
+                    code: 'permission_denied',
+                    error: tt('没有修改此设置的权限。', 'You do not have permission to change this setting.'),
+                }
+            }
             const hasExtra = Boolean(extra && typeof extra === 'object' && Object.keys(extra).length > 0)
             let r
             if (isIdentity) {
@@ -244,7 +264,7 @@ export function createSettingsContext(app, id, {
                     seen.set('/api/agent/settings' + JSON.stringify({ identity: savedPartnerId }), r.data)
                 }
                 // Guard against late responses from a previous partner overwriting the currently active partner's state.
-                if (savedPartnerId !== activeIdentityFn(app).id) return r
+                if (isStalePartnerContext(savedPartnerId, activeIdentityFn(app).id)) return r
                 if (r.data && r.data.values) setOwn(r.data)
                 if (name === 'agent.workspace_path' || name === 'agent.workspace_quota_mb') {
                     c.invalidateCache('/api/app/about')
@@ -265,6 +285,7 @@ export function createSettingsContext(app, id, {
             return r
         },
         async refreshBackgroundPane() {
+            if (isIdentityPage(id) && isStalePartnerContext(who.id, activeIdentityFn(app).id)) return
             const pane = $('.pg-settings .pane')
             const page = PAGES[id]
             if (!pane || !page || app.section !== id) return
@@ -276,7 +297,7 @@ export function createSettingsContext(app, id, {
             } catch {
                 return
             }
-            if (app.section !== id || nextCtx.id !== activeIdentity(app).id) return
+            if (app.section !== id || isStalePartnerContext(nextCtx.id, activeIdentityFn(app).id)) return
             const top = pane.scrollTop
             const headEl = pane.querySelector(':scope > .lt')
             if (headEl) {
@@ -291,7 +312,11 @@ export function createSettingsContext(app, id, {
             if (more) more.ontoggle = () => prefs.set(`settings.advanced.${id}`, more.open)
             if (page.wire && !pane.querySelector(':scope > .st-problem')) page.wire(nextCtx, pane)
         },
-        reload() { seen.clear(); return open(app, id) },
+        reload() {
+            if (isIdentityPage(id) && isStalePartnerContext(who.id, activeIdentityFn(app).id)) return Promise.resolve()
+            seen.clear()
+            return open(app, id)
+        },
     }
     return c
 }
@@ -415,9 +440,14 @@ export function renderUnclaimedPackageSettings(pageId, c, schemaOverride = null,
 
 export async function open(app, rawId, again = false, opts = null) {
     const id = resolveSection(rawId)
+    if (target && !app.identities.some((i) => i.id === target)) target = null
+    const nextWho = activeIdentity(app)
+    if (dirtyPartnerId && isStalePartnerContext(dirtyPartnerId, nextWho.id)) {
+        editorDirty = false
+        dirtyPartnerId = null
+    }
     if (!again && editorDirty && !(await guardSettingsUnsaved())) return
     if (!again) closeModelConfigPopover()
-    if (target && !app.identities.some((i) => i.id === target)) target = null
     if (isIdentityPage(id) && app.shell && !(app.view === 'customizations' && app.shell.tab === id)) return app.openCustomizations(id, opts || {})
     app.section = id
     settle(app, id)
@@ -458,7 +488,7 @@ export async function open(app, rawId, again = false, opts = null) {
     if (!again) fresh = new Set()
     changed = again ? null : () => { if (app.section === id && !editorDirty && !pane.contains(document.activeElement) && !dialogOpen() && !menuOpen() && !modelConfigPopoverOpen() && !navSearch.trim()) open(app, id, true) }
     const [settings, mine] = await Promise.all([loadCoreSettings(), loadIdentitySettings(who.id)])
-    if (app.section !== id || pane.dataset.page !== markKey) return
+    if (app.section !== id || pane.dataset.page !== markKey || isStalePartnerContext(who.id, activeIdentity(app).id)) return
     core = settings || { values: {}, schema: {} }
     if (core.catalog) applyCatalog(core.catalog)
     if (!searchFocused && !isIdentityPage(id)) {
@@ -488,7 +518,7 @@ export async function open(app, rawId, again = false, opts = null) {
             html = problem({ error: String((error && error.message) || error) }, { title: tt('页面渲染失败', 'Failed to render page'), retry: 'settings' })
         }
     }
-    if (app.section !== id || pane.dataset.page !== markKey) return
+    if (app.section !== id || pane.dataset.page !== markKey || isStalePartnerContext(who.id, activeIdentity(app).id)) return
     const at = pane.contains(document.activeElement) ? document.activeElement : null
     const sign = at ? [at.dataset.act, at.dataset.arg, (at.closest('[data-name]') || {}).dataset?.name, at.id] : null
     const top = pane.scrollTop
@@ -515,6 +545,7 @@ export function closeSettings(app, { force = false } = {}) {
         return false
     }
     editorDirty = false
+    dirtyPartnerId = null
     const s = $('.pg-settings'), was = s.classList.contains('open')
     navSearch = ''
     app.section = null; s.classList.remove('open')
@@ -538,6 +569,11 @@ export function syncIdentityChrome(app) {
 }
 
 export async function openFor(app, rawId, identityId, opts = null) {
+    const nextId = identityId || (app.identity && app.identity.id) || ''
+    if (dirtyPartnerId && isStalePartnerContext(dirtyPartnerId, nextId)) {
+        editorDirty = false
+        dirtyPartnerId = null
+    }
     if (editorDirty && !(await guardSettingsUnsaved())) return
     target = identityId && identityId !== app.identity.id ? identityId : null
     seen.clear()
@@ -545,7 +581,7 @@ export async function openFor(app, rawId, identityId, opts = null) {
 }
 
 export function invalidateCache() { seen.clear(); fresh = new Set() }
-export function follow() { target = null; invalidateCache() }
+export function follow() { target = null; editorDirty = false; dirtyPartnerId = null; invalidateCache() }
 export const current = () => ctx
 
 export function actions(app) {

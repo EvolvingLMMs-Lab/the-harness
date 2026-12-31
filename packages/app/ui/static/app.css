@@ -1241,6 +1241,8 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .sr .ctl .flash.error { order: 2; flex-basis: 100%; text-align: right; }
 .sr input[type=number], .sr input[type=text], .sr textarea { width: 220px; max-width: 100%; min-width: 0; padding: 5px 10px; background: var(--ar-surface); border: 1px solid var(--ar-line); border-radius: var(--r-sm); font: 400 var(--fs-13) var(--ar-body); }
 .sr textarea { width: 100%; resize: vertical; font: 400 var(--fs-13)/1.5 var(--ar-body); }
+.sr.is-readonly { opacity: .82; }
+.sr input:disabled, .sr textarea:disabled, .sr .select-btn:disabled, .sr .model-pick-btn:disabled, .tog:disabled { opacity: .52; cursor: not-allowed; }
 .sr .ro { font: 400 var(--fs-12) var(--ar-mono); color: var(--ar-muted); text-align: right; overflow-wrap: anywhere; }
 .tog { width: 36px; height: 20px; border-radius: var(--r-pill); background: var(--ar-line); position: relative; flex: none; transition: background var(--t-pop) var(--ease); }
 .tog::after { content: ''; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--ar-bg); transition: transform var(--t-pop) var(--ease); box-shadow: 0 1px 2px rgba(0,0,0,.22); }
