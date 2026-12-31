@@ -695,10 +695,12 @@ test('A5.1 static contract: CSS token cleanliness, unified partners client, SSE 
     const studioSrc = fs.readFileSync(path.join(__dirname, 'partner_studio.js'), 'utf8')
     const wizardSrc = fs.readFileSync(path.join(__dirname, 'bot_wizard.js'), 'utf8')
 
-    // partner_studio.css cleaned hardcoded #293242 / color: white while keeping color-input rainbow wheel.
+    // partner_studio.css cleaned hardcoded #293242 / color: white while keeping color-input rainbow wheel via --swatch-wheel token.
+    const tokensCss = fs.readFileSync(path.join(staticDir, 'tokens.css'), 'utf8')
     assert.equal(css.includes('#293242'), false, 'partner_studio.css must not contain hardcoded #293242')
     assert.doesNotMatch(css, /color:\s*white\b/, 'partner_studio.css must not hardcode color: white')
-    assert.match(css, /conic-gradient\(from 90deg/, 'color input rainbow wheel must stay intact')
+    assert.match(css, /background:\s*var\(--swatch-wheel\)/, 'partner_studio.css must use --swatch-wheel token')
+    assert.match(tokensCss, /--swatch-wheel:\s*conic-gradient\(from 90deg/, 'color input rainbow wheel token must stay intact')
     assert.match(css, /width:\s*min\(438px,\s*calc\(100vw - 24px\)\)/)
     assert.match(css, /width:\s*330px/)
 

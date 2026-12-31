@@ -25,9 +25,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Packages that currently satisfy `python tools/check.py` (strict harness.sdk boundary).
 # Kept here as a ratchet so none of these packages regress while remaining legacy
-# direct imports in `agent` and `app` are migrated to `harness.sdk`.
+# direct imports in `agent` are migrated to `harness.sdk`.
 CLEAN_PACKAGES: tuple[str, ...] = (
     "acp",
+    "app",
     "avatar",
     "browser",
     "computer",
@@ -90,6 +91,12 @@ CORE_TESTS: tuple[str, ...] = (
     "test_v2_m3_integration",
     "test_maintainer_digest",
     "test_space_observe_and_cancel",
+    "test_a1_1_participant_auth_and_acl",
+    "test_a1_2_app_capabilities_and_events",
+    "test_a1_3_settings_ssot_contract",
+    "test_a2_3_modules_workbench_api",
+    "test_a6_1_tui_cli_ssot_sync",
+    "test_a6_2_cross_surface_ssot_and_conventions",
 )
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
@@ -250,6 +257,12 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_space_processtree_lifecycle",
     "test_space_observe_and_cancel",
     "test_maintainer_digest",
+    "test_a1_1_participant_auth_and_acl",
+    "test_a1_2_app_capabilities_and_events",
+    "test_a1_3_settings_ssot_contract",
+    "test_a2_3_modules_workbench_api",
+    "test_a6_1_tui_cli_ssot_sync",
+    "test_a6_2_cross_surface_ssot_and_conventions",
 )
 
 AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (
@@ -263,7 +276,7 @@ AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (
 )
 
 DEFAULT_GROUPS: tuple[str, ...] = ("lint", "core", "js", "agent", "packages", "pr")
-ALL_GROUPS: tuple[str, ...] = ("lint", "core", "js", "agent", "packages", "windows-core", "pr")
+ALL_GROUPS: tuple[str, ...] = ("lint", "core", "js", "tui", "agent", "packages", "windows-core", "pr")
 
 
 def build_pythonpath(root: Path = ROOT, existing: str | None = None, sep: str = os.pathsep) -> str:
@@ -333,6 +346,13 @@ def run_group(group: str, *, base: str = "origin/main", root: Path = ROOT, verbo
         env = {**base_env, "HARNESS_TEST_PYTHON": base_env.get("HARNESS_TEST_PYTHON") or py}
         return _run([node, "--test", *files], env=env, cwd=root)
 
+    if group == "tui":
+        env = {**base_env, "PYTHONPATH": build_pythonpath(root, base_env.get("PYTHONPATH"))}
+        cmd = [py, "-m", "unittest", "discover", "-s", "tests", "-p", "test_tui_*.py"]
+        if verbose:
+            cmd.append("-v")
+        return _run(cmd, env=env, cwd=root)
+
     if group == "packages":
         env = {**base_env, "PYTHONPATH": build_pythonpath(root, base_env.get("PYTHONPATH"))}
         return _run([py, "tools/check.py", *CLEAN_PACKAGES], env=env, cwd=root)
@@ -380,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  lint:         ruff E9,F63,F7 on src, tests, tools")
             print(f"  core:         {len(CORE_TESTS)} core/recovery/contract test modules")
             print(f"  js:           {len(info['js_tests'])} Node.js frontend test files")
+            print("  tui:          TUI unit test suite (tests/test_tui_*.py)")
             print(f"  agent:        {len(AGENT_CONTRACT_TESTS)} Ghost Bot/agent contract test modules")
             print(f"  packages:     {len(CLEAN_PACKAGES)} clean packages via tools/check.py")
             print(f"  windows-core: {len(WINDOWS_CORE_TESTS)} Windows-safe core & isolation test modules")

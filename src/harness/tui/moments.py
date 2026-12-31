@@ -104,7 +104,7 @@ async def moments_view(host, note=None, *, author_id: str | None = None) -> None
             keys=KEYS,
             current=min(at, max(len(rows) - 1, 0)),
             hint=HINT,
-            empty="No moments yet. Press n to publish.",
+            empty="No moments",
         )
         if picked is None:
             return

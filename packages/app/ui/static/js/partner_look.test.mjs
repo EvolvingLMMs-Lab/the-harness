@@ -794,10 +794,12 @@ test('A5.2 static contracts: unified API usage, focus-visible CSS, and no seed/z
     assert.match(studioSrc, /export function mountAppearance\(/)
     assert.doesNotMatch(studioSrc, /export async function mountAppearance\(/)
 
-    // CSS includes visible focus ring with --ar-accent, readonly styles, and keeps color wheel.
+    // CSS includes visible focus ring with --ar-accent, readonly styles, and keeps color wheel via --swatch-wheel token.
+    const tokensSrc = fs.readFileSync(path.join(staticDir, 'tokens.css'), 'utf8')
     assert.match(cssSrc, /\.ps-studio button:focus-visible,\s*\.ps-studio input:focus-visible\s*\{\s*outline:\s*2px solid var\(--ar-accent\)/)
     assert.ok(cssSrc.includes('.ps-studio.is-readonly'))
-    assert.match(cssSrc, /conic-gradient\(from 90deg/)
+    assert.match(cssSrc, /background:\s*var\(--swatch-wheel\)/)
+    assert.match(tokensSrc, /--swatch-wheel:\s*conic-gradient\(from 90deg/)
 
     // Daily editor UI must never expose seed, layer depth, coordinates, geometry parameters, or partial reroll.
     const editorBlock = studioSrc.slice(studioSrc.indexOf('function editor('), studioSrc.indexOf('export function mountAppearance('))

@@ -607,7 +607,7 @@ export async function openBotWizard(app, {
             + `<textarea id="bw-about" class="field bw-ta-sm" rows="3" data-about placeholder="${tt('职业、常用技术栈或个人习惯', 'Role, stack, or preferences')}">${esc(draft.aboutYou)}</textarea></div>`
             + `<div class="bw-field-block"><div class="bw-ta-head"><label for="bw-soul">${tt('角色说明（SOUL.md）', 'Persona (SOUL.md)')}</label>`
             + `<button type="button" class="bw-link" data-regen>${tt('按选项重新生成', 'Reset from choices')}</button></div>`
-            + `<textarea id="bw-soul" class="field bw-ta-lg" rows="9" data-soul placeholder="${tt('支持多行 Markdown，留空则在首次聊天中边聊边定', 'Multi-line Markdown supported')}">${esc(draft.soul)}</textarea></div>`
+            + `<textarea id="bw-soul" class="field bw-ta-lg" rows="9" data-soul placeholder="${tt('Markdown', 'Markdown')}">${esc(draft.soul)}</textarea></div>`
             + `<div class="row bw-foot"><span class="res" role="status"></span>`
             + `<button type="button" class="btn quiet" data-cancel>${cancelLabel()}</button>`
             + `<button type="button" class="btn quiet bw-push" data-back>${tt('上一步', 'Back')}</button>`

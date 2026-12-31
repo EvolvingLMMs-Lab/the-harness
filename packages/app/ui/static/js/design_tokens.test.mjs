@@ -32,14 +32,26 @@ test('no sheet swaps the shared scrollbar for the native one', () => {
     assert.deepEqual(found((d) => /^scrollbar-(width: *thin|color)/.test(d)), [])
 })
 
-test('A2.1: unified_shell.css contains zero hardcoded hex colors', () => {
-    const raw = fs.readFileSync(path.join(root, 'unified_shell.css'), 'utf8')
-    const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '')
-    const hexMatches = stripped.match(/#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/g) || []
-    assert.deepEqual(hexMatches, [])
+test('A2.1/A6.2: all v2 stylesheets contain zero hardcoded hex colors', () => {
+    const v2Sheets = [
+        'unified_shell.css',
+        'talk.css',
+        'moments.css',
+        'modules_workbench.css',
+        'partner_studio.css',
+        'capture.css',
+    ]
+    const violations = []
+    for (const file of v2Sheets) {
+        const raw = fs.readFileSync(path.join(root, file), 'utf8')
+        const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '')
+        const hexMatches = stripped.match(/#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/g) || []
+        if (hexMatches.length) violations.push(`${file}: ${hexMatches.join(', ')}`)
+    }
+    assert.deepEqual(violations, [])
 })
 
-test('A2.1: tokens.css declares core shell geometry tokens and light/dark --on-accent', () => {
+test('A2.1/A6.2: tokens.css declares core shell geometry tokens, --swatch-wheel, and light/dark --on-accent', () => {
     const tokens = fs.readFileSync(path.join(root, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const rootBlock = tokens.match(/:root\s*\{([^}]*)\}/)?.[1] || ''
     const lightBlock = tokens.match(/:root\[data-theme="light"\]\s*\{([^}]*)\}/)?.[1] || ''
@@ -50,6 +62,7 @@ test('A2.1: tokens.css declares core shell geometry tokens and light/dark --on-a
     assert.match(rootBlock, /--stage-radius:\s*var\(--r-lg\);/)
     assert.match(rootBlock, /--on-accent:\s*var\(--ar-bg\);/)
     assert.match(rootBlock, /--side-drawer-shadow:\s*[^;]+;/)
+    assert.match(rootBlock, /--swatch-wheel:\s*conic-gradient\([^;]+\);/)
     assert.match(lightBlock, /--on-accent:\s*#ffffff;/i)
     assert.match(lightBlock, /--side-drawer-shadow:\s*[^;]+;/)
 })
