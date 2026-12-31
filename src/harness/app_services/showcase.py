@@ -321,7 +321,13 @@ class ShowcaseService:
             principal.participant_id,
             "showcase",
             iid,
-            {"item_id": iid, "comment_id": cid},
+            {
+                "id": cid,
+                "comment_id": cid,
+                "item_id": iid,
+                "author_id": principal.participant_id,
+                "text": clean_text[:200],
+            },
             audience=None,
         )
         return {"ok": True, "comment": comment}

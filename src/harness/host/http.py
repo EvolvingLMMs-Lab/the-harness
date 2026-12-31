@@ -897,7 +897,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.principal.participant_id,
                 "approval",
                 approval_id,
-                {"approval_id": approval_id, "status": row.get("status"), "decision": decision},
+                {
+                    "approval_id": approval_id,
+                    "status": row.get("status"),
+                    "decision": decision,
+                    "object_kind": row.get("object_kind"),
+                    "object_id": row.get("object_id"),
+                    "action": row.get("action"),
+                    "remember_scope": row.get("remember_scope"),
+                },
                 audience={"participants": [row.get("requester_id"), self.principal.participant_id], "perm": "approval.decide"},
             )
         self._json({"ok": True, "approval": row})

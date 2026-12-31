@@ -42,6 +42,17 @@ CAPABILITY_TO_PATH: dict[str, str] = {
     "tasks": "/App/任务",
 }
 
+_APPROVAL_OBJECT_KIND_TO_PATH: dict[str, str] = {
+    "terminal": "/App/Terminal",
+    "showcase": "/App/展示",
+    "group": "/App/群聊",
+    "talk": "/App/聊天",
+    "calendar": "/App/日历",
+    "moments": "/App/朋友圈",
+    "browser": "/App/浏览器",
+    "tasks": "/App/任务",
+}
+
 
 def _safe_child_name(raw: Any, fallback_prefix: str = "item") -> str:
     text = str(raw or "").strip()
@@ -349,7 +360,10 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             res = ctx.call("/Agent", "戴上配饰", copy.deepcopy(dict(inner)))
             return {"routed": True, "target": "/Agent", "result": res}
 
-        if capability == "talk" and inner.get("thread_type") == "group":
+        if capability == "approval":
+            obj_kind = str(inner.get("object_kind") or "").strip().lower()
+            target_path = _APPROVAL_OBJECT_KIND_TO_PATH.get(obj_kind)
+        elif capability == "talk" and inner.get("thread_type") == "group":
             target_path = "/App/群聊"
         else:
             target_path = CAPABILITY_TO_PATH.get(capability)
@@ -465,11 +479,25 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             raise ProgramError("添加评论 requires a 'comment' dict", code="invalid_args")
         comment_dict = copy.deepcopy(dict(comment))
         comments = list(ctx.read_data("comments", []))
-        cid = comment_dict.get("id") or f"sc_{len(comments) + 1}"
-        comment_dict["id"] = str(cid)
-        comments.append(comment_dict)
+        cid = comment_dict.get("id") or comment_dict.get("comment_id") or f"sc_{len(comments) + 1}"
+        cid_str = str(cid)
+        comment_dict["id"] = cid_str
+        updated_existing = False
+        for idx, existing in enumerate(comments):
+            if isinstance(existing, Mapping):
+                existing_id = str(existing.get("id") or existing.get("comment_id") or "")
+                if existing_id == cid_str:
+                    merged = copy.deepcopy(dict(existing))
+                    merged.update(comment_dict)
+                    merged["id"] = cid_str
+                    comments[idx] = merged
+                    comment_dict = merged
+                    updated_existing = True
+                    break
+        if not updated_existing:
+            comments.append(comment_dict)
         ctx.write_data("comments", comments)
-        child_name = _safe_child_name(f"评论_{cid}", "评论")
+        child_name = _safe_child_name(f"评论_{cid_str}", "评论")
         child_path = f"{ctx.self_path}/{child_name}"
         if not _child_exists(ctx, child_path):
             ctx.create_child(child_name, data=comment_dict)
@@ -1397,6 +1425,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             workspace_id=args.get("workspace_id"),
         )
         ctx.write_data("last_exec_id", resp.get("exec_id"))
+        ctx.write_data("status", "idle")
         return resp
 
     def terminal_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1408,7 +1437,17 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             return {"synced": True, "permissions_updated": True}
         if event_type == "terminal.exec.finished":
             ctx.write_data("last_finished", copy.deepcopy(dict(inner)))
+            ctx.write_data("status", "idle")
             return {"synced": True}
+        if event_type == "approval.requested":
+            ctx.write_data("last_approval", copy.deepcopy(dict(inner)))
+            ctx.write_data("status", "pending")
+            return {"synced": True, "approval_event": event_type}
+        if event_type == "approval.decided":
+            ctx.write_data("last_approval", copy.deepcopy(dict(inner)))
+            decision_val = str(inner.get("decision") or inner.get("status") or "").strip().lower()
+            ctx.write_data("status", "active" if decision_val in ("approve", "approved") else "alert")
+            return {"synced": True, "approval_event": event_type}
         return {"synced": False, "type": event_type}
 
     # ------------------------------------------------------------------
@@ -1505,7 +1544,9 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         comment_dict.setdefault("author_id", client.participant_id)
         comment_dict.setdefault("text", text)
         i_path = _ensure_showcase_item(ctx, {"id": item_id})
-        cid = comment_dict.get("id")
+        cid = comment_dict.get("id") or comment_dict.get("comment_id")
+        if cid:
+            comment_dict["id"] = str(cid)
         exp_c_path = f"{i_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
         added = _call_locked(
             ctx,
@@ -1564,16 +1605,32 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 return {"synced": False}
             i_path = _ensure_showcase_item(ctx, {"id": item_id})
             comment = inner.get("comment") if isinstance(inner.get("comment"), Mapping) else inner
-            cid = comment.get("id") if isinstance(comment, Mapping) else None
+            comment_payload = copy.deepcopy(dict(comment)) if isinstance(comment, Mapping) else {}
+            cid = comment_payload.get("id") or comment_payload.get("comment_id")
+            if cid:
+                comment_payload["id"] = str(cid)
+            if event.get("actor_id") and not comment_payload.get("author_id"):
+                comment_payload["author_id"] = event["actor_id"]
             exp_c_path = f"{i_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
             res = _call_locked(
                 ctx,
                 i_path,
                 "添加评论",
-                {"comment": copy.deepcopy(dict(comment))},
+                {"comment": comment_payload},
                 expected_child_path=exp_c_path,
             )
             return {"synced": True, "item_path": i_path, "comment_path": res.get("comment_path") or exp_c_path}
+
+        if event_type == "approval.requested":
+            ctx.write_data("last_approval", copy.deepcopy(dict(inner)))
+            ctx.write_data("status", "pending")
+            return {"synced": True, "approval_event": event_type}
+
+        if event_type == "approval.decided":
+            ctx.write_data("last_approval", copy.deepcopy(dict(inner)))
+            decision_val = str(inner.get("decision") or inner.get("status") or "").strip().lower()
+            ctx.write_data("status", "active" if decision_val in ("approve", "approved") else "alert")
+            return {"synced": True, "approval_event": event_type}
 
         return {"synced": False, "type": event_type}
 
