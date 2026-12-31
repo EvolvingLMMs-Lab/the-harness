@@ -37,7 +37,7 @@ export function mountUnifiedShell(app, first = 'messages') {
     const stage = customize.querySelector('.cust-stage')
     const tree = body.querySelector('.pg-custom')
     stage.append(tree)
-    let tab = 'appearance', navigation = 0, switching = false
+    let tab = 'appearance', navigation = 0, switching = false, activeTabHandle = null
     root.dataset.unifiedPage = first
     const current = () => root.dataset.unifiedPage
     function show(next, sub = tab) {
@@ -67,11 +67,14 @@ export function mountUnifiedShell(app, first = 'messages') {
         else feed.pause()
     }
     function drawTab() {
+        activeTabHandle?.dispose?.()
+        activeTabHandle = null
         const panel = document.createElement('div')
         panel.className = 'cust-content'
         stage.querySelector('.cust-content').replaceWith(panel)
-        if (tab === 'appearance') return mountAppearance(app, panel)
-        if (tab === 'modules') return mountModules(app, panel)
+        if (tab === 'appearance') activeTabHandle = mountAppearance(app, panel) || null
+        else if (tab === 'modules') activeTabHandle = mountModules(app, panel) || null
+        return activeTabHandle
     }
     function go(next) {
         navigation++
@@ -127,7 +130,10 @@ export function mountUnifiedShell(app, first = 'messages') {
     app.shell = {
         show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, inbox: rail.inbox,
         syncApprovals: rail.sync,
-        onEvent: rail.onEvent,
+        onEvent(evt) {
+            rail.onEvent?.(evt)
+            activeTabHandle?.onEvent?.(evt)
+        },
         refreshMe: rail.refreshMe,
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
@@ -144,6 +150,8 @@ export function mountUnifiedShell(app, first = 'messages') {
             if (!before || now.moments !== before.moments || now.life[0] !== before.life[0]) feed.refresh()
         },
         dispose() {
+            activeTabHandle?.dispose?.()
+            activeTabHandle = null
             feed.dispose()
             talk.pause()
             closeAgentPicker()

@@ -2306,7 +2306,7 @@ class TaskHandler(Handler):
         self._json(self.server.app.switch_skill(str(body.get("name")), bool(body.get("on"))))
 
     def get_app_packages(self, query):
-        self._json(self.server.app.packages_state())
+        self._json(self._packages_state())
 
     def get_app_packages_search(self, query):
         try:
@@ -2321,22 +2321,69 @@ class TaskHandler(Handler):
 
     def post_app_packages_install(self, body):
         require_permission("modules.manage", target="modules:install", server=self.server)
-        self._json(self.server.app.install_packages(body))
+        res = self.server.app.install_packages(body)
+        if res.get("installed") and getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "system",
+                "modules.updated",
+                self.principal.participant_id,
+                "module",
+                "*",
+                {"action": "install", "installed": [item.get("name") for item in res.get("installed", []) if isinstance(item, dict)]},
+                audience=None,
+            )
+        if "packages" in res:
+            res = {**res, **self._packages_state()}
+        self._json(res)
 
     def post_app_packages_remove(self, body):
         require_permission("modules.manage", target="modules:remove", server=self.server)
-        self.server.app.packages.remove([str(body.get("name"))], log=lambda message: None)
-        self._json(self.server.app.packages_state())
+        name = str(body.get("name"))
+        self.server.app.packages.remove([name], log=lambda message: None)
+        if getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "system",
+                "modules.updated",
+                self.principal.participant_id,
+                "module",
+                name,
+                {"action": "remove", "package_name": name},
+                audience=None,
+            )
+        self._json(self._packages_state())
 
     def post_app_packages_update(self, body):
         require_permission("modules.manage", target="modules:update", server=self.server)
-        self.server.app.packages.update(body.get("names") or [], log=lambda message: None)
-        self._json(self.server.app.packages_state())
+        names = body.get("names") or []
+        self.server.app.packages.update(names, log=lambda message: None)
+        if getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "system",
+                "modules.updated",
+                self.principal.participant_id,
+                "module",
+                "*",
+                {"action": "update", "names": list(names)},
+                audience=None,
+            )
+        self._json(self._packages_state())
 
     def post_app_packages_enable(self, body):
         require_permission("modules.manage", target="modules:enable", server=self.server)
-        self.server.app.packages.enable(str(body.get("name")), bool(body.get("on")))
-        self._json(self.server.app.packages_state())
+        name = str(body.get("name"))
+        on = bool(body.get("on"))
+        self.server.app.packages.enable(name, on)
+        if getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "system",
+                "modules.updated",
+                self.principal.participant_id,
+                "module",
+                name,
+                {"action": "enable", "package_name": name, "on": on},
+                audience=None,
+            )
+        self._json(self._packages_state())
 
     def post_conversations_agents(self, body):
         """Switch sub-agents on for a running conversation (the user's own switch)."""

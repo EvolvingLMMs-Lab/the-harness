@@ -86,6 +86,7 @@ from .acl import AclStore, ApprovalStore
 from .auth import (
     AuthError,
     AuthStore,
+    NotFoundError,
     PermissionDeniedError,
     Principal,
     UnauthorizedError,
@@ -1545,6 +1546,166 @@ class Handler(BaseHTTPRequestHandler):
         )
         self._json(res, HTTPStatus.CREATED)
 
+    # Modules Workbench (Contract §3.3 / A2.3)
+    def _packages_manager(self):
+        app = getattr(self.server, "app", None)
+        if app is not None and getattr(app, "packages", None) is not None:
+            return app.packages
+        mgr = getattr(self.server, "_fallback_packages", None)
+        if mgr is None:
+            from ..packages.manager import Packages
+
+            mgr = Packages(self.server.root)
+            self.server._fallback_packages = mgr
+        return mgr
+
+    def _packages_state(self) -> dict:
+        app = getattr(self.server, "app", None)
+        if app is not None and hasattr(app, "packages_state"):
+            base = app.packages_state()
+            mgr = getattr(app, "packages", None)
+        else:
+            from ..packages.describe import describe
+
+            mgr = self._packages_manager()
+            rows = mgr.installed()
+            base = {
+                "packages": [{**row, "shown": describe(row)} for row in rows],
+                "problems": dict(getattr(mgr, "problems", {}) or {}),
+                "auto_install": mgr.auto_install(),
+                "registry": mgr.registry.base,
+            }
+        platform = getattr(self.server, "platform", None)
+        if platform is not None and getattr(platform, "modules", None) is not None:
+            return platform.modules.enrich_packages(base, packages_mgr=mgr)
+        return base
+
+    def get_app_packages(self, query):
+        self._json(self._packages_state())
+
+    def get_app_packages_tags(self, query):
+        user_tags = self.server.platform.modules.list_tags()
+        self._json({"ok": True, "user_tags": user_tags, "tags": user_tags})
+
+    def put_app_packages_tags(self, body):
+        require_permission("modules.manage", target="modules:tags", server=self.server)
+        pkg_name = body.get("package_name") or body.get("name")
+        tags = body.get("tags")
+        if tags is None:
+            tags = []
+        res = self.server.platform.modules.set_tags(
+            pkg_name,
+            tags,
+            actor_id=self.principal.participant_id,
+        )
+        self._json(res)
+
+    def get_app_packages_profiles(self, query):
+        self._json({"ok": True, "profiles": self.server.platform.modules.list_profiles()})
+
+    def post_app_packages_profiles(self, body):
+        require_permission("modules.manage", target="modules:profiles", server=self.server)
+        res = self.server.platform.modules.save_profile(
+            body.get("name"),
+            body.get("states") if body.get("states") is not None else {},
+            actor_id=self.principal.participant_id,
+        )
+        self._json(res)
+
+    def delete_app_packages_profile(self, name: str, body):
+        require_permission("modules.manage", target=f"modules:profile:{name}", server=self.server)
+        res = self.server.platform.modules.delete_profile(
+            name,
+            actor_id=self.principal.participant_id,
+        )
+        self._json(res)
+
+    def patch_app_packages_config(self, name: str, body):
+        require_permission("modules.manage", target=f"modules:config:{name}", server=self.server)
+        mgr = self._packages_manager()
+        records = mgr.records()
+        if name not in records:
+            raise NotFoundError(f"package {name!r} is not installed", target=f"module:{name}")
+        if bool(body.get("reset")):
+            existing = self.server.platform.modules.get_config(name)
+            default_on = bool(existing.get("default_enabled", True))
+            updated = self.server.platform.modules.update_config(
+                name,
+                actor_id=self.principal.participant_id,
+                reset=True,
+            )
+            user_pkgs = mgr.user().packages
+            if name in user_pkgs and bool(user_pkgs[name].enabled) != default_on:
+                mgr.enable(name, default_on)
+            self._json({"ok": True, "config": updated, **self._packages_state()})
+            return
+
+        from ..app_services.modules import derive_param_specs
+
+        param_specs = derive_param_specs(records[name][0].path)
+        updated = self.server.platform.modules.update_config(
+            name,
+            actor_id=self.principal.participant_id,
+            scope_mode=body.get("scope_mode"),
+            workspace_id=body.get("workspace_id"),
+            params=body.get("params"),
+            param_specs=param_specs,
+        )
+        self._json({"ok": True, "config": updated, **self._packages_state()})
+
+    def post_app_packages_reset(self, body):
+        require_permission("modules.manage", target="modules:reset", server=self.server)
+        mgr = self._packages_manager()
+        old_configs = self.server.platform.modules.list_configs()
+        res = self.server.platform.modules.reset_all(actor_id=self.principal.participant_id)
+        for pkg_name, record in list(mgr.user().packages.items()):
+            default_on = bool(old_configs.get(pkg_name, {}).get("default_enabled", True))
+            if bool(record.enabled) != default_on:
+                mgr.enable(pkg_name, default_on)
+        self._json({"ok": True, "cleared": res["cleared"], **self._packages_state()})
+
+    def post_app_packages_enable_with_deps(self, name: str, body):
+        require_permission("modules.manage", target=f"modules:enable:{name}", server=self.server)
+        mgr = self._packages_manager()
+        installed_rows = mgr.installed()
+        plan = self.server.platform.modules.resolve_enable_plan(name, installed_rows)
+        if plan["missing_dependencies"]:
+            missing = plan["missing_dependencies"]
+            return self._json(
+                {
+                    "error": {
+                        "code": "missing_dependencies",
+                        "message": f"missing required dependencies for {name}: {', '.join(missing)}",
+                        "target": f"module:{name}",
+                        "next_action": "install missing dependencies first",
+                    },
+                    "missing_dependencies": missing,
+                    "target": name,
+                },
+                HTTPStatus.CONFLICT,
+            )
+        user_pkgs = mgr.user().packages
+        enabled_now: list[str] = []
+        for pkg_name in plan["to_enable"]:
+            if pkg_name in user_pkgs:
+                mgr.enable(pkg_name, True)
+                enabled_now.append(pkg_name)
+        self.server.platform.events.emit(
+            "system",
+            "modules.updated",
+            self.principal.participant_id,
+            "module",
+            name,
+            {"action": "enable_with_deps", "package_name": name, "enabled": enabled_now},
+            audience=None,
+        )
+        self._json({
+            "ok": True,
+            "enabled": enabled_now,
+            "order": plan["order"],
+            **self._packages_state(),
+        })
+
     def _match_get_route(self, path: str):
         """Resolve REST GET routes (including parameterized paths)."""
         if path == "/api/events/stream":
@@ -1624,10 +1785,16 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 pid = unquote(m.group(1))
                 return lambda body: self.patch_partner_item(pid, body)
+            m = re.fullmatch(r"/api/app/packages/([^/]+)/config", path)
+            if m:
+                pkg = unquote(m.group(1))
+                return lambda body: self.patch_app_packages_config(pkg, body)
             return None
         if method == "PUT":
             if path == "/api/acl":
                 return self.put_acl
+            if path == "/api/app/packages/tags":
+                return self.put_app_packages_tags
             m = re.fullmatch(r"/api/partners/([^/]+)/avatar", path)
             if m:
                 pid = unquote(m.group(1))
@@ -1640,6 +1807,10 @@ class Handler(BaseHTTPRequestHandler):
         if method == "DELETE":
             if path == "/api/acl":
                 return self.delete_acl
+            m = re.fullmatch(r"/api/app/packages/profiles/([^/]+)", path)
+            if m:
+                pname = unquote(m.group(1))
+                return lambda body: self.delete_app_packages_profile(pname, body)
             m = re.fullmatch(r"/api/participants/([^/]+)/tokens/([^/]+)", path)
             if m:
                 pid, tid = unquote(m.group(1)), unquote(m.group(2))
@@ -1672,6 +1843,14 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             if path == "/api/app/attachments":
                 return self.post_app_attachments_upload
+            if path == "/api/app/packages/reset":
+                return self.post_app_packages_reset
+            if path == "/api/app/packages/profiles":
+                return self.post_app_packages_profiles
+            m = re.fullmatch(r"/api/app/packages/([^/]+)/enable-with-deps", path)
+            if m:
+                pkg = unquote(m.group(1))
+                return lambda body: self.post_app_packages_enable_with_deps(pkg, body)
             m = re.fullmatch(r"/api/participants/([^/]+)/tokens", path)
             if m:
                 pid = unquote(m.group(1))

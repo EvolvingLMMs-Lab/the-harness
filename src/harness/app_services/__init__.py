@@ -20,6 +20,7 @@ from .calendar import CalendarService
 from .db import PlatformDB
 from .events import EventBus
 from .legacy_chats import LegacyChatsDbAdapter
+from .modules import ModulesWorkbenchService
 from .moments import MomentsService
 from .partners import PartnerService
 from .search import SearchService
@@ -134,6 +135,7 @@ class AppPlatform:
             tasks=self.tasks,
             partners=self.partners,
         )
+        self.modules = ModulesWorkbenchService(self.db, self.events)
         self._task_policy_ctx = TaskPolicyContext(
             tasks=self.tasks,
             db=self.db,
@@ -290,6 +292,7 @@ __all__ = [
     "DeclarativePackTaskPolicy",
     "EventBus",
     "LegacyChatsDbAdapter",
+    "ModulesWorkbenchService",
     "MomentsService",
     "NullTaskPolicy",
     "PartnerService",

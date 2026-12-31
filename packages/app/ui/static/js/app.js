@@ -1790,7 +1790,7 @@ let platformEventSource = null
 let platformEventTimer = null
 let platformEventBackoffMs = 1000
 let platformEventSeq = 0
-const PLATFORM_EVENT_TYPES = ['presence.updated', 'approval.requested', 'approval.decided', 'approval.expired']
+const PLATFORM_EVENT_TYPES = ['presence.updated', 'approval.requested', 'approval.decided', 'approval.expired', 'modules.updated']
 
 function stopPlatformEvents() {
     clearTimeout(platformEventTimer)
@@ -1806,7 +1806,7 @@ function startPlatformEvents() {
     stopPlatformEvents()
     let es
     try {
-        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval' })
+        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval,system' })
     } catch {
         return
     }

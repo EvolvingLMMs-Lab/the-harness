@@ -305,6 +305,33 @@ CREATE TABLE IF NOT EXISTS app_attachments (
     size_bytes    INTEGER NOT NULL,
     created_at    REAL NOT NULL
 );
+
+-- Module Workbench Persistence (A2.3)
+CREATE TABLE IF NOT EXISTS module_configs (
+    package_name    TEXT PRIMARY KEY,
+    scope_mode      TEXT NOT NULL DEFAULT 'global' CHECK(scope_mode IN ('global','workspace')),
+    workspace_id    TEXT NOT NULL DEFAULT '',
+    params_json     TEXT NOT NULL DEFAULT '{}',
+    default_enabled INTEGER NOT NULL DEFAULT 1,
+    updated_by      TEXT,
+    updated_at      REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS module_tags (
+    package_name TEXT NOT NULL,
+    tag          TEXT NOT NULL,
+    created_by   TEXT,
+    created_at   REAL NOT NULL,
+    PRIMARY KEY(package_name, tag)
+);
+CREATE INDEX IF NOT EXISTS idx_module_tags_tag ON module_tags(tag);
+
+CREATE TABLE IF NOT EXISTS module_profiles (
+    profile_name TEXT PRIMARY KEY,
+    states_json  TEXT NOT NULL,
+    created_by   TEXT,
+    updated_at   REAL NOT NULL
+);
 """
 
 
