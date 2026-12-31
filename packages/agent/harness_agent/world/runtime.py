@@ -80,9 +80,13 @@ class AgentWorldRuntime:
         initial_tree_nodes: Sequence[Mapping[str, Any]] | None = None,
         adaptation_strategy: AdaptationStrategy | None = None,
         adaptation_seed: int | None = None,
+        max_oracle_steps: int = 1,
+        agent_profile: Mapping[str, Any] | None = None,
     ) -> None:
         if not isinstance(participant_id, str) or not participant_id.strip():
             raise WorldError("participant_id must be a non-empty string", code="invalid_participant_id")
+        if isinstance(max_oracle_steps, bool) or not isinstance(max_oracle_steps, int) or max_oracle_steps < 1:
+            raise WorldError("max_oracle_steps must be an integer >= 1", code="invalid_config")
 
         self.world_id: str = world_id
         self.root_dir: Path = Path(root_dir).resolve()
@@ -95,6 +99,10 @@ class AgentWorldRuntime:
         self._terminal_permissions = terminal_permissions
         self._initial_catalog_entries = initial_catalog_entries
         self._extra_agent_programs = extra_agent_programs
+        self._max_oracle_steps: int = max_oracle_steps
+        self._agent_profile: dict[str, Any] | None = (
+            copy.deepcopy(dict(agent_profile)) if agent_profile is not None else None
+        )
 
         self._state_lock = threading.RLock()
         self._started: bool = False
@@ -141,6 +149,7 @@ class AgentWorldRuntime:
                 schedule_flip_timer=self._schedule_flip_timer,
                 cancel_flip_timer=self._cancel_flip_timer,
                 get_world_state_version=lambda: self.world.state_version,
+                max_oracle_steps=self._max_oracle_steps,
             )
         )
         handlers.update(build_tree_object_handlers(lambda: self.behavior_tree))
@@ -303,6 +312,7 @@ class AgentWorldRuntime:
                     extra_programs=self._extra_agent_programs,
                     clock_action=self._agent_clock_action,
                     tree_initial_meta=extract_tree_initial_meta(self.behavior_tree),
+                    profile=self._agent_profile,
                 ),
             ]
             records = self.world.boot(

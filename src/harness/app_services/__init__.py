@@ -39,6 +39,7 @@ from .terminal import TerminalExecService
 
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 _SAFE_ATT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+_SAFE_WORKSPACE_PID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 class AppPlatform:
@@ -100,6 +101,7 @@ class AppPlatform:
             approvals=approvals,
             moments=self.moments,
             talk=self.talk,
+            workspace_resolver=self._resolve_participant_workspace,
         )
         self.terminal = TerminalExecService(
             self.root,
@@ -149,6 +151,28 @@ class AppPlatform:
             task_pack_path=task_pack_path,
             run_startup=True,
         )
+
+    def _resolve_participant_workspace(self, participant_id: str) -> Path | None:
+        """Resolve a participant's own workspace directory safely for BrowserService workspace:// preview."""
+        pid = str(participant_id or "").strip()
+        if not pid or "/" in pid or "\\" in pid or ".." in pid or not _SAFE_WORKSPACE_PID_RE.fullmatch(pid):
+            return None
+        try:
+            with self.db.lock() as conn:
+                row = conn.execute(
+                    "SELECT workspace_dir FROM partners WHERE partner_id = ? AND status != 'deleted'",
+                    (pid,),
+                ).fetchone()
+            if row is not None and row["workspace_dir"]:
+                ws_path = Path(str(row["workspace_dir"])).expanduser()
+                if not ws_path.is_symlink() and ws_path.is_dir():
+                    return ws_path
+        except Exception:
+            pass
+        fallback = self.root / "agents" / pid / "workspace"
+        if not fallback.is_symlink() and fallback.is_dir():
+            return fallback
+        return None
 
     @property
     def task_policy(self) -> TaskPolicy:

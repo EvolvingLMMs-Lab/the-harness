@@ -358,6 +358,147 @@ def build_tree_object_handlers(
     }
 
 
+def _compact_json_preview(value: Any, *, max_str: int = 400, max_items: int = 12, depth: int = 0) -> Any:
+    """Bounded JSON-safe preview for read-only object introspection."""
+    if depth >= 4:
+        return "..."
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return value if len(value) <= max_str else value[:max_str] + "..."
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for idx, (k, v) in enumerate(value.items()):
+            if idx >= max_items:
+                out["_truncated"] = len(value) - max_items
+                break
+            out[str(k)] = _compact_json_preview(v, max_str=max_str, max_items=max_items, depth=depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        items = [_compact_json_preview(v, max_str=max_str, max_items=max_items, depth=depth + 1) for v in value[:max_items]]
+        if len(value) > max_items:
+            items.append(f"...(+{len(value) - max_items} more)")
+        return items
+    return str(value)[:max_str]
+
+
+def _collect_local_world_overview(ctx: ExecutionContext) -> dict[str, Any]:
+    """Collect a read-only, permission-respecting, locality-bounded overview of visible objects.
+
+    Strictly obeys clause 5.4 (spatial field comes solely from ctx.observe_local_field())
+    and clause 1.7 (all reads go through ctx.read_object / ctx.list_adjacent / ctx.list_programs).
+    """
+    self_view = ctx.read_self().to_dict()
+    self_data = self_view.get("data") if isinstance(self_view.get("data"), dict) else {}
+    self_summary: dict[str, Any] = {
+        "path": self_view.get("path"),
+        "participant_id": self_data.get("participant_id"),
+        "current_location_path": ctx.current_location_path,
+        "programs": sorted(ctx.list_programs(ctx.self_path)),
+    }
+    if isinstance(self_data.get("profile"), dict):
+        self_summary["profile"] = copy.deepcopy(self_data["profile"])
+
+    adjacent_objects: list[dict[str, Any]] = []
+    for adj in ctx.list_adjacent():
+        adj_path = adj.path
+        try:
+            progs = sorted(ctx.list_programs(adj_path))
+        except WorldError:
+            progs = []
+        adjacent_objects.append({"path": adj_path, "programs": progs})
+
+    app_capabilities: list[dict[str, Any]] = []
+    try:
+        app_view = ctx.read_object("/App").to_dict()
+        cap_names = app_view.get("data", {}).get("capabilities", [])
+        if isinstance(cap_names, list):
+            for cap in cap_names:
+                cap_path = f"/App/{cap}"
+                try:
+                    c_view = ctx.read_object(cap_path).to_dict()
+                except WorldError:
+                    continue
+                app_capabilities.append(
+                    {
+                        "path": cap_path,
+                        "programs": sorted(c_view.get("programs", {}).keys()),
+                    }
+                )
+    except WorldError:
+        pass
+
+    memory_summary: dict[str, Any] | None = None
+    try:
+        mem_view = ctx.read_object("/Agent/记忆").to_dict()
+        raw_records = mem_view.get("data", {}).get("records", {})
+        if isinstance(raw_records, dict):
+            user_keys = [k for k in sorted(raw_records.keys()) if k != "execution_traces"]
+            recent_records: dict[str, Any] = {}
+            for k in user_keys[-12:]:
+                recent_records[k] = _compact_json_preview(raw_records[k], max_str=300, max_items=8)
+            traces = raw_records.get("execution_traces")
+            trace_count = len(traces.get("value", [])) if isinstance(traces, dict) and isinstance(traces.get("value"), list) else 0
+            memory_summary = {
+                "path": "/Agent/记忆",
+                "programs": sorted(mem_view.get("programs", {}).keys()),
+                "record_keys": user_keys,
+                "recent_records": recent_records,
+                "execution_trace_count": trace_count,
+            }
+    except WorldError:
+        pass
+
+    tree_summary: dict[str, Any] | None = None
+    try:
+        tree_view = ctx.read_object(f"/Agent/{BEHAVIOR_TREE_OBJECT_NAME}").to_dict()
+        t_data = tree_view.get("data", {})
+        tree_summary = {
+            "path": f"/Agent/{BEHAVIOR_TREE_OBJECT_NAME}",
+            "programs": sorted(tree_view.get("programs", {}).keys()),
+            "branch": t_data.get("branch"),
+            "head_sha": t_data.get("head_sha"),
+            "node_names": list(t_data.get("node_names", [])),
+        }
+    except WorldError:
+        pass
+
+    local_signals_preview: list[dict[str, Any]] = []
+    local_field = ctx.observe_local_field().to_dict()
+    entries = local_field.get("entries")
+    if isinstance(entries, Mapping):
+        for sid, item in list(entries.items())[:12]:
+            if not isinstance(item, Mapping):
+                continue
+            spath = str(item.get("source_path") or "")
+            if not spath or spath == "/Agent" or spath.startswith("/Agent/"):
+                continue
+            preview: dict[str, Any] = {
+                "source_id": str(sid),
+                "source_path": spath,
+                "received_strength": item.get("received_strength"),
+                "distance": item.get("distance"),
+            }
+            try:
+                sview = ctx.read_object(spath).to_dict()
+                preview["data"] = _compact_json_preview(sview.get("data", {}), max_str=300, max_items=8)
+            except WorldError:
+                pass
+            local_signals_preview.append(preview)
+
+    overview: dict[str, Any] = {
+        "self": self_summary,
+        "adjacent": adjacent_objects,
+        "app_capabilities": app_capabilities,
+        "local_signal_objects": local_signals_preview,
+    }
+    if memory_summary is not None:
+        overview["memory"] = memory_summary
+    if tree_summary is not None:
+        overview["behavior_tree"] = tree_summary
+    return overview
+
+
 def build_v2_leaf_executor(
     *,
     ctx: ExecutionContext,
@@ -477,9 +618,12 @@ def build_v2_leaf_executor(
                     obj_slice[str(opath)] = {
                         "object_id": obj_view.object_id,
                         "path": obj_view.path,
-                        "data": copy.deepcopy(obj_view.data),
+                        "data": obj_view.to_dict()["data"],
                     }
                 payload["objects"] = obj_slice
+
+            if key == "world_overview":
+                payload["world_overview"] = _collect_local_world_overview(ctx)
 
             slot_id = _ensure_slot()
             try:

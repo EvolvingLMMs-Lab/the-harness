@@ -400,12 +400,16 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             ctx.create_child(msg_name, data=msg_dict)
             ctx.write_data("message_count", count + 1)
             ctx.write_data("last_message_id", str(raw_id))
+            if args.get("mark_unread") is True:
+                ctx.write_data("unread", True)
             created = True
         return {"message_path": msg_path, "created": created, "message": msg_dict}
 
     def conv_update_meta(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         for key, value in args.items():
-            ctx.write_data(str(key), value)
+            k = str(key)
+            if ctx.read_data(k) != value:
+                ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def moment_add_comment(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -443,28 +447,36 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
 
     def moment_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         for key, value in args.items():
-            ctx.write_data(str(key), value)
+            k = str(key)
+            if ctx.read_data(k) != value:
+                ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def calendar_entry_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         event = args.get("event")
         if isinstance(event, Mapping):
             for key, value in event.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def browser_page_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         page = args.get("page")
         if isinstance(page, Mapping):
             for key, value in page.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def browser_sub_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         sub = args.get("subscription")
         if isinstance(sub, Mapping):
             for key, value in sub.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def showcase_catalog_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -507,14 +519,18 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         item = args.get("item")
         if isinstance(item, Mapping):
             for key, value in item.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def task_entry_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         task = args.get("task")
         if isinstance(task, Mapping):
             for key, value in task.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def task_entry_set_target_link(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -653,6 +669,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             dm_resp = client.ensure_dm(peer_id)
             thread = dm_resp.get("thread") if isinstance(dm_resp.get("thread"), Mapping) else dm_resp
             thread_id = str(thread.get("id") or thread.get("thread_id") or "")
+        if not peer_id and thread_id:
+            thread_peers = ctx.read_data("thread_peers") or {}
+            if isinstance(thread_peers, Mapping):
+                mapped_peer = str(thread_peers.get(thread_id) or "").strip()
+                if mapped_peer:
+                    peer_id = mapped_peer
         if not peer_id:
             peer_id = thread_id
 
@@ -709,6 +731,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             dm_resp = client.ensure_dm(peer_id)
             thread = dm_resp.get("thread") if isinstance(dm_resp.get("thread"), Mapping) else dm_resp
             thread_id = str(thread.get("id") or thread.get("thread_id") or "")
+        if not peer_id and thread_id:
+            thread_peers = ctx.read_data("thread_peers") or {}
+            if isinstance(thread_peers, Mapping):
+                mapped_peer = str(thread_peers.get(thread_id) or "").strip()
+                if mapped_peer:
+                    peer_id = mapped_peer
         if not peer_id:
             peer_id = thread_id
 
@@ -733,6 +761,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                     {"message": copy.deepcopy(dict(msg)), "thread_id": thread_id},
                     expected_child_path=exp_msg_path,
                 )
+        try:
+            conv_view = ctx.read_object(conv_path)
+            if conv_view.data.get("unread") is True:
+                _call_locked(ctx, conv_path, "更新元数据", {"unread": False})
+        except PathError:
+            pass
         return {
             "thread_id": thread_id,
             "participant_id": peer_id,
@@ -804,7 +838,11 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 ctx,
                 conv_path,
                 "追加消息",
-                {"message": msg_dict, "thread_id": thread_id or None},
+                {
+                    "message": msg_dict,
+                    "thread_id": thread_id or None,
+                    "mark_unread": bool(actor_id and actor_id != self_pid),
+                },
                 expected_child_path=exp_msg_path,
             )
             return {"synced": True, "conversation_path": conv_path, "message_path": res.get("message_path") or exp_msg_path}
@@ -900,6 +938,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                     {"message": copy.deepcopy(dict(msg)), "thread_id": group_id},
                     expected_child_path=exp_msg_path,
                 )
+        try:
+            group_view = ctx.read_object(group_path)
+            if group_view.data.get("unread") is True:
+                _call_locked(ctx, group_path, "更新元数据", {"unread": False})
+        except PathError:
+            pass
         return {"group_id": group_id, "group_path": group_path, "messages": messages}
 
     def group_join(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -961,6 +1005,9 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             return {"synced": True, "group_path": group_path}
 
         if event_type == "talk.message.created":
+            client = get_client()
+            self_pid = client.participant_id if client is not None else ""
+            actor_id = str(event.get("actor_id") or inner.get("sender_id") or "").strip()
             group_path = _ensure_group(ctx, group_id)
             msg_dict = copy.deepcopy(dict(inner))
             if "id" not in msg_dict and msg_dict.get("msg_id"):
@@ -973,7 +1020,11 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 ctx,
                 group_path,
                 "追加消息",
-                {"message": msg_dict, "thread_id": group_id},
+                {
+                    "message": msg_dict,
+                    "thread_id": group_id,
+                    "mark_unread": bool(actor_id and actor_id != self_pid),
+                },
                 expected_child_path=exp_msg_path,
             )
             return {"synced": True, "group_path": group_path, "message_path": res.get("message_path") or exp_msg_path}
@@ -1089,6 +1140,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 pid = liker.get("participant_id") if isinstance(liker, Mapping) else str(liker)
                 if pid:
                     _call_locked(ctx, m_path, "切换点赞", {"participant_id": str(pid), "liked": True})
+            try:
+                m_view = ctx.read_object(m_path)
+                if m_view.data.get("unread") is True:
+                    _call_locked(ctx, m_path, "更新条目", {"unread": False})
+            except PathError:
+                pass
         return {"items": items}
 
     def moments_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1097,6 +1154,8 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         inner = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
         target = event.get("target") if isinstance(event.get("target"), Mapping) else {}
         actor_id = str(event.get("actor_id") or inner.get("author_id") or "").strip()
+        client = get_client()
+        self_pid = client.participant_id if client is not None else ""
 
         if event_type == "moments.post.created":
             moment_id = str(inner.get("id") or inner.get("moment_id") or target.get("id") or "").strip()
@@ -1113,6 +1172,8 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             data.pop("comments", None)
             data.pop("likes", None)
             if not _child_exists(ctx, m_path):
+                if actor_id and actor_id != self_pid:
+                    data["unread"] = True
                 ctx.create_child(m_name, data=data, programs=_moment_entry_programs())
             else:
                 _call_locked(ctx, m_path, "更新条目", data)
@@ -1273,6 +1334,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if not pid:
             raise ProgramError("Browser server did not return a page_id", code="invalid_response")
         page_dict["id"] = pid
+        page_dict["page_id"] = pid
         page_dict["kind"] = "page"
         p_name = _safe_child_name(pid, "page")
         p_path = f"/App/浏览器/{p_name}"
@@ -1324,9 +1386,20 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
 
     def browser_read_page(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         client = _require_client()
-        page_id = str(args.get("page_id") or args.get("id") or "").strip()
-        if not page_id:
+        raw_ref = str(args.get("page_id") or args.get("id") or args.get("path") or "").strip()
+        if not raw_ref:
             raise ProgramError("读页面 requires 'page_id'", code="invalid_args")
+        page_id = raw_ref
+        if raw_ref.startswith("obj_") or raw_ref.startswith("/App/浏览器/"):
+            try:
+                obj_path = raw_ref if raw_ref.startswith("/") else ctx.canonical_path(raw_ref)
+                if obj_path.startswith("/App/浏览器/"):
+                    view = ctx.read_object(obj_path)
+                    resolved = str(view.data.get("page_id") or view.data.get("id") or "").strip()
+                    if resolved:
+                        page_id = resolved
+            except Exception:
+                pass
         resp = client.browser_read_page(
             page_id,
             offset=args.get("offset"),
@@ -1336,6 +1409,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         page = resp.get("page") if isinstance(resp.get("page"), Mapping) else resp
         page_dict = copy.deepcopy(dict(page))
         page_dict["id"] = page_id
+        page_dict["page_id"] = page_id
         p_path = _sync_browser_page(ctx, page_dict)
         return {"page_path": p_path, "page": page_dict}
 
@@ -1377,6 +1451,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             p_path = f"/App/浏览器/{p_name}"
             data = copy.deepcopy(dict(inner))
             data["id"] = pid
+            data["page_id"] = pid
             data["kind"] = "page"
             if not _child_exists(ctx, p_path):
                 ctx.create_child(p_name, data=data, programs=_browser_page_programs())
@@ -1424,8 +1499,18 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             timeout_sec=args.get("timeout_sec"),
             workspace_id=args.get("workspace_id"),
         )
-        ctx.write_data("last_exec_id", resp.get("exec_id"))
-        ctx.write_data("status", "idle")
+        exec_id = resp.get("exec_id")
+        ctx.write_data("last_exec_id", exec_id)
+        pending = str(resp.get("status") or "").strip().lower() in ("pending", "pending_approval")
+        if exec_id and not pending:
+            seen = list(ctx.read_data("seen_exec_ids") or [])
+            exec_key = str(exec_id)
+            if exec_key not in seen:
+                seen.append(exec_key)
+                if len(seen) > 64:
+                    seen = seen[-64:]
+                ctx.write_data("seen_exec_ids", seen)
+        ctx.write_data("status", "pending" if pending else "idle")
         return resp
 
     def terminal_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1436,6 +1521,15 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             ctx.set_permissions(inner["permissions"])
             return {"synced": True, "permissions_updated": True}
         if event_type == "terminal.exec.finished":
+            exec_id = str(inner.get("exec_id") or inner.get("id") or "").strip()
+            seen = ctx.read_data("seen_exec_ids") or []
+            if (
+                exec_id
+                and isinstance(seen, list)
+                and exec_id in seen
+                and ctx.read_data("status") == "idle"
+            ):
+                return {"synced": True, "deduped": True}
             ctx.write_data("last_finished", copy.deepcopy(dict(inner)))
             ctx.write_data("status", "idle")
             return {"synced": True}
