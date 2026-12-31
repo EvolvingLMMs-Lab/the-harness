@@ -1071,6 +1071,8 @@ async def optimize_view(host, identity_id: str, *, lang: str = "en") -> list[str
 async def config_view(directory, client=None, pages=None, title="Settings", host=None) -> list[str]:
     """Unified TUI /settings: SSOT catalog order, bilingual labels, live search, in-view
     identity switcher, real model picker, and full rules editor."""
+    from ..host.app_client import AppClient
+    from ..host.client import is_auth_or_validation_error
     from ..settings import Settings
 
     resolved_host = host if host is not None else getattr(client, "host", None)
@@ -1091,7 +1093,10 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                         schema = {sec: dict(keys) for sec, keys in raw_schema.items()} if isinstance(raw_schema, dict) else described()
                         via_host = True
                         break
-                except Exception:  # noqa: BLE001
+                except Exception as error:  # noqa: BLE001
+                    if is_auth_or_validation_error(error):
+                        await views.failed("Cannot read settings", error)
+                        return changed
                     values = None
         if values is None:
             values, schema = store.get(), described()
@@ -1100,9 +1105,31 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
         identities = []
         if resolved_host is not None and active_identity:
             try:
-                raw_ids = await asyncio.to_thread(resolved_host.get, "/api/agent/identities")
-                identities = sort_identities(raw_ids if isinstance(raw_ids, list) else (raw_ids or {}).get("identities") or [], active_identity)
-            except Exception:
+                raw_partners = await asyncio.to_thread(resolved_host.get, "/api/partners")
+                if isinstance(raw_partners, dict) and isinstance(raw_partners.get("partners"), list):
+                    identities = sort_identities(
+                        [
+                            {
+                                **p,
+                                "id": p.get("partner_id") or p.get("id"),
+                                "name": p.get("display_name") or p.get("name") or p.get("partner_id"),
+                                "model": p.get("default_model") or p.get("model"),
+                                "current": (p.get("partner_id") or p.get("id")) == active_identity,
+                            }
+                            for p in raw_partners["partners"]
+                        ],
+                        active_identity,
+                    )
+                else:
+                    raw_ids = await asyncio.to_thread(resolved_host.get, "/api/agent/identities")
+                    identities = sort_identities(
+                        raw_ids if isinstance(raw_ids, list) else (raw_ids or {}).get("identities") or [],
+                        active_identity,
+                    )
+            except Exception as error:  # noqa: BLE001
+                if is_auth_or_validation_error(error):
+                    await views.failed(t("无法读取伙伴列表", "Could not read partners", lang), error)
+                    return changed
                 identities = []
 
         if active_identity and resolved_host is not None:
@@ -1115,7 +1142,10 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                         if isinstance(cand, dict) and isinstance(cand.get("values"), dict):
                             answer = cand
                             break
-                    except Exception:  # noqa: BLE001
+                    except Exception as error:  # noqa: BLE001
+                        if is_auth_or_validation_error(error):
+                            await views.failed(t("无法读取身份设置", "Could not read identity settings", lang), error)
+                            return changed
                         answer = None
                 if answer is None:
                     raise RuntimeError("identity settings unavailable")
@@ -1392,10 +1422,9 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
             if target_scope == "identity":
                 if resolved_host is not None and active_identity:
                     if not is_runtime_identity_key and hasattr(resolved_host, "patch"):
-                        encoded_id = quote(str(active_identity), safe="")
                         await asyncio.to_thread(
-                            resolved_host.patch,
-                            f"/api/settings/identity/{encoded_id}",
+                            AppClient(resolved_host).settings_patch_identity,
+                            str(active_identity),
                             {row["name"]: value},
                         )
                     else:
@@ -1407,12 +1436,18 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 elif client is not None:
                     await asyncio.to_thread(client.post, "settings", {"key": row["name"], "value": value})
                 elif via_host and resolved_host is not None and hasattr(resolved_host, "patch"):
-                    await asyncio.to_thread(resolved_host.patch, "/api/settings/global", {row["section"]: {row["key"]: value}})
+                    await asyncio.to_thread(
+                        AppClient(resolved_host).settings_patch_global,
+                        {row["section"]: {row["key"]: value}},
+                    )
                 else:
                     store.update({row["section"]: {row["key"]: value}})
             elif via_host and resolved_host is not None:
                 if hasattr(resolved_host, "patch"):
-                    await asyncio.to_thread(resolved_host.patch, "/api/settings/global", {row["section"]: {row["key"]: value}})
+                    await asyncio.to_thread(
+                        AppClient(resolved_host).settings_patch_global,
+                        {row["section"]: {row["key"]: value}},
+                    )
                 else:
                     await asyncio.to_thread(resolved_host.post, "/api/app/settings", {row["section"]: {row["key"]: value}})
             else:
@@ -1501,22 +1536,55 @@ def format_agent_state_summary(state_snap: dict | None, lang: str = "en") -> str
 
 
 async def identities_view(host, current: str | None):
-    """/agent: list, switch, create (with model, budget, call cap, proactive mode & clone
-    options), rename, and delete identities."""
+    """/ghost (/partners): list, switch, create, rename, and delete partners via `/api/partners*`
+    (with legacy `/api/agent/identities` fallback only when the host lacks `/api/partners`)."""
+    from ..host.app_client import AppClient
+    from ..host.client import is_auth_or_validation_error
+
+    app_client = AppClient(host)
     at = 0
-    try:
-        remote_settings = await asyncio.to_thread(host.get, "/api/app/settings")
-        lang = lang_of((remote_settings or {}).get("values") if isinstance(remote_settings, dict) else None)
-    except Exception:
-        lang = lang_of(None)
+    lang = lang_of(None)
+    for endpoint in ("/api/settings/global?surface=tui", "/api/app/settings"):
+        try:
+            remote_settings = await asyncio.to_thread(host.get, endpoint)
+            if isinstance(remote_settings, dict) and isinstance(remote_settings.get("values"), dict):
+                lang = lang_of(remote_settings["values"])
+                break
+        except Exception:  # noqa: BLE001
+            pass
 
     while True:
+        using_unified = False
         try:
-            raw = await asyncio.to_thread(host.get, "/api/agent/identities")
-            found = sort_identities(raw if isinstance(raw, list) else (raw or {}).get("identities") or [], current)
+            raw_partners = await asyncio.to_thread(host.get, "/api/partners")
+            if isinstance(raw_partners, dict) and isinstance(raw_partners.get("partners"), list):
+                using_unified = True
+                found = sort_identities(
+                    [
+                        {
+                            **p,
+                            "id": str(p.get("partner_id") or p.get("id") or ""),
+                            "name": str(p.get("display_name") or p.get("name") or p.get("partner_id") or ""),
+                            "model": p.get("default_model") or p.get("model"),
+                            "current": str(p.get("partner_id") or p.get("id") or "") == current,
+                        }
+                        for p in raw_partners["partners"]
+                    ],
+                    current,
+                )
+            else:
+                raw = await asyncio.to_thread(host.get, "/api/agent/identities")
+                found = sort_identities(raw if isinstance(raw, list) else (raw or {}).get("identities") or [], current)
         except Exception as error:  # noqa: BLE001
-            await views.failed(t("无法读取身份列表", "Could not read identities", lang), error)
-            return None
+            if is_auth_or_validation_error(error):
+                await views.failed(t("无法读取伙伴列表", "Could not read partners", lang), error)
+                return None
+            try:
+                raw = await asyncio.to_thread(host.get, "/api/agent/identities")
+                found = sort_identities(raw if isinstance(raw, list) else (raw or {}).get("identities") or [], current)
+            except Exception as err2:  # noqa: BLE001
+                await views.failed(t("无法读取身份列表", "Could not read identities", lang), err2)
+                return None
         rows = []
         for row in found:
             model_text = formats.clip(identity_model_label(row, lang), 18)
@@ -1532,15 +1600,15 @@ async def identities_view(host, current: str | None):
                 state_line = format_agent_state_summary(state_snap, lang)
             except Exception:
                 state_line = ""
-        top_text = t("● 当前 Ghost Bot · 排序：当前 → 最近活跃 → 名称", "● current Ghost Bot · sorted: active → recent → name", lang)
+        top_text = t("● 当前伙伴 · 排序：当前 → 最近活跃 → 名称", "● current Partner · sorted: active → recent → name", lang)
         if state_line:
             top_text = f"{top_text}\n{state_line}"
         picked = await views.browse(
-            t("Ghost Bot 管理", "Ghost Bots", lang), rows, keys=["n", "r", "p", "o", "x"], current=min(at, max(len(rows) - 1, 0)),
+            t("伙伴管理", "Partners", lang), rows, keys=["n", "r", "p", "o", "x"], current=min(at, max(len(rows) - 1, 0)),
             top=top_text,
             hint=t("↑↓ 移动 · Enter 切换 · n 新建 · r 重命名 · p 性格 · o 优化 · x 删除 · Esc 返回",
                    "↑↓ move · Enter use · n new · r rename · p personality · o optimize · x delete · esc back", lang),
-            empty=t("暂无 Ghost Bot", "No Ghost Bots.", lang),
+            empty=t("暂无伙伴", "No Partners.", lang),
         )
         if picked is None:
             return None
@@ -1634,27 +1702,55 @@ async def identities_view(host, current: str | None):
                         {"persona": True, "skills": False, "memory": False},
                         {"persona": False, "skills": True, "memory": False},
                     ][preset]
-                body = {
-                    "action": "new",
-                    "id": new_id.strip(),
-                    **({"name": display.strip()} if display.strip() else {}),
-                    **({"from": found[source_idx - 1]["id"], "clone": clone_opts} if source_idx > 0 else {}),
-                    **({"model": model_val} if model_val else {}),
-                    **({"daily_budget": float(budget_raw.strip())} if budget_raw.strip() else {}),
-                    **({"daily_calls": int(calls_raw.strip())} if calls_raw.strip() else {}),
-                    **({"proactive": proactive_choices[proactive_idx]} if proactive_choices[proactive_idx] != "off" else {}),
-                }
-                await asyncio.to_thread(change, body)
+                if using_unified:
+                    created = await asyncio.to_thread(
+                        app_client.partner_create,
+                        display.strip() or new_id.strip(),
+                        partner_id=new_id.strip(),
+                        default_model=model_val or None,
+                        clone_from=found[source_idx - 1]["id"] if source_idx > 0 else None,
+                    )
+                    pid = str(((created or {}).get("partner") or {}).get("partner_id") or new_id.strip())
+                    id_patch = {}
+                    if budget_raw.strip():
+                        id_patch["agent.daily_budget"] = float(budget_raw.strip())
+                    if calls_raw.strip():
+                        id_patch["agent.daily_calls"] = int(calls_raw.strip())
+                    if proactive_choices[proactive_idx] != "off":
+                        id_patch["agent.proactive"] = proactive_choices[proactive_idx]
+                    if id_patch:
+                        await asyncio.to_thread(app_client.settings_patch_identity, pid, id_patch)
+                else:
+                    body = {
+                        "action": "new",
+                        "id": new_id.strip(),
+                        **({"name": display.strip()} if display.strip() else {}),
+                        **({"from": found[source_idx - 1]["id"], "clone": clone_opts} if source_idx > 0 else {}),
+                        **({"model": model_val} if model_val else {}),
+                        **({"daily_budget": float(budget_raw.strip())} if budget_raw.strip() else {}),
+                        **({"daily_calls": int(calls_raw.strip())} if calls_raw.strip() else {}),
+                        **({"proactive": proactive_choices[proactive_idx]} if proactive_choices[proactive_idx] != "off" else {}),
+                    }
+                    await asyncio.to_thread(change, body)
             elif row is None:
                 continue
             elif key == "enter":
-                await asyncio.to_thread(change, {"action": "use", "id": row["id"]})
+                if not using_unified:
+                    await asyncio.to_thread(change, {"action": "use", "id": row["id"]})
+                else:
+                    try:
+                        await asyncio.to_thread(change, {"action": "use", "id": row["id"]})
+                    except Exception:  # noqa: BLE001 - optional runtime active identity sync
+                        pass
                 return {"id": row["id"], "name": row.get("name") or row["id"]}
             elif key == "r":
                 name = await views.ask(t(f"重命名 {row['id']}", f"The name of {row['id']}", lang), str(row.get("name") or ""),
                                        hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang))
                 if name and name.strip():
-                    await asyncio.to_thread(change, {"action": "rename", "id": row["id"], "name": name.strip()})
+                    if using_unified:
+                        await asyncio.to_thread(app_client.partner_update, row["id"], {"display_name": name.strip()})
+                    else:
+                        await asyncio.to_thread(change, {"action": "rename", "id": row["id"], "name": name.strip()})
             elif key == "p":
                 await personality_view(host, row["id"], lang=lang)
             elif key == "o":
@@ -1663,7 +1759,10 @@ async def identities_view(host, current: str | None):
                 if await views.confirm(t(f"删除身份 {row['id']}？", f"Delete the identity {row['id']}?", lang),
                                        await asyncio.to_thread(_goes_with, host, row["id"], lang),
                                        yes=t("永久删除", "Yes, delete it and all of that", lang)):
-                    await asyncio.to_thread(change, {"action": "delete", "id": row["id"]})
+                    if using_unified:
+                        await asyncio.to_thread(app_client.partner_delete, row["id"])
+                    else:
+                        await asyncio.to_thread(change, {"action": "delete", "id": row["id"]})
         except Exception as error:  # noqa: BLE001
             await views.failed(t("操作失败", "That did not work", lang), error)
 

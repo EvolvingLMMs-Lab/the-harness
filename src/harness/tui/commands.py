@@ -20,7 +20,8 @@ from prompt_toolkit.application import in_terminal
 from rich.text import Text
 
 from ..core import format as formats
-from ..host.client import HostGone
+from ..host.app_client import AppClient
+from ..host.client import HostGone, is_auth_or_validation_error
 from ..host.sessions import ENDED, LIVE, table_rows, word
 from ..paths import data
 from ..problems import Problem
@@ -28,7 +29,20 @@ from .. import spending
 from harness.runtime.learning.active import progress_line
 from ..terminal import COMMANDS, all_commands
 from . import agent as life
-from . import calendar, connectors, control, keymap as keymaps, library, settings as tui_settings, terminal_setup, usage, views
+from . import (
+    approvals as tui_approvals,
+    calendar,
+    connectors,
+    control,
+    keymap as keymaps,
+    library,
+    moments as tui_moments,
+    settings as tui_settings,
+    talk as tui_talk,
+    terminal_setup,
+    usage,
+    views,
+)
 
 DOCS = "https://harness.lmms-lab.com/docs/use/terminal/"
 ABOUT = ("The Harness is an agent that lives on this computer: it works in your folders and apps with your "
@@ -122,7 +136,14 @@ class Commands:
                 try:
                     given = {"bool": lambda: value.lower() in ("true", "on", "yes", "1"), "int": lambda: int(value),
                              "float": lambda: float(value)}.get(kind, lambda: value)()
-                    if getattr(spec, "scope", None) == "identity" and client is not None:
+                    if getattr(spec, "scope", None) == "identity" and self.host is not None and getattr(self, "identity", None):
+                        if hasattr(self.host, "patch"):
+                            AppClient(self.host).settings_patch_identity(self.identity["id"], {name: given})
+                        elif client is not None:
+                            client.post("settings", {"key": name, "value": given})
+                        else:
+                            self._update_settings({section: {key: given}})
+                    elif getattr(spec, "scope", None) == "identity" and client is not None:
                         client.post("settings", {"key": name, "value": given})
                     else:
                         self._update_settings({section: {key: given}})
@@ -379,6 +400,85 @@ class Commands:
         self.app.create_background_task(self._guarded(manage))
 
     do_agent = do_ghost
+    do_partners = do_ghost
+
+    def do_me(self, words):
+        """/me [online | focus | away]: view current participant profile or switch presence."""
+        arg = str(words or "").strip().lower()
+
+        async def run():
+            host = await self._request(self._host)
+            client = AppClient(host)
+            if arg in ("online", "focus", "away"):
+                updated = await asyncio.to_thread(client.update_me, presence=arg)
+                pres = updated.get("presence")
+                pres_str = (pres.get("status") if isinstance(pres, dict) else pres) or arg
+                self.note(f"{updated.get('participant_id')} · {updated.get('display_name')} · presence: {pres_str}")
+                return
+            if arg:
+                self.note("Usage: /me [online | focus | away]", "red")
+                return
+            me = await asyncio.to_thread(client.me)
+            pid = str(me.get("participant_id") or "")
+            name = str(me.get("display_name") or pid)
+            pres = me.get("presence")
+            presence = str((pres.get("status") if isinstance(pres, dict) else pres) or "online")
+            perms = list(me.get("permissions") or ())
+            header = f"{pid} ({name}) · presence: {presence} · {len(perms)} permission(s)"
+            options = ["online", "focus", "away", "rename display name"]
+            picked = await self._view(
+                views.choose(
+                    f"Me · {pid}",
+                    options,
+                    text=header,
+                    current=options.index(presence) if presence in options else 0,
+                    hint="↑↓ move · Enter update · Esc close",
+                )
+            )
+            if picked is None:
+                return
+            if picked < 3:
+                updated = await asyncio.to_thread(client.update_me, presence=options[picked])
+                up_pres = updated.get("presence")
+                up_str = (up_pres.get("status") if isinstance(up_pres, dict) else up_pres) or options[picked]
+                self.note(f"{pid} presence: {up_str}")
+            else:
+                new_name = await self._view(views.ask("Display name", name, hint="Enter save · Esc cancel"))
+                if new_name and new_name.strip():
+                    updated = await asyncio.to_thread(client.update_me, display_name=new_name.strip())
+                    self.note(f"{pid} name: {updated.get('display_name')}")
+
+        self.app.create_background_task(self._guarded(run))
+
+    def do_talk(self, words):
+        """/talk [thread_id | peer_id]: unified DM and group chat via `/api/talk/*`."""
+        target = str(words or "").strip() or None
+
+        async def show():
+            host = await self._request(self._host)
+            await self._view(tui_talk.talk_view(host, self.note, target=target))
+
+        self.app.create_background_task(self._guarded(show))
+
+    def do_moments(self, words):
+        """/moments [author_id]: unified Moments timeline via `/api/moments/*`."""
+        author = str(words or "").strip() or None
+
+        async def show():
+            host = await self._request(self._host)
+            await self._view(tui_moments.moments_view(host, self.note, author_id=author))
+
+        self.app.create_background_task(self._guarded(show))
+
+    def do_approvals(self, words):
+        """/approvals [pending | all | approved | denied | expired]: unified approval inbox."""
+        status = str(words or "").strip().lower() or "pending"
+
+        async def show():
+            host = await self._request(self._host)
+            await self._view(tui_approvals.approvals_view(host, self.note, status=status))
+
+        self.app.create_background_task(self._guarded(show))
 
     def _connectors(self, group):
         async def show():
@@ -2194,11 +2294,11 @@ class Commands:
         self.note(f"{count} enabled models · /model to select · {path}")
 
     def do_calendar(self, _):
-        """/calendar: the identity's calendar by day, week and month (tui/calendar.py)."""
+        """/calendar: unified calendar by day, week and month (`/api/calendar/events*`)."""
         async def show():
-            client = await self._request(self._client)
-            if client is not None:
-                await self._view(calendar.calendar_view(client, self.note))
+            host = await self._request(self._host)
+            client = life.Client(host, self.identity["id"]) if getattr(self, "identity", None) else None
+            await self._view(calendar.calendar_view(client, self.note, host=host))
 
         self.app.create_background_task(self._guarded(show))
 
@@ -2244,13 +2344,106 @@ class Commands:
         self.app.create_background_task(self._guarded(pick))
 
     def do_commons(self, words):
-        """/commons [room | send <room> <text> | reply <room> <id> <text> | react/unreact <room> <id> <reaction> | new <room> | rename <room> <title> | delete <room> | delmsg <room> <id> | files | read <path> | policy [do|ask|off]]:
-        inspect or join the local multi-agent Commons rooms and shared files (same SSOT as Desktop App & CLI)."""
+        """/commons [room | send <room> <text> | reply <room> <id> <text> | react/unreact <room> <id> <reaction> | new <room> | rename <room> <title> | delete <room> | delmsg <room> <id>]:
+        group chat via unified `/api/talk/*` (falls back to `/api/agent/commons` only on legacy stubs)."""
         parts = str(words or "").strip().split()
         ident = (self.identity or {}).get("id") or "default"
 
         async def run():
             host = self._host()
+            app_client = AppClient(host)
+            groups_res = None
+            unified = False
+            try:
+                groups_res = await asyncio.to_thread(app_client.talk_threads, thread_type="group", limit=100)
+                if isinstance(groups_res, dict) and isinstance(groups_res.get("threads") or groups_res.get("items"), list):
+                    unified = True
+            except Exception as error:  # noqa: BLE001
+                if is_auth_or_validation_error(error):
+                    raise
+                unified = False
+
+            if unified:
+                groups = list(groups_res.get("threads") or groups_res.get("items") or [])
+
+                def _resolve_group(ref: str) -> dict | None:
+                    needle = ref.strip().casefold()
+                    for g in groups:
+                        if str(g.get("thread_id") or "").casefold() == needle or str(g.get("title") or "").casefold() == needle:
+                            return g
+                    return None
+
+                if parts and parts[0] == "new" and len(parts) >= 2:
+                    title = " ".join(parts[1:])
+                    created = await asyncio.to_thread(app_client.talk_create_group, title, [])
+                    th = (created or {}).get("thread") or {}
+                    self.note(f"Created group #{th.get('title', title)} ({th.get('thread_id', '')})")
+                    return
+                if parts and parts[0] == "send" and len(parts) >= 3:
+                    room, text = parts[1], " ".join(parts[2:])
+                    th = _resolve_group(room)
+                    tid = th["thread_id"] if th else room
+                    await asyncio.to_thread(app_client.talk_send, tid, text)
+                    self.note(f"#{room} sent")
+                    return
+                if parts and parts[0] == "reply" and len(parts) >= 4:
+                    room, reply_to, text = parts[1], parts[2], " ".join(parts[3:])
+                    th = _resolve_group(room)
+                    tid = th["thread_id"] if th else room
+                    await asyncio.to_thread(app_client.talk_send, tid, text, reply_to_id=reply_to)
+                    self.note(f"#{room} reply sent")
+                    return
+                if parts and parts[0] in ("react", "unreact") and len(parts) >= 4:
+                    room, mid, tok = parts[1], parts[2], " ".join(parts[3:])
+                    th = _resolve_group(room)
+                    tid = th["thread_id"] if th else room
+                    await asyncio.to_thread(app_client.talk_msg_act, tid, "react", msg_id=mid, emoji=tok)
+                    self.note(f"#{room} {mid} {'+' if parts[0] == 'react' else '-'} {tok}")
+                    return
+                if parts and parts[0] == "rename" and len(parts) >= 3:
+                    room, title = parts[1], " ".join(parts[2:])
+                    th = _resolve_group(room)
+                    tid = th["thread_id"] if th else room
+                    await asyncio.to_thread(app_client.talk_thread_act, tid, "rename_group", title=title)
+                    self.note(f"Renamed group #{room} to {title}")
+                    return
+                if parts and parts[0] == "delete" and len(parts) >= 2:
+                    room = parts[1]
+                    th = _resolve_group(room)
+                    tid = th["thread_id"] if th else room
+                    await asyncio.to_thread(app_client.talk_thread_act, tid, "leave_group")
+                    self.note(f"Left group #{room}")
+                    return
+                if parts and parts[0] == "delmsg" and len(parts) >= 3:
+                    room, mid = parts[1], parts[2]
+                    th = _resolve_group(room)
+                    tid = th["thread_id"] if th else room
+                    await asyncio.to_thread(app_client.talk_msg_act, tid, "delete", msg_id=mid)
+                    self.note(f"Deleted message {mid} in #{room}")
+                    return
+
+                target_group = _resolve_group(parts[0]) if parts else (groups[0] if groups else None)
+                room_summary = ", ".join(f"#{g.get('title') or g.get('thread_id')}" for g in groups) or "(none)"
+                lines = [f"Groups: {room_summary}", ""]
+                if target_group is None:
+                    lines.append("(no groups yet — /commons new <title>)")
+                    await self._view(views.tabs("Commons", [("messages", lines)]))
+                    return
+                tid = str(target_group["thread_id"])
+                msgs_res = await asyncio.to_thread(app_client.talk_messages, tid, limit=50)
+                msgs = list((msgs_res or {}).get("messages") or (msgs_res or {}).get("items") or [])
+                if not msgs:
+                    lines.append("(empty)")
+                else:
+                    for m in msgs[-25:]:
+                        reacts = m.get("reactions") if isinstance(m.get("reactions"), dict) else {}
+                        r_str = " ".join(f"{k}:{len(v)}" for k, v in reacts.items() if v)
+                        tail = f"  [{r_str}]" if r_str else ""
+                        body = "[recalled]" if m.get("recalled") else str(m.get("text") or "")
+                        lines.append(f"{m.get('sender_id')}: {body}{tail}")
+                await self._view(views.tabs(f"Commons · #{target_group.get('title') or tid}", [("messages", lines)]))
+                return
+
             if parts and parts[0] == "send" and len(parts) >= 3:
                 room, text = parts[1], " ".join(parts[2:])
                 await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "send", "room": room, "text": text}))
@@ -2341,57 +2534,117 @@ class Commands:
         self.app.create_background_task(self._guarded(run))
 
     def do_showcase(self, words):
-        """/showcase [list | view <id> | remove <id>]: inspect the active identity's passive Showcase."""
+        """/showcase [list | view <id> | remove <id>]: inspect Showcase via `/api/showcase/items*`."""
         parts = str(words or "").strip().split()
         ident = (self.identity or {}).get("id") or "default"
 
         async def run():
             host = self._host()
+            app_client = AppClient(host)
             if parts and parts[0] == "remove" and len(parts) >= 2:
-                await asyncio.to_thread(lambda: host.post("/api/agent/showcase", {"identity": ident, "action": "remove", "id": parts[1]}))
+                try:
+                    await asyncio.to_thread(app_client.showcase_delete, parts[1])
+                except Exception as error:  # noqa: BLE001
+                    if is_auth_or_validation_error(error) or getattr(error, "status", None) != 404:
+                        raise
+                    await asyncio.to_thread(lambda: host.post("/api/agent/showcase", {"identity": ident, "action": "remove", "id": parts[1]}))
                 self.note(f"Removed showcase item {parts[1]}")
                 return
             if parts and parts[0] == "view" and len(parts) >= 2:
-                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}&id={parts[1]}"))
+                try:
+                    res = await asyncio.to_thread(app_client.showcase_item, parts[1])
+                except Exception as error:  # noqa: BLE001
+                    if is_auth_or_validation_error(error) or getattr(error, "status", None) != 404:
+                        raise
+                    res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}&id={parts[1]}"))
                 it = (res or {}).get("item") or {}
-                lines = [f"{it.get('title', '')} ({it.get('name', '')})", ""] + str(it.get("content") or it.get("preview") or "").splitlines()
+                lines = [f"{it.get('title', '')} ({it.get('author_id') or it.get('name', '')})", ""] + str(it.get("body") or it.get("content") or it.get("summary") or it.get("preview") or "").splitlines()
                 await self._view(views.tabs(f"Showcase · {it.get('title', parts[1])}", [("work", lines)]))
                 return
-            res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}"))
+            try:
+                res = await asyncio.to_thread(app_client.showcase_items)
+                if not isinstance(res, dict) or not isinstance(res.get("items"), list):
+                    res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}"))
+            except Exception as error:  # noqa: BLE001
+                if is_auth_or_validation_error(error):
+                    raise
+                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/showcase?identity={ident}"))
             items = (res or {}).get("items") or []
-            lines = [f"{it['id']} · {it['title']} [{it.get('kind', 'file')}] — {it.get('summary') or it.get('preview') or ''}" for it in items] or ["(empty)"]
-            await self._view(views.tabs(f"Showcase · {ident}", [("works", lines)]))
+            lines = [
+                f"{it.get('item_id') or it.get('id')} · {it.get('title')} [{it.get('kind', 'artifact')}] — {it.get('summary') or it.get('preview') or ''}"
+                for it in items
+            ] or ["(empty)"]
+            await self._view(views.tabs("Showcase", [("works", lines)]))
 
         self.app.create_background_task(self._guarded(run))
 
     def do_feeds(self, words):
-        """/feeds [list | add <url> | poll | remove <id>]: manage world subscriptions."""
+        """/feeds [list | add <url> | poll [id] | remove <id>]: manage subscriptions via `/api/browser/subscriptions*`."""
         parts = str(words or "").strip().split()
         ident = (self.identity or {}).get("id") or "default"
 
         async def run():
             host = self._host()
+            app_client = AppClient(host)
             if parts and parts[0] == "add" and len(parts) >= 2:
                 url = parts[1]
-                title = " ".join(parts[2:])
-                res = await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "subscribe", "url": url, "title": title}))
-                sub = (res or {}).get("subscribed") or {}
-                self.note(f"Subscribed {sub.get('id', '')} {sub.get('title') or url}")
+                title = " ".join(parts[2:]) or None
+                try:
+                    res = await asyncio.to_thread(app_client.browser_subscribe, url, title=title)
+                    sub = (res or {}).get("subscription") or (res or {}).get("subscribed") or {}
+                except Exception as error:  # noqa: BLE001
+                    if is_auth_or_validation_error(error) or getattr(error, "status", None) != 404:
+                        raise
+                    res = await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "subscribe", "url": url, "title": title or ""}))
+                    sub = (res or {}).get("subscribed") or {}
+                self.note(f"Subscribed {sub.get('sub_id') or sub.get('id', '')} {sub.get('title') or url}")
                 return
             if parts and parts[0] == "remove" and len(parts) >= 2:
-                await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "unsubscribe", "id": parts[1]}))
+                try:
+                    await asyncio.to_thread(app_client.browser_unsubscribe, parts[1])
+                except Exception as error:  # noqa: BLE001
+                    if is_auth_or_validation_error(error) or getattr(error, "status", None) != 404:
+                        raise
+                    await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "unsubscribe", "id": parts[1]}))
                 self.note(f"Unsubscribed {parts[1]}")
                 return
             if parts and parts[0] == "poll":
                 fid = parts[1] if len(parts) >= 2 else None
-                res = await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "poll", **({"id": fid} if fid else {})}))
-                self.note(f"Poll complete: {int((res or {}).get('count') or 0)} new item(s)")
+                try:
+                    if fid:
+                        res = await asyncio.to_thread(app_client.browser_poll, fid)
+                        count = int((res or {}).get("new_count") or (res or {}).get("count") or 0)
+                    else:
+                        listed = await asyncio.to_thread(app_client.browser_subscriptions)
+                        subs = list((listed or {}).get("subscriptions") or (listed or {}).get("items") or [])
+                        count = 0
+                        for s in subs:
+                            sid = str(s.get("sub_id") or s.get("id") or "")
+                            if sid:
+                                r = await asyncio.to_thread(app_client.browser_poll, sid)
+                                count += int((r or {}).get("new_count") or (r or {}).get("count") or 0)
+                except Exception as error:  # noqa: BLE001
+                    if is_auth_or_validation_error(error) or getattr(error, "status", None) != 404:
+                        raise
+                    res = await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "poll", **({"id": fid} if fid else {})}))
+                    count = int((res or {}).get("count") or 0)
+                self.note(f"Poll complete: {count} new item(s)")
                 return
-            res = await asyncio.to_thread(lambda: host.get(f"/api/agent/feeds?identity={ident}"))
-            feeds = (res or {}).get("feeds") or []
-            items = (res or {}).get("items") or []
-            flines = [f"{f['id']} · {f.get('title') or f['url']} ({f.get('item_count', 0)} items) · {f['url']}" for f in feeds] or ["(empty)"]
-            ilines = [f"[{it.get('feed_title', '')}] {it.get('title', '')} — {it.get('link', '')}" for it in items[:25]] or ["(empty)"]
-            await self._view(views.tabs(f"Feeds · {ident}", [("feeds", flines), ("items", ilines)]))
+            try:
+                res = await asyncio.to_thread(app_client.browser_subscriptions)
+                if not isinstance(res, dict) or not isinstance(res.get("subscriptions") or res.get("items"), list):
+                    res = await asyncio.to_thread(lambda: host.get(f"/api/agent/feeds?identity={ident}"))
+            except Exception as error:  # noqa: BLE001
+                if is_auth_or_validation_error(error):
+                    raise
+                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/feeds?identity={ident}"))
+            feeds = (res or {}).get("subscriptions") or (res or {}).get("feeds") or (res or {}).get("items") or []
+            items = (res or {}).get("items") if "feeds" in (res or {}) else []
+            flines = [
+                f"{f.get('sub_id') or f.get('id')} · {f.get('title') or f.get('url')} ({f.get('item_count', len(f.get('items') or ()))} items) · {f.get('url')}"
+                for f in feeds
+            ] or ["(empty)"]
+            ilines = [f"[{it.get('feed_title', '')}] {it.get('title', '')} — {it.get('link') or it.get('url', '')}" for it in items[:25]] or ["(empty)"]
+            await self._view(views.tabs("Feeds", [("feeds", flines), ("items", ilines)]))
 
         self.app.create_background_task(self._guarded(run))

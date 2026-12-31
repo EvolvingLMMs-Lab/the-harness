@@ -579,6 +579,24 @@ class AgentChat:
             scope = raw_scope
         else:
             raise ValueError(f"unknown approval scope {remember!r}: use once, session, place, or always")
+        if str(req_id).startswith("apr_") and getattr(self, "host", None) is not None:
+            from ..host.app_client import AppClient
+            from ..host.client import is_auth_or_validation_error
+
+            try:
+                answer = AppClient(self.host).approval_decide(
+                    str(req_id),
+                    "approve" if accept else "deny",
+                    reason=reason or "",
+                    remember_scope=scope if scope in ("once", "session", "always") else None,
+                )
+                self.pending.pop(req_id, None)
+                return answer
+            except Exception as error:  # noqa: BLE001
+                if is_auth_or_validation_error(error):
+                    raise
+                if getattr(error, "status", None) not in (None, 404):
+                    raise
         answer = self.client.post("approvals", {"id": req_id, "accept": bool(accept), "reason": reason or "",
                                                 "scope": scope})
         self.pending.pop(req_id, None)
