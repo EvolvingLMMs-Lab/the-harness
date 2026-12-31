@@ -1530,8 +1530,8 @@ V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 10.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "local field changed -> inject location, local field, and trigger slice",
-        "when": {"fact": "trigger.kind", "is": "local_field_changed"},
+        "about": "local field or dynamics flip -> inject location, local field, and trigger slice",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
         "do": {"inject": {"key": "local_field", "bb_keys": ["location", "local_field", "trigger"]}},
     },
     {
@@ -1540,8 +1540,8 @@ V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 20.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "local field changed -> inject clock and quota snapshot",
-        "when": {"fact": "trigger.kind", "is": "local_field_changed"},
+        "about": "local field or dynamics flip -> inject clock and quota snapshot",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
         "do": {"inject": {"key": "host_metrics", "bb_keys": ["clock", "quota"]}},
     },
     {
@@ -1553,6 +1553,16 @@ V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "about": "local field or dynamics flip -> inject transparent dynamics snapshot",
         "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
         "do": {"inject": {"key": "dynamics", "bb_keys": ["dynamics"]}},
+    },
+    {
+        "name": "inject_world_overview",
+        "parent": "context_assembly",
+        "order": 40.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "local field or dynamics flip -> inject read-only agent profile and visible local object overview",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
+        "do": {"inject": {"key": "world_overview", "object_paths": ["/Agent", "/App"]}},
     },
     {
         "name": "dispatch",

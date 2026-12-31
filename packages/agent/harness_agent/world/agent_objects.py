@@ -23,7 +23,13 @@ from harness_agent.world.blackboard import (
     BLACKBOARD_OBJECT_NAME,
     build_blackboard_spec,
 )
-from harness_agent.world.errors import ContextSlotError, PathError, ProgramError, WorldError
+from harness_agent.world.errors import (
+    ContextSlotError,
+    PathError,
+    ProgramError,
+    QuotaExhaustedError,
+    WorldError,
+)
 from harness_agent.world.execution import ExecutionContext, ProgramHandler
 from harness_agent.world.memory_objects import (
     MEMORY_OBJECT_NAME,
@@ -105,6 +111,7 @@ def build_agent_specs(
     tree_permissions: PermissionPolicy | dict[str, Any] | None = None,
     blackboard_permissions: PermissionPolicy | dict[str, Any] | None = None,
     memory_permissions: PermissionPolicy | dict[str, Any] | None = None,
+    profile: Mapping[str, Any] | None = None,
 ) -> list[ObjectSpec]:
     """Build ObjectSpec declarations for /Agent, its Layer 4 sub-objects, and optional appearance."""
     policy = (
@@ -138,6 +145,8 @@ def build_agent_specs(
         "last_clock": None,
         "worn_accessories": [],
     }
+    if profile is not None:
+        agent_data["profile"] = copy.deepcopy(dict(profile))
     if clock_action is not None:
         agent_data["clock_action"] = copy.deepcopy(clock_action)
 
@@ -249,6 +258,35 @@ def _max_field_strength(local_field: Mapping[str, Any]) -> float:
     return peak
 
 
+def _truncate_receipt_value(value: Any, *, max_str: int = 8000, max_items: int = 50, depth: int = 0) -> Any:
+    """Keep multi-step tool return receipts bounded and JSON-safe."""
+    if depth >= 6:
+        return "..."
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) <= max_str:
+            return value
+        return value[:max_str] + f"...[truncated {len(value) - max_str} chars]"
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for idx, (k, v) in enumerate(value.items()):
+            if idx >= max_items:
+                out["_truncated_keys"] = len(value) - max_items
+                break
+            out[str(k)] = _truncate_receipt_value(v, max_str=max_str, max_items=max_items, depth=depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        items = [
+            _truncate_receipt_value(item, max_str=max_str, max_items=max_items, depth=depth + 1)
+            for item in value[:max_items]
+        ]
+        if len(value) > max_items:
+            items.append(f"...(+{len(value) - max_items} more)")
+        return items
+    return str(value)[:max_str]
+
+
 def build_agent_handlers(
     *,
     get_oracle_slots: Callable[[], OracleSlotManager | None] | None = None,
@@ -258,6 +296,7 @@ def build_agent_handlers(
     schedule_flip_timer: Callable[[float, Mapping[str, Any] | None], str] | None = None,
     cancel_flip_timer: Callable[[], bool] | None = None,
     get_world_state_version: Callable[[], int] | None = None,
+    max_oracle_steps: int = 1,
 ) -> dict[str, ProgramHandler]:
     """Build isolated handler functions for /Agent and its appearance components."""
     trace_lock = threading.RLock()
@@ -656,33 +695,147 @@ def build_agent_handlers(
         if not slot_id:
             raise ContextSlotError("唤醒模型 requires non-empty 'slot_id'", code="invalid_args")
         estimated_cost = float(args.get("estimated_cost", 0.0))
+        steps_limit = max(1, int(args.get("max_steps", max_oracle_steps)))
 
-        output, inv_rec = slots.invoke_slot(
-            slot_id,
-            holder_object_id=ctx.object_id,
-            wake_action_id=ctx.action_id,
-            estimated_cost=estimated_cost,
-        )
-
-        # Strictly bracket only ModelOutput.calls to evaluate clause 9.3 effective/redundant wake
-        # (never counting automatic trace logging written afterwards by agent_decide).
         tree = get_tree_handle() if get_tree_handle is not None else None
+
+        # Single-step mode (default=1) keeps exact existing semantics and error propagation.
+        if steps_limit == 1:
+            output, inv_rec = slots.invoke_slot(
+                slot_id,
+                holder_object_id=ctx.object_id,
+                wake_action_id=ctx.action_id,
+                estimated_cost=estimated_cost,
+                clear_after=True,
+            )
+
+            # Strictly bracket only ModelOutput.calls to evaluate clause 9.3 effective/redundant wake
+            # (never counting automatic trace logging written afterwards by agent_decide).
+            ver_before = get_world_state_version() if get_world_state_version is not None else None
+            head_before = str(tree.git_status().get("head") or "") if tree is not None else ""
+
+            # Every ModelOutput.call takes effect strictly via world path calls & object permissions (clause 7.3).
+            call_results: list[dict[str, Any]] = []
+            for mcall in output.calls:
+                res = ctx.call(mcall.path, mcall.program_name, copy.deepcopy(mcall.args))
+                call_results.append(
+                    {
+                        "path": mcall.path,
+                        "program_name": mcall.program_name,
+                        "result": res,
+                    }
+                )
+
+            if not output.calls:
+                substantive_world_change = False
+                tree_evolved_by_oracle = False
+            else:
+                ver_after = get_world_state_version() if get_world_state_version is not None else None
+                head_after = str(tree.git_status().get("head") or "") if tree is not None else ""
+                substantive_world_change = (
+                    ver_before is not None and ver_after is not None and ver_after > ver_before
+                )
+                tree_evolved_by_oracle = bool(tree is not None and head_after != head_before)
+
+            wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
+
+            return {
+                "invocation_id": inv_rec.invocation_id,
+                "slot_id": slot_id,
+                "text": output.text,
+                "usage": dict(output.usage),
+                "metadata": copy.deepcopy(output.metadata),
+                "calls": call_results,
+                "cleared_after": inv_rec.cleared_after,
+                "substantive_world_change": substantive_world_change,
+                "tree_evolved_by_oracle": tree_evolved_by_oracle,
+                "wake_effective": wake_effective,
+            }
+
+        # Controlled multi-step receipt loop within the same independent wake slot.
+        # Outer try...finally guarantees the slot is unconditionally cleared on exit.
         ver_before = get_world_state_version() if get_world_state_version is not None else None
         head_before = str(tree.git_status().get("head") or "") if tree is not None else ""
 
-        # Every ModelOutput.call takes effect strictly via world path calls & object permissions (clause 7.3).
-        call_results: list[dict[str, Any]] = []
-        for mcall in output.calls:
-            res = ctx.call(mcall.path, mcall.program_name, copy.deepcopy(mcall.args))
-            call_results.append(
-                {
-                    "path": mcall.path,
-                    "program_name": mcall.program_name,
-                    "result": res,
-                }
-            )
+        invocation_ids: list[str] = []
+        all_call_results: list[dict[str, Any]] = []
+        step_texts: list[str] = []
+        total_usage: dict[str, float] = {}
+        last_metadata: dict[str, Any] = {}
+        total_calls_executed = 0
+        quota_stopped = False
 
-        if not output.calls:
+        try:
+            for step_idx in range(1, steps_limit + 1):
+                clear_now = step_idx >= steps_limit
+                try:
+                    output, inv_rec = slots.invoke_slot(
+                        slot_id,
+                        holder_object_id=ctx.object_id,
+                        wake_action_id=ctx.action_id,
+                        estimated_cost=estimated_cost,
+                        clear_after=clear_now,
+                    )
+                except QuotaExhaustedError:
+                    if step_idx == 1:
+                        raise
+                    quota_stopped = True
+                    break
+
+                invocation_ids.append(inv_rec.invocation_id)
+                if output.text:
+                    step_texts.append(output.text)
+                for ukey, uval in output.usage.items():
+                    total_usage[ukey] = total_usage.get(ukey, 0.0) + float(uval)
+                last_metadata = copy.deepcopy(output.metadata)
+
+                step_results: list[dict[str, Any]] = []
+                for mcall in output.calls:
+                    total_calls_executed += 1
+                    try:
+                        res = ctx.call(mcall.path, mcall.program_name, copy.deepcopy(mcall.args))
+                        item_rec: dict[str, Any] = {
+                            "step": step_idx,
+                            "path": mcall.path,
+                            "program_name": mcall.program_name,
+                            "args": copy.deepcopy(mcall.args),
+                            "ok": True,
+                            "result": res,
+                        }
+                    except WorldError as exc:
+                        item_rec = {
+                            "step": step_idx,
+                            "path": mcall.path,
+                            "program_name": mcall.program_name,
+                            "args": copy.deepcopy(mcall.args),
+                            "ok": False,
+                            "error": exc.to_dict(),
+                        }
+                    step_results.append(item_rec)
+                    all_call_results.append(item_rec)
+
+                wants_continue = bool(output.metadata.get("continue", False))
+                if not wants_continue or not output.calls or step_idx >= steps_limit:
+                    break
+
+                # Write bounded step receipt through /Agent:写入上下文 for verifiable action_id provenance.
+                ctx.call(
+                    "/Agent",
+                    "写入上下文",
+                    {
+                        "slot_id": slot_id,
+                        "key": f"step_{step_idx}_results",
+                        "content": {
+                            "step": step_idx,
+                            "thought": output.text,
+                            "results": _truncate_receipt_value(step_results),
+                        },
+                    },
+                )
+        finally:
+            slots.clear_slot(slot_id, holder_object_id=ctx.object_id)
+
+        if total_calls_executed == 0:
             substantive_world_change = False
             tree_evolved_by_oracle = False
         else:
@@ -694,15 +847,19 @@ def build_agent_handlers(
             tree_evolved_by_oracle = bool(tree is not None and head_after != head_before)
 
         wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
+        if quota_stopped:
+            last_metadata["quota_stopped"] = True
 
         return {
-            "invocation_id": inv_rec.invocation_id,
+            "invocation_id": invocation_ids[-1] if invocation_ids else "",
+            "invocation_ids": invocation_ids,
+            "steps_executed": len(invocation_ids),
             "slot_id": slot_id,
-            "text": output.text,
-            "usage": dict(output.usage),
-            "metadata": copy.deepcopy(output.metadata),
-            "calls": call_results,
-            "cleared_after": inv_rec.cleared_after,
+            "text": "\n".join(step_texts),
+            "usage": total_usage,
+            "metadata": last_metadata,
+            "calls": all_call_results,
+            "cleared_after": True,
             "substantive_world_change": substantive_world_change,
             "tree_evolved_by_oracle": tree_evolved_by_oracle,
             "wake_effective": wake_effective,

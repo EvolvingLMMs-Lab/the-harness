@@ -46,6 +46,14 @@ from harness_agent.world.blackboard import (
     build_blackboard_spec,
 )
 from harness_agent.world.clock import WorldClock
+from harness_agent.world.codex_backend import (
+    NEUTRAL_PROTOCOL_PROMPT,
+    WORLD_CALL_OUTPUT_SCHEMA,
+    CodexSubscriptionBackend,
+    StructuredChatModelBackend,
+    format_neutral_prompt,
+    parse_structured_model_response,
+)
 from harness_agent.world.errors import (
     AppDisconnectedError,
     ApprovalRequiredError,
@@ -172,6 +180,12 @@ __all__ = [
     "ModelBackend",
     "ChatModelBackend",
     "ExternalAgentBackend",
+    "CodexSubscriptionBackend",
+    "StructuredChatModelBackend",
+    "WORLD_CALL_OUTPUT_SCHEMA",
+    "NEUTRAL_PROTOCOL_PROMPT",
+    "format_neutral_prompt",
+    "parse_structured_model_response",
     "WorldModel",
     "ContextEntry",
     "ContextSlot",

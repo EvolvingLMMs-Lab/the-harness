@@ -219,8 +219,14 @@ class OracleSlotManager:
         holder_object_id: str,
         wake_action_id: str,
         estimated_cost: float = 0.0,
+        clear_after: bool = True,
     ) -> tuple[ModelOutput, OracleInvocationRecord]:
-        """Invoke WorldModel on the explicit entries in slot_id and unconditionally clear it."""
+        """Invoke WorldModel on the explicit entries in slot_id and clear it when clear_after=True.
+
+        When clear_after=False (controlled multi-step receipt loop within a single wake),
+        the slot returns to state 'open' ONLY if model execution succeeded; any failure,
+        cancellation, or quota exhaustion still clears the slot unconditionally.
+        """
         if not isinstance(wake_action_id, str) or not wake_action_id.strip():
             raise ContextSlotError("wake_action_id must be a non-empty string", code="missing_provenance")
 
@@ -272,11 +278,17 @@ class OracleSlotManager:
             err_text = f"{type(exc).__name__}: {exc}"
             raise
         finally:
+            should_clear = bool(clear_after) or status != "ok"
             with self._lock:
-                removed = self._slots.pop(slot_id, None)
-                if removed is not None:
-                    removed.entries.clear()
-                    removed.state = "cleared"
+                if should_clear:
+                    removed = self._slots.pop(slot_id, None)
+                    if removed is not None:
+                        removed.entries.clear()
+                        removed.state = "cleared"
+                else:
+                    existing = self._slots.get(slot_id)
+                    if existing is not None:
+                        existing.state = "open"
                 record = OracleInvocationRecord(
                     invocation_id=inv_id,
                     slot_id=slot_id,
@@ -284,7 +296,7 @@ class OracleSlotManager:
                     wake_action_id=wake_action_id.strip(),
                     entries=snapshot_entries,
                     status=status,
-                    cleared_after=True,
+                    cleared_after=should_clear,
                     output_text=output.text if output is not None else "",
                     output_calls=tuple(c.to_dict() for c in output.calls) if output is not None else (),
                     error=err_text,
