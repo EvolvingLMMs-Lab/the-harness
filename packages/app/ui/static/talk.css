@@ -163,7 +163,7 @@
 .th-dialog .ra-search { flex:none; margin:12px 0 8px; }
 .th-kinds { flex:none; display:flex; gap:4px; border-bottom:1px solid var(--line-soft); }
 .th-kinds button { padding:6px 10px 8px; font-size:var(--fs-13); color:var(--ar-muted); border-bottom:2px solid transparent; margin-bottom:-1px; }
-.th-kinds button[aria-selected=true] { color:var(--ar-accent); border-color:var(--ar-accent); }
+.th-kinds button[aria-selected="true"],.th-kinds button.is-active { color:var(--ar-accent); border-bottom-color:var(--ar-accent); }
 .th-list { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding-top:6px; outline:0; }
 .th-list:not(.th-grid)>button { display:flex; gap:10px; width:100%; padding:8px; text-align:left; border-radius:var(--r-md); font-size:var(--fs-13); }
 .th-list>button:is(:hover,:focus-visible) { background:var(--ar-raise); }

@@ -73,7 +73,7 @@ export function historyDialog({ kind = 'all', load, search, row, picture, onPick
 
     const d = dialog(`<header class="dlg-head"><h5>${title}</h5><button type="button" class="pg-ic" data-dismiss aria-label="${close}">${icon('close')}</button></header>
         <label class="ra-search">${icon('search', 14)}<input type="search" autocomplete="off" placeholder="${placeholder}" aria-label="${placeholder}"></label>
-        <div class="th-kinds" role="tablist">${kinds.map(k => `<button type="button" role="tab" data-kind="${k[0]}" aria-selected="${k[0] === kind}">${tt(k[1], k[2])}</button>`).join('')}</div>
+        <div class="th-kinds" role="tablist">${kinds.map(k => `<button type="button" role="tab" data-kind="${k[0]}" class="${k[0] === kind ? 'is-active' : ''}" aria-selected="${k[0] === kind}">${tt(k[1], k[2])}</button>`).join('')}</div>
         <div class="th-list" tabindex="-1"><div class="ra-none">${tt('加载中…', 'Loading…')}</div></div>`,
     { onClose: () => { if (debounceTimer) clearTimeout(debounceTimer) } })
     d.classList.add('has-head', 'th-dialog')
@@ -159,7 +159,11 @@ export function historyDialog({ kind = 'all', load, search, row, picture, onPick
         const next = e.target.closest('[data-kind]')?.dataset.kind
         if (!next) return
         kind = normalizeKind(next)
-        for (const b of d.querySelectorAll('[data-kind]')) b.setAttribute('aria-selected', b.dataset.kind === kind)
+        for (const b of d.querySelectorAll('[data-kind]')) {
+            const on = b.dataset.kind === kind
+            b.setAttribute('aria-selected', String(on))
+            b.classList.toggle('is-active', on)
+        }
         if (search) {
             if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null }
             runServerSearch({ append: false })

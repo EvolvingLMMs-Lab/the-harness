@@ -46,7 +46,7 @@ function downloadUrl(url, filename = 'file') {
 
 function stickerUrlOf(m, t) {
     if (!m || m.recalled || m.kind === 'recalled') return ''
-    if (m.kind === 'sticker' && m.sticker_id && /^[a-z0-9_-]+$/i.test(m.sticker_id)) {
+    if (m.kind === 'sticker' && m.sticker_id && STICKER_IDS.has(m.sticker_id)) {
         return `/static/app/stickers/${m.sticker_id}.webp`
     }
     if (isSticker(m.files?.[0]) && m.files.length === 1 && !m.text) {
