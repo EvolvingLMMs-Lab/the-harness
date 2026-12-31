@@ -335,9 +335,12 @@ export function projectServerThread(row, { existing, draft, nameOf, myId = '', t
     const preview = formatLastMessagePreview(lastMessage, { nameOf, isGroup: group, myId, tt })
     const markedUnread = Boolean(row?.marked_unread)
     const mentionMe = Boolean(row?.mention_me)
-    const members = existing?.members?.length && group && existing.legacyRoomId
-        ? existing.members
-        : memberIds.map(id => ({ id, name: (typeof nameOf === 'function' ? nameOf(id) : '') || id }))
+    const existingById = new Map((existing?.members || []).filter(m => m?.id).map(m => [m.id, m]))
+    const members = memberIds.map(id => {
+        const prev = existingById.get(id)
+        const resolvedName = (typeof nameOf === 'function' ? nameOf(id) : '') || prev?.name || id
+        return { ...(prev || {}), id, name: resolvedName }
+    })
 
     return {
         ...(existing || {}),
@@ -350,6 +353,7 @@ export function projectServerThread(row, { existing, draft, nameOf, myId = '', t
         title: rawTitle,
         peerId,
         creatorId: String(row?.creator_id || ''),
+        canManage: Boolean(row?.can_manage),
         legacyPartnerId,
         legacyChatId,
         legacyRoomId,
@@ -381,6 +385,27 @@ export function projectServerThread(row, { existing, draft, nameOf, myId = '', t
     }
 }
 
+export function normalizeTalkAttachment(f) {
+    if (!f || typeof f !== 'object') return null
+    const id = f.id || f.attachment_id || ''
+    const url = f.url || ''
+    if (!id && !url) return null
+    const name = String(f.name || f.filename || f.file_name || id || 'file')
+    const mime = String(f.mime || f.type || '')
+    const size = Number(f.size ?? f.size_bytes ?? 0)
+    return {
+        ...(id ? { id: String(id) } : {}),
+        ...(url ? { url: String(url) } : {}),
+        name,
+        filename: String(f.filename || f.file_name || name),
+        type: mime,
+        mime,
+        size: Number.isFinite(size) ? size : 0,
+        size_bytes: Number.isFinite(size) ? size : 0,
+        ...(f.local_path ? { local_path: String(f.local_path) } : {}),
+    }
+}
+
 export function normalizeTalkReactions(raw) {
     if (Array.isArray(raw)) return raw
     if (!raw || typeof raw !== 'object') return []
@@ -394,6 +419,166 @@ export function normalizeTalkReactions(raw) {
     return out
 }
 
+export function groupTalkReactions(raw, myId = '') {
+    const list = normalizeTalkReactions(raw)
+    const groups = new Map()
+    for (const r of list) {
+        const token = String(r?.reaction || '').trim()
+        const sender = String(r?.sender || '').trim()
+        if (!token || !sender) continue
+        if (!groups.has(token)) groups.set(token, new Set())
+        groups.get(token).add(sender)
+    }
+    const selfKey = myId || 'owner'
+    return Array.from(groups, ([reaction, sendersSet]) => ({
+        reaction,
+        count: sendersSet.size,
+        mine: sendersSet.has(selfKey),
+        senders: [...sendersSet],
+    }))
+}
+
+export function talkMentionCandidates(members = [], myId = '', query = '', { tt = DEFAULT_TT } = {}) {
+    const q = String(query || '').trim().toLowerCase()
+    const out = []
+    const seen = new Set()
+    const pushItem = (item) => {
+        const key = String(item.id || '').toLowerCase()
+        if (!key || seen.has(key)) return
+        seen.add(key)
+        const matches = !q
+            || key.includes(q)
+            || String(item.name || '').toLowerCase().includes(q)
+            || String(item.label || '').toLowerCase().includes(q)
+        if (matches) out.push(item)
+    }
+    pushItem({
+        id: 'all',
+        name: 'all',
+        label: tt('所有人', 'Everyone'),
+        isAll: true,
+    })
+    for (const raw of members || []) {
+        const id = typeof raw === 'string' ? raw : String(raw?.id || '').trim()
+        if (!id || (myId && id === myId)) continue
+        const name = typeof raw === 'string' ? id : String(raw?.name || id)
+        pushItem({ id, name, label: name || id, isAll: false })
+    }
+    return out
+}
+
+const MENTION_TOKEN_RE = /(?:^|[\s(\[「（，、。！？:：])@([A-Za-z0-9_\-\u4e00-\u9fff]+)/g
+
+export function extractMentions(text, memberIds = [], myId = '') {
+    const str = String(text || '')
+    if (!str) return []
+    const allowed = new Set((memberIds || []).map(String).filter(id => id && id !== myId))
+    const mentioned = new Set()
+    let m
+    MENTION_TOKEN_RE.lastIndex = 0
+    while ((m = MENTION_TOKEN_RE.exec(str)) !== null) {
+        const handle = m[1]
+        if (!handle) continue
+        if (handle.toLowerCase() === 'all' || handle === '所有人') {
+            for (const id of allowed) mentioned.add(id)
+        } else if (allowed.has(handle)) {
+            mentioned.add(handle)
+        }
+    }
+    return [...mentioned]
+}
+
+export function resolveUnreadDivider(messages = [], { lastReadSeq = 0, lastReadMsgId = null, startCount = 0 } = {}) {
+    const count = Number(startCount || 0)
+    if (count <= 0 || !Array.isArray(messages) || !messages.length) return null
+    if (lastReadMsgId) {
+        const idx = messages.findIndex(m => m && m.id === lastReadMsgId)
+        if (idx >= 0) {
+            const firstAfter = messages.slice(idx + 1).find(m => m && !m.mine)
+            if (firstAfter) return firstAfter.id
+        }
+    }
+    const seq = Number(lastReadSeq || 0)
+    if (seq > 0) {
+        const firstBySeq = messages.find(m => m && !m.mine && Number(m.seq || 0) > seq)
+        if (firstBySeq) return firstBySeq.id
+    }
+    const others = messages.filter(m => m && !m.mine)
+    if (!others.length) return null
+    return others[Math.max(0, others.length - count)]?.id || null
+}
+
+const PAT_RE = /^(\S+)\s+patted\s+(\S+)$/i
+const GROUP_CREATED_RE = /^Group created:\s*(.+)$/i
+
+export function formatSystemMessage(m, { nameOf, isMe, tt = DEFAULT_TT } = {}) {
+    const text = String(m?.text || '').trim()
+    const resolveName = (id) => (typeof nameOf === 'function' ? nameOf(id) : id) || id
+    const checkMe = (id) => (typeof isMe === 'function' ? Boolean(isMe(id)) : false)
+
+    const pat = text.match(PAT_RE)
+    if (pat) {
+        const [, actor, target] = pat
+        const actorMe = checkMe(actor)
+        const targetMe = checkMe(target)
+        if (actorMe && targetMe) return tt('你拍了拍自己', 'You patted yourself')
+        if (actorMe) return tt(`你拍了拍 ${resolveName(target)}`, `You patted ${resolveName(target)}`)
+        if (targetMe) return tt(`${resolveName(actor)} 拍了拍你`, `${resolveName(actor)} patted you`)
+        return tt(`${resolveName(actor)} 拍了拍 ${resolveName(target)}`, `${resolveName(actor)} patted ${resolveName(target)}`)
+    }
+    const created = text.match(GROUP_CREATED_RE)
+    if (created) {
+        const title = created[1].trim()
+        return tt(`群聊「${title}」已创建`, `Group "${title}" created`)
+    }
+    if (WAVE_TEXTS.has(text)) {
+        const sender = String(m?.sender_id ?? m?.sender ?? '')
+        if (m?.mine || checkMe(sender)) return tt('你拍了拍对方', 'You waved')
+        return tt(`${resolveName(sender)} 拍了拍你`, `${resolveName(sender)} waved to you`)
+    }
+    return text
+}
+
+export function collectThreadImages(messages = [], ctx = {}, resolveUrl = null) {
+    const out = []
+    for (const m of messages || []) {
+        if (!m || m.recalled || m.kind === 'recalled' || m.kind === 'sticker') continue
+        const files = Array.isArray(m.files) ? m.files : Array.isArray(m.attachments) ? m.attachments : []
+        for (const raw of files) {
+            const f = normalizeTalkAttachment(raw)
+            if (!f || isStickerAttachment(f) || !isImageAttachmentMeta(f)) continue
+            const url = typeof resolveUrl === 'function'
+                ? resolveUrl(f, ctx)
+                : (f.url || (f.id ? `/api/app/attachments/${encodeURIComponent(f.id)}` : ''))
+            if (!url) continue
+            out.push({
+                id: f.id || '',
+                msgId: m.id,
+                name: f.name,
+                url,
+                size: f.size,
+                mime: f.mime,
+            })
+        }
+    }
+    return out
+}
+
+export function resolveTaskRefTarget(m, thread = null) {
+    const ref = m?.task_ref || m?.task
+    if (!ref || typeof ref !== 'object') return null
+    const fallbackAgent = thread && !thread.group
+        ? (thread.peerId || thread.legacyPartnerId || thread.id || '')
+        : (m?.sender_id || m?.sender || '')
+    const agentId = String(ref.agent_id || ref.partner_id || ref.identity || fallbackAgent || '').trim()
+    if (!agentId) return null
+    const workChat = String(
+        ref.work_chat || ref.chat_id || ref.chat || (thread && !thread.group ? (thread.chat || 'main') : 'main')
+    ).trim() || 'main'
+    const label = String(ref.label || ref.title || m?.text || '').trim()
+    return { agentId, workChat, label }
+}
+
 export function projectTalkMessages(items, { myId = '', tt = DEFAULT_TT } = {}) {
     const out = []
     for (const m of items || []) {
@@ -403,15 +588,9 @@ export function projectTalkMessages(items, { myId = '', tt = DEFAULT_TT } = {}) 
         const senderId = String(m.sender_id || m.sender || '')
         const mine = myId ? senderId === myId : senderId === 'owner'
         const recalled = Boolean(m.recalled || m.kind === 'recalled')
-        const files = Array.isArray(m.attachments)
-            ? m.attachments.filter(f => f && (f.id || f.attachment_id)).map(f => ({
-                id: f.id || f.attachment_id,
-                name: f.name || f.file_name || f.id || f.attachment_id,
-                type: f.type || f.mime || '',
-                mime: f.mime || f.type || '',
-                size: f.size || 0,
-            }))
-            : []
+        const rawAtts = Array.isArray(m.attachments) ? m.attachments : Array.isArray(m.files) ? m.files : []
+        const files = recalled ? [] : rawAtts.map(normalizeTalkAttachment).filter(Boolean)
+        const taskRef = recalled ? undefined : (m.task_ref || m.task || undefined)
         out.push({
             id,
             message_id: id,
@@ -424,10 +603,13 @@ export function projectTalkMessages(items, { myId = '', tt = DEFAULT_TT } = {}) 
             recalled,
             legacy: Boolean(m.legacy),
             text: recalled ? tt('已撤回一条消息', 'Recalled a message') : String(m.text || ''),
+            sticker_id: recalled ? null : (m.sticker_id ? String(m.sticker_id) : null),
+            delivery_priority: String(m.delivery_priority || 'normal'),
             reply_to: m.reply_to_id || undefined,
             mentions: Array.isArray(m.mentions) ? m.mentions : [],
             files,
-            task: m.task_ref || undefined,
+            task: taskRef,
+            task_ref: taskRef,
             reactions: normalizeTalkReactions(m.reactions),
         })
     }

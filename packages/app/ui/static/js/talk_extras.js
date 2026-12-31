@@ -5,7 +5,7 @@ import { icon } from './icons.js'
 
 const EMOJI = ['😀','😄','😅','🥹','🤔','😮','🥳','🤗','👍','🙏','👏','🙌','🎉','🍀','✨','❤️','☕','🌙']
 export const REACTIONS = ['👍','❤️','😂','😮','🎉']
-const STICKERS = [
+export const STICKERS = [
     ['aqing_ok','好的','OK'], ['aqing_tea','喝茶','Tea'], ['mika_sparkle','开心','Yay'],
     ['mika_sleepy','困了','Sleepy'], ['mika_coffee_oops','洒了','Oops'], ['bloo_hug','抱抱','Hug'],
     ['mochi_pat','贴贴','Pat'], ['neon_peek','偷看','Peek'], ['neon_ship','完成','Done'],
@@ -70,7 +70,7 @@ export const mergedText = (messages, nameOf) => messages.map(m =>
     `${nameOf(m)}: ${m.text || (m.files || []).map(f => `[${f.name}]`).join(' ')}`.trim()).join('\n')
 
 // Where to, a note, and one by one or as one message. Resolves to {targets, note, merged} or null.
-export function forwardDialog({ threads, count, picture, textOnly }) {
+export function forwardDialog({ threads, count, picture, textOnly = false }) {
     return new Promise(done => {
         let answer = null, merged = false
         const chosen = new Set()

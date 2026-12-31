@@ -190,7 +190,13 @@ export function renderAttachments(items, mode = 'message', ctx = {}) {
         const f = typeof raw === 'string' ? { name: raw } : (raw || {})
         const img = isImageAttachment(f)
         const url = attachmentUrl(f, ctx)
-        const entry = { name: f.name || (img ? 'image' : 'file'), url, size: f.size, mime: f.mime || f.type || '' }
+        const entry = {
+            name: f.name || (img ? 'image' : 'file'),
+            url,
+            size: f.size,
+            mime: f.mime || f.type || '',
+            ...(f.local_path ? { local_path: f.local_path } : {}),
+        }
         if (img) {
             images.push(entry)
         } else {
@@ -245,7 +251,15 @@ export function clampLightboxZoom(z) {
     return Math.round(Math.max(LB_ZOOM_MIN, Math.min(LB_ZOOM_MAX, n)) * 100) / 100
 }
 
+export function stepLightboxRotation(deg, delta = 90) {
+    const n = Number(deg)
+    const base = Number.isFinite(n) ? n : 0
+    const step = Number.isFinite(Number(delta)) ? Number(delta) : 90
+    return (((base + step) % 360) + 360) % 360
+}
+
 let dlg = null
+let urlDlg = null
 let lbItems = []
 let lbIndex = 0
 let lbRenderSeq = 0
@@ -253,6 +267,7 @@ let lbRawMode = false
 let lbCurrentText = null
 let lbCurrentImageUrl = ''
 let lbZoom = 1
+let lbRotation = 0
 let lbPanX = 0
 let lbPanY = 0
 let lbDragging = false
@@ -279,9 +294,9 @@ function applyImageTransform() {
     const inBtn = dlg.querySelector('.lb-zoom-in')
     if (lbZoom <= 1) { lbPanX = 0; lbPanY = 0 }
     if (img) {
-        img.style.transform = lbZoom === 1 && lbPanX === 0 && lbPanY === 0
+        img.style.transform = lbZoom === 1 && lbPanX === 0 && lbPanY === 0 && lbRotation === 0
             ? ''
-            : `translate(${lbPanX}px, ${lbPanY}px) scale(${lbZoom})`
+            : `translate(${lbPanX}px, ${lbPanY}px) scale(${lbZoom}) rotate(${lbRotation}deg)`
         img.classList.toggle('is-zoomed', lbZoom > 1)
         img.classList.toggle('is-dragging', lbDragging)
     }
@@ -295,8 +310,14 @@ function setLightboxZoom(next) {
     applyImageTransform()
 }
 
+function rotateLightbox(delta = 90) {
+    lbRotation = stepLightboxRotation(lbRotation, delta)
+    applyImageTransform()
+}
+
 function resetLightboxZoom() {
     lbZoom = 1
+    lbRotation = 0
     lbPanX = 0
     lbPanY = 0
     lbDragging = false
@@ -304,6 +325,11 @@ function resetLightboxZoom() {
 }
 
 export function closeLightbox() {
+    if (urlDlg && urlDlg.open) {
+        if (menuOpen()) { closeMenu(true); return true }
+        urlDlg.close()
+        return true
+    }
     if (!dlg || !dlg.open) return false
     if (menuOpen()) { closeMenu(true); return true }
     dlg.close()
@@ -350,6 +376,8 @@ function ensureLightbox() {
                 <button type="button" class="lb-zbtn lb-zoom-out" aria-label="${esc(tt('缩小', 'Zoom out'))}">${icon('minus', 14)}</button>
                 <button type="button" class="lb-zbtn lb-zoom-pct" aria-label="${esc(tt('重置缩放', 'Reset zoom'))}">100%</button>
                 <button type="button" class="lb-zbtn lb-zoom-in" aria-label="${esc(tt('放大', 'Zoom in'))}">${icon('plus', 14)}</button>
+                <button type="button" class="lb-zbtn lb-rotate-left" aria-label="${esc(tt('逆时针旋转 90°', 'Rotate left 90°'))}" title="${esc(tt('逆时针旋转 90°', 'Rotate left 90°'))}">${icon('rotateLeft', 14)}</button>
+                <button type="button" class="lb-zbtn lb-rotate-right" aria-label="${esc(tt('顺时针旋转 90°', 'Rotate right 90°'))}" title="${esc(tt('顺时针旋转 90° (R)', 'Rotate right 90° (R)'))}">${icon('rotateRight', 14)}</button>
             </div>
         </div>
     </div>`
@@ -367,6 +395,8 @@ function ensureLightbox() {
         if (e.target.closest('.lb-zoom-out')) { setLightboxZoom(lbZoom - LB_ZOOM_STEP); return }
         if (e.target.closest('.lb-zoom-in')) { setLightboxZoom(lbZoom + LB_ZOOM_STEP); return }
         if (e.target.closest('.lb-zoom-pct')) { resetLightboxZoom(); return }
+        if (e.target.closest('.lb-rotate-left')) { rotateLightbox(-90); return }
+        if (e.target.closest('.lb-rotate-right')) { rotateLightbox(90); return }
         if (e.target.closest('.lb-copy')) {
             if (lbCurrentImageUrl) copyImage(lbCurrentImageUrl)
             else if (lbCurrentText !== null) copy(lbCurrentText, tt('已复制文件内容', 'File content copied'))
@@ -438,6 +468,7 @@ function ensureLightbox() {
         else if (dlg.classList.contains('is-image') && (e.key === '+' || e.key === '=')) { e.preventDefault(); setLightboxZoom(lbZoom + LB_ZOOM_STEP) }
         else if (dlg.classList.contains('is-image') && e.key === '-') { e.preventDefault(); setLightboxZoom(lbZoom - LB_ZOOM_STEP) }
         else if (dlg.classList.contains('is-image') && e.key === '0') { e.preventDefault(); resetLightboxZoom() }
+        else if (dlg.classList.contains('is-image') && (e.key === 'r' || e.key === 'R')) { e.preventDefault(); rotateLightbox(e.shiftKey ? -90 : 90) }
     })
     document.body.appendChild(dlg)
     return dlg
@@ -670,10 +701,64 @@ export function openAttachmentPreview(items, index = 0) {
 export const openLightbox = openAttachmentPreview
 
 export function openLightboxFromButton(btn) {
-    const group = btn && btn.closest('[data-lightbox-group]')
+    if (!btn) return
+    const customOpener = typeof btn.closest === 'function' ? btn.closest('.msg-main-wrap')?._tkOpenImage : null
+    if (typeof customOpener === 'function' && btn.dataset?.act === 'att-lightbox') {
+        customOpener(btn)
+        return
+    }
+    const group = btn.closest('[data-lightbox-group]')
     if (!group) return
     try {
         const items = JSON.parse(group.dataset.lightboxGroup || '[]')
         openAttachmentPreview(items, Number(btn.dataset.idx || 0))
     } catch { /* ignore */ }
+}
+
+export function openUrlPreview(rawUrl) {
+    if (!rawUrl || typeof document === 'undefined') return
+    let safeUrl = ''
+    try {
+        const u = new URL(String(rawUrl), typeof location !== 'undefined' ? location.href : 'http://localhost/')
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return
+        safeUrl = u.href
+    } catch { return }
+
+    if (!urlDlg) {
+        urlDlg = document.createElement('dialog')
+        urlDlg.className = 'att-lightbox lb-url-preview'
+        urlDlg.setAttribute('aria-label', tt('内置预览', 'In-app preview'))
+        urlDlg.addEventListener('click', (e) => {
+            if (e.target === urlDlg || e.target.closest('.lb-close')) { urlDlg.close(); return }
+            if (e.target.closest('.lb-url-copy')) {
+                const href = urlDlg.dataset.url || ''
+                if (href) copy(href, tt('链接已复制', 'Link copied'))
+            }
+        })
+        urlDlg.addEventListener('cancel', (e) => {
+            e.preventDefault()
+            if (closeMenu(true)) return
+            urlDlg.close()
+        })
+        urlDlg.addEventListener('close', () => {
+            const view = urlDlg.querySelector('.lb-view')
+            if (view) view.innerHTML = ''
+        })
+    }
+    if (!urlDlg.isConnected) document.body.appendChild(urlDlg)
+    urlDlg.dataset.url = safeUrl
+    urlDlg.innerHTML = `<div class="lb-frame is-doc">
+        <div class="lb-head">
+            <span class="lb-title" title="${esc(safeUrl)}">${esc(safeUrl)}</span>
+            <button type="button" class="lb-act lb-url-copy">${icon('copy', 13)}<span>${esc(tt('复制链接', 'Copy link'))}</span></button>
+            <a class="lb-act lb-url-ext" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${icon('external', 13)}<span>${esc(tt('在系统浏览器打开', 'Open in system browser'))}</span></a>
+            <button type="button" class="pg-ic lb-close" aria-label="${esc(tt('关闭', 'Close'))}">${icon('close', 15)}</button>
+        </div>
+        <div class="lb-stage">
+            <div class="lb-view">
+                <iframe class="lb-pdf" sandbox="allow-scripts allow-same-origin allow-forms" referrerpolicy="no-referrer" src="${esc(safeUrl)}" title="${esc(safeUrl)}"></iframe>
+            </div>
+        </div>
+    </div>`
+    if (!urlDlg.open) urlDlg.showModal()
 }

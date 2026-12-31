@@ -72,7 +72,7 @@
 .tk-bubble { overflow-wrap:anywhere; line-height:1.6; user-select:text; }
 .tk-bubble:not(.md) { white-space:pre-wrap; }
 .tk-bubble.md>:not(:last-child) { margin-bottom:6px; }
-.tk-sticker { width:128px; height:128px; object-fit:contain; }
+.tk-sticker { max-width:120px; max-height:120px; width:auto; height:auto; object-fit:contain; border:0; background:transparent; display:block; cursor:pointer; }
 .tk-reactions { display:flex; flex-wrap:wrap; gap:4px; }
 .tk-mine .tk-bubble { background:var(--ar-raise); border-color:color-mix(in srgb,var(--ar-accent) 47%,transparent); }
 .tk-content .cm-mention { color:var(--ar-accent); }
@@ -87,6 +87,10 @@
 .msg-main-wrap button.tk-end:hover { color:var(--ar-fg); }
 .msg-main-wrap button.tk-end.tk-new { padding:0 13px 0 10px; color:var(--ar-accent); }
 .msg-main-wrap [data-tk=retry] { color:var(--tk-hot)!important; }
+.tk-sleep-bar { flex:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 16px; border-top:1px solid var(--tk-edge); background:var(--ar-surface); color:var(--ar-muted); font-size:var(--fs-12); }
+.tk-sleep-bar>span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.msg-main-wrap .tk-sleep-bar button[data-tk=wake] { flex:none; padding:3px 10px; border:1px solid var(--tk-edge); border-radius:var(--r-sm); background:var(--ar-raise); color:var(--ar-fg); font-size:var(--fs-12); }
+.msg-main-wrap .tk-sleep-bar button[data-tk=wake]:hover { border-color:var(--ar-accent); color:var(--ar-accent); }
 .tk-compose { position:relative; flex:none; height:var(--tk-height,110px); max-height:55%; display:flex; flex-direction:column; padding:6px 16px 10px; gap:6px; border-top:1px solid var(--tk-edge); }
 .tk-grip { position:absolute; height:8px; top:-4px; left:0; width:100%; cursor:ns-resize; touch-action:none; }
 .tk-grip:hover { background:color-mix(in srgb,var(--ar-accent) 12%,transparent); }
@@ -100,7 +104,7 @@
 .msg-main-wrap button.tk-send:disabled { background:var(--ar-muted); color:var(--ar-bg); opacity:.5; }
 .tk-mentions { position:absolute; bottom:calc(100% + 4px); left:12px;  padding:5px;  width:min(268px,92%); max-height:210px; overflow:auto; }
 .msg-main-wrap .tk-mentions button { width:100%; display:block; padding:6px; text-align:left; border-radius:var(--r-xs); }
-.tk-drawer { position:absolute; z-index:6; top:54px; right:10px; width:min(300px,calc(100% - 20px)); max-height:calc(100% - 64px); overflow:auto; overscroll-behavior:contain; padding:0 10px; background:var(--ar-surface); border:1px solid var(--line-card); border-radius:var(--r-lg); box-shadow:var(--pop-shadow); outline:0; animation:pop var(--t-pop) var(--ease) both; }
+.tk-drawer { position:absolute; z-index:6; top:54px; right:10px; width:min(268px,calc(100% - 20px)); max-height:calc(100% - 64px); overflow:auto; overscroll-behavior:contain; padding:0 10px; background:var(--ar-surface); border:1px solid var(--line-card); border-radius:var(--r-lg); box-shadow:var(--pop-shadow); outline:0; animation:pop var(--t-pop) var(--ease) both; }
 .tk-drawer section { padding:8px 0; }
 .tk-drawer section + section { border-top:1px solid var(--line-soft); }
 .tk-card { display:flex; align-items:center; gap:12px; padding:8px 6px 12px; }
@@ -116,7 +120,7 @@
 .tk-go>svg { flex:none; color:var(--ar-muted); }
 .tk-go>span { flex:none; }
 .tk-go em { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right; font-style:normal; color:var(--ar-muted); font-size:var(--fs-12); }
-.msg-main-wrap .tk-go:is([data-tk=clear],[data-tk=delete-room]),.tk-go:is([data-tk=clear],[data-tk=delete-room])>svg { color:var(--ar-outcome-failed); }
+.msg-main-wrap .tk-go:is([data-tk=clear],[data-tk=delete-room],[data-tk=leave-group]),.tk-go:is([data-tk=clear],[data-tk=delete-room],[data-tk=leave-group])>svg { color:var(--ar-outcome-failed); }
 .tk-go:disabled { opacity:.5; }
 .tk-drawer header { display:flex; align-items:center; justify-content:space-between; padding:0 2px 0 8px; color:var(--ar-muted); font-size:var(--fs-12); }
 .tk-drawer ul { list-style:none; margin:0; padding:0; }

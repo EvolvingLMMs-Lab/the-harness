@@ -16,6 +16,7 @@ import * as composer from './composer.js'
 import * as commons from './commons.js'
 import { previewQuery } from './shared_preview_logic.js'
 import * as panel from './panel.js'
+import { openAttachmentPreview, openUrlPreview } from './attachments.js'
 import { localFileContext, revealInFileManager, revealLabel } from './file-reveal.js'
 
 const k = (combo) => keys.label(combo)
@@ -185,7 +186,21 @@ export function buildContextMenuSpec(ctx = {}) {
         if (ctx.image.hasLightbox) items.push({ id: 'view-image', label: tt('查看大图', 'View image'), icon: 'image' })
         if (ctx.image.src) items.push({ id: 'copy-image', label: tt('复制图片', 'Copy Image'), icon: 'copy' })
         if (ctx.image.src && (ctx.image.inLightbox || ctx.image.downloadName)) {
-            items.push({ id: 'download-image', label: tt('下载图片', 'Download Image'), icon: 'download' })
+            items.push({ id: 'download-image', label: tt('另存为', 'Save as'), icon: 'download' })
+        }
+        items.push('-')
+    }
+
+    // 4b. Attachment file cards (e.g., .msg-att-card in Talk/Chat)
+    if (ctx.attFile) {
+        if (ctx.attFile.canPreview !== false) {
+            items.push({ id: 'att-file-preview', label: tt('轻量预览', 'Quick preview'), icon: 'file' })
+        }
+        if (ctx.attFile.url) {
+            items.push({ id: 'att-file-save', label: tt('另存为', 'Save as'), icon: 'download' })
+        }
+        if (ctx.attFile.localPath) {
+            items.push({ id: 'att-file-reveal', label: revealLabel(), icon: 'folder' })
         }
         items.push('-')
     }
@@ -470,6 +485,7 @@ export function mount(app) {
 
         // 3. Snapshot non-editable context
         const inCommons = !!target.closest('.pg-commons')
+        const inTalkStage = !!target.closest('.msg-main-wrap')
         const selectionText = getSelectedText()
         const panelInfo = panel.getContextInfo(app)
 
@@ -488,6 +504,25 @@ export function mount(app) {
             inLightbox,
             downloadName: imgEl.getAttribute('alt') || (imgBtn && imgBtn.getAttribute('title')) || '',
         } : null
+
+        const attCard = target.closest('.msg-att-card[data-act="att-preview"]')
+        let attFile = null
+        let attGroupItems = []
+        let attIdx = 0
+        if (attCard) {
+            const grp = attCard.closest('[data-lightbox-group]')
+            if (grp) {
+                try { attGroupItems = JSON.parse(grp.dataset.lightboxGroup || '[]') } catch { attGroupItems = [] }
+            }
+            attIdx = Math.max(0, Number(attCard.dataset.idx || 0))
+            const item = attGroupItems[attIdx] || {}
+            attFile = {
+                name: item.name || attCard.getAttribute('title') || 'file',
+                url: item.url || '',
+                localPath: item.local_path || attCard.dataset.localPath || '',
+                canPreview: Boolean(item.url),
+            }
+        }
 
         // File context: inline chip, file tree row, file viewer, or diff card
         let fileRef = null
@@ -608,6 +643,7 @@ export function mount(app) {
             selectionText,
             link,
             image,
+            attFile,
             fileRef,
             diffPath,
             codeBlock: !!cbEl,
@@ -619,13 +655,19 @@ export function mount(app) {
         if (!spec.length) return
 
         const handlers = {
-            'open-link-preview': () => link && panel.openUrl(app, link.href),
+            'open-link-preview': () => link && (inTalkStage ? openUrlPreview(link.href) : panel.openUrl(app, link.href)),
             'open-link-external': () => link && window.open(link.href, '_blank', 'noopener'),
             'copy-link': () => link && copy(link.href, tt('链接已复制', 'Link copied')),
             'copy-email': () => link && link.mailto && copy(link.mailto, tt('邮箱已复制', 'Email copied')),
             'view-image': () => imgBtn && app.openLightbox && app.openLightbox(imgBtn),
             'copy-image': () => image && copyImage(image.src),
             'download-image': () => image && downloadImageSrc(image.src, image.downloadName || 'image.png'),
+            'att-file-preview': () => {
+                if (attGroupItems.length) openAttachmentPreview(attGroupItems, attIdx)
+                else if (attCard && app.openLightbox) app.openLightbox(attCard)
+            },
+            'att-file-save': () => attFile && attFile.url && downloadImageSrc(attFile.url, attFile.name || 'file'),
+            'att-file-reveal': () => attFile && attFile.localPath && revealInFileManager(attFile.localPath),
             'copy-selection': () => copy(selectionText, tt('已复制', 'Copied')),
             'quote-selection': () => {
                 const isCode = !!(cbEl || inFileViewer || diffCard)
