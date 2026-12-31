@@ -311,6 +311,8 @@ export function edit(picture, { windows = [], over, whole, insert, onSelect, onC
         bar.querySelector('[data-do=undo]').disabled = !history.canUndo
         bar.querySelector('[data-do=redo]').disabled = !history.canRedo
         bar.querySelector('[data-do=clear]').disabled = !history.canClear
+        const active = document.activeElement
+        if (!active || !layer.contains(active) || active.disabled) layer.focus()
         paint()
         place()
     }
