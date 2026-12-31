@@ -35,7 +35,11 @@ if str(ROOT / "tools") not in sys.path:
 from harness import settings as harness_settings  # noqa: E402
 from harness.host import auth as harness_auth  # noqa: E402
 from harness.host import http as harness_http  # noqa: E402
-from harness.tui import settings as tui_settings  # noqa: E402
+
+try:
+    from harness.tui import settings as tui_settings  # noqa: E402
+except ModuleNotFoundError:  # pure-stdlib CI runners without optional prompt_toolkit
+    tui_settings = None
 
 import dev_check  # noqa: E402
 
@@ -385,7 +389,12 @@ class A62CrossSurfaceSsotAndConventionsTests(unittest.TestCase):
         )
 
         # TUI ORDER matches backend SSOT catalog page order verbatim
-        self.assertEqual(tui_settings.ORDER, tuple(p["id"] for p in tui_cat["pages"]))
+        if tui_settings is not None:
+            self.assertEqual(tui_settings.ORDER, tuple(p["id"] for p in tui_cat["pages"]))
+        else:
+            tui_src = _read("src/harness/tui/settings.py")
+            self.assertIn('catalog(surface="tui")', tui_src)
+            self.assertIn("ORDER = tuple(", tui_src)
 
         # Desktop settings_logic.js default catalog matches backend SSOT page IDs & scopes verbatim
         js_src = _read("packages/app/ui/static/js/settings_logic.js")
