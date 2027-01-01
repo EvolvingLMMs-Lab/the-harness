@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, Literal, Mapping, Sequence
 
-from harness_agent.world.errors import BlackboardError, ProgramError
+from harness_agent.world.errors import BlackboardError, ObjectNotFoundError, PathError, ProgramError
 from harness_agent.world.execution import ExecutionContext, ProgramHandler
 from harness_agent.world.object import ObjectSpec, ProgramSpec, validate_json_value
 from harness_agent.world.permissions import PermissionPolicy, PermissionRule
@@ -209,7 +209,21 @@ class BlackboardSnapshot:
         }
 
 
-def _summarize_local_field(raw_field: Mapping[str, Any], location_path: str) -> tuple[str | None, list[str], dict[str, Any]]:
+def _resolve_canonical_path_safe(ctx: ExecutionContext, object_id: str | None) -> str | None:
+    if object_id is None:
+        return "/"
+    if not isinstance(object_id, str) or not object_id.strip():
+        return None
+    try:
+        resolved = ctx.canonical_path(object_id)
+    except (ObjectNotFoundError, PathError):
+        return None
+    return resolved if isinstance(resolved, str) and resolved else None
+
+
+def _extract_local_field_raw(
+    raw_field: Mapping[str, Any],
+) -> tuple[str | None, list[str], dict[str, dict[str, Any]], float]:
     location = raw_field.get("location")
     if location is not None and (not isinstance(location, str) or not location.strip()):
         raise BlackboardError(f"Invalid local_field.location: {location!r}", code="invalid_local_field")
@@ -234,9 +248,62 @@ def _summarize_local_field(raw_field: Mapping[str, Any], location_path: str) -> 
         if f_strength > max_strength:
             max_strength = f_strength
         source_ids.append(sid)
-        normalized_entries[sid] = copy.deepcopy(dict(item))
+        item_copy = copy.deepcopy(dict(item))
+        item_copy["source_id"] = sid
+        item_copy["received_strength"] = f_strength
+        # Strip any caller-supplied source_path; authoritative path is injected post-verification.
+        item_copy.pop("source_path", None)
+        normalized_entries[sid] = item_copy
 
     source_ids.sort()
+    return location, source_ids, normalized_entries, max_strength
+
+
+def _summarize_local_field(
+    raw_field: Mapping[str, Any],
+    location_path: str,
+    *,
+    resolved_paths: Mapping[str, str | None] | None = None,
+    changed_paths: Sequence[str] = (),
+    removed_paths: Sequence[str] = (),
+) -> tuple[str | None, list[str], dict[str, Any]]:
+    location, source_ids, normalized_entries, max_strength = _extract_local_field_raw(raw_field)
+    path_lookup = resolved_paths if resolved_paths is not None else {}
+
+    paths_set: set[str] = set()
+    by_path: dict[str, dict[str, Any]] = {}
+    unread_paths_set: set[str] = set()
+    active_paths_set: set[str] = set()
+    alert_paths_set: set[str] = set()
+
+    for sid in source_ids:
+        item = normalized_entries[sid]
+        spath = path_lookup.get(sid)
+        item["source_path"] = spath
+        if not isinstance(spath, str) or not spath:
+            continue
+        paths_set.add(spath)
+        payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+        raw_summary = payload.get("summary")
+        summary_dict = copy.deepcopy(dict(raw_summary)) if isinstance(raw_summary, Mapping) else {}
+        state_val = payload.get("state")
+        by_path[spath] = {
+            "source_id": sid,
+            "source_path": spath,
+            "received_strength": item["received_strength"],
+            "kind": payload.get("kind"),
+            "state": state_val,
+            "revision": payload.get("revision"),
+            "digest": payload.get("digest"),
+            "summary": summary_dict,
+        }
+        if state_val == "unread" or summary_dict.get("unread") is True:
+            unread_paths_set.add(spath)
+        if state_val == "active":
+            active_paths_set.add(spath)
+        if state_val == "alert" or summary_dict.get("alert") is True:
+            alert_paths_set.add(spath)
+
     summary = {
         "location": location,
         "location_path": location_path,
@@ -244,6 +311,13 @@ def _summarize_local_field(raw_field: Mapping[str, Any], location_path: str) -> 
         "max_strength": max_strength,
         "source_ids": source_ids,
         "entries": normalized_entries,
+        "paths": sorted(paths_set),
+        "by_path": {k: by_path[k] for k in sorted(by_path.keys())},
+        "unread_paths": sorted(unread_paths_set),
+        "active_paths": sorted(active_paths_set),
+        "alert_paths": sorted(alert_paths_set),
+        "changed_paths": sorted({str(p) for p in changed_paths if isinstance(p, str) and p}),
+        "removed_paths": sorted({str(p) for p in removed_paths if isinstance(p, str) and p}),
     }
     return location, source_ids, summary
 
@@ -317,13 +391,15 @@ def build_blackboard_handlers(
         if not isinstance(raw_field, Mapping):
             raise BlackboardError("同步观测 requires 'local_field' mapping", code="invalid_local_field")
 
-        reported_loc = raw_field.get("location")
-        loc_path = str(args.get("location_path") or ctx.canonical_path(reported_loc))
-        loc, source_ids, field_summary = _summarize_local_field(raw_field, loc_path)
+        loc, source_ids, _, _ = _extract_local_field_raw(raw_field)
 
-        # Verify every reported local-field source exists at the caller's actual current location (5.4 & 8.4).
-        check_ids: list[str] = list(source_ids)
         raw_trigger = args.get("trigger")
+        if raw_trigger is not None and not isinstance(raw_trigger, Mapping):
+            raise BlackboardError("trigger must be a mapping", code="invalid_trigger")
+
+        # Verify every reported local-field source exists at the caller's actual current location (5.4 & 8.4)
+        # strictly BEFORE resolving any canonical path.
+        check_ids: list[str] = list(source_ids)
         if isinstance(raw_trigger, Mapping):
             delta = raw_trigger.get("delta")
             if isinstance(delta, Mapping):
@@ -336,6 +412,80 @@ def build_blackboard_handlers(
 
         if verify_local_field is not None:
             verify_local_field(ctx.caller_id, loc, check_ids)
+
+        # Capture previous tick's already-verified source_id -> source_path map before overwriting entries.
+        # Removed source_ids are resolved strictly from this map so unverified non-local IDs can never leak paths (5.4).
+        prev_entries_map = _load_entries_map(ctx)
+        prev_path_by_sid: dict[str, str] = {}
+        prev_lf_entry = prev_entries_map.get("local_field")
+        if prev_lf_entry is not None and isinstance(prev_lf_entry.value, Mapping):
+            prev_lf_entries = prev_lf_entry.value.get("entries")
+            if isinstance(prev_lf_entries, Mapping):
+                for prev_sid, prev_item in prev_lf_entries.items():
+                    if isinstance(prev_item, Mapping):
+                        p_path = prev_item.get("source_path")
+                        if isinstance(p_path, str) and p_path:
+                            prev_path_by_sid[str(prev_sid)] = p_path
+
+        # Authoritatively resolve canonical paths strictly for verified local-field source IDs (5.4 & 8.4).
+        loc_path = str(args.get("location_path") or ctx.canonical_path(loc))
+        resolved_paths: dict[str, str | None] = {
+            sid: _resolve_canonical_path_safe(ctx, sid) for sid in source_ids
+        }
+
+        changed_paths_set: set[str] = set()
+        removed_paths_set: set[str] = set()
+        trig_dict: dict[str, Any] | None = None
+        if raw_trigger is not None:
+            trig_dict = copy.deepcopy(dict(raw_trigger))
+            delta_dict = trig_dict.get("delta")
+            if isinstance(delta_dict, dict):
+                for bucket in ("added", "updated"):
+                    items = delta_dict.get(bucket)
+                    if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
+                        normalized_bucket: list[Any] = []
+                        for item in items:
+                            if isinstance(item, Mapping):
+                                item_copy = copy.deepcopy(dict(item))
+                                esid = item_copy.get("source_id")
+                                if isinstance(esid, str) and esid.strip():
+                                    espath = (
+                                        resolved_paths[esid]
+                                        if esid in resolved_paths
+                                        else _resolve_canonical_path_safe(ctx, esid)
+                                    )
+                                    item_copy["source_path"] = espath
+                                    if espath:
+                                        changed_paths_set.add(espath)
+                                else:
+                                    item_copy.pop("source_path", None)
+                                normalized_bucket.append(item_copy)
+                            else:
+                                normalized_bucket.append(copy.deepcopy(item))
+                        delta_dict[bucket] = normalized_bucket
+                removed_items = delta_dict.get("removed")
+                if isinstance(removed_items, Sequence) and not isinstance(removed_items, (str, bytes)):
+                    for rsid in removed_items:
+                        if isinstance(rsid, str):
+                            rpath = prev_path_by_sid.get(rsid)
+                            if rpath:
+                                removed_paths_set.add(rpath)
+
+        changed_paths = sorted(changed_paths_set)
+        removed_paths = sorted(removed_paths_set)
+        if trig_dict is not None:
+            if isinstance(trig_dict.get("delta"), Mapping) or "changed_paths" in trig_dict:
+                trig_dict["changed_paths"] = list(changed_paths)
+            if "removed_paths" in trig_dict:
+                trig_dict["removed_paths"] = list(removed_paths)
+
+        loc, source_ids, field_summary = _summarize_local_field(
+            raw_field,
+            loc_path,
+            resolved_paths=resolved_paths,
+            changed_paths=changed_paths,
+            removed_paths=removed_paths,
+        )
 
         entries: dict[str, BlackboardEntry] = {}
         observer_id = ctx.caller_id or ctx.object_id
@@ -384,10 +534,7 @@ def build_blackboard_handlers(
             provenance={"primitive": "oracle"},
         )
 
-        if raw_trigger is not None:
-            if not isinstance(raw_trigger, Mapping):
-                raise BlackboardError("trigger must be a mapping", code="invalid_trigger")
-            trig_dict = copy.deepcopy(dict(raw_trigger))
+        if trig_dict is not None:
             trig_kind = str(trig_dict.get("kind") or "").strip()
             explicit_source = trig_dict.get("source")
             if explicit_source is not None:
@@ -475,8 +622,29 @@ def build_blackboard_handlers(
                     verify_local_field(ctx.caller_id, entry.provenance.get("location"), ())
                 entries[entry.key] = entry
 
-        # Preserve explicit persisted agent_state entries.
-        for state_key, state_entry in _load_agent_state_entries(ctx).items():
+        # Clear requested transient agent_state keys and persist the cleanup so stale keys never resurrect.
+        state_map = _load_agent_state_entries(ctx)
+        raw_clear_keys = args.get("clear_transient_state_keys")
+        state_mutated = False
+        if raw_clear_keys is not None:
+            if not isinstance(raw_clear_keys, Sequence) or isinstance(raw_clear_keys, (str, bytes)):
+                raise BlackboardError(
+                    "clear_transient_state_keys must be a sequence of string keys",
+                    code="invalid_key",
+                )
+            for raw_k in raw_clear_keys:
+                if not isinstance(raw_k, str) or not raw_k.strip():
+                    continue
+                clean_k = raw_k.strip()
+                full_k = clean_k if clean_k.startswith("agent_state.") else f"agent_state.{clean_k}"
+                if full_k in state_map:
+                    state_map.pop(full_k, None)
+                    state_mutated = True
+        if state_mutated:
+            ctx.write_data("agent_state", {k: e.to_dict() for k, e in state_map.items()})
+
+        # Preserve remaining explicit persisted agent_state entries.
+        for state_key, state_entry in state_map.items():
             entries[state_key] = state_entry
 
         snapshot = BlackboardSnapshot(location=loc, location_path=loc_path, entries=entries)
