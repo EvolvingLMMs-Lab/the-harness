@@ -2726,6 +2726,49 @@ def _refractory_of(node: dict[str, Any]) -> float | None:
     return float(rf) if isinstance(rf, (int, float)) and not isinstance(rf, bool) and rf > 0 else None
 
 
+def _names_v2_trigger_kind(cond: Any, kind: str) -> bool:
+    """True when `cond` explicitly names event or v2 `trigger.kind` matching `kind`."""
+    if not kind or not isinstance(cond, Mapping) or not cond:
+        return False
+    if _names_event(dict(cond), kind):
+        return True
+    if cond.get("fact") == "trigger.kind":
+        if cond.get("is") == kind:
+            return True
+        in_vals = cond.get("in")
+        if isinstance(in_vals, (list, tuple)) and kind in in_vals:
+            return True
+    for key in ("all", "any"):
+        sub = cond.get(key)
+        if isinstance(sub, (list, tuple)):
+            if any(_names_v2_trigger_kind(item, kind) for item in sub):
+                return True
+    return False
+
+
+def _extract_bb_dynamics_nodes(view: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    facts = view.get("facts")
+    if not isinstance(facts, Mapping):
+        return None
+    dyn = facts.get("dynamics")
+    if not isinstance(dyn, Mapping):
+        return None
+    nodes = dyn.get("nodes")
+    return nodes if isinstance(nodes, Mapping) else None
+
+
+def _extract_v2_event_kind(view: Mapping[str, Any]) -> str:
+    ev = view.get("event") if isinstance(view.get("event"), Mapping) else None
+    if ev and ev.get("kind"):
+        return str(ev.get("kind") or "")
+    facts = view.get("facts") if isinstance(view.get("facts"), Mapping) else None
+    if facts:
+        trig = facts.get("trigger")
+        if isinstance(trig, Mapping) and trig.get("kind"):
+            return str(trig.get("kind") or "")
+    return ""
+
+
 def _is_silence_absorber(answer: Any) -> bool:
     return isinstance(answer, dict) and set(answer) == {"nothing"} and bool(answer.get("nothing"))
 
@@ -5805,11 +5848,56 @@ class Tree:
             running_snap = set(self._running)
 
         now = float(view.get("now") if view.get("now") is not None else time.time())
+        bb_dyn_nodes = _extract_bb_dynamics_nodes(view)
+        ev_kind = _extract_v2_event_kind(view)
         added_running: set[str] = set()
         removed_running: set[str] = set()
         new_cooldowns: dict[tuple[str, str], float] = {}
         used_nodes: list[tuple[str, float]] = []
         cooldown_blocked: list[float] = []
+
+        def _snap_subtree_gate_drive(
+            cur: dict[str, Any],
+            visited: frozenset[str] = frozenset(),
+        ) -> float:
+            cname = str(cur.get("name") or "")
+            if not cname or cname in visited or bb_dyn_nodes is None:
+                return 0.0
+            next_visited = visited | {cname}
+            enabled_kids = [
+                ch for ch in children.get(cname, ())
+                if ch.get("enabled", True)
+            ]
+            if enabled_kids:
+                return max(
+                    _snap_subtree_gate_drive(ch, next_visited)
+                    for ch in enabled_kids
+                )
+            entry = bb_dyn_nodes.get(cname)
+            if isinstance(entry, Mapping):
+                raw = entry.get("gate_drive", 0.0)
+                if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                    val = float(raw)
+                    if math.isfinite(val):
+                        return val
+            return 0.0
+
+        def _snap_subtree_names_event(
+            cur: dict[str, Any],
+            visited: frozenset[str] = frozenset(),
+        ) -> bool:
+            if not ev_kind:
+                return False
+            cname = str(cur.get("name") or "")
+            if not cname or cname in visited:
+                return False
+            if _names_v2_trigger_kind(cur.get("when"), ev_kind):
+                return True
+            next_visited = visited | {cname}
+            for ch in children.get(cname, ()):
+                if ch.get("enabled", True) and _snap_subtree_names_event(ch, next_visited):
+                    return True
+            return False
 
         def _snap_subtree(rname: str) -> set[str]:
             out = {rname}
@@ -5918,7 +6006,7 @@ class Tree:
                 res.lit_paths.append(path)
             return status
 
-        def _eval_v2(node: dict[str, Any], call_stack: set[str]) -> str:
+        def _eval_v2(node: dict[str, Any], call_stack: set[str], *, in_modulated: bool = False) -> str:
             nname = node["name"]
             if not node.get("enabled", True):
                 _snap_halt(nname)
@@ -5944,6 +6032,24 @@ class Tree:
                     return SUCCESS
                 return FAILURE
 
+            # Transparent blackboard threshold & refractory gate for `wake` leaves inside
+            # `modulated` selectors in v2 profile (zero coupling to internal Tree.dynamics/dispatcher).
+            node_do = node.get("do")
+            if in_modulated and bb_dyn_nodes is not None and isinstance(node_do, dict) and "wake" in node_do:
+                bb_entry = bb_dyn_nodes.get(nname)
+                if isinstance(bb_entry, Mapping):
+                    if bb_entry.get("gate_open") is False or bb_entry.get("refractory_ok") is False:
+                        ready_at = bb_entry.get("ready_at")
+                        if (
+                            (accept is None or accept(node))
+                            and isinstance(ready_at, (int, float))
+                            and not isinstance(ready_at, bool)
+                            and math.isfinite(float(ready_at))
+                        ):
+                            cooldown_blocked.append(float(ready_at))
+                        _snap_halt(nname)
+                        return FAILURE
+
             if dec.get("subtree"):
                 sub_name = str(dec["subtree"])
                 target = by_name.get(sub_name)
@@ -5951,7 +6057,7 @@ class Tree:
                     return FAILURE
                 call_stack.add(sub_name)
                 try:
-                    st = _eval_v2(target, call_stack)
+                    st = _eval_v2(target, call_stack, in_modulated=in_modulated)
                 finally:
                     call_stack.discard(sub_name)
                 return _post_dec(nname, st, dec, scope_key)
@@ -5964,7 +6070,7 @@ class Tree:
             for _attempt in range(max_attempts):
                 if kind == "parallel" and kids:
                     policy = str(node.get("policy") or "collect").lower()
-                    child_statuses = [_eval_v2(ch, call_stack) for ch in kids]
+                    child_statuses = [_eval_v2(ch, call_stack, in_modulated=in_modulated) for ch in kids]
                     if policy == "all":
                         if FAILURE in child_statuses:
                             status = FAILURE
@@ -5989,7 +6095,7 @@ class Tree:
                 elif kind == "sequence" and kids:
                     status = SUCCESS
                     for idx, ch in enumerate(kids):
-                        st = _eval_v2(ch, call_stack)
+                        st = _eval_v2(ch, call_stack, in_modulated=in_modulated)
                         if st != SUCCESS:
                             for rest in kids[idx + 1:]:
                                 _snap_halt(rest["name"])
@@ -5997,10 +6103,30 @@ class Tree:
                             break
                 elif kind == "selector" and kids:
                     status = FAILURE
-                    for idx, ch in enumerate(kids):
-                        st = _eval_v2(ch, call_stack)
+                    is_modulated = (
+                        node.get("invariant") != "hard"
+                        and str(node.get("selection") or "ordered").strip().lower() == "modulated"
+                    )
+                    child_in_mod = in_modulated or is_modulated
+                    eval_kids = list(kids)
+                    if is_modulated and bb_dyn_nodes is not None and eval_kids:
+                        scores: dict[str, float] = {}
+                        for ch in eval_kids:
+                            scores[ch["name"]] = _snap_subtree_gate_drive(ch)
+                        res.modulated_scores.update(scores)
+                        selector_names_ev = bool(ev_kind) and _names_v2_trigger_kind(node.get("when"), ev_kind)
+                        eval_kids.sort(
+                            key=lambda ch: (
+                                0 if (selector_names_ev or _snap_subtree_names_event(ch)) else 1,
+                                0 if _is_silence_absorber(ch.get("do")) else 1,
+                                -scores[ch["name"]],
+                                _sort_key(ch),
+                            )
+                        )
+                    for idx, ch in enumerate(eval_kids):
+                        st = _eval_v2(ch, call_stack, in_modulated=child_in_mod)
                         if st in (SUCCESS, RUNNING):
-                            for rest in kids[idx + 1:]:
+                            for rest in eval_kids[idx + 1:]:
                                 _snap_halt(rest["name"])
                             status = st
                             break

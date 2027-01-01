@@ -1581,23 +1581,46 @@ V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "order": 100.0,
         "kind": "leaf",
         "invariant": "soft",
-        "about": "local field changed or dynamics flip gate open with oracle configured and quota available -> wake oracle",
+        "about": "local field changed with oracle configured and quota available -> passive wake oracle",
         "when": {
             "all": [
                 {"fact": "oracle.configured", "is": True},
                 {"fact": "quota.available", "is": True},
-                {
-                    "any": [
-                        {"fact": "trigger.kind", "is": "local_field_changed"},
-                        {
-                            "all": [
-                                {"fact": "trigger.kind", "is": "dynamics_flip"},
-                                {"fact": "dynamics.nodes.wake_on_local_field.gate_open", "is": True},
-                                {"fact": "dynamics.nodes.wake_on_local_field.refractory_ok", "is": True},
-                            ]
-                        },
-                    ]
-                },
+                {"fact": "trigger.kind", "is": "local_field_changed"},
+            ]
+        },
+        "do": {"wake": True},
+    },
+    {
+        "name": "proactive_dispatch",
+        "parent": "dispatch",
+        "order": 200.0,
+        "kind": "selector",
+        "selection": "modulated",
+        "invariant": "soft",
+        "about": "modulated proactive competition on dynamics flip with oracle configured and quota available",
+        "when": {
+            "all": [
+                {"fact": "oracle.configured", "is": True},
+                {"fact": "quota.available", "is": True},
+                {"fact": "trigger.kind", "is": "dynamics_flip"},
+            ]
+        },
+        "do": None,
+    },
+    {
+        "name": "wake_on_proactive_flip",
+        "parent": "proactive_dispatch",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "tags": ["proactive"],
+        "about": "dynamics flip gate open and recovered -> proactive wake oracle",
+        "when": {
+            "all": [
+                {"fact": "trigger.kind", "is": "dynamics_flip"},
+                {"fact": "dynamics.nodes.wake_on_proactive_flip.gate_open", "is": True},
+                {"fact": "dynamics.nodes.wake_on_proactive_flip.refractory_ok", "is": True},
             ]
         },
         "do": {"wake": True},
@@ -1613,6 +1636,13 @@ V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "do": {"nothing": True},
     },
 )
+
+V2_DEFAULT_INJECT_NODE_NAMES: frozenset[str] = frozenset({
+    "inject_local_field",
+    "inject_host_metrics",
+    "inject_dynamics",
+    "inject_world_overview",
+})
 
 
 def init_v2_tree_repo(

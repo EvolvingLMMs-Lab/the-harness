@@ -14,6 +14,7 @@ import threading
 from typing import Any, Callable, Mapping, Sequence
 
 from harness_agent.tree.reactions import Tree
+from harness_agent.tree.tree_git import V2_DEFAULT_INJECT_NODE_NAMES
 from harness_agent.world.adaptation_types import (
     AdaptationStrategy,
     ExecutionTraceRecord,
@@ -256,6 +257,18 @@ def _max_field_strength(local_field: Mapping[str, Any]) -> float:
         if math.isfinite(val) and val > peak:
             peak = val
     return peak
+
+
+def _extract_positive_float(mapping: Mapping[str, Any] | None, *keys: str) -> float | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    for key in keys:
+        raw = mapping.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            val = float(raw)
+            if math.isfinite(val) and val > 0.0:
+                return val
+    return None
 
 
 def _truncate_receipt_value(value: Any, *, max_str: int = 8000, max_items: int = 50, depth: int = 0) -> Any:
@@ -536,6 +549,8 @@ def build_agent_handlers(
             "allocated_slots": [],
             "invocations": [],
             "skill_results": [],
+            "effective_skill_nodes": [],
+            "effective_inject_nodes": [],
             "reminders": [],
             "stopped_nodes": [],
             "last_error": None,
@@ -577,7 +592,19 @@ def build_agent_handlers(
             if isinstance(tnode, Mapping) and isinstance(tnode.get("do"), Mapping) and "wake" in tnode["do"]:
                 wake_taken_nodes.append(tname)
 
+        effective_skill_nodes = [
+            str(n).strip()
+            for n in slot_state.get("effective_skill_nodes", ())
+            if isinstance(n, str) and n.strip()
+        ]
+        effective_custom_inject_nodes = [
+            str(n).strip()
+            for n in slot_state.get("effective_inject_nodes", ())
+            if isinstance(n, str) and n.strip() and n.strip() not in V2_DEFAULT_INJECT_NODE_NAMES
+        ]
+
         if adaptation is not None:
+            fired_nodes: set[str] = set()
             for tname in taken_nodes:
                 tnode = tree.node(tname)
                 if not isinstance(tnode, Mapping):
@@ -593,6 +620,24 @@ def build_agent_handlers(
                     else None
                 )
                 adaptation.dynamics.record_fire(tname, now=now, refractory_seconds=ref_s)
+                fired_nodes.add(tname)
+
+            # Record fire for effective non-default custom inject nodes so drive/activation stays transparent.
+            for iname in effective_custom_inject_nodes:
+                if iname in fired_nodes:
+                    continue
+                inode = tree.node(iname)
+                if not isinstance(inode, Mapping):
+                    continue
+                dec = inode.get("decorator") if isinstance(inode.get("decorator"), Mapping) else {}
+                ref_raw = dec.get("refractory")
+                ref_s = (
+                    float(ref_raw)
+                    if isinstance(ref_raw, (int, float)) and not isinstance(ref_raw, bool) and float(ref_raw) > 0.0
+                    else None
+                )
+                adaptation.dynamics.record_fire(iname, now=now, refractory_seconds=ref_s)
+                fired_nodes.add(iname)
 
         wake_node: str | None = None
         wake_effective: bool | None = None
@@ -605,24 +650,54 @@ def build_agent_handlers(
             wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
             wake_node = wake_taken_nodes[-1] if wake_taken_nodes else None
             if adaptation is not None:
+                usage_hook = getattr(adaptation.dynamics, "record_wake_usage", None)
                 for idx, inv in enumerate(invocations):
                     wnode = wake_taken_nodes[idx] if idx < len(wake_taken_nodes) else (wake_node or "wake")
                     inv_eff = bool(inv.get("wake_effective", False))
-                    precursors = [
-                        n
-                        for n in taken_nodes
-                        if n != wnode
-                        and isinstance(tree.node(n), Mapping)
-                        and isinstance(tree.node(n).get("do"), Mapping)
-                        and "nothing" not in tree.node(n)["do"]
-                        and "inject" not in tree.node(n)["do"]
-                    ]
+                    precursors: list[str] = []
+                    if inv_eff:
+                        seen_precursors: set[str] = {wnode}
+                        for pname in effective_skill_nodes:
+                            if pname not in seen_precursors:
+                                seen_precursors.add(pname)
+                                precursors.append(pname)
+                        for pname in effective_custom_inject_nodes:
+                            if pname not in seen_precursors:
+                                seen_precursors.add(pname)
+                                precursors.append(pname)
+                        for n in taken_nodes:
+                            if n in seen_precursors:
+                                continue
+                            nobj = tree.node(n)
+                            if (
+                                isinstance(nobj, Mapping)
+                                and isinstance(nobj.get("do"), Mapping)
+                                and "nothing" not in nobj["do"]
+                                and "inject" not in nobj["do"]
+                            ):
+                                seen_precursors.add(n)
+                                precursors.append(n)
                     fb = adaptation.dynamics.record_wake_outcome(
                         wnode,
                         now=now,
                         effective=inv_eff,
-                        precursors=precursors,
+                        precursors=precursors if inv_eff else (),
                     )
+                    if callable(usage_hook):
+                        steps_used = max(1, int(inv.get("steps_executed", 1)))
+                        dur_s = inv.get("duration_seconds")
+                        cost_u = inv.get("cost_usd")
+                        if steps_used > 1 or dur_s is not None or cost_u is not None:
+                            usage_fb = usage_hook(
+                                wnode,
+                                now=now,
+                                steps=steps_used,
+                                duration_seconds=dur_s,
+                                cost_usd=cost_u,
+                            )
+                            if isinstance(fb, dict):
+                                fb = dict(fb)
+                                fb["usage_feedback"] = usage_fb
                     wake_feedback.append(fb)
 
         # 6. Append objective execution trace to /Agent/记忆 strictly AFTER 9.3 judgment (clauses 9.3, 9.4).
@@ -788,9 +863,21 @@ def build_agent_handlers(
                 tree_evolved_by_oracle = bool(tree is not None and head_after != head_before)
 
             wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
+            duration_seconds = (
+                _extract_positive_float(output.usage, "duration_seconds", "latency_seconds")
+                or _extract_positive_float(output.metadata, "duration_seconds", "latency_seconds")
+            )
+            cost_usd = (
+                _extract_positive_float(output.usage, "cost_usd", "cost")
+                or _extract_positive_float(output.metadata, "cost_usd", "cost")
+                or (estimated_cost if estimated_cost > 0.0 else None)
+            )
 
             return {
                 "invocation_id": inv_rec.invocation_id,
+                "steps_executed": 1,
+                "duration_seconds": duration_seconds,
+                "cost_usd": cost_usd,
                 "slot_id": slot_id,
                 "text": output.text,
                 "usage": dict(output.usage),
@@ -812,6 +899,8 @@ def build_agent_handlers(
         step_texts: list[str] = []
         total_usage: dict[str, float] = {}
         last_metadata: dict[str, Any] = {}
+        total_meta_duration = 0.0
+        total_meta_cost = 0.0
         total_calls_executed = 0
         quota_stopped = False
 
@@ -838,6 +927,12 @@ def build_agent_handlers(
                     step_texts.append(output.text)
                 for ukey, uval in output.usage.items():
                     total_usage[ukey] = total_usage.get(ukey, 0.0) + float(uval)
+                step_dur = _extract_positive_float(output.metadata, "duration_seconds", "latency_seconds")
+                if step_dur is not None:
+                    total_meta_duration += step_dur
+                step_cost = _extract_positive_float(output.metadata, "cost_usd", "cost")
+                if step_cost is not None:
+                    total_meta_cost += step_cost
                 last_metadata = copy.deepcopy(output.metadata)
 
                 step_results: list[dict[str, Any]] = []
@@ -912,11 +1007,22 @@ def build_agent_handlers(
         wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
         if quota_stopped:
             last_metadata["quota_stopped"] = True
+        duration_seconds = (
+            _extract_positive_float(total_usage, "duration_seconds", "latency_seconds")
+            or (total_meta_duration if total_meta_duration > 0.0 else None)
+        )
+        cost_usd = (
+            _extract_positive_float(total_usage, "cost_usd", "cost")
+            or (total_meta_cost if total_meta_cost > 0.0 else None)
+            or (estimated_cost * len(invocation_ids) if estimated_cost > 0.0 and invocation_ids else None)
+        )
 
         return {
             "invocation_id": invocation_ids[-1] if invocation_ids else "",
             "invocation_ids": invocation_ids,
             "steps_executed": len(invocation_ids),
+            "duration_seconds": duration_seconds,
+            "cost_usd": cost_usd,
             "slot_id": slot_id,
             "text": "\n".join(step_texts),
             "usage": total_usage,

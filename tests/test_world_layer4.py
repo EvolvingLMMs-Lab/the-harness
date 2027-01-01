@@ -663,15 +663,16 @@ class TestWorldLayer4(unittest.TestCase):
         # 2. Counterexample (zero implicit wake): remove all wake branches, advance clock 24h + emit signals -> 0 calls.
         backend_zero = _RecordingOracleBackend()
         rt_zero = self._new_runtime("t73_zero", model_backend=backend_zero, initial_time=100_000.0)
-        _, exc_rm = _exec_as(
-            rt_zero,
-            caller_path="/Agent",
-            target_path="/Agent/行为树",
-            program_name="移除节点",
-            args={"name": "wake_on_local_field"},
-        )
-        self.assertIsNone(exc_rm)
-        self.assertIsNone(rt_zero.behavior_tree.node("wake_on_local_field"))
+        for wake_name in ("wake_on_local_field", "wake_on_proactive_flip"):
+            _, exc_rm = _exec_as(
+                rt_zero,
+                caller_path="/Agent",
+                target_path="/Agent/行为树",
+                program_name="移除节点",
+                args={"name": wake_name},
+            )
+            self.assertIsNone(exc_rm)
+            self.assertIsNone(rt_zero.behavior_tree.node(wake_name))
 
         # Advance clock 24 full hours (24 x 3600s) and fire external events & local field changes.
         for hour in range(24):
@@ -1364,14 +1365,15 @@ class TestWorldLayer4(unittest.TestCase):
 
         # Step E: Remove all wake branches, advance clock 24h -> 0 additional Oracle executions!
         calls_before_24h = backend.call_count
-        _, exc_rm_w = _exec_as(
-            rt,
-            caller_path="/Agent",
-            target_path="/Agent/行为树",
-            program_name="移除节点",
-            args={"name": "wake_on_local_field"},
-        )
-        self.assertIsNone(exc_rm_w)
+        for wake_name in ("wake_on_local_field", "wake_on_proactive_flip"):
+            _, exc_rm_w = _exec_as(
+                rt,
+                caller_path="/Agent",
+                target_path="/Agent/行为树",
+                program_name="移除节点",
+                args={"name": wake_name},
+            )
+            self.assertIsNone(exc_rm_w)
         for _ in range(24):
             rt.advance_clock(3600.0, raise_on_error=True)
         rt.world.dispatch_event(
