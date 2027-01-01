@@ -736,7 +736,9 @@ app.openSettingsFor = async (section, identityId, opts = null) => {
 }
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
-app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
+app.hasUsableModel = () => composer.modelOf(app).usable
+app.openModelSetup = () => onboarding.modelDialog(app, { after: () => app.modelHint?.() })
+app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); app.shell?.syncModelState?.(); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
 
 // ── the views ──
 function openCalendar(at = {}) {
@@ -1324,6 +1326,7 @@ async function slow({ skipIdentities = false } = {}) {
         }
     }
     sidebar.draw(app)
+    app.shell?.syncModelState?.()
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
     else if (app.view === 'commons') { commons.refresh(app) }
 }
@@ -1999,7 +2002,8 @@ async function main() {
             else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
         }
     }
-    await slow({ skipIdentities: true })
+    if (app.identity.id) await slow({ skipIdentities: true })
+    else composer.loadSources().then(() => app.shell?.syncModelState?.())
     setInterval(slow, SLOW_MS)
     let lastFocusOverviewRefreshAt = 0
     const refreshOverviewOnFocus = () => {

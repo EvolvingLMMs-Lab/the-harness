@@ -256,6 +256,7 @@ def _make_partner_provisioner(service):
 
 def background(server):
     from harness_agent.runtime.life import Service
+    from harness_agent.runtime.talk_bridge import TalkReplyBridge
 
     service = Service(server)
     reg = getattr(server, "register_telemetry_provider", None)
@@ -264,6 +265,9 @@ def background(server):
     reg_prov = getattr(server, "register_partner_provisioner", None)
     if callable(reg_prov):
         reg_prov(_make_partner_provisioner(service))
+    bridge = TalkReplyBridge(server, service)
+    if bridge.start():
+        service.attach_talk_bridge(bridge)
     return service
 
 

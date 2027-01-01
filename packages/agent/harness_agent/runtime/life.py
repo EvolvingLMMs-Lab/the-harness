@@ -1372,14 +1372,14 @@ class Life(
             "tasks": total,
         }
 
-    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None):
+    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None, allow_internal=False):
         """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
         with `files`: ids of attachments of that chat (chats.attach)."""
         from harness_agent.identity import commands as slash_commands
 
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
-        if chat not in self.chats.ids():
+        if chat not in self.chats.ids(include_internal=bool(allow_internal)):
             raise ValueError(f"no chat {chat!r}")
         self._purge_queued_reviews_for(chat)
         attached = self.chats.attachments(chat, list(files)) if files else []
@@ -5963,11 +5963,22 @@ class Service:
     def keep_alive(self) -> bool:
         return any(life.alive for life in self.active())
 
+    def attach_talk_bridge(self, bridge) -> None:
+        with self._lock:
+            self._talk_bridge = bridge
+
     def close(self) -> None:
         with self._lock:
             names = list(self.lives)
             commons = self._commons
             self._commons = None
+            bridge = getattr(self, "_talk_bridge", None)
+            self._talk_bridge = None
+        if bridge is not None:
+            try:
+                bridge.close()
+            except Exception:
+                pass
         for name in names:
             self.close_life(name)
         if commons is not None:

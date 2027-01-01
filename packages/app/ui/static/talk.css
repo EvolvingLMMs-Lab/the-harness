@@ -149,6 +149,10 @@
 .tk-sleep-bar>span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .msg-main-wrap .tk-sleep-bar button[data-tk=wake] { flex:none; padding:3px 10px; border:1px solid var(--tk-edge); border-radius:var(--r-sm); background:var(--ar-raise); color:var(--ar-fg); font-size:var(--fs-12); }
 .msg-main-wrap .tk-sleep-bar button[data-tk=wake]:hover { border-color:var(--ar-accent); color:var(--ar-accent); }
+.tk-model-bar { flex:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 16px; border-top:1px solid var(--tk-edge); background:var(--ar-surface); color:var(--ar-muted); font-size:var(--fs-12); }
+.tk-model-bar>span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.msg-main-wrap .tk-model-bar button[data-tk=setup-model] { flex:none; padding:3px 10px; border:1px solid var(--tk-edge); border-radius:var(--r-sm); background:var(--ar-raise); color:var(--ar-fg); font-size:var(--fs-12); }
+.msg-main-wrap .tk-model-bar button[data-tk=setup-model]:hover { border-color:var(--ar-accent); color:var(--ar-accent); }
 .tk-compose { position:relative; flex:none; height:var(--tk-height,124px); max-height:55%; display:flex; flex-direction:column; padding:6px 16px 10px; gap:6px; border-top:1px solid var(--tk-edge); }
 .tk-grip { position:absolute; height:8px; top:-4px; left:0; width:100%; cursor:ns-resize; touch-action:none; }
 .tk-grip:hover { background:color-mix(in srgb,var(--ar-accent) 12%,transparent); }

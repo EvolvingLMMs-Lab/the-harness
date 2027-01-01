@@ -311,6 +311,10 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
               <span>${esc(tt('对方正在休息 · 默认静默送达', 'Partner is resting · Silent delivery by default'))}</span>
               <button type="button" data-tk="wake">${esc(tt('拍醒', 'Wake'))}</button>
             </div>
+            <div class="tk-model-bar" hidden>
+              <span>${esc(tt('暂未配置模型，伙伴暂时无法回复', 'No model configured — partners cannot reply yet'))}</span>
+              <button type="button" data-tk="setup-model">${esc(tt('去配置', 'Set up'))}</button>
+            </div>
             <div class="tk-compose">
               <div class="tk-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="${tt('调整输入区', 'Resize composer')}"></div>
               <div class="tk-tools">
@@ -339,7 +343,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const searchClear = find('.tk-search-clear')
     const feed = find('.tk-feed'), rows = find('.tk-rows'), drawer = find('.tk-drawer')
     const mentions = find('.tk-mentions'), files = find('[type=file]'), compose = find('.tk-compose')
-    const sleepBar = find('.tk-sleep-bar'), dropOverlay = find('.tk-drop-overlay')
+    const sleepBar = find('.tk-sleep-bar'), modelBar = find('.tk-model-bar'), dropOverlay = find('.tk-drop-overlay')
     const first = find('.tk-first'), end = find('.tk-end'), strip = find('.tk-strip'), detail = find('[data-tk=detail]')
     const sendBtn = find('.tk-send'), sendHint = find('.tk-send-hint')
     const createBtn = find('[data-tk=create]')
@@ -564,12 +568,19 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }, 150)
     }
 
+    function syncModelState() {
+        if (!modelBar) return
+        const noModel = typeof app.hasUsableModel === 'function' && app.hasUsableModel() === false
+        modelBar.hidden = !current || !!picked || !noModel
+    }
+
     function drawFlow({ reset = false, older = false } = {}) {
         const t = current
         find('.tk-column').hidden = !t
         if (!t) {
             cancelSkeleton()
             sleepBar.hidden = true
+            if (modelBar) modelBar.hidden = true
             rows.replaceChildren()
             return
         }
@@ -588,6 +599,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             headSmall.textContent = stText
         }
         sleepBar.hidden = !isPeerSleeping(t) || !!picked
+        syncModelState()
 
         const follow = nearEnd(feed)
         const anchor = !reset && !follow && [...rows.children].find(e => e.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)
@@ -1184,6 +1196,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         picked = ids
         compose.hidden = !!picked
         sleepBar.hidden = !!picked || !current || !isPeerSleeping(current)
+        syncModelState()
         find('.tk-picking').hidden = !picked
         if (current) drawPicking()
     }
@@ -1890,6 +1903,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 return
             }
             case 'wake': return wakePeer(t)
+            case 'setup-model': return app.openModelSetup?.()
             case 'pin': return actPin(t)
             case 'mute': return actMute(t)
             case 'send': return send()
@@ -2136,7 +2150,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     return {
-        refresh, openDirect, pause, onEvent, hasThread, attachScreenshot, setCaptureShortcutAvailable,
+        refresh, openDirect, pause, onEvent, hasThread, attachScreenshot, setCaptureShortcutAvailable, syncModelState,
         screenshot: () => app.shell?.screenshot?.(),
         asleep(ids) {
             sleeping = new Set(ids)
