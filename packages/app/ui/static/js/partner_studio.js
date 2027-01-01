@@ -7,7 +7,7 @@ import {
 } from './partner_recipe.js'
 import { esc, tt } from './i18n.js'
 import { get, post, agent, partners } from './api.js'
-import { closeDialog, ic, menu, refocus, selectTriggerHtml, toast, wireSelect } from './ui.js'
+import { closeDialog, dialog, ic, menu, refocus, selectTriggerHtml, toast, wireSelect } from './ui.js'
 import { avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
 import * as models from './models.js'
 
@@ -460,7 +460,8 @@ export function mountAppearance(app, host) {
 
 
 export function mountNewPartner(app, d, {
-    initial, allModels, llm, defaultModelLabel, onAddProvider, reopen,
+    initial = {}, allModels = [], llm = {}, defaultModelLabel = '', onAddProvider, reopen,
+    onboarding = false, stepBarHtml = '', onBack = null, onSkip = null, onCreated = null,
 }) {
     const $ = selector => d.querySelector(selector)
     const canCreate = typeof app?.hasPermission === 'function'
@@ -495,6 +496,7 @@ export function mountNewPartner(app, d, {
     const finish = async (createdId = created, displayName = draft.name.trim()) => {
         idempotencyKey = ''
         cachedPngBlob = null
+        if (onCreated) await onCreated(createdId, displayName)
         if (d.isConnected) closeDialog()
         if (displayName) toast(tt(`已创建 ${displayName}`, `Created ${displayName}`))
         if (app.shell?.page === 'messages' && createdId) {
@@ -899,10 +901,10 @@ export function mountNewPartner(app, d, {
         ++revision
         const m = model()
         const submitReady = canSubmitNewPartner({ name: draft.name, busy, canCreate })
-        d.classList.remove('bw-dlg', 'ps-wide')
+        d.classList.remove('bw-dlg', 'ps-wide', 'owner-prof-dialog')
         d.classList.add('ps-card')
         d.setAttribute('aria-label', tt('新建伙伴', 'New partner'))
-        d.innerHTML = `<h5><span>${tt('新建伙伴','New partner')}</span>${ic('moreVert', tt('更多', 'More'), { attrs: 'data-ps="more"' })}</h5>
+        d.innerHTML = `${stepBarHtml || ''}<h5><span>${tt('新建伙伴','New partner')}</span>${ic('moreVert', tt('更多', 'More'), { attrs: 'data-ps="more"' })}</h5>
           <div class="ps-body">
             <label><span>${tt('模型','Model')}</span>${models.modelTriggerHtml({
                 label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
@@ -932,7 +934,8 @@ export function mountNewPartner(app, d, {
           </div>
           <div class="ps-status" role="status"></div>
           <div class="ps-foot">
-            ${label('cancel', tt('取消','Cancel'), 'data-cancel')}
+            ${onboarding && onBack ? label('back', tt('上一步', 'Back')) : ''}
+            ${label('cancel', onboarding ? tt('稍后创建', 'Later') : tt('取消', 'Cancel'), 'data-cancel')}
             <button type="button" class="btn" data-create ${submitReady ? '' : 'disabled'}>${tt('创建','Create')}</button>
           </div>`
         const pop = $('.ps-pop')
@@ -1028,7 +1031,8 @@ export function mountNewPartner(app, d, {
             if (!pop.contains(e.target)) toggle(false)
             if (e.target.closest('[data-create]')) return submit()
             const action = e.target.closest('[data-ps]')?.dataset.ps
-            if (action === 'cancel') return created ? finish() : closeDialog()
+            if (action === 'back' && onBack) return onBack(capture())
+            if (action === 'cancel') return created ? finish() : (onSkip ? onSkip() : closeDialog())
             if (action === 'mini') {
                 miniChoice = e.target.closest('button').dataset.value
                 return render(true)
@@ -1112,4 +1116,24 @@ export function mountNewPartner(app, d, {
     }
     render()
     return d
+}
+
+export async function openNewPartnerDialog(app, { initial = {}, onAddProvider = null } = {}) {
+    const [gotModels, appStatus] = await Promise.all([
+        get('/api/app/models'),
+        get('/api/app'),
+    ])
+    const allModels = (gotModels && gotModels.models) || []
+    const llm = (appStatus && appStatus.llm) || {}
+    const defaultModelLabel = models.modelLabel(models.resolveDefaultEntry(allModels, { llm })) || tt('未配置', 'Not set')
+    const d = dialog('', { cls: 'ps-card' })
+    if (!d.isConnected) return null
+    return mountNewPartner(app, d, {
+        initial,
+        allModels,
+        llm,
+        defaultModelLabel,
+        onAddProvider,
+        reopen: (next) => openNewPartnerDialog(app, { initial: next, onAddProvider }),
+    })
 }

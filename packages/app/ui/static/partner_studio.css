@@ -116,6 +116,7 @@
 .ps-card .ps-pop .ps-inks { gap: 9px 13px }
 .ps-card .ps-pop:not([hidden]) { padding: 15px }
 .ps-card .ps-pop [data-ps=edit] { background: var(--ar-accent); color: var(--on-accent) }
+.ps-card .ps-foot [data-ps="back"] { margin-right: auto }
 @container (max-width: 620px) {
     .ps-preview > div:not(.ps-status) { flex-direction: column; gap: 5px }
     .ps-preview .btn { padding: 6px 12px }

@@ -40,7 +40,7 @@ import * as calendar from './calendar.js'
 import * as commons from './commons.js'
 import * as customizations from './customizations.js'
 import * as onboarding from './onboarding.js'
-import { openBotWizard } from './bot_wizard.js'
+import { openNewPartnerDialog } from './partner_studio.js'
 import { refreshPortraitTheme, renderAvatarHtml } from './avatars.js'
 import { mergePartnerRoster } from './partner_recipe.js'
 import * as update from './update.js'
@@ -711,7 +711,7 @@ async function openChat(chat) {
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { if (app.identity.id) agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
@@ -1064,6 +1064,10 @@ async function loadIdentity(preloaded) {
         if (prevId && (prevId !== next.id || prevName !== next.name)) {
             plugins.notifyIdentityChanged(app.identity)
         }
+    } else {
+        const hadId = Boolean(app.identity && app.identity.id)
+        if (hadId) resetIdentitySessionState({ id: null, name: '' })
+        else app.identity = { id: null, name: '' }
     }
     app.identities = sortIdentities(raw, app.identity.id)
     app.refreshShell?.()
@@ -1073,7 +1077,7 @@ function idMenu(anchor) {
     const lang = language()
     const upd = update.menuItem(app)
     menu(anchor, [
-        { head: tt('Ghost Bot', 'Ghost Bots') },
+        { head: tt('伙伴', 'Partners') },
         ...app.identities.map((i) => ({ label: i.name || i.id, checked: i.id === app.identity.id,
             avatarHtml: renderAvatarHtml(i, { size: 22 }),
             right: i.moved ? tt('已停用', 'Retired') : '',
@@ -1084,12 +1088,12 @@ function idMenu(anchor) {
             } })),
     ], {
         side: 'top',
-        label: tt('Ghost Bot', 'Ghost Bots'),
-        filter: app.identities.length > 4 ? tt('搜索 Ghost Bot…', 'Search Ghost Bots…') : '',
+        label: tt('伙伴', 'Partners'),
+        filter: app.identities.length > 4 ? tt('搜索伙伴…', 'Search partners…') : '',
         footer: [
             upd,
-            { label: tt('编辑当前 Ghost Bot 与人设…', 'Edit Ghost Bot & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') },
-            (!app.me || app.hasPermission('partner.create')) ? { label: tt('新建 Ghost Bot…', 'New Ghost Bot…'), icon: 'plus', run: () => newIdentity() } : null,
+            app.identity?.id ? { label: tt('编辑当前伙伴与人设…', 'Edit partner & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') } : null,
+            (!app.me || app.hasPermission('partner.create')) ? { label: tt('新建伙伴…', 'New partner…'), icon: 'plus', run: () => newIdentity() } : null,
             { label: tt('从 OpenClaw 或 Hermes 导入…', 'Import from OpenClaw or Hermes…'), icon: 'latest', run: () => onboarding.importDialog(app) },
         ].filter(Boolean),
     })
@@ -1181,8 +1185,7 @@ async function newIdentity(initial = {}) {
         toast(tt('没有创建伙伴的权限', 'No permission to create partners'))
         return null
     }
-    return openBotWizard(app, {
-        mode: 'new',
+    return openNewPartnerDialog(app, {
         initial,
         onAddProvider: (draft) => onboarding.modelDialog(app, {
             after: async () => {
@@ -1966,28 +1969,35 @@ async function main() {
     await loadIdentity({ partners: partnerRows, identities: idRows })
     await plugins.sync(app)
     if (!app.identity.id) {
-        // No identity to show: the host says why (a package it left out, or the request's own failure).
-        app.view = 'chat'; app.shell.show('work')
         const host = (await get('/api/host')) || {}
         const left = Object.values(host.problems || {})
-        $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') }
-            : failed.get('/api/agent/identities') || { error: tt('服务未返回身份信息。', 'Host returned no identity.'), fix: tt('在终端运行 the-harness doctor 查看原因。', 'Run the-harness doctor in a terminal to see why.') },
-        { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
-        return
+        const idErr = failed.get('/api/agent/identities')
+        if (left.length || idErr) {
+            app.view = 'chat'; app.shell.show('work')
+            $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') } : idErr,
+                { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
+            return
+        }
     }
     follow()
-    await tick()
+    if (app.identity.id) await tick()
     if (!userNavigated) {
-        const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
-        if (!chat && (!view || view === 'messages' || view === 'moments')) {
-            app.chat = initialChat
-            app.openSocial(view || 'messages')
-        } else await openChat(initialChat)
-        if (view === 'calendar') openCalendar()
-        else if (view === 'customize') openCustomizations('appearance')
-        else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
-        else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
-        else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
+        if (!app.identity.id) {
+            if (view === 'calendar') openCalendar()
+            else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
+            else app.openSocial(view === 'moments' ? 'moments' : 'messages')
+        } else {
+            const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
+            if (!chat && (!view || view === 'messages' || view === 'moments')) {
+                app.chat = initialChat
+                app.openSocial(view || 'messages')
+            } else await openChat(initialChat)
+            if (view === 'calendar') openCalendar()
+            else if (view === 'customize') openCustomizations('appearance')
+            else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
+            else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
+            else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
+        }
     }
     await slow({ skipIdentities: true })
     setInterval(slow, SLOW_MS)

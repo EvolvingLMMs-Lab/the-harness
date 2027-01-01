@@ -3287,5 +3287,6 @@ details.act[open] + .task-live { display: none; }
 .owner-prof.is-compact .sr { padding: 10px 0; grid-template-columns: 1fr; gap: 8px; }
 .owner-prof.is-compact .sr > .ctl { justify-self: stretch; width: 100%; }
 .owner-prof.is-compact .owner-prof-av-ctl { justify-content: flex-start; }
+.ob-owner-foot .ob-back { margin-right: auto; }
 .owner-prof.is-compact .sr > .ctl input.field,
 .owner-prof.is-compact .sr > .ctl textarea.field { width: 100%; }
