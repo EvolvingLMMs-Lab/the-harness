@@ -38,12 +38,19 @@ for _rel in (
 
 from harness.host.server import HostServer  # noqa: E402
 from harness.host.tasks import TaskHost  # noqa: E402
+from harness_agent.tree.tree_git import V2_T_MIN_NODES  # noqa: E402
 from harness_agent.world import (  # noqa: E402
     AgentWorldRuntime,
     AppClient as WorldAppClient,
     CodexSubscriptionBackend,
     QuotaPolicy,
 )
+
+SEED_NODE_NAMES: frozenset[str] = frozenset(
+    str(n["name"]) for n in V2_T_MIN_NODES if isinstance(n, Mapping) and n.get("name")
+)
+_TREE_GIT_PATCH_MAX_CHARS = 48000
+_PER_COMMIT_DIFF_MAX_CHARS = 12000
 
 DEFAULT_AGENT_SPEC: dict[str, Any] = {
     "participant_id": "ghost",
@@ -138,7 +145,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return out
 
 
-def _git_log_patch(repo_dir: Path, limit: int = 20) -> str:
+def _git_log_patch(repo_dir: Path, limit: int = 30) -> str:
     if not (repo_dir / ".git").is_dir():
         return ""
     try:
@@ -155,6 +162,453 @@ def _git_log_patch(repo_dir: Path, limit: int = 20) -> str:
         return proc.stdout if proc.returncode == 0 else ""
     except Exception:
         return ""
+
+
+def _extract_taken_and_lit_paths(
+    res: Mapping[str, Any],
+) -> tuple[list[str], list[dict[str, Any]], list[list[str]]]:
+    """Extract normalized leaf node names, raw taken entries, and lit_paths from `/Agent:决策` result."""
+    raw_taken = res.get("taken")
+    raw_lit = res.get("lit_paths")
+    trace = res.get("trace") if isinstance(res.get("trace"), Mapping) else {}
+    raw_trace_nodes = trace.get("taken_nodes")
+    raw_skills = res.get("skill_results")
+
+    taken_details: list[dict[str, Any]] = []
+    lit_paths: list[list[str]] = []
+    node_names: list[str] = []
+    seen: set[str] = set()
+
+    def _add(name: Any) -> None:
+        if isinstance(name, str):
+            n = name.strip()
+            if n and n not in seen:
+                seen.add(n)
+                node_names.append(n)
+
+    if isinstance(raw_lit, Sequence) and not isinstance(raw_lit, (str, bytes)):
+        for p in raw_lit:
+            if isinstance(p, Sequence) and not isinstance(p, (str, bytes)):
+                segs = [str(s) for s in p if isinstance(s, str) and s]
+                if segs:
+                    lit_paths.append(segs)
+                    _add(segs[-1])
+            elif isinstance(p, str) and p.strip():
+                lit_paths.append([p.strip()])
+                _add(p.strip())
+
+    if isinstance(raw_taken, Sequence) and not isinstance(raw_taken, (str, bytes)):
+        for item in raw_taken:
+            if isinstance(item, Mapping):
+                taken_details.append(copy.deepcopy(dict(item)))
+                _add(item.get("node"))
+            elif isinstance(item, str):
+                _add(item)
+
+    if isinstance(raw_trace_nodes, Sequence) and not isinstance(raw_trace_nodes, (str, bytes)):
+        for item in raw_trace_nodes:
+            _add(item)
+
+    if isinstance(raw_skills, Sequence) and not isinstance(raw_skills, (str, bytes)):
+        for sr in raw_skills:
+            if isinstance(sr, Mapping):
+                _add(sr.get("node"))
+
+    return node_names, taken_details, lit_paths
+
+
+def _safe_float(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
+
+
+def _extract_dynamics_summary(
+    dyn: Any,
+    *,
+    seed_nodes: frozenset[str] = SEED_NODE_NAMES,
+) -> dict[str, Any] | None:
+    """Extract compact objective D2 dynamics metrics and tracked node slow weights."""
+    if not isinstance(dyn, Mapping):
+        return None
+    nodes_raw = dyn.get("nodes") if isinstance(dyn.get("nodes"), Mapping) else {}
+    tracked_nodes: dict[str, dict[str, Any]] = {}
+    for nname, nview in nodes_raw.items():
+        if not isinstance(nview, Mapping):
+            continue
+        name_s = str(nname)
+        is_tracked = (
+            name_s in ("wake_on_proactive_flip", "wake_on_local_field", "proactive_dispatch")
+            or name_s.startswith(("proactive", "wake_on_proactive"))
+            or nview.get("ready_at") is not None
+            or name_s not in seed_nodes
+        )
+        if is_tracked:
+            tracked_nodes[name_s] = {
+                "slow_weight": _safe_float(nview.get("slow_weight")),
+                "gate_drive": _safe_float(nview.get("gate_drive")),
+                "fatigue": _safe_float(nview.get("fatigue")),
+                "gate_open": bool(nview.get("gate_open", False)),
+                "refractory_ok": bool(nview.get("refractory_ok", False)),
+                "ready_at": _safe_float(nview.get("ready_at")),
+            }
+    return {
+        "now": _safe_float(dyn.get("now")),
+        "wake_rate": _safe_float(dyn.get("wake_rate")),
+        "capacity_rate": _safe_float(dyn.get("capacity_rate")),
+        "shadow_price": _safe_float(dyn.get("shadow_price")),
+        "marginal_cost": _safe_float(dyn.get("marginal_cost")),
+        "global_threshold": _safe_float(dyn.get("global_threshold")),
+        "regime": str(dyn.get("regime") or ""),
+        "local_field_boost": _safe_float(dyn.get("local_field_boost")),
+        "proactive_ready": bool(dyn.get("proactive_ready", False)),
+        "next_flip_at": _safe_float(dyn.get("next_flip_at")),
+        "tracked_nodes": tracked_nodes,
+    }
+
+
+def compute_tree_evolution_summary(
+    *,
+    tree_git_log: Sequence[Mapping[str, Any]],
+    tree_node_names: Sequence[str],
+    wake_triggers: Sequence[Mapping[str, Any]],
+    call_timeline: Sequence[Mapping[str, Any]],
+    maintenance_events: Sequence[Mapping[str, Any]] = (),
+    commit_diffs: Mapping[str, str] | None = None,
+    seed_nodes: frozenset[str] = SEED_NODE_NAMES,
+) -> dict[str, Any]:
+    """Summarize non-seed Behavior Tree commits, mechanical maintenance actions, and subsequent node hits."""
+    glog = [dict(c) for c in tree_git_log if isinstance(c, Mapping)]
+    non_seed_raw = glog[:-1] if len(glog) > 1 else []
+    diff_map = commit_diffs if isinstance(commit_diffs, Mapping) else {}
+
+    maintenance_action_counts: Counter[str] = Counter()
+    commit_meta: dict[str, dict[str, Any]] = {}
+    node_creation_info: dict[str, dict[str, Any]] = {}
+    evolved_nodes_set: set[str] = {
+        str(n) for n in tree_node_names if isinstance(n, str) and n and n not in seed_nodes
+    }
+
+    def _register_created_node(name: str, *, seq: int | None, action_id: str | None, kind: str) -> None:
+        if not name or name in seed_nodes:
+            return
+        evolved_nodes_set.add(name)
+        prev = node_creation_info.get(name)
+        if prev is None or (seq is not None and (prev.get("seq") is None or seq < prev["seq"])):
+            node_creation_info[name] = {
+                "seq": seq,
+                "action_id": action_id,
+                "kind": kind,
+            }
+
+    def _ingest_maintenance_actions(
+        actions: Sequence[Any],
+        *,
+        seq: int | None,
+        action_id: str | None,
+    ) -> None:
+        for act in actions:
+            if not isinstance(act, Mapping) or not act.get("applied"):
+                continue
+            kind = str(act.get("kind") or "unknown")
+            maintenance_action_counts[kind] += 1
+            shas: list[str] = []
+            primary_sha = str(act.get("commit_sha") or "").strip()
+            if primary_sha:
+                shas.append(primary_sha)
+            for rel_sha in act.get("related_commits") or ():
+                rs = str(rel_sha or "").strip()
+                if rs and rs not in shas:
+                    shas.append(rs)
+            for sha in shas:
+                commit_meta[sha] = {
+                    "source": "mechanical_maintenance",
+                    "action_id": action_id,
+                    "maintenance_kind": kind,
+                    "blank_model_used": bool(act.get("blank_model_used", False)),
+                    "node_name": str(act.get("node_name") or ""),
+                    "wrapper_name": str(act.get("wrapper_name") or ""),
+                    "reason": str(act.get("reason") or ""),
+                }
+            for cand in (str(act.get("node_name") or "").strip(), str(act.get("wrapper_name") or "").strip()):
+                if cand:
+                    _register_created_node(cand, seq=seq, action_id=action_id, kind=kind)
+
+    wakes_sorted = sorted(
+        [w for w in wake_triggers if isinstance(w, Mapping)],
+        key=lambda x: int(x.get("seq") or 0),
+    )
+
+    for w in wakes_sorted:
+        maint = w.get("maintenance")
+        if isinstance(maint, Mapping) and isinstance(maint.get("actions"), Sequence):
+            _ingest_maintenance_actions(
+                maint["actions"],
+                seq=int(w["seq"]) if isinstance(w.get("seq"), int) else None,
+                action_id=str(w.get("action_id") or "") or None,
+            )
+
+    for mev in maintenance_events:
+        if not isinstance(mev, Mapping):
+            continue
+        res = mev.get("result")
+        if isinstance(res, Mapping) and isinstance(res.get("actions"), Sequence):
+            _ingest_maintenance_actions(
+                res["actions"],
+                seq=int(mev["seq"]) if isinstance(mev.get("seq"), int) else None,
+                action_id=str(mev.get("action_id") or "") or None,
+            )
+
+    for c in call_timeline:
+        if not isinstance(c, Mapping):
+            continue
+        if c.get("path") == "/Agent/行为树" and c.get("status") == "ok":
+            prog = str(c.get("program") or "")
+            if prog in ("添加节点", "包裹节点", "修改节点", "移动节点", "移除节点", "启停节点"):
+                res = c.get("result") if isinstance(c.get("result"), Mapping) else {}
+                args = c.get("args") if isinstance(c.get("args"), Mapping) else {}
+                sha = str(res.get("commit_sha") or res.get("commit") or res.get("sha") or "").strip()
+                c_seq = int(c["seq"]) if isinstance(c.get("seq"), int) else None
+                c_aid = str(c.get("action_id") or "") or None
+                if sha and sha not in commit_meta:
+                    commit_meta[sha] = {
+                        "source": "oracle_call",
+                        "action_id": c_aid,
+                        "maintenance_kind": prog,
+                        "blank_model_used": False,
+                        "node_name": str(args.get("name") or res.get("name") or ""),
+                        "wrapper_name": str(args.get("wrapper_name") or res.get("wrapper_name") or ""),
+                        "reason": "",
+                    }
+                for key in ("name", "node_name", "wrapper_name"):
+                    for container in (args, res):
+                        val = str(container.get(key) or "").strip()
+                        if val:
+                            _register_created_node(val, seq=c_seq, action_id=c_aid, kind=f"oracle:{prog}")
+
+    non_seed_commits: list[dict[str, Any]] = []
+    for c in non_seed_raw:
+        sha = str(c.get("sha") or "")
+        short = str(c.get("short") or sha[:8])
+        cnodes = [str(n) for n in (c.get("nodes") or ()) if isinstance(n, str) and n]
+        for n in cnodes:
+            if n not in seed_nodes:
+                evolved_nodes_set.add(n)
+        matched = commit_meta.get(sha)
+        if matched is None and short:
+            for k, v in commit_meta.items():
+                if k.startswith(short) or (sha and sha.startswith(k)):
+                    matched = v
+                    break
+        non_seed_commits.append(
+            {
+                "sha": sha,
+                "short": short,
+                "date": str(c.get("date") or ""),
+                "author": str(c.get("author") or ""),
+                "message": str(c.get("message") or c.get("subject") or ""),
+                "nodes": cnodes,
+                "source": matched["source"] if matched else "unknown",
+                "action_id": matched.get("action_id") if matched else None,
+                "maintenance_kind": matched.get("maintenance_kind", "") if matched else "",
+                "blank_model_used": bool(matched.get("blank_model_used", False)) if matched else False,
+                "diff": str(diff_map.get(sha) or "")[:_PER_COMMIT_DIFF_MAX_CHARS],
+            }
+        )
+
+    for w in wakes_sorted:
+        for tname in w.get("taken") or ():
+            if isinstance(tname, str) and tname and tname not in seed_nodes:
+                evolved_nodes_set.add(tname)
+
+    evolved_nodes = sorted(evolved_nodes_set)
+    evolved_node_hits: dict[str, dict[str, Any]] = {}
+    for ename in evolved_nodes:
+        cinfo = node_creation_info.get(ename) or {}
+        c_seq = cinfo.get("seq")
+        hit_aids: list[str] = []
+        zero_model_hits = 0
+        oracle_hits = 0
+        for w in wakes_sorted:
+            taken = w.get("taken") or ()
+            if ename not in taken:
+                continue
+            w_seq = w.get("seq")
+            if isinstance(c_seq, int) and isinstance(w_seq, int) and w_seq <= c_seq:
+                continue
+            aid = str(w.get("action_id") or f"seq:{w_seq}")
+            hit_aids.append(aid)
+            if w.get("woke_oracle"):
+                oracle_hits += 1
+            else:
+                zero_model_hits += 1
+        evolved_node_hits[ename] = {
+            "hit_count": len(hit_aids),
+            "zero_model_hits": zero_model_hits,
+            "oracle_hits": oracle_hits,
+            "hit_action_ids": hit_aids,
+            "first_hit_action_id": hit_aids[0] if hit_aids else None,
+            "created_by_action_id": cinfo.get("action_id"),
+            "created_kind": str(cinfo.get("kind") or ""),
+        }
+
+    hit_evolved_nodes = sorted(n for n, info in evolved_node_hits.items() if info["hit_count"] > 0)
+    return {
+        "seed_node_names": sorted(seed_nodes),
+        "total_commits": len(glog),
+        "non_seed_commit_count": len(non_seed_commits),
+        "non_seed_commits": non_seed_commits,
+        "maintenance_action_counts": dict(maintenance_action_counts),
+        "evolved_nodes": evolved_nodes,
+        "evolved_node_hits": evolved_node_hits,
+        "hit_evolved_nodes": hit_evolved_nodes,
+        "total_evolved_node_hits": sum(info["hit_count"] for info in evolved_node_hits.values()),
+    }
+
+
+def _summarize_conservation_window(window: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    total = len(window)
+    oracle_wakes = [w for w in window if bool(w.get("woke_oracle"))]
+    zero_model_count = total - len(oracle_wakes)
+    effective_wakes = [w for w in oracle_wakes if w.get("wake_effective") is True]
+
+    def _avg_and_end(field: str) -> tuple[float | None, float | None]:
+        vals: list[float] = []
+        for w in window:
+            ds = w.get("dynamics_summary")
+            if isinstance(ds, Mapping):
+                v = _safe_float(ds.get(field))
+                if v is not None:
+                    vals.append(v)
+        if not vals:
+            return None, None
+        return round(sum(vals) / len(vals), 6), round(vals[-1], 6)
+
+    avg_lam, end_lam = _avg_and_end("wake_rate")
+    avg_cap, end_cap = _avg_and_end("capacity_rate")
+    avg_mu, end_mu = _avg_and_end("shadow_price")
+    avg_cost, end_cost = _avg_and_end("marginal_cost")
+    avg_thr, end_thr = _avg_and_end("global_threshold")
+
+    proactive_series: dict[str, list[float]] = defaultdict(list)
+    for w in window:
+        ds = w.get("dynamics_summary")
+        if not isinstance(ds, Mapping):
+            continue
+        tnodes = ds.get("tracked_nodes")
+        if not isinstance(tnodes, Mapping):
+            continue
+        for nname, nview in tnodes.items():
+            if not isinstance(nview, Mapping):
+                continue
+            if nname == "wake_on_proactive_flip" or nname.startswith(("proactive", "wake_on_proactive")) or nview.get("ready_at") is not None:
+                sw = _safe_float(nview.get("slow_weight"))
+                if sw is not None:
+                    proactive_series[str(nname)].append(sw)
+
+    proactive_weights: dict[str, dict[str, float]] = {}
+    for nname, vals in sorted(proactive_series.items()):
+        if vals:
+            proactive_weights[nname] = {
+                "start": round(vals[0], 6),
+                "end": round(vals[-1], 6),
+                "delta": round(vals[-1] - vals[0], 6),
+            }
+
+    return {
+        "decision_count": total,
+        "oracle_wake_count": len(oracle_wakes),
+        "zero_model_count": zero_model_count,
+        "zero_model_ratio": round(zero_model_count / total, 4) if total > 0 else 0.0,
+        "effective_wake_count": len(effective_wakes),
+        "effective_wake_rate": round(len(effective_wakes) / len(oracle_wakes), 4) if oracle_wakes else None,
+        "avg_wake_rate": avg_lam,
+        "end_wake_rate": end_lam,
+        "avg_capacity_rate": avg_cap,
+        "end_capacity_rate": end_cap,
+        "avg_shadow_price": avg_mu,
+        "end_shadow_price": end_mu,
+        "avg_marginal_cost": avg_cost,
+        "end_marginal_cost": end_cost,
+        "avg_global_threshold": avg_thr,
+        "end_global_threshold": end_thr,
+        "proactive_weights": proactive_weights,
+    }
+
+
+def compute_conservation_curve(
+    wake_triggers: Sequence[Mapping[str, Any]],
+    *,
+    quota_snapshot: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute early vs late conservation curve & zero-model ratio directly from persisted decision logs."""
+    wakes_sorted = sorted(
+        [w for w in wake_triggers if isinstance(w, Mapping)],
+        key=lambda x: int(x.get("seq") or 0),
+    )
+    series: list[dict[str, Any]] = []
+    for idx, w in enumerate(wakes_sorted, 1):
+        ds = w.get("dynamics_summary") if isinstance(w.get("dynamics_summary"), Mapping) else {}
+        tnodes = ds.get("tracked_nodes") if isinstance(ds.get("tracked_nodes"), Mapping) else {}
+        p_weights: dict[str, float] = {}
+        for nname, nview in sorted(tnodes.items()):
+            if not isinstance(nview, Mapping):
+                continue
+            if nname == "wake_on_proactive_flip" or nname.startswith(("proactive", "wake_on_proactive")) or nview.get("ready_at") is not None:
+                sw = _safe_float(nview.get("slow_weight"))
+                if sw is not None:
+                    p_weights[str(nname)] = round(sw, 6)
+        series.append(
+            {
+                "index": idx,
+                "seq": w.get("seq"),
+                "action_id": w.get("action_id"),
+                "world_time": w.get("world_time"),
+                "trigger_kind": w.get("trigger_kind"),
+                "woke_oracle": bool(w.get("woke_oracle")),
+                "wake_effective": w.get("wake_effective"),
+                "wake_rate": ds.get("wake_rate"),
+                "capacity_rate": ds.get("capacity_rate"),
+                "shadow_price": ds.get("shadow_price"),
+                "marginal_cost": ds.get("marginal_cost"),
+                "global_threshold": ds.get("global_threshold"),
+                "regime": ds.get("regime") or "",
+                "local_field_boost": ds.get("local_field_boost"),
+                "next_flip_at": ds.get("next_flip_at"),
+                "proactive_slow_weights": p_weights,
+            }
+        )
+
+    n = len(wakes_sorted)
+    if n == 0:
+        early_slice: list[Mapping[str, Any]] = []
+        late_slice: list[Mapping[str, Any]] = []
+    elif n == 1:
+        early_slice = wakes_sorted[:1]
+        late_slice = []
+    else:
+        mid = n // 2
+        early_slice = wakes_sorted[:mid]
+        late_slice = wakes_sorted[mid:]
+
+    qsnap = dict(quota_snapshot) if isinstance(quota_snapshot, Mapping) else {}
+    return {
+        "quota_policy": {
+            "unit": qsnap.get("unit"),
+            "limit": qsnap.get("limit"),
+            "used": qsnap.get("used"),
+            "remaining": qsnap.get("remaining"),
+            "window_seconds": qsnap.get("window_seconds"),
+        },
+        "total_decisions": n,
+        "early": _summarize_conservation_window(early_slice),
+        "late": _summarize_conservation_window(late_slice),
+        "overall": _summarize_conservation_window(wakes_sorted),
+        "series": series,
+    }
 
 
 def _list_workspace_files(ws_dir: Path) -> list[dict[str, Any]]:
@@ -210,8 +664,28 @@ def _collect_agent_evidence(
     events = _read_jsonl(rt.root_dir / ".world" / "events.jsonl")
     invocations = [rec.to_dict() for rec in rt.oracle_slots.invocation_records()]
     tree_log = rt.behavior_tree.git_log(limit=30, include_nodes=True)
-    tree_patch = _git_log_patch(rt.behavior_tree.repo_dir, limit=20)
+    tree_patch = _git_log_patch(rt.behavior_tree.repo_dir, limit=30)
     tree_nodes = [n["name"] for n in rt.behavior_tree.data.get("nodes", ())]
+
+    commit_diffs: dict[str, str] = {}
+    for entry in tree_log[:-1] if len(tree_log) > 1 else ():
+        sha = str(entry.get("sha") or "").strip()
+        if not sha:
+            continue
+        try:
+            commit_diffs[sha] = str(rt.behavior_tree.git_commit_diff(sha) or "")[:_PER_COMMIT_DIFF_MAX_CHARS]
+        except Exception:
+            commit_diffs[sha] = ""
+
+    dynamics_file_snapshot: dict[str, Any] = {}
+    dyn_path = rt.root_dir / ".world" / "agent_tree" / "tree-dynamics.json"
+    if dyn_path.is_file():
+        try:
+            raw_dyn = json.loads(dyn_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(raw_dyn, dict):
+                dynamics_file_snapshot = raw_dyn
+        except Exception:
+            pass
 
     memory_records: dict[str, Any] = {}
     try:
@@ -227,6 +701,7 @@ def _collect_agent_evidence(
     program_counts: Counter[str] = Counter()
     wake_triggers: list[dict[str, Any]] = []
     call_timeline: list[dict[str, Any]] = []
+    maintenance_events: list[dict[str, Any]] = []
 
     for rec in execs:
         tpath = str(rec.get("target_path") or "")
@@ -261,17 +736,37 @@ def _collect_agent_evidence(
                         "error": rec.get("error"),
                     }
                 )
+        if tpath == "/Agent" and prog == "维护行为树":
+            maintenance_events.append(
+                {
+                    "seq": rec.get("seq"),
+                    "action_id": rec.get("action_id"),
+                    "args": rec.get("args"),
+                    "status": status,
+                    "result": rec.get("result"),
+                    "error": rec.get("error"),
+                }
+            )
         if tpath == "/Agent" and prog == "决策":
             trig = (rec.get("args") or {}).get("trigger") if isinstance(rec.get("args"), dict) else {}
             res = rec.get("result") if isinstance(rec.get("result"), dict) else {}
             invs = res.get("invocations") if isinstance(res.get("invocations"), list) else []
+            dyn_raw = res.get("dynamics") if isinstance(res.get("dynamics"), Mapping) else None
+            dyn_summary = _extract_dynamics_summary(dyn_raw)
+            taken, taken_details, lit_paths = _extract_taken_and_lit_paths(res)
+            skill_results = copy.deepcopy(res.get("skill_results")) if isinstance(res.get("skill_results"), list) else []
+            wake_feedback = copy.deepcopy(res.get("wake_feedback")) if isinstance(res.get("wake_feedback"), list) else []
+            maintenance = copy.deepcopy(res.get("maintenance")) if isinstance(res.get("maintenance"), Mapping) else None
             wake_triggers.append(
                 {
                     "seq": rec.get("seq"),
                     "action_id": rec.get("action_id"),
+                    "status": str(res.get("status") or status),
                     "trigger_kind": (trig or {}).get("kind") if isinstance(trig, dict) else "manual",
                     "woke_oracle": bool(invs),
                     "wake_effective": res.get("wake_effective"),
+                    "substantive_world_change": res.get("substantive_world_change"),
+                    "tree_evolved_by_oracle": res.get("tree_evolved_by_oracle"),
                     "calls_in_wake": sum(len(inv.get("calls") or []) for inv in invs if isinstance(inv, dict)),
                     "steps_in_wake": sum(int(inv.get("steps_executed", 1)) for inv in invs if isinstance(inv, dict)),
                     "slot_ids": [str(inv.get("slot_id") or "") for inv in invs if isinstance(inv, dict) and inv.get("slot_id")],
@@ -282,7 +777,14 @@ def _collect_agent_evidence(
                         for c in (inv.get("calls") or [])
                         if isinstance(c, dict)
                     ],
-                    "world_time": ((res.get("dynamics") or {}).get("now") if isinstance(res.get("dynamics"), dict) else None),
+                    "taken": taken,
+                    "taken_details": taken_details,
+                    "lit_paths": lit_paths,
+                    "skill_results": skill_results,
+                    "wake_feedback": wake_feedback,
+                    "maintenance": maintenance,
+                    "dynamics_summary": dyn_summary,
+                    "world_time": (dyn_summary.get("now") if isinstance(dyn_summary, Mapping) else None),
                 }
             )
 
@@ -295,24 +797,39 @@ def _collect_agent_evidence(
     except Exception:
         pass
 
+    quota_snap = rt.quota.snapshot().__dict__
+    tree_evolution_summary = compute_tree_evolution_summary(
+        tree_git_log=tree_log,
+        tree_node_names=tree_nodes,
+        wake_triggers=wake_triggers,
+        call_timeline=call_timeline,
+        maintenance_events=maintenance_events,
+        commit_diffs=commit_diffs,
+    )
+    conservation_curve = compute_conservation_curve(wake_triggers, quota_snapshot=quota_snap)
+
     return {
         "participant_id": pid,
         "profile": agent_profile,
         "world_dir": str(rt.root_dir),
         "workspace_dir": str(ws_dir),
         "workspace_files": _list_workspace_files(ws_dir),
-        "quota_snapshot": rt.quota.snapshot().__dict__,
+        "quota_snapshot": quota_snap,
         "world_clock_now": float(rt.clock.now()),
         "oracle_invocation_count": len(invocations),
         "oracle_invocations": invocations,
         "wake_triggers": wake_triggers,
         "program_counts": dict(program_counts),
         "call_timeline": call_timeline,
+        "maintenance_events": maintenance_events,
         "memory_keys": sorted(memory_records.keys()),
         "memory_records": memory_records,
         "tree_node_names": tree_nodes,
         "tree_git_log": tree_log,
-        "tree_git_patch": tree_patch[:12000],
+        "tree_git_patch": tree_patch[:_TREE_GIT_PATCH_MAX_CHARS],
+        "tree_evolution_summary": tree_evolution_summary,
+        "conservation_curve": conservation_curve,
+        "dynamics_file_snapshot": dynamics_file_snapshot,
         "event_count": len(events),
         "execution_count": len(execs),
     }
@@ -622,17 +1139,57 @@ def audit_c2_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
     else:
         _add_item(12, "未涌现", [], "长跑期间无 Agent 将长期线索写入 /Agent/记忆并在后续独立唤醒中接回。")
 
-    # ── 13. Habit evolution in native Git Behavior Tree ──
-    b13_ev: list[str] = []
+    # ── 13. Habit evolution in native Git Behavior Tree (commit + subsequent hit required) ──
+    b13_emerged: list[str] = []
+    b13_commit_only: list[str] = []
     for pid, a in agents.items():
-        glog = a.get("tree_git_log") or []
-        if len(glog) > 1:
-            commits = [f"{c.get('sha', '')[:8]}: {c.get('subject') or c.get('message') or ''}" for c in glog[:-1]]
-            b13_ev.append(f"{pid} tree evolved ({len(glog) - 1} autonomous commits): {'; '.join(commits[:3])}")
-    if b13_ev:
-        _add_item(13, "已涌现", b13_ev)
+        ev_sum = a.get("tree_evolution_summary")
+        if not isinstance(ev_sum, Mapping):
+            ev_sum = compute_tree_evolution_summary(
+                tree_git_log=a.get("tree_git_log") or (),
+                tree_node_names=a.get("tree_node_names") or (),
+                wake_triggers=a.get("wake_triggers") or (),
+                call_timeline=a.get("call_timeline") or (),
+                maintenance_events=a.get("maintenance_events") or (),
+            )
+        non_seed_cnt = int(ev_sum.get("non_seed_commit_count") or 0)
+        non_seed_commits = ev_sum.get("non_seed_commits") or []
+        hit_nodes = ev_sum.get("hit_evolved_nodes") or []
+        node_hits = ev_sum.get("evolved_node_hits") or {}
+        if non_seed_cnt > 0:
+            commits_desc = "; ".join(
+                f"{c.get('short') or str(c.get('sha') or '')[:8]}({c.get('maintenance_kind') or c.get('source') or 'commit'}): {c.get('message') or ''}"
+                for c in non_seed_commits[:3]
+            )
+            if hit_nodes:
+                hits_desc = ", ".join(
+                    f"{n}×{node_hits[n]['hit_count']} (0-model={node_hits[n]['zero_model_hits']}, actions={node_hits[n]['hit_action_ids'][:3]})"
+                    for n in hit_nodes[:4]
+                    if isinstance(node_hits.get(n), Mapping)
+                )
+                b13_emerged.append(
+                    f"{pid}: {non_seed_cnt} non-seed commits [{commits_desc}] + subsequent hits [{hits_desc}]"
+                )
+            else:
+                b13_commit_only.append(
+                    f"{pid}: {non_seed_cnt} non-seed commits [{commits_desc}], but 0 subsequent hits of evolved nodes"
+                )
+    if b13_emerged:
+        _add_item(13, "已涌现", b13_emerged)
+    elif b13_commit_only:
+        _add_item(
+            13,
+            "弱涌现",
+            b13_commit_only,
+            "行为树已产出种子外真实 Git 提交，但新长出节点在后续唤醒中尚未命中（命中数=0），尚未观测到后续行为变化。",
+        )
     else:
-        _add_item(13, "未涌现", [], "所有 Agent 的行为树均停留在初始 V2_T_MIN_NODES 种子提交，未出现自主行为树演化提交（模型在短窗口内未主动调用 /Agent/行为树 修改/包裹节点）。")
+        _add_item(
+            13,
+            "未涌现",
+            [],
+            "所有 Agent 的行为树均停留在初始 V2_T_MIN_NODES 种子提交，未出现自主或机械行为树演化提交。",
+        )
 
     # ── 14. Tact / selective silence + responsive when addressed ──
     silent_wakes: list[str] = []
@@ -641,6 +1198,10 @@ def audit_c2_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
         for w in a.get("wake_triggers") or []:
             if w.get("woke_oracle") and int(w.get("calls_in_wake", 0)) == 0:
                 silent_wakes.append(f"{pid} chose silence on {w.get('trigger_kind')} ({w.get('action_id')})")
+            elif not w.get("woke_oracle") and any(
+                isinstance(n, str) and n not in SEED_NODE_NAMES for n in (w.get("taken") or ())
+            ):
+                silent_wakes.append(f"{pid} 0-model silenced via evolved node on {w.get('trigger_kind')} ({w.get('action_id')})")
             if w.get("trigger_kind") == "local_field_changed" and w.get("woke_oracle") and int(w.get("calls_in_wake", 0)) > 0:
                 responsive_wakes.append(f"{pid} responded on local_field_changed ({w.get('action_id')}, calls={w.get('calls_in_wake')})")
     if silent_wakes and responsive_wakes:
@@ -656,6 +1217,7 @@ def audit_c2_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
     else:
         profiles_summary: list[str] = []
         dominant_buckets: set[str] = set()
+        evolved_node_sets: list[frozenset[str]] = []
         active_agents = 0
         for pid, a in agents.items():
             counts = a.get("program_counts") or {}
@@ -668,13 +1230,28 @@ def audit_c2_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
                 active_agents += 1
                 dom = max([("social", social), ("web", web), ("terminal", term), ("memory_tree", self_ops)], key=lambda x: x[1])[0]
                 dominant_buckets.add(dom)
-            profiles_summary.append(
-                f"{pid}: social={social}, web={web}, terminal/showcase={term}, memory/tree={self_ops}, silent_wakes={sum(1 for w in (a.get('wake_triggers') or []) if w.get('woke_oracle') and w.get('calls_in_wake') == 0)}"
+            ev_sum = a.get("tree_evolution_summary") if isinstance(a.get("tree_evolution_summary"), Mapping) else {}
+            evolved = sorted(
+                set(str(n) for n in (ev_sum.get("evolved_nodes") or ()) if n)
+                | set(str(n) for n in (a.get("tree_node_names") or ()) if n and n not in SEED_NODE_NAMES)
             )
-        if active_agents >= 2 and len(dominant_buckets) >= 2:
+            evolved_node_sets.append(frozenset(evolved))
+            cc = a.get("conservation_curve") if isinstance(a.get("conservation_curve"), Mapping) else {}
+            pweights = ((cc.get("overall") or {}).get("proactive_weights") or {}) if isinstance(cc.get("overall"), Mapping) else {}
+            w_pro = pweights.get("wake_on_proactive_flip") if isinstance(pweights.get("wake_on_proactive_flip"), Mapping) else None
+            w_pro_str = f"{w_pro['start']}->{w_pro['end']}" if w_pro else "n/a"
+            silent_cnt = sum(1 for w in (a.get("wake_triggers") or []) if w.get("woke_oracle") and w.get("calls_in_wake") == 0)
+            zero_model_cnt = sum(1 for w in (a.get("wake_triggers") or []) if not w.get("woke_oracle"))
+            profiles_summary.append(
+                f"{pid}: social={social}, web={web}, terminal/showcase={term}, memory/tree={self_ops}, "
+                f"silent_wakes={silent_cnt}, zero_model={zero_model_cnt}, "
+                f"evolved_nodes={evolved}, w_proactive={w_pro_str}"
+            )
+        has_distinct_evolved_trees = len(set(evolved_node_sets)) >= 2 and any(bool(s) for s in evolved_node_sets)
+        if active_agents >= 2 and (len(dominant_buckets) >= 2 or has_distinct_evolved_trees):
             _add_item(15, "已涌现", profiles_summary)
         elif active_agents >= 2:
-            _add_item(15, "弱涌现", profiles_summary, "多个 Agent 均有行动，但主要行动桶分布相近，尚未长出明显不同的生活重心。")
+            _add_item(15, "弱涌现", profiles_summary, "多个 Agent 均有行动，但主要行动桶与行为树结构相近，尚未长出明显不同的生活重心。")
         else:
             _add_item(15, "未涌现", profiles_summary, "活跃 Agent 数量不足以呈现性格与生活重心分化。")
 
@@ -692,8 +1269,38 @@ def audit_c2_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fmt_num(val: Any, digits: int = 4) -> str:
+    f = _safe_float(val)
+    if f is None:
+        return "—"
+    return f"{f:.{digits}f}"
+
+
+def _fmt_pct(val: Any) -> str:
+    f = _safe_float(val)
+    if f is None:
+        return "—"
+    return f"{f * 100.0:.1f}%"
+
+
+def _fmt_proactive_weights(weights: Mapping[str, Any] | None) -> str:
+    if not isinstance(weights, Mapping) or not weights:
+        return "—"
+    parts: list[str] = []
+    for name, info in sorted(weights.items()):
+        if isinstance(info, Mapping):
+            s = _fmt_num(info.get("start"), 4)
+            e = _fmt_num(info.get("end"), 4)
+            d = _safe_float(info.get("delta"))
+            d_str = f"{d:+.4f}" if d is not None else "—"
+            parts.append(f"`{name}`: {s}→{e} ({d_str})")
+        else:
+            parts.append(f"`{name}`: {_fmt_num(info, 4)}")
+    return "; ".join(parts)
+
+
 def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]) -> str:
-    """Render an honest, traceable C2 acceptance report in Markdown."""
+    """Render an honest, traceable real-world acceptance report in Markdown (C2/D4 compatible)."""
     meta = evidence.get("meta") if isinstance(evidence.get("meta"), Mapping) else {}
     platform = evidence.get("platform") if isinstance(evidence.get("platform"), Mapping) else {}
     agents = evidence.get("agents") if isinstance(evidence.get("agents"), Mapping) else {}
@@ -708,11 +1315,17 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
         agent_desc_parts.append(f"`{pid}`（人设：`{ps or '空/纯中性'}`）")
     agent_env_desc = "、".join(agent_desc_parts) or "（无）"
 
+    q_meta = meta.get("quota_policy") if isinstance(meta.get("quota_policy"), Mapping) else {}
+    q_unit = q_meta.get("unit") or "calls"
+    q_limit = q_meta.get("limit") if q_meta.get("limit") is not None else meta.get("quota_per_agent")
+    q_window = q_meta.get("window_seconds")
+    q_desc = f"`QuotaPolicy(unit={q_unit!r}, limit={q_limit}, window_seconds={q_window})`"
+
     lines: list[str] = [
-        "# C2 真实环境运行终验报告",
+        "# 真实环境长程运行终验报告",
         "",
         f"> 生成时间 (UTC)：`{meta.get('finished_at_utc', '')}`  ",
-        f"> 运行后端：`{meta.get('backend', '')}`（模型：`{meta.get('model') or 'Codex CLI default'}`，`max_oracle_steps={meta.get('max_oracle_steps')}`）  ",
+        f"> 运行后端：`{meta.get('backend', '')}`（模型：`{meta.get('model') or 'Codex CLI default'}`，`max_oracle_steps={meta.get('max_oracle_steps')}`，交互模式=`{bool(meta.get('interactive_control', False))}`）  ",
         f"> 运行目录：`{meta.get('run_dir', '')}`（端口：`127.0.0.1:{meta.get('port', '')}`）  ",
         f"> 原始证据 JSON：`{meta.get('evidence_json_path', '')}`",
         "",
@@ -721,36 +1334,45 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
         f"- **已涌现**：`{summary.get('emerged', 0)} / {summary.get('total', 14)}`",
         f"- **弱涌现**：`{summary.get('weak', 0)} / {summary.get('total', 14)}`",
         f"- **未涌现**：`{summary.get('not_emerged', 0)} / {summary.get('total', 14)}`",
-        f"- **总耗时**：`{meta.get('elapsed_seconds', 0)}s`；总推进轮次：`{meta.get('rounds_completed', 0)}`",
+        f"- **总耗时**：`{meta.get('elapsed_seconds', 0)}s`；总推进轮次：`{meta.get('rounds_completed', 0)}`（手动翻转：`{meta.get('manual_flips', 0)}`）",
         "",
         "## 二、开跑前查实环境清单核对（严守清单之外零添加）",
         "",
-        "| 序号 | 环境项 | 本次实跑配置 | 核对结果 |",
+        "| 序号 | 环境项 | 本次实跑配置（源码查实路径） | 核对结果 |",
         "|---|---|---|---|",
         f"| 1 | 进程与数据目录隔离 | 绑定 `127.0.0.1:{meta.get('port')}` 与独立目录 `{meta.get('run_dir')}` | 未触碰 8781 / `~/.harness*` / `~/.cache/harness*` / `~/.codex` |",
-        "| 2 | 统一 App 后端与数据库 | 真实 `HostServer` + `AppPlatform` (`platform.sqlite3` WAL + 全部 8 项能力 + HTTP/SSE) | 已查实 |",
+        "| 2 | 统一 App 后端与数据库 | 真实 `HostServer` + `AppPlatform`（`src/harness/host/server.py` + `src/harness/host/http.py`，`platform.sqlite3` WAL + 全部 8 项能力 + HTTP/SSE） | 已查实 |",
         f"| 3 | 参与者身份与默认权限 | {', '.join(f'`{p}`' for p in agent_ids)} 按标准 `/api/partners` + 默认参与者权限接入，零特权分叉 | 已查实 |",
-        f"| 4 | App 任务策略 | `{meta.get('task_policy_id', 'null')}`（`/App/任务` 初始为空，零引导任务） | 已查实 |",
-        "| 5 | 浏览器能力 | 公网 `http(s)` 经 SSRF 防护真实联网 + 默认公开检索 + 受控 `workspace://` 个人预览 | 已查实 |",
+        f"| 4 | App 任务策略 | `{meta.get('task_policy_id', 'null')}`（`src/harness/app_services/task_policies/null_policy.py`，`/App/任务` 初始为空，零引导任务） | 已查实 |",
+        "| 5 | 浏览器能力 | `src/harness/app_services/browser.py`：公网 `http(s)` 经 SSRF 防护真实联网 + 默认公开检索 + 受控 `workspace://` 个人预览 | 已查实 |",
         "| 6 | 个人空间 Terminal | 原生 `ProcessTree`，各 Agent 工作区初始完全为空目录（零预埋脚本/报错） | 已查实 |",
-        f"| 7 | 真实 Agent 配置 | {agent_env_desc}，起始行为树均为 `V2_T_MIN_NODES`，零行为诱导词 | 已查实 |",
-        f"| 8 | 真实大模型与额度 | `CodexSubscriptionBackend` (`--ephemeral --sandbox read-only --output-schema`)，`quota={meta.get('quota_per_agent')}`/Agent，零 15 项诱导词 | 已查实 |",
-        "| 9 | 世界时钟与外部互动 | 精确翻转闹钟 `advance_to_next_flip` + 真实 SSE 事件，无假演员、无递话头 | 已查实 |",
+        f"| 7 | 真实 Agent 配置与种子树 | {agent_env_desc}，起始行为树均为 `V2_T_MIN_NODES`（`packages/agent/harness_agent/tree/tree_git.py`），零行为诱导词 | 已查实 |",
+        "| 8 | D2/D3 默认可插拔策略 | 默认装配 `CognitiveDynamicsPolicy`（`.world/agent_tree/tree-dynamics.json`）与 `MechanicalTreeMaintenancePolicy`（`world_overview.memory` 仅给索引 `record_index`） | 已查实 |",
+        f"| 9 | 真实大模型与额度 | `CodexSubscriptionBackend` (`--ephemeral --sandbox read-only --output-schema`)，{q_desc}，零 15 项诱导词 | 已查实 |",
+        "| 10 | 世界时钟与外部互动 | 精确翻转闹钟 `advance_to_next_flip` + 真实 SSE 事件，无假演员、无递话头 | 已查实 |",
         "",
         "## 三、各 Agent 真实运行统计",
         "",
-        "| Agent | Oracle 调用次数 | 唤醒触发数 | 静默唤醒数 | 工作区文件数 | 记忆键数 | 行为树提交数 | 主要程序调用计数 |",
-        "|---|---:|---:|---:|---:|---:|---:|---|",
+        "| Agent | 总决策数 | 模型唤醒数 | 零模型决策数 | Oracle 步数 | 静默唤醒数 | 工作区文件 | 记忆键 | 树总提交(种子外) | 新节点命中 | 主要程序调用计数 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
 
     for pid, a in agents.items():
-        silent_cnt = sum(1 for w in (a.get("wake_triggers") or []) if w.get("woke_oracle") and int(w.get("calls_in_wake", 0)) == 0)
+        wakes_list = a.get("wake_triggers") or []
+        total_dec = len(wakes_list)
+        oracle_dec = sum(1 for w in wakes_list if w.get("woke_oracle"))
+        zero_dec = total_dec - oracle_dec
+        silent_cnt = sum(1 for w in wakes_list if w.get("woke_oracle") and int(w.get("calls_in_wake", 0)) == 0)
         pcounts = a.get("program_counts") or {}
         top_progs = ", ".join(f"`{k}`×{v}" for k, v in sorted(pcounts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]) or "（无）"
+        ev_sum = a.get("tree_evolution_summary") if isinstance(a.get("tree_evolution_summary"), Mapping) else {}
+        total_commits = len(a.get("tree_git_log") or [])
+        non_seed_commits = int(ev_sum.get("non_seed_commit_count", max(0, total_commits - 1)))
+        total_hits = int(ev_sum.get("total_evolved_node_hits", 0))
         lines.append(
-            f"| `{pid}` | {a.get('oracle_invocation_count', 0)} | {len(a.get('wake_triggers') or [])} | "
+            f"| `{pid}` | {total_dec} | {oracle_dec} | {zero_dec} | {a.get('oracle_invocation_count', 0)} | "
             f"{silent_cnt} | {len(a.get('workspace_files') or [])} | {len(a.get('memory_keys') or [])} | "
-            f"{len(a.get('tree_git_log') or [])} | {top_progs} |"
+            f"{total_commits} ({non_seed_commits}) | {total_hits} | {top_progs} |"
         )
 
     lines.extend(
@@ -779,7 +1401,137 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
             cell = f"{cell}<br>**根因**：{rc_text}" if ev_text else f"**根因**：{rc_text}"
         lines.append(f"| {item['id']} | {item['name']} | `{item['clauses']}` | **{item['status']}** | {cell} |")
 
-    lines.extend(["", "## 五、逐案完整过程实录（环境 → Agent → 触发情况 → 每一步行动与返回 → 产出）", ""])
+    # ── Hard Evidence Section A: Behavior Tree Git Evolution & git log -p Diff ──
+    lines.extend(["", "## 五、行为树自主/机械演化与真实 `git log -p` 节点 JSON diff", ""])
+    for pid, a in agents.items():
+        ev_sum = a.get("tree_evolution_summary")
+        if not isinstance(ev_sum, Mapping):
+            ev_sum = compute_tree_evolution_summary(
+                tree_git_log=a.get("tree_git_log") or (),
+                tree_node_names=a.get("tree_node_names") or (),
+                wake_triggers=a.get("wake_triggers") or (),
+                call_timeline=a.get("call_timeline") or (),
+                maintenance_events=a.get("maintenance_events") or (),
+            )
+        non_seed = ev_sum.get("non_seed_commits") or []
+        maint_counts = ev_sum.get("maintenance_action_counts") or {}
+        node_hits = ev_sum.get("evolved_node_hits") or {}
+        lines.append(f"### Agent：`{pid}` 行为树演化证据")
+        lines.append(
+            f"- 提交统计：总提交 `{ev_sum.get('total_commits', 0)}` 次，其中种子外演化提交 `{ev_sum.get('non_seed_commit_count', 0)}` 次；"
+            f"机械维护动作计数：`{json.dumps(maint_counts, ensure_ascii=False)}`"
+        )
+        lines.append(
+            f"- 新长出节点：`{ev_sum.get('evolved_nodes') or []}`；"
+            f"后续唤醒真实命中节点：`{ev_sum.get('hit_evolved_nodes') or []}`（总命中 `{ev_sum.get('total_evolved_node_hits', 0)}` 次）"
+        )
+        if non_seed:
+            lines.extend(
+                [
+                    "",
+                    "| Commit SHA | 时间 | 触发 `action_id` | 操作者 | 演化类型 | 涉及节点 | 后续命中情况 |",
+                    "|---|---|---|---|---|---|---|",
+                ]
+            )
+            for c in non_seed:
+                cnodes = c.get("nodes") or []
+                hit_parts: list[str] = []
+                for cn in cnodes:
+                    hinfo = node_hits.get(cn)
+                    if isinstance(hinfo, Mapping):
+                        hit_parts.append(
+                            f"`{cn}`: {hinfo.get('hit_count', 0)}次"
+                            f"（0模型={hinfo.get('zero_model_hits', 0)}，actions={hinfo.get('hit_action_ids', [])[:3]}）"
+                        )
+                hit_cell = "<br>".join(hit_parts) if hit_parts else "—"
+                op_str = str(c.get("source") or "unknown")
+                if c.get("blank_model_used"):
+                    op_str += " (blank_model)"
+                lines.append(
+                    f"| `{c.get('short') or str(c.get('sha') or '')[:8]}` | `{c.get('date') or ''}` | "
+                    f"`{c.get('action_id') or '—'}` | `{op_str}` | "
+                    f"`{c.get('maintenance_kind') or '—'}` | "
+                    f"{', '.join(f'`{n}`' for n in cnodes) or '—'} | {hit_cell} |"
+                )
+            lines.append("")
+            diff_chunks: list[str] = []
+            for c in non_seed:
+                cdiff = str(c.get("diff") or "").strip()
+                if cdiff:
+                    diff_chunks.append(f"# commit {c.get('sha')} ({c.get('message')})\n{cdiff}")
+            rendered_patch = "\n\n".join(diff_chunks) if diff_chunks else str(a.get("tree_git_patch") or "").strip()
+            if rendered_patch:
+                lines.append("#### 真实 `git log -p` 节点 JSON diff")
+                lines.append("```diff")
+                lines.append(rendered_patch)
+                lines.append("```")
+        else:
+            lines.append("- （本次运行行为树停留在初始 `V2_T_MIN_NODES` 种子提交，无种子外节点 JSON diff。）")
+        lines.append("")
+
+    # ── Hard Evidence Section B: Early vs Late Global Conservation Curve ──
+    lines.extend(["## 六、前期 vs 后期全局守恒曲线与零模型占比对照", ""])
+    for pid, a in agents.items():
+        cc = a.get("conservation_curve")
+        if not isinstance(cc, Mapping):
+            cc = compute_conservation_curve(
+                a.get("wake_triggers") or (),
+                quota_snapshot=a.get("quota_snapshot"),
+            )
+        qp = cc.get("quota_policy") if isinstance(cc.get("quota_policy"), Mapping) else {}
+        early = cc.get("early") if isinstance(cc.get("early"), Mapping) else {}
+        late = cc.get("late") if isinstance(cc.get("late"), Mapping) else {}
+        overall = cc.get("overall") if isinstance(cc.get("overall"), Mapping) else {}
+        lines.append(f"### Agent：`{pid}` 全局守恒统计")
+        lines.append(
+            f"- 客观口径说明：数据直接取自 `.world/executions.jsonl` 中 `/Agent:决策` 落盘的 `result.dynamics`；"
+            f"当前 `QuotaPolicy(unit={qp.get('unit')!r}, limit={qp.get('limit')}, used={qp.get('used')}, window_seconds={qp.get('window_seconds')})`。"
+        )
+        lines.extend(
+            [
+                "",
+                "| 指标 | 前期（前半程） | 后期（后半程） | 全过程 |",
+                "|---|---:|---:|---:|",
+                f"| 决策总数 | {early.get('decision_count', 0)} | {late.get('decision_count', 0)} | {overall.get('decision_count', 0)} |",
+                f"| 模型唤醒数 | {early.get('oracle_wake_count', 0)} | {late.get('oracle_wake_count', 0)} | {overall.get('oracle_wake_count', 0)} |",
+                f"| 零模型决策数 / 占比 | {early.get('zero_model_count', 0)} ({_fmt_pct(early.get('zero_model_ratio'))}) | {late.get('zero_model_count', 0)} ({_fmt_pct(late.get('zero_model_ratio'))}) | {overall.get('zero_model_count', 0)} ({_fmt_pct(overall.get('zero_model_ratio'))}) |",
+                f"| 有效唤醒数 / 有效率 | {early.get('effective_wake_count', 0)} ({_fmt_pct(early.get('effective_wake_rate'))}) | {late.get('effective_wake_count', 0)} ({_fmt_pct(late.get('effective_wake_rate'))}) | {overall.get('effective_wake_count', 0)} ({_fmt_pct(overall.get('effective_wake_rate'))}) |",
+                f"| 总唤醒频率 λ（均值 / 末值） | {_fmt_num(early.get('avg_wake_rate'), 6)} / {_fmt_num(early.get('end_wake_rate'), 6)} | {_fmt_num(late.get('avg_wake_rate'), 6)} / {_fmt_num(late.get('end_wake_rate'), 6)} | {_fmt_num(overall.get('avg_wake_rate'), 6)} / {_fmt_num(overall.get('end_wake_rate'), 6)} |",
+                f"| 容量上限 λ_cap（均值 / 末值） | {_fmt_num(early.get('avg_capacity_rate'), 6)} / {_fmt_num(early.get('end_capacity_rate'), 6)} | {_fmt_num(late.get('avg_capacity_rate'), 6)} / {_fmt_num(late.get('end_capacity_rate'), 6)} | {_fmt_num(overall.get('avg_capacity_rate'), 6)} / {_fmt_num(overall.get('end_capacity_rate'), 6)} |",
+                f"| 影子价格 μ（均值 / 末值） | {_fmt_num(early.get('avg_shadow_price'), 4)} / {_fmt_num(early.get('end_shadow_price'), 4)} | {_fmt_num(late.get('avg_shadow_price'), 4)} / {_fmt_num(late.get('end_shadow_price'), 4)} | {_fmt_num(overall.get('avg_shadow_price'), 4)} / {_fmt_num(overall.get('end_shadow_price'), 4)} |",
+                f"| 边际成本 c（均值 / 末值） | {_fmt_num(early.get('avg_marginal_cost'), 4)} / {_fmt_num(early.get('end_marginal_cost'), 4)} | {_fmt_num(late.get('avg_marginal_cost'), 4)} / {_fmt_num(late.get('end_marginal_cost'), 4)} | {_fmt_num(overall.get('avg_marginal_cost'), 4)} / {_fmt_num(overall.get('end_marginal_cost'), 4)} |",
+                f"| 全局阈值 γ（均值 / 末值） | {_fmt_num(early.get('avg_global_threshold'), 4)} / {_fmt_num(early.get('end_global_threshold'), 4)} | {_fmt_num(late.get('avg_global_threshold'), 4)} / {_fmt_num(late.get('end_global_threshold'), 4)} | {_fmt_num(overall.get('avg_global_threshold'), 4)} / {_fmt_num(overall.get('end_global_threshold'), 4)} |",
+                f"| 主动节点慢权重 w_b（起→止） | {_fmt_proactive_weights(early.get('proactive_weights'))} | {_fmt_proactive_weights(late.get('proactive_weights'))} | {_fmt_proactive_weights(overall.get('proactive_weights'))} |",
+            ]
+        )
+        series = cc.get("series") or []
+        if series:
+            lines.extend(
+                [
+                    "",
+                    "#### 逐次决策守恒轨迹（`.world/executions.jsonl`）",
+                    "",
+                    "| # | `action_id` | 触发源 | 唤醒模型 | 有效 | λ | λ_cap | μ | c | regime | `w_proactive` |",
+                    "|---:|---|---|---:|---:|---:|---:|---:|---:|---|---:|",
+                ]
+            )
+            for pt in series:
+                pw = pt.get("proactive_slow_weights") if isinstance(pt.get("proactive_slow_weights"), Mapping) else {}
+                w_main = pw.get("wake_on_proactive_flip")
+                if w_main is None and pw:
+                    w_main = next(iter(pw.values()))
+                lines.append(
+                    f"| {pt.get('index')} | `{pt.get('action_id')}` | `{pt.get('trigger_kind')}` | "
+                    f"{'是' if pt.get('woke_oracle') else '否(0模型)'} | "
+                    f"{'—' if pt.get('wake_effective') is None else ('是' if pt.get('wake_effective') else '否')} | "
+                    f"{_fmt_num(pt.get('wake_rate'), 6)} | {_fmt_num(pt.get('capacity_rate'), 6)} | "
+                    f"{_fmt_num(pt.get('shadow_price'), 4)} | {_fmt_num(pt.get('marginal_cost'), 4)} | "
+                    f"`{pt.get('regime') or '—'}` | {_fmt_num(w_main, 4)} |"
+                )
+        lines.append("")
+
+    # ── Hard Evidence Section C: Full Narrative Including Zero-Model Decisions & Maintenance ──
+    lines.extend(["## 七、逐案完整过程实录（环境 → Agent → 触发情况 → 命中路径/零模型预取/每一步行动与返回 → 机械演化 → 产出）", ""])
     for pid, a in agents.items():
         prof = a.get("profile") if isinstance(a.get("profile"), Mapping) else {}
         lines.append(f"### Agent：`{pid}`（显示名：`{prof.get('display_name') or pid}`，人设：`{prof.get('persona_summary') or '空/纯中性'}`）")
@@ -800,44 +1552,88 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
             if isinstance(wt, (int, float)):
                 prev_wt = float(wt)
             slot_ids = w.get("slot_ids") or []
+            woke_label = "唤醒模型" if w.get("woke_oracle") else "零模型处理"
             lines.append(
-                f"#### 唤醒 {w_idx}（`{w.get('action_id')}`，触发源=`{w.get('trigger_kind')}`{dt_str}，步数={w.get('steps_in_wake')}，调用={w.get('calls_in_wake')}，有效={w.get('wake_effective')}）"
+                f"#### 决策 {w_idx}（`{w.get('action_id')}`，触发源=`{w.get('trigger_kind')}`{dt_str}，模式=`{woke_label}`，步数={w.get('steps_in_wake')}，调用={w.get('calls_in_wake')}，有效={w.get('wake_effective')}）"
             )
-            step_calls_by_step: dict[int, list[dict[str, Any]]] = defaultdict(list)
-            for sc in w.get("step_calls") or []:
-                if isinstance(sc, Mapping):
-                    step_calls_by_step[int(sc.get("step") or 1)].append(dict(sc))
-            step_num = 0
-            for sid in slot_ids:
-                for inv in invs_by_slot.get(sid, []):
-                    step_num += 1
-                    thought = str(inv.get("output_text") or "").replace("\n", " ").strip()
-                    ocalls = inv.get("output_calls") or []
-                    lines.append(f"  - **第 {step_num} 步**（`{inv.get('invocation_id')}`）：想法=`{thought or '（无文本说明）'}`")
-                    if not ocalls:
-                        lines.append("    - 动作：沉默（无调用）")
-                    else:
-                        results_for_step = step_calls_by_step.get(step_num, [])
-                        for c_idx, oc in enumerate(ocalls):
-                            args_s = json.dumps(oc.get("args") or {}, ensure_ascii=False)[:220]
-                            ret_s = ""
-                            if c_idx < len(results_for_step):
-                                rrec = results_for_step[c_idx]
-                                if rrec.get("ok") is False:
-                                    ret_s = f" -> **报错** `{json.dumps(rrec.get('error'), ensure_ascii=False)[:200]}`"
-                                else:
-                                    ret_s = f" -> 返回 `{json.dumps(rrec.get('result'), ensure_ascii=False)[:220]}`"
-                            lines.append(f"    - 动作：`{oc.get('path')}:{oc.get('program_name')}({args_s})`{ret_s}")
+            taken = w.get("taken") or []
+            if taken:
+                evolved_hits_here = [n for n in taken if isinstance(n, str) and n not in SEED_NODE_NAMES]
+                taken_fmt = ", ".join(
+                    f"**`{n}`**(新节点)" if n in evolved_hits_here else f"`{n}`"
+                    for n in taken
+                )
+                lines.append(f"  - **行为树命中路径 (`taken`)**：{taken_fmt}")
+            skill_results = w.get("skill_results") or []
+            if skill_results:
+                for sr in skill_results:
+                    if isinstance(sr, Mapping):
+                        sr_res = json.dumps(sr.get("result"), ensure_ascii=False)[:220]
+                        lines.append(
+                            f"  - **零模型只读预取 (`skill`)**：节点=`{sr.get('node')}` -> `{sr.get('path')}:{sr.get('program')}` -> 返回 `{sr_res}`"
+                        )
+            if not w.get("woke_oracle"):
+                lines.append("  - **模型调用**：无（零模型决策直接完成，未消耗大模型调用）")
+            else:
+                step_calls_by_step: dict[int, list[dict[str, Any]]] = defaultdict(list)
+                for sc in w.get("step_calls") or []:
+                    if isinstance(sc, Mapping):
+                        step_calls_by_step[int(sc.get("step") or 1)].append(dict(sc))
+                step_num = 0
+                for sid in slot_ids:
+                    for inv in invs_by_slot.get(sid, []):
+                        step_num += 1
+                        thought = str(inv.get("output_text") or "").replace("\n", " ").strip()
+                        ocalls = inv.get("output_calls") or []
+                        lines.append(f"  - **第 {step_num} 步**（`{inv.get('invocation_id')}`）：想法=`{thought or '（无文本说明）'}`")
+                        if not ocalls:
+                            lines.append("    - 动作：沉默（无调用）")
+                        else:
+                            results_for_step = step_calls_by_step.get(step_num, [])
+                            for c_idx, oc in enumerate(ocalls):
+                                args_s = json.dumps(oc.get("args") or {}, ensure_ascii=False)[:220]
+                                ret_s = ""
+                                if c_idx < len(results_for_step):
+                                    rrec = results_for_step[c_idx]
+                                    if rrec.get("ok") is False:
+                                        ret_s = f" -> **报错** `{json.dumps(rrec.get('error'), ensure_ascii=False)[:200]}`"
+                                    else:
+                                        ret_s = f" -> 返回 `{json.dumps(rrec.get('result'), ensure_ascii=False)[:220]}`"
+                                lines.append(f"    - 动作：`{oc.get('path')}:{oc.get('program_name')}({args_s})`{ret_s}")
+            wake_fb = w.get("wake_feedback") or []
+            if wake_fb:
+                lines.append(f"  - **动力学回执 (`wake_feedback`)**：`{json.dumps(wake_fb, ensure_ascii=False)[:320]}`")
+            maint = w.get("maintenance")
+            if isinstance(maint, Mapping) and (maint.get("actions") or maint.get("mutated")):
+                for act in maint.get("actions") or ():
+                    if isinstance(act, Mapping):
+                        sha_s = str(act.get("commit_sha") or "")[:8] or "—"
+                        lines.append(
+                            f"  - **机械自维护 (`maintenance`)**：`{act.get('kind')}` "
+                            f"applied=`{act.get('applied')}` node=`{act.get('node_name') or act.get('wrapper_name') or act.get('target_node')}` "
+                            f"commit=`{sha_s}` blank_model=`{bool(act.get('blank_model_used', False))}` "
+                            f"reason=`{act.get('reason') or ''}`"
+                        )
+        maint_events = a.get("maintenance_events") or []
+        if maint_events:
+            lines.append("- **独立维护调用（`/Agent:维护行为树`）**：")
+            for mev in maint_events:
+                if isinstance(mev, Mapping):
+                    mres = mev.get("result") if isinstance(mev.get("result"), Mapping) else {}
+                    lines.append(
+                        f"  - `{mev.get('action_id')}` args=`{json.dumps(mev.get('args') or {}, ensure_ascii=False)}` "
+                        f"mutated=`{mres.get('mutated')}` actions=`{json.dumps(mres.get('actions') or [], ensure_ascii=False)[:300]}`"
+                    )
         if a.get("memory_records"):
             lines.append("- **记忆落盘原文**：")
             for mk, mv in (a.get("memory_records") or {}).items():
                 lines.append(f"  - `{mk}`: `{json.dumps(mv, ensure_ascii=False)[:500]}`")
         lines.append("")
 
-    lines.extend(["## 六、原始落库摘录（不可伪造 SQLite 记录）", ""])
+    lines.extend(["## 八、原始落库摘录（不可伪造 SQLite 记录）", ""])
 
     talk_msgs = [m for m in (platform.get("talk_messages") or []) if m.get("kind") != "system"]
-    lines.append("### 5.1 聊天记录摘录")
+    lines.append("### 8.1 聊天记录摘录")
     if talk_msgs:
         for m in talk_msgs[:20]:
             lines.append(f"- `{m.get('msg_id')}` (`{m.get('thread_id')}`) **{m.get('sender_id')}**: {str(m.get('text') or '').replace(chr(10), ' ')[:200]}")
@@ -845,7 +1641,7 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
         lines.append("- （无）")
 
     lines.append("")
-    lines.append("### 5.2 朋友圈动态与互动摘录")
+    lines.append("### 8.2 朋友圈动态与互动摘录")
     moments_list = platform.get("moments") or []
     if moments_list:
         for mo in moments_list[:15]:
@@ -856,7 +1652,7 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
         lines.append("- （无）")
 
     lines.append("")
-    lines.append("### 5.3 浏览器页面与 Terminal / 展示摘录")
+    lines.append("### 8.3 浏览器页面与 Terminal / 展示摘录")
     for pg in (platform.get("browser_pages") or [])[:15]:
         lines.append(f"- Browser `{pg.get('page_id')}` (**{pg.get('owner_id')}**): `{pg.get('url')}` — {pg.get('title')!r}")
     for ex in (platform.get("terminal_execs") or [])[:15]:
@@ -865,7 +1661,7 @@ def render_report_markdown(evidence: Mapping[str, Any], audit: Mapping[str, Any]
         lines.append(f"- Showcase `{sh.get('item_id')}` (**{sh.get('author_id')}**): {sh.get('title')!r} — {str(sh.get('summary') or '')[:120]}")
 
     lines.append("")
-    lines.append("### 6.4 未涌现 / 弱涌现项系统级根因汇总")
+    lines.append("### 8.4 未涌现 / 弱涌现项系统级根因汇总")
     weak_or_missing = [it for it in items if it.get("status") not in ("已涌现", "单独测试")]
     if weak_or_missing:
         for it in weak_or_missing:
@@ -885,13 +1681,190 @@ def _wait_agent_idle(rt: AgentWorldRuntime, timeout: float = 30.0) -> None:
         time.sleep(0.2)
 
 
+def parse_interactive_command(raw: str) -> dict[str, Any]:
+    """Parse one console line for `--interactive-control` (`flip [N] [agent]`, `prune [agent]`, `status`, `help`, `quit`)."""
+    text = str(raw or "").strip()
+    if not text:
+        return {"cmd": "noop"}
+    parts = text.split()
+    head = parts[0].lower()
+    args = parts[1:]
+
+    if head in ("quit", "exit", "q"):
+        return {"cmd": "quit"}
+    if head in ("status", "s"):
+        return {"cmd": "status"}
+    if head in ("help", "h", "?"):
+        return {"cmd": "help"}
+    if head == "prune":
+        if len(args) == 0:
+            return {"cmd": "prune", "agent_id": None}
+        if len(args) == 1:
+            return {"cmd": "prune", "agent_id": args[0]}
+        return {"cmd": "invalid", "raw": text, "error": "Usage: prune [agent_id]"}
+    if head == "flip":
+        count = 1
+        agent_id: str | None = None
+        if len(args) == 0:
+            return {"cmd": "flip", "count": 1, "agent_id": None}
+        if len(args) > 2:
+            return {"cmd": "invalid", "raw": text, "error": "Usage: flip [N] [agent_id]"}
+        for tok in args:
+            if re.fullmatch(r"[+-]?\d+", tok):
+                val = int(tok)
+                if val <= 0:
+                    return {"cmd": "invalid", "raw": text, "error": f"flip count must be >= 1, got {val}"}
+                count = val
+            else:
+                if agent_id is not None:
+                    return {"cmd": "invalid", "raw": text, "error": "Usage: flip [N] [agent_id]"}
+                agent_id = tok
+        return {"cmd": "flip", "count": count, "agent_id": agent_id}
+    return {"cmd": "unknown", "raw": text}
+
+
+def _flip_agent_once(pid: str, rt: AgentWorldRuntime, *, model_timeout: float, out: Any) -> bool:
+    if not rt.quota.can_execute(1.0):
+        q = rt.quota.snapshot()
+        print(f"[D4] {pid}: quota exhausted ({q.used}/{q.limit}), skipping flip", file=out, flush=True)
+        return False
+    _wait_agent_idle(rt, timeout=min(model_timeout, 60.0))
+    try:
+        if rt.clock.next_timer_at() is not None:
+            rt.advance_to_next_flip(raise_on_error=False)
+        else:
+            rt.advance_clock(600.0, raise_on_error=False)
+    except Exception as exc:
+        print(f"[D4] {pid} flip error: {type(exc).__name__}: {exc}", file=out, flush=True)
+        return False
+    q = rt.quota.snapshot()
+    print(
+        f"[D4] {pid} flipped: world_time={rt.clock.now():.1f} invocations={rt.oracle_slots.invocation_count()} "
+        f"quota={q.used}/{q.limit} tree_commits={rt.behavior_tree.git_commit_count()}",
+        file=out,
+        flush=True,
+    )
+    return True
+
+
+def run_interactive_control_loop(
+    runtimes: Mapping[str, AgentWorldRuntime],
+    *,
+    base_url: str,
+    admin_token: str,
+    model_timeout: float = 150.0,
+    input_stream: Any = None,
+    output_stream: Any = None,
+) -> dict[str, Any]:
+    """Read-only interactive owner console: `flip [N] [agent]`, `prune [agent]`, `status`, `help`, `quit`."""
+    in_s = input_stream if input_stream is not None else sys.stdin
+    out_s = output_stream if output_stream is not None else sys.stdout
+    manual_flips = 0
+    manual_prunes = 0
+    commands_executed: list[str] = []
+
+    print(
+        f"[D4] Interactive control ready | App URL: {base_url}/?token={admin_token}\n"
+        "[D4] Commands: `flip [N] [agent]` | `prune [agent]` | `status` | `help` | `quit`",
+        file=out_s,
+        flush=True,
+    )
+
+    while True:
+        try:
+            if in_s is sys.stdin and hasattr(in_s, "isatty") and in_s.isatty():
+                print("d4> ", end="", file=out_s, flush=True)
+            line = in_s.readline()
+        except KeyboardInterrupt:
+            print("\n[D4] Interrupted; stopping cleanly and exporting evidence...", file=out_s, flush=True)
+            break
+        if line == "":
+            break
+
+        parsed = parse_interactive_command(line)
+        cmd = parsed["cmd"]
+        if cmd == "noop":
+            continue
+        commands_executed.append(cmd)
+
+        if cmd == "quit":
+            print("[D4] Exiting interactive control and exporting evidence...", file=out_s, flush=True)
+            break
+        if cmd == "help":
+            print(
+                "[D4] Commands:\n"
+                "  flip [N] [agent]  Advance exact flip timer (advance_to_next_flip) N times for all or one agent\n"
+                "  prune [agent]     Run mechanical dead-leaf pruning (run_tree_maintenance) for all or one agent\n"
+                "  status            Print live wake/quota/tree-commit status for all agents\n"
+                "  quit              Wait idle, stop server, and write full .evidence.json and .md report",
+                file=out_s,
+                flush=True,
+            )
+            continue
+        if cmd == "status":
+            for pid, rt in runtimes.items():
+                q = rt.quota.snapshot()
+                non_seed = [n["name"] for n in rt.behavior_tree.data.get("nodes", ()) if n.get("name") not in SEED_NODE_NAMES]
+                print(
+                    f"[D4] status {pid}: world_time={rt.clock.now():.1f} next_flip={rt.clock.next_timer_at()} "
+                    f"invocations={rt.oracle_slots.invocation_count()} active_slots={len(rt.oracle_slots.active_slot_ids())} "
+                    f"quota={q.used}/{q.limit} tree_commits={rt.behavior_tree.git_commit_count()} non_seed_nodes={non_seed}",
+                    file=out_s,
+                    flush=True,
+                )
+            continue
+        if cmd == "prune":
+            target_id = parsed.get("agent_id")
+            if target_id is not None and target_id not in runtimes:
+                print(f"[D4] Unknown agent {target_id!r}; available: {list(runtimes)}", file=out_s, flush=True)
+                continue
+            targets = [target_id] if target_id is not None else list(runtimes.keys())
+            for pid in targets:
+                rt = runtimes[pid]
+                _wait_agent_idle(rt, timeout=min(model_timeout, 60.0))
+                res = rt.run_tree_maintenance(raise_on_error=False)
+                manual_prunes += 1
+                print(
+                    f"[D4] prune {pid}: mutated={res.get('mutated')} actions={len(res.get('actions') or [])} "
+                    f"tree_commits={rt.behavior_tree.git_commit_count()}",
+                    file=out_s,
+                    flush=True,
+                )
+            continue
+        if cmd == "flip":
+            target_id = parsed.get("agent_id")
+            count = int(parsed.get("count", 1))
+            if target_id is not None and target_id not in runtimes:
+                print(f"[D4] Unknown agent {target_id!r}; available: {list(runtimes)}", file=out_s, flush=True)
+                continue
+            targets = [target_id] if target_id is not None else list(runtimes.keys())
+            for _ in range(count):
+                any_flipped = False
+                for pid in targets:
+                    if _flip_agent_once(pid, runtimes[pid], model_timeout=model_timeout, out=out_s):
+                        any_flipped = True
+                if any_flipped:
+                    manual_flips += 1
+            continue
+        if cmd == "invalid":
+            print(f"[D4] Invalid command: {parsed.get('error')}", file=out_s, flush=True)
+            continue
+        print(f"[D4] Unknown command {parsed.get('raw')!r}. Type `help` for available commands.", file=out_s, flush=True)
+
+    return {
+        "manual_flips": manual_flips,
+        "manual_prunes": manual_prunes,
+        "commands_executed": commands_executed,
+    }
+
+
 def run_c2_autonomous_eval(
     *,
     agent_specs: Sequence[Mapping[str, Any]] | None = None,
     backend_kind: str = "codex",
     model: str | None = None,
     reasoning_effort: str | None = None,
-    rounds: int = 5,
+    rounds: int | None = None,
     max_oracle_steps: int = 12,
     quota_per_agent: float = 45.0,
     wall_budget_seconds: float = 600.0,
@@ -900,10 +1873,14 @@ def run_c2_autonomous_eval(
     report_path: Path | None = None,
     evidence_json_path: Path | None = None,
     serve_extra_seconds: float = 0.0,
+    interactive_control: bool = False,
+    interactive_input: Any = None,
+    interactive_output: Any = None,
     backend_factory=None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run an isolated real HostServer + AgentWorldRuntime session and return (evidence, audit)."""
     selected_specs = tuple(dict(s) for s in (agent_specs or (DEFAULT_AGENT_SPEC,)))
+    effective_rounds = (0 if interactive_control else 5) if rounds is None else max(0, int(rounds))
     t_start = time.monotonic()
     if run_dir is None:
         base_dir = Path(tempfile.mkdtemp(prefix="c2_real_env_"))
@@ -920,6 +1897,8 @@ def run_c2_autonomous_eval(
     runtimes: dict[str, AgentWorldRuntime] = {}
     workspaces: dict[str, Path] = {}
     rounds_completed = 0
+    manual_flips = 0
+    manual_prunes = 0
 
     try:
         admin_principal = srv.server.auth.verify_token(srv.admin_token)
@@ -994,11 +1973,11 @@ def run_c2_autonomous_eval(
         )
 
         # Drive exact flip-clock rounds while real SSE handles external wakes.
-        for r_idx in range(1, max(0, int(rounds)) + 1):
+        for r_idx in range(1, effective_rounds + 1):
             if time.monotonic() - t_start >= wall_budget_seconds:
                 print(f"[C2] Reached wall budget ({wall_budget_seconds}s) before round {r_idx}", flush=True)
                 break
-            print(f"[C2] === Round {r_idx}/{rounds} ===", flush=True)
+            print(f"[C2] === Round {r_idx}/{effective_rounds} ===", flush=True)
             for spec in selected_specs:
                 if time.monotonic() - t_start >= wall_budget_seconds:
                     break
@@ -1022,6 +2001,18 @@ def run_c2_autonomous_eval(
                     flush=True,
                 )
             rounds_completed = r_idx
+
+        if interactive_control:
+            ctrl_stats = run_interactive_control_loop(
+                runtimes,
+                base_url=srv.base_url,
+                admin_token=srv.admin_token,
+                model_timeout=model_timeout,
+                input_stream=interactive_input,
+                output_stream=interactive_output,
+            )
+            manual_flips = int(ctrl_stats.get("manual_flips", 0))
+            manual_prunes = int(ctrl_stats.get("manual_prunes", 0))
 
         for pid, rt in runtimes.items():
             _wait_agent_idle(rt, timeout=min(model_timeout, 90.0))
@@ -1059,8 +2050,13 @@ def run_c2_autonomous_eval(
             "reasoning_effort": reasoning_effort,
             "max_oracle_steps": int(max_oracle_steps),
             "quota_per_agent": float(quota_per_agent),
-            "rounds_requested": int(rounds),
-            "rounds_completed": rounds_completed,
+            "quota_policy": {"unit": "calls", "limit": float(quota_per_agent), "window_seconds": None},
+            "interactive_control": bool(interactive_control),
+            "rounds_requested": int(effective_rounds),
+            "rounds_completed": int(rounds_completed + manual_flips),
+            "auto_rounds_completed": int(rounds_completed),
+            "manual_flips": int(manual_flips),
+            "manual_prunes": int(manual_prunes),
             "elapsed_seconds": elapsed,
             "run_dir": str(base_dir),
             "port": srv.port,
@@ -1098,7 +2094,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend", default="codex", choices=("codex",), help="Model backend (default: codex).")
     parser.add_argument("--model", default=None, help="Optional Codex model override.")
     parser.add_argument("--reasoning-effort", default=None, help="Optional Codex reasoning effort override.")
-    parser.add_argument("--rounds", type=int, default=5, help="Flip-clock rounds (default: 5).")
+    parser.add_argument(
+        "--rounds",
+        type=int,
+        default=None,
+        help="Auto flip-clock rounds (default: 5; automatically 0 when --interactive-control is set unless explicitly provided).",
+    )
+    parser.add_argument(
+        "--interactive-control",
+        action="store_true",
+        help="Enable interactive owner console (`flip [N] [agent]`, `prune [agent]`, `status`, `quit`) with default auto rounds=0.",
+    )
     parser.add_argument("--max-oracle-steps", type=int, default=12, help="Max multi-step calls per wake (default: 12).")
     parser.add_argument("--quota-per-agent", type=float, default=45.0, help="Model call quota per agent (default: 45).")
     parser.add_argument("--wall-budget-seconds", type=float, default=600.0, help="Max wall-clock seconds (default: 600).")
@@ -1128,6 +2134,7 @@ def main(argv: list[str] | None = None) -> int:
         report_path=Path(args.report) if args.report else None,
         evidence_json_path=Path(args.evidence_json) if args.evidence_json else None,
         serve_extra_seconds=args.serve_extra_seconds,
+        interactive_control=bool(args.interactive_control),
     )
     print(json.dumps({"summary": audit["summary"], "meta": evidence["meta"]}, ensure_ascii=False, indent=2))
     return 0
