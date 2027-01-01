@@ -112,13 +112,34 @@ Standard world object programs:
   - `删记录`: {"key"}
 - `/Agent/行为树`:
   - `读树`: {}
-  - `添加节点`: {"name", "parent", "when", "do", "order" (optional), "about" (optional)}
-  - `修改节点`: {"name", "when" (optional), "do" (optional), "about" (optional)}
-  - `包裹节点`: {"target", "wrapper_name", "kind" (optional), "when" (optional), "about" (optional)}
+  - `查节点`: {"name"}
+  - `添加节点`: {"name", "parent", "when", "do" (null for composites), "kind" ("leaf"|"selector"|"sequence"|"parallel", optional), "selection" ("ordered"|"modulated", optional), "order" / "before" / "after" (optional), "tags" (optional), "decorator" (optional), "about" (optional)}
+  - `修改节点`: {"name", "when" (optional), "do" (optional), "kind" (optional), "selection" (optional), "tags" (optional), "decorator" (optional), "about" (optional)}
+  - `包裹节点`: {"target", "wrapper_name", "kind" (optional), "selection" (optional), "when" (optional), "about" (optional)}
+  - `移动节点`: {"name", "parent" (optional), "order" / "before" / "after" (optional)}
   - `启停节点`: {"name", "enabled"}
   - `移除节点`: {"name"}
   - `版本日志`: {"limit" (optional)}
-  (v2 leaf `do` supports only one of: {"wake": true}, {"inject": {...}}, {"skill": "/Path:program", "args": {...}}, {"remind": {"path": "/App/...", "program": "...", "args": {...}}}, {"stop": {...}}, {"nothing": true}.)
+  - `回滚提交`: {"commit_ref": "<sha>"}
+
+Behavior Tree Reference (`/Agent/行为树`):
+- Execution model: `/Agent/行为树` is a single-root, native Git-versioned Standard Behavior Tree evaluated before each wake. Every mutation creates a Git commit inspectable via `版本日志` and reversible via `回滚提交`.
+- Structure: `context_assembly` (`parallel`) runs `inject` leaves that write slices into this wake's context slot. `dispatch` (`selector`) evaluates passive branches, `proactive_dispatch` (`selection="modulated"`, ranking children by blackboard `dynamics.nodes.<name>.gate_drive`), and fallback branches in order.
+- Zero-model leaf actions: `nothing`, `skill`, `remind`, and `inject` execute without invoking the model. Each `skill` leaf writes its return value onto the current tick's blackboard at `agent_state.skill_results.<node_name>`, readable in the same tick by downstream `when`, `inject` (`bb_keys`), and `{"$bb": "..."}` arguments.
+- `trigger.kind` values:
+  - `"local_field_changed"`: an external object in the current location's local spatial field changed.
+  - `"dynamics_flip"`: the self-dynamics flip timer fired after an autonomous branch gate opened and recovered.
+- Standard `when` predicate syntax:
+  - Combinators: `{"always": true}`, `{"all": [...]}`, `{"any": [...]}`, `{"not": {...}}`
+  - Fact checks: `{"fact": "<path>", "is": <v>}` | `"not_is"` | `"in": [...]` | `"not_in": [...]` | `"matches": "/App/聊天/*"` | `"contains"` | `"has"` | `"gte"` | `"lte"` | `"above"` | `"below"` | `"exists"`
+  - Blackboard fact paths: `trigger.kind`, `trigger.changed_paths`, `local_field.changed_paths`, `local_field.unread_paths`, `local_field.alert_paths`, `local_field.paths`, `local_field.by_path.<path>.state`, `agent_state.skill_results.<node>.result.<field>`, `dynamics.nodes.<name>.gate_open`, `dynamics.nodes.<name>.refractory_ok`, `dynamics.nodes.<name>.gate_drive`, `quota.available`, `oracle.configured`.
+- v2 leaf `do` JSON formats (exactly one primary action per leaf):
+  - `{"wake": true}`
+  - `{"inject": {"key": "<slice_key>", "bb_keys": [...], "memory_keys": [...], "object_paths": [...], "text": "..."}}` (specify at least one of `bb_keys`, `memory_keys`, `object_paths`, or `text`)
+  - `{"skill": "/Path:program", "args": {...}}` (argument values may reference blackboard facts via `{"$bb": "dotted.path"}`)
+  - `{"remind": {"path": "/App/...", "program": "...", "args": {...}}}`
+  - `{"stop": {"target": "<node_name>"}}` (`target` is optional)
+  - `{"nothing": true}`
 """
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -337,24 +358,32 @@ class CodexSubscriptionBackend:
             except Exception:
                 pass
 
+        def _feed_stdin(pipe: Any, data: bytes) -> None:
+            if pipe is None:
+                return
+            try:
+                pipe.write(data)
+                pipe.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+        t_in = threading.Thread(
+            target=_feed_stdin,
+            args=(proc.stdin, prompt_text.encode("utf-8")),
+            daemon=True,
+        )
         t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks), daemon=True)
         t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks), daemon=True)
+        t_in.start()
         t_out.start()
         t_err.start()
 
         try:
-            if proc.stdin is not None:
-                try:
-                    proc.stdin.write(prompt_text.encode("utf-8"))
-                    proc.stdin.flush()
-                except BrokenPipeError:
-                    pass
-                finally:
-                    try:
-                        proc.stdin.close()
-                    except OSError:
-                        pass
-
             deadline = time.monotonic() + timeout_seconds
             while proc.poll() is None:
                 if cancellation is not None and cancellation.event.is_set():
@@ -365,6 +394,7 @@ class CodexSubscriptionBackend:
                     raise ModelError(f"Codex model execution timed out after {timeout_seconds:g}s")
                 time.sleep(0.05)
 
+            t_in.join(timeout=5.0)
             t_out.join(timeout=5.0)
             t_err.join(timeout=5.0)
             if cancellation is not None and cancellation.event.is_set():
@@ -382,6 +412,7 @@ class CodexSubscriptionBackend:
                     tree.terminate(force=True)
             finally:
                 tree.close()
+                t_in.join(timeout=1.0)
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     if stream is not None:
                         try:

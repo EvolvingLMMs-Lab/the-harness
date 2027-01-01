@@ -703,6 +703,25 @@ def build_agent_handlers(
         # 6. Append objective execution trace to /Agent/记忆 strictly AFTER 9.3 judgment (clauses 9.3, 9.4).
         trigger_dict = args.get("trigger") if isinstance(args.get("trigger"), Mapping) else {}
         trigger_kind = str(trigger_dict.get("kind") or "manual")
+        bb_lf_val = (
+            ((bb_res.get("entries") or {}).get("local_field") or {}).get("value")
+            if isinstance(bb_res, Mapping)
+            else None
+        )
+        raw_changed_paths = (
+            bb_lf_val.get("changed_paths")
+            if isinstance(bb_lf_val, Mapping)
+            else ()
+        )
+        trigger_paths = tuple(
+            str(p).strip()
+            for p in (
+                raw_changed_paths
+                if isinstance(raw_changed_paths, Sequence) and not isinstance(raw_changed_paths, (str, bytes))
+                else ()
+            )
+            if isinstance(p, str) and p.strip()
+        )
         trace_record = ExecutionTraceRecord(
             record_id=f"trace_{ctx.action_id}",
             timestamp=now,
@@ -718,6 +737,7 @@ def build_agent_handlers(
             error=copy.deepcopy(slot_state.get("last_error"))
             if isinstance(slot_state.get("last_error"), Mapping)
             else None,
+            trigger_paths=trigger_paths,
         )
         if _child_exists(ctx, f"/Agent/{MEMORY_OBJECT_NAME}"):
             with trace_lock:

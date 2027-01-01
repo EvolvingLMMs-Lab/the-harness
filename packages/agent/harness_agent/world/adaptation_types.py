@@ -185,6 +185,7 @@ class ExecutionTraceRecord:
     substantive_world_change: bool
     tree_evolved_by_oracle: bool
     error: Mapping[str, Any] | None = None
+    trigger_paths: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.record_id, str) or not self.record_id.strip():
@@ -203,6 +204,14 @@ class ExecutionTraceRecord:
         object.__setattr__(self, "tree_evolved_by_oracle", bool(self.tree_evolved_by_oracle))
         if self.error is not None:
             object.__setattr__(self, "error", MappingProxyType(copy.deepcopy(dict(self.error))))
+        raw_tpaths = self.trigger_paths
+        if isinstance(raw_tpaths, (str, bytes)):
+            cleaned_tpaths = (str(raw_tpaths).strip(),) if str(raw_tpaths).strip() else ()
+        elif isinstance(raw_tpaths, Sequence):
+            cleaned_tpaths = tuple(str(p).strip() for p in raw_tpaths if isinstance(p, str) and p.strip())
+        else:
+            cleaned_tpaths = ()
+        object.__setattr__(self, "trigger_paths", cleaned_tpaths)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -218,6 +227,7 @@ class ExecutionTraceRecord:
             "substantive_world_change": self.substantive_world_change,
             "tree_evolved_by_oracle": self.tree_evolved_by_oracle,
             "error": copy.deepcopy(dict(self.error)) if self.error is not None else None,
+            "trigger_paths": list(self.trigger_paths),
         }
 
 

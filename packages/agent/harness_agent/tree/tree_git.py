@@ -1555,6 +1555,16 @@ V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
         "do": {"inject": {"key": "dynamics", "bb_keys": ["dynamics"]}},
     },
     {
+        "name": "inject_tree_ledger",
+        "parent": "context_assembly",
+        "order": 35.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "local field or dynamics flip -> inject compact behavior tree structure, execution ledger, and conservation load summary",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
+        "do": {"inject": {"key": "tree_ledger", "object_paths": ["/Agent/行为树"]}},
+    },
+    {
         "name": "inject_world_overview",
         "parent": "context_assembly",
         "order": 40.0,
@@ -1641,6 +1651,7 @@ V2_DEFAULT_INJECT_NODE_NAMES: frozenset[str] = frozenset({
     "inject_local_field",
     "inject_host_metrics",
     "inject_dynamics",
+    "inject_tree_ledger",
     "inject_world_overview",
 })
 

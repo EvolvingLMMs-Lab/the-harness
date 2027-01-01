@@ -314,7 +314,7 @@ def build_tree_object_handlers(
 
     def tree_git_revert(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         tree = _require_tree()
-        ref = str(args.get("commit_ref") or args.get("ref") or "").strip()
+        ref = str(args.get("commit_ref") or args.get("ref") or args.get("commit") or "").strip()
         if not ref:
             raise BehaviorTreeError("回滚提交 requires non-empty 'commit_ref'", code="invalid_args")
         try:
@@ -451,16 +451,20 @@ def _collect_local_world_overview(ctx: ExecutionContext) -> dict[str, Any]:
         raw_records = mem_view.get("data", {}).get("records", {})
         if isinstance(raw_records, dict):
             user_keys = [k for k in sorted(raw_records.keys()) if k != "execution_traces"]
-            recent_records: dict[str, Any] = {}
-            for k in user_keys[-12:]:
-                recent_records[k] = _compact_json_preview(raw_records[k], max_str=300, max_items=8)
+            record_index: list[dict[str, Any]] = []
+            for k in user_keys[-40:]:
+                entry = raw_records.get(k)
+                idx_item: dict[str, Any] = {"key": k}
+                if isinstance(entry, Mapping) and isinstance(entry.get("tags"), list):
+                    idx_item["tags"] = [str(t) for t in entry["tags"]]
+                record_index.append(idx_item)
             traces = raw_records.get("execution_traces")
             trace_count = len(traces.get("value", [])) if isinstance(traces, dict) and isinstance(traces.get("value"), list) else 0
             memory_summary = {
                 "path": "/Agent/记忆",
                 "programs": sorted(mem_view.get("programs", {}).keys()),
                 "record_keys": user_keys,
-                "recent_records": recent_records,
+                "record_index": record_index,
                 "execution_trace_count": trace_count,
             }
     except WorldError:
@@ -519,6 +523,219 @@ def _collect_local_world_overview(ctx: ExecutionContext) -> dict[str, Any]:
     if tree_summary is not None:
         overview["behavior_tree"] = tree_summary
     return overview
+
+
+def _collect_tree_and_ledger_summary(
+    *,
+    ctx: ExecutionContext,
+    tree: Tree,
+    blackboard_snapshot: Mapping[str, Any],
+    slot_state: Mapping[str, Any],
+    facts: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Collect a compact, permission-respecting behavior tree, execution ledger, and conservation summary.
+
+    Strictly obeys clause 1.7 (all reads go through ctx.read_object / ctx.call permissions)
+    and clause 7.3 (assembled solely when an explicit inject leaf requests key='tree_ledger').
+    """
+    bb_entries = blackboard_snapshot.get("entries")
+    bb_entries_map = bb_entries if isinstance(bb_entries, Mapping) else {}
+
+    dyn_entry = bb_entries_map.get("dynamics")
+    dyn_val = (
+        dyn_entry.get("value")
+        if isinstance(dyn_entry, Mapping) and isinstance(dyn_entry.get("value"), Mapping)
+        else (facts.get("dynamics") if isinstance(facts.get("dynamics"), Mapping) else {})
+    )
+    dyn_nodes = dyn_val.get("nodes") if isinstance(dyn_val.get("nodes"), Mapping) else {}
+
+    quota_entry = bb_entries_map.get("quota")
+    quota_val = (
+        quota_entry.get("value")
+        if isinstance(quota_entry, Mapping) and isinstance(quota_entry.get("value"), Mapping)
+        else (facts.get("quota") if isinstance(facts.get("quota"), Mapping) else {})
+    )
+
+    # 1. Compact behavior tree summary (gated by /Agent/行为树 read permission).
+    behavior_tree_summary: dict[str, Any] | None = None
+    try:
+        tree_view = ctx.read_object(f"/Agent/{BEHAVIOR_TREE_OBJECT_NAME}").to_dict()
+        t_data = tree_view.get("data") if isinstance(tree_view.get("data"), Mapping) else {}
+        full_tree = tree.full()
+        flat_nodes: list[dict[str, Any]] = []
+
+        def _flatten(items: Any) -> None:
+            if not isinstance(items, list):
+                return
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                name = str(item.get("name") or "")
+                kind = str(item.get("kind") or "leaf")
+                raw_node = tree.node(name)
+                dnode = dyn_nodes.get(name) if isinstance(dyn_nodes.get(name), Mapping) else {}
+                compact: dict[str, Any] = {
+                    "name": name,
+                    "parent": item.get("parent"),
+                    "kind": kind,
+                    "order": item.get("order"),
+                    "enabled": bool(item.get("enabled", True)),
+                    "when": copy.deepcopy(item.get("when")),
+                    "do": copy.deepcopy(item.get("do")),
+                    "uses": int(item.get("uses") or 0),
+                    "slow_weight": dnode.get("slow_weight"),
+                    "gate_drive": dnode.get("gate_drive"),
+                    "gate_open": dnode.get("gate_open"),
+                }
+                if kind == "selector" and isinstance(raw_node, Mapping) and raw_node.get("selection"):
+                    compact["selection"] = str(raw_node["selection"])
+                flat_nodes.append(compact)
+                _flatten(item.get("children"))
+
+        _flatten(full_tree.get("nodes"))
+        git_info = full_tree.get("git") if isinstance(full_tree.get("git"), Mapping) else {}
+        fired_in_tick = [
+            str(n)
+            for n in slot_state.get("fired_in_tick", ())
+            if isinstance(n, str) and n.strip()
+        ]
+        behavior_tree_summary = {
+            "branch": str(t_data.get("branch") or git_info.get("branch") or ""),
+            "head_sha": str(t_data.get("head_sha") or git_info.get("head") or ""),
+            "node_count": len(flat_nodes),
+            "fired_in_tick": fired_in_tick,
+            "nodes": flat_nodes,
+        }
+    except WorldError:
+        behavior_tree_summary = None
+
+    # 2. Recent execution ledger (gated strictly by /Agent/记忆:读记录 execute permission).
+    execution_ledger: dict[str, Any] | None = None
+    try:
+        mem_res = ctx.call("/Agent/记忆", "读记录", {"key": "execution_traces"})
+        raw_traces = (
+            mem_res.get("value")
+            if isinstance(mem_res, Mapping) and mem_res.get("found") and isinstance(mem_res.get("value"), list)
+            else []
+        )
+        all_traces = [t for t in raw_traces if isinstance(t, Mapping)]
+        window = all_traces[-20:]
+        woke_count = 0
+        effective_wake_count = 0
+        redundant_wake_count = 0
+        error_count = 0
+        tree_evolved_count = 0
+        by_trigger_kind: dict[str, int] = {}
+        by_wake_node: dict[str, dict[str, int]] = {}
+        path_stats: dict[str, dict[str, Any]] = {}
+
+        for trace in window:
+            tkind = str(trace.get("trigger_kind") or "manual")
+            by_trigger_kind[tkind] = by_trigger_kind.get(tkind, 0) + 1
+            woke = bool(trace.get("woke_oracle", False))
+            wake_eff = trace.get("wake_effective")
+            if woke:
+                woke_count += 1
+                wnode = str(trace.get("wake_node") or "unknown")
+                wstat = by_wake_node.setdefault(wnode, {"wakes": 0, "effective": 0, "redundant": 0})
+                wstat["wakes"] += 1
+                if wake_eff is True:
+                    effective_wake_count += 1
+                    wstat["effective"] += 1
+                elif wake_eff is False:
+                    redundant_wake_count += 1
+                    wstat["redundant"] += 1
+            if trace.get("error") is not None:
+                error_count += 1
+            if bool(trace.get("tree_evolved_by_oracle", False)):
+                tree_evolved_count += 1
+
+            raw_tpaths = trace.get("trigger_paths")
+            if isinstance(raw_tpaths, list):
+                seen_paths: set[str] = set()
+                for raw_p in raw_tpaths:
+                    if not isinstance(raw_p, str) or not raw_p.strip():
+                        continue
+                    p = raw_p.strip()
+                    if p in seen_paths:
+                        continue
+                    seen_paths.add(p)
+                    pstat = path_stats.setdefault(
+                        p,
+                        {"path": p, "count": 0, "wakes": 0, "redundant_wakes": 0},
+                    )
+                    pstat["count"] += 1
+                    if woke:
+                        pstat["wakes"] += 1
+                        if wake_eff is False:
+                            pstat["redundant_wakes"] += 1
+
+        window_size = len(window)
+        zero_model_count = window_size - woke_count
+        zero_model_ratio = round(zero_model_count / window_size, 4) if window_size > 0 else 0.0
+        effective_rate = round(effective_wake_count / woke_count, 4) if woke_count > 0 else None
+
+        repeated_paths = sorted(
+            (stat for stat in path_stats.values() if stat["count"] >= 2),
+            key=lambda s: (-int(s["count"]), str(s["path"])),
+        )[:8]
+
+        recent_entries: list[dict[str, Any]] = []
+        for trace in window[-8:]:
+            err = trace.get("error")
+            err_code = err.get("code") if isinstance(err, Mapping) else None
+            raw_tp = trace.get("trigger_paths")
+            raw_tn = trace.get("taken_nodes")
+            recent_entries.append(
+                {
+                    "timestamp": trace.get("timestamp"),
+                    "trigger_kind": trace.get("trigger_kind"),
+                    "trigger_paths": [str(p) for p in raw_tp] if isinstance(raw_tp, list) else [],
+                    "taken_nodes": [str(n) for n in raw_tn] if isinstance(raw_tn, list) else [],
+                    "woke_oracle": bool(trace.get("woke_oracle", False)),
+                    "wake_node": trace.get("wake_node"),
+                    "wake_effective": trace.get("wake_effective"),
+                    "tree_evolved_by_oracle": bool(trace.get("tree_evolved_by_oracle", False)),
+                    "error_code": err_code,
+                }
+            )
+
+        execution_ledger = {
+            "total_traces": len(all_traces),
+            "window_size": window_size,
+            "woke_count": woke_count,
+            "zero_model_count": zero_model_count,
+            "zero_model_ratio": zero_model_ratio,
+            "effective_wake_count": effective_wake_count,
+            "redundant_wake_count": redundant_wake_count,
+            "effective_rate": effective_rate,
+            "error_count": error_count,
+            "tree_evolved_count": tree_evolved_count,
+            "by_trigger_kind": by_trigger_kind,
+            "by_wake_node": by_wake_node,
+            "repeated_paths": repeated_paths,
+            "recent_entries": recent_entries,
+        }
+    except WorldError:
+        execution_ledger = None
+
+    # 3. Compact conservation load summary mapped directly from transparent blackboard.
+    conservation = {
+        "wake_rate": dyn_val.get("wake_rate"),
+        "capacity_rate": dyn_val.get("capacity_rate"),
+        "shadow_price": dyn_val.get("shadow_price"),
+        "global_threshold": dyn_val.get("global_threshold"),
+        "marginal_cost": dyn_val.get("marginal_cost"),
+        "regime": dyn_val.get("regime"),
+        "quota_remaining": quota_val.get("remaining"),
+        "quota_limit": quota_val.get("limit"),
+    }
+
+    return {
+        "behavior_tree": behavior_tree_summary,
+        "execution_ledger": execution_ledger,
+        "conservation": conservation,
+    }
 
 
 def build_v2_leaf_executor(
@@ -645,6 +862,15 @@ def build_v2_leaf_executor(
                     }
                 payload["objects"] = obj_slice
 
+            if key == "tree_ledger":
+                payload["tree_ledger"] = _collect_tree_and_ledger_summary(
+                    ctx=ctx,
+                    tree=tree,
+                    blackboard_snapshot=blackboard_snapshot,
+                    slot_state=slot_state,
+                    facts=facts,
+                )
+
             if key == "world_overview":
                 payload["world_overview"] = _collect_local_world_overview(ctx)
 
@@ -667,6 +893,9 @@ def build_v2_leaf_executor(
                 eff_injects = slot_state.setdefault("effective_inject_nodes", [])
                 if inject_node_name not in eff_injects:
                     eff_injects.append(inject_node_name)
+                fired_list = slot_state.setdefault("fired_in_tick", [])
+                if inject_node_name not in fired_list:
+                    fired_list.append(inject_node_name)
             return SUCCESS
 
         # 3. skill: deterministic world object program call (zero model cost, full object permissions)
@@ -748,6 +977,9 @@ def build_v2_leaf_executor(
                 eff_skills = slot_state.setdefault("effective_skill_nodes", [])
                 if node_name not in eff_skills:
                     eff_skills.append(node_name)
+                fired_list = slot_state.setdefault("fired_in_tick", [])
+                if node_name not in fired_list:
+                    fired_list.append(node_name)
             return bt_status
 
         # 4. wake: invoke Oracle strictly on this tick's independent context slot
