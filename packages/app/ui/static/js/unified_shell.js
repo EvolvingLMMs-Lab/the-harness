@@ -80,7 +80,6 @@ export function mountUnifiedShell(app, first = 'messages') {
                 else btn.removeAttribute('aria-current')
             }
         }
-        if (!app.identity.id) return
         if (next === 'messages') talk.refresh({ chats:[], rooms:false })
         else talk.pause()
         if (next === 'moments') feed.refresh()
@@ -112,6 +111,10 @@ export function mountUnifiedShell(app, first = 'messages') {
     }
     function go(next) {
         navigation++
+        if ((next === 'work' || next === 'customize') && !app.identity?.id) {
+            app.newIdentity?.()
+            return
+        }
         if (next === 'messages' && next === current() && !app.section) return talk.nextUnread()
         if (next === 'work') return app.openChat(app.chat || 'main')
         if (next === 'calendar') return app.openCalendar()

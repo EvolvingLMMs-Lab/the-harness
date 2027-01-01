@@ -244,6 +244,11 @@ def _make_partner_provisioner(service):
         iris_mounts = appearance_meta.get("iris_mounts")
         if isinstance(iris_mounts, dict) and iris_mounts:
             ident.update_iris_avatar(iris_mounts=iris_mounts)
+        if service is not None and hasattr(service, "life"):
+            try:
+                service.life(ident.id)
+            except Exception:
+                pass
         return ident.id
 
     return _provision
@@ -313,7 +318,6 @@ def memory(server, body):
 
 def identities(server, body):
     require_permission("partner.read", target="partners", server=server)
-    state.first()
     return Agent.list()
 
 

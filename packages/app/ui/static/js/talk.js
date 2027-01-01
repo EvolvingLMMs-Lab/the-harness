@@ -298,6 +298,10 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         </aside>
         ${sashHtml('side')}
         <main class="us-stage-card msg-main-wrap">
+          <div class="tk-empty-zero" hidden>
+            <strong>${tt('还没有伙伴', 'No partners yet')}</strong>
+            <button type="button" class="btn" data-tk="new-partner">${icon('plus', 14)}<span>${tt('新建伙伴', 'New partner')}</span></button>
+          </div>
           <div class="tk-column">
             <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏', 'Show sidebar')}" data-tip="${tt('展开侧栏', 'Show sidebar')}">${icon('sidebar', 16)}</button><strong></strong><small></small>${btn('detail', 'more', tt('详情', 'Details'))}</header>
             <div class="tk-flow"><div class="tk-feed" tabindex="0" role="log"><button class="tk-older" hidden data-tk="older">${tt('更早消息', 'Older messages')}</button><div class="tk-rows"></div></div>
@@ -348,6 +352,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
     }
     updateCreateButton()
+    drawList()
 
     host.addEventListener('error', e => {
         if (e.target.matches?.('.tk-face img')) e.target.parentElement.innerHTML = icon('user', 16)
@@ -419,7 +424,11 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         syncSearchClear()
         const all = [...threads.values()], sorted = visibleThreads(all, search.value)
         reconcile(list, sorted, threadRow)
-        list.dataset.empty = tt('没有会话', 'No conversations')
+        const zeroPartners = activeAgents().length === 0 && all.length === 0
+        list.dataset.empty = zeroPartners ? tt('还没有伙伴', 'No partners yet') : tt('没有会话', 'No conversations')
+        const zeroBox = find('.tk-empty-zero')
+        if (zeroBox) zeroBox.hidden = !zeroPartners
+        if (zeroPartners || !current) find('.tk-column').hidden = true
         const total = unreadTotal(all)
         if (total !== previousUnread) { previousUnread = total; onUnread(total) }
     }
@@ -772,6 +781,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const everything = { chats: null, rooms: true }
     async function sync({ chats, rooms: moved, eventThreads } = everything) {
         updateCreateButton()
+    drawList()
         const roster = activeAgents()
         const res = await talkApi.threads({ type: 'all', include_hidden: true, limit: 200 })
         const seenKeys = new Set()
@@ -1861,6 +1871,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 if (item) return showSharedPreview('message', item)
                 return
             }
+            case 'new-partner': return app.newIdentity?.()
             case 'create': return newGroup()
             case 'detail': return openDetails(drawer.hidden)
             case 'history': return searchHistory(t, b.dataset.kind || 'all')
