@@ -50,12 +50,11 @@ export function renderOwnerProfileFieldsHtml(profile = {}, {
   <div class="sr" data-owner-avatar-row>
     <div>
       <b id="owner-av-lbl">${tt('头像', 'Avatar')}</b>
-      <small>${tt('显示在左上角、消息、群聊与动态中（支持 PNG / JPG / WebP，最大 8 MB）。', 'Shown in the sidebar, messages, groups, and Moments (PNG/JPG/WebP, up to 8 MB).')}</small>
     </div>
     <div class="ctl owner-prof-av-ctl">
       <div class="owner-prof-av" data-owner-av-preview>${avatarContent}</div>
       <div class="owner-prof-av-btns">
-        <button type="button" class="btn quiet" data-owner-av-upload>${tt('上传头像', 'Upload avatar')}</button>
+        <button type="button" class="btn quiet" data-owner-av-upload>${tt('上传头像', 'Upload')}</button>
         <button type="button" class="btn quiet" data-owner-av-clear${avatarUrl ? '' : ' hidden'}>${tt('恢复默认', 'Reset')}</button>
       </div>
       <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-owner-av-file hidden>
@@ -63,20 +62,18 @@ export function renderOwnerProfileFieldsHtml(profile = {}, {
   </div>
   <div class="sr" data-owner-name-row>
     <div>
-      <b id="owner-name-lbl">${tt('怎么称呼你', 'Your name')}</b>
-      <small>${tt('所有伙伴和消息列表都会使用这个称呼。', 'Used across messages, Moments, and by all partners.')}</small>
+      <b id="owner-name-lbl">${tt('称呼', 'Name')}</b>
     </div>
     <div class="ctl">
-      <input type="text" class="field" maxlength="80" aria-labelledby="owner-name-lbl" data-owner-name value="${esc(name)}" placeholder="${esc(tt('例如：Alex、林深', 'e.g. Alex'))}">
+      <input type="text" class="field" maxlength="80" aria-labelledby="owner-name-lbl" data-owner-name value="${esc(name)}" placeholder="${esc(tt('你的名字', 'Your name'))}">
     </div>
   </div>
   <div class="sr long" data-owner-bio-row>
     <div>
-      <b id="owner-bio-lbl">${tt('关于你', 'About you')}</b>
-      <small>${tt('全局主人简介，所有伙伴默认可见，不再绑在单个伙伴身上。', 'Shared owner bio visible to all partners by default.')}</small>
+      <b id="owner-bio-lbl">${tt('关于你', 'About')}</b>
     </div>
     <div class="ctl">
-      <textarea class="field" rows="4" maxlength="2000" aria-labelledby="owner-bio-lbl" data-owner-bio placeholder="${esc(tt('介绍一下你的背景、偏好或工作习惯（选填）…', 'Share your background, preferences, or working style (optional)…'))}">${esc(bio)}</textarea>
+      <textarea class="field" rows="4" maxlength="2000" aria-labelledby="owner-bio-lbl" data-owner-bio placeholder="${esc(tt('选填，简单介绍一下自己…', 'Optional short bio…'))}">${esc(bio)}</textarea>
     </div>
   </div>
   ${showSave ? `<div class="owner-prof-foot">
