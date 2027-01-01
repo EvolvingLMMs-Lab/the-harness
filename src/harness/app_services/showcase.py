@@ -52,8 +52,10 @@ class ShowcaseService:
         *,
         acl: AclStore,
         approvals: ApprovalStore,
+        agents_root: Path | None = None,
     ) -> None:
         self.root = Path(root)
+        self._agents_root = Path(agents_root).resolve() if agents_root is not None else (self.root / "agents")
         self.db = db
         self.events = events
         self.acl = acl
@@ -63,7 +65,7 @@ class ShowcaseService:
     def _import_legacy_once(self) -> None:
         if self.db.meta_get("migrated_showcase") == "1":
             return
-        agents_dir = self.root / "agents"
+        agents_dir = self._agents_root
         if not agents_dir.is_dir():
             self.db.meta_set("migrated_showcase", "1")
             return

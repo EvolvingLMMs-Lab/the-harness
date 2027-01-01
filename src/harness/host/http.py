@@ -277,8 +277,16 @@ class Server(OwnPort, ThreadingHTTPServer):
         self.approvals = ApprovalStore(auth_db, acl_store=self.acl)
         admin = self.auth.ensure_bootstrap_admin()
         self.bootstrap_admin_id = admin["participant_id"]
-        if (self.root / "agents").is_dir():
-            self.auth.sync_existing_agents(self.root / "agents")
+        from ..paths import data as configured_data, home as configured_home
+
+        agents_dir = (
+            configured_home() / "agents"
+            if self.root.resolve() == configured_data().resolve()
+            else self.root / "agents"
+        )
+        self.agents_root = agents_dir
+        if agents_dir.is_dir():
+            self.auth.sync_existing_agents(agents_dir)
         boot = self.auth.issue_bootstrap_token(self.bootstrap_admin_id, raw_token=token)
         self._bootstrap_token = boot["token"]
         self._bootstrap_token_id = boot["token_id"]
@@ -295,6 +303,7 @@ class Server(OwnPort, ThreadingHTTPServer):
             bootstrap_admin_id=self.bootstrap_admin_id,
             task_policy=task_policy,
             task_pack_path=task_pack_path,
+            agents_root=agents_dir,
         )
         # The deploy experiments are resolved against (default $HARNESS_DEPLOY).
         self.deploy = deploy
@@ -309,6 +318,13 @@ class Server(OwnPort, ThreadingHTTPServer):
 
     def unregister_telemetry_provider(self, name: str) -> None:
         self.telemetry_providers.pop(str(name), None)
+
+    def register_partner_provisioner(self, provisioner: Callable) -> None:
+        """Register an optional runtime identity provisioner without reverse package imports."""
+        self.platform.partners.set_provisioner(provisioner)
+
+    def unregister_partner_provisioner(self) -> None:
+        self.platform.partners.set_provisioner(None)
 
     @property
     def token(self) -> str:

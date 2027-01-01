@@ -56,8 +56,10 @@ class AppPlatform:
         clock=None,
         task_policy: TaskPolicy | str | None = None,
         task_pack_path: Path | str | None = None,
+        agents_root: Path | None = None,
     ) -> None:
         self.root = Path(root).resolve()
+        self.agents_root = Path(agents_root).resolve() if agents_root is not None else (self.root / "agents")
         self.auth = auth
         self.acl = acl
         self.approvals = approvals
@@ -73,6 +75,7 @@ class AppPlatform:
             self.root,
             self.db,
             bootstrap_admin_id=self.bootstrap_admin_id,
+            agents_root=self.agents_root,
         )
         self.talk = TalkService(
             self.db,
@@ -93,6 +96,7 @@ class AppPlatform:
             self.db,
             self.events,
             acl=acl,
+            agents_root=self.agents_root,
         )
         self.browser = BrowserService(
             self.db,
@@ -116,6 +120,7 @@ class AppPlatform:
             self.events,
             acl=acl,
             approvals=approvals,
+            agents_root=self.agents_root,
         )
         self.tasks = TasksBoardService(
             self.db,
@@ -127,6 +132,7 @@ class AppPlatform:
             self.db,
             self.events,
             auth=auth,
+            agents_root=self.agents_root,
         )
         self.search = SearchService(
             self.db,
@@ -169,7 +175,7 @@ class AppPlatform:
                     return ws_path
         except Exception:
             pass
-        fallback = self.root / "agents" / pid / "workspace"
+        fallback = self.agents_root / pid / "workspace"
         if not fallback.is_symlink() and fallback.is_dir():
             return fallback
         return None
