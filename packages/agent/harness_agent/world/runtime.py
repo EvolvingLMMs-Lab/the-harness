@@ -48,6 +48,11 @@ from harness_agent.world.oracle_context import OracleSlotManager
 from harness_agent.world.permissions import PermissionPolicy
 from harness_agent.world.quota import QuotaController, QuotaPolicy, QuotaSnapshot
 from harness_agent.world.signal_types import SignalFieldStrategy
+from harness_agent.world.tree_maintenance import (
+    MechanicalTreeMaintenancePolicy,
+    TreeMaintenancePolicy,
+    validate_maintenance_policy,
+)
 from harness_agent.world.tree_object import (
     build_tree_object_handlers,
     extract_tree_initial_meta,
@@ -80,6 +85,7 @@ class AgentWorldRuntime:
         initial_tree_nodes: Sequence[Mapping[str, Any]] | None = None,
         adaptation_strategy: AdaptationStrategy | None = None,
         adaptation_seed: int | None = None,
+        maintenance_policy: TreeMaintenancePolicy | None = None,
         max_oracle_steps: int = 1,
         agent_profile: Mapping[str, Any] | None = None,
     ) -> None:
@@ -132,6 +138,12 @@ class AgentWorldRuntime:
                 seed=adaptation_seed,
             )
 
+        # Host-level pluggable mechanical Behavior Tree self-maintenance policy (clause 9.5).
+        if maintenance_policy is not None:
+            self.maintenance_policy: TreeMaintenancePolicy = validate_maintenance_policy(maintenance_policy)
+        else:
+            self.maintenance_policy = MechanicalTreeMaintenancePolicy()
+
         # Host-level Oracle pure-function context slot manager (not a world object).
         self.oracle_slots: OracleSlotManager = OracleSlotManager(
             get_model=lambda: self.model,
@@ -146,6 +158,8 @@ class AgentWorldRuntime:
                 get_host_metrics=self._host_metrics_snapshot,
                 get_tree_handle=lambda: self.behavior_tree,
                 get_adaptation=lambda: self.adaptation_strategy,
+                get_maintenance_policy=lambda: self.maintenance_policy,
+                run_blank_model=self._run_blank_model,
                 schedule_flip_timer=self._schedule_flip_timer,
                 cancel_flip_timer=self._cancel_flip_timer,
                 get_world_state_version=lambda: self.world.state_version,
@@ -404,6 +418,90 @@ class AgentWorldRuntime:
             max_advance=max_advance,
             raise_on_error=raise_on_error,
         )
+
+    def _run_blank_model(self, blank_context: Mapping[str, Any]) -> ModelOutput:
+        """Execute a stateless persona-free blank-model fallback strictly via WorldModel (3.7, 3.8)."""
+        self._ensure_not_stopped()
+        if self.model is None:
+            raise ModelError("No model backend is configured on this world runtime")
+        return self.model.execute(dict(blank_context))
+
+    def run_tree_maintenance(
+        self,
+        *,
+        now: float | None = None,
+        raise_on_error: bool = False,
+    ) -> dict[str, Any]:
+        """Run mechanical Behavior Tree maintenance (e.g. dead-leaf pruning) via /Agent permissions."""
+        self._ensure_not_stopped()
+        agent_id = self.world.resolve_path("/Agent")
+        if agent_id is None:
+            raise WorldError("/Agent does not exist in this world", code="agent_missing")
+        call_args: dict[str, Any] = {"mode": "prune"}
+        if now is not None:
+            call_args["now"] = float(now)
+        rec, exc = self.world._execute_action(
+            target_id=agent_id,
+            program_name="维护行为树",
+            args=call_args,
+            reason="call",
+            cause_id="runtime_tree_maintenance",
+            event_category=None,
+            caller_id=agent_id,
+            depth=0,
+        )
+        if exc is not None and raise_on_error:
+            raise exc
+        payload = copy.deepcopy(dict(rec.result)) if isinstance(rec.result, Mapping) else {}
+        payload["action_id"] = rec.action_id
+        payload["record_status"] = rec.status
+        if rec.error is not None:
+            payload["error"] = copy.deepcopy(rec.error)
+        return payload
+
+    def handle_counterexample_split(
+        self,
+        *,
+        leaf_name: str,
+        counterexample_view: Mapping[str, Any],
+        positive_view: Mapping[str, Any] | None = None,
+        now: float | None = None,
+        use_blank_model_fallback: bool = True,
+        raise_on_error: bool = False,
+    ) -> dict[str, Any]:
+        """Run 0-model-first counterexample splitting (with optional blank-model fallback) via /Agent/行为树."""
+        self._ensure_not_stopped()
+        agent_id = self.world.resolve_path("/Agent")
+        if agent_id is None:
+            raise WorldError("/Agent does not exist in this world", code="agent_missing")
+        call_args: dict[str, Any] = {
+            "mode": "counterexample_split",
+            "leaf_name": str(leaf_name),
+            "counterexample_view": copy.deepcopy(dict(counterexample_view)),
+            "use_blank_model_fallback": bool(use_blank_model_fallback),
+        }
+        if positive_view is not None:
+            call_args["positive_view"] = copy.deepcopy(dict(positive_view))
+        if now is not None:
+            call_args["now"] = float(now)
+        rec, exc = self.world._execute_action(
+            target_id=agent_id,
+            program_name="维护行为树",
+            args=call_args,
+            reason="call",
+            cause_id="runtime_counterexample_split",
+            event_category=None,
+            caller_id=agent_id,
+            depth=0,
+        )
+        if exc is not None and raise_on_error:
+            raise exc
+        payload = copy.deepcopy(dict(rec.result)) if isinstance(rec.result, Mapping) else {}
+        payload["action_id"] = rec.action_id
+        payload["record_status"] = rec.status
+        if rec.error is not None:
+            payload["error"] = copy.deepcopy(rec.error)
+        return payload
 
     def execute_model(self, context: Any, *, estimated_cost: float = 0.0) -> ModelOutput:
         """Execute the world's model with context under the world's quota and stop controls."""

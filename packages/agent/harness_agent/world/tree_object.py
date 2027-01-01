@@ -451,16 +451,24 @@ def _collect_local_world_overview(ctx: ExecutionContext) -> dict[str, Any]:
         raw_records = mem_view.get("data", {}).get("records", {})
         if isinstance(raw_records, dict):
             user_keys = [k for k in sorted(raw_records.keys()) if k != "execution_traces"]
-            recent_records: dict[str, Any] = {}
-            for k in user_keys[-12:]:
-                recent_records[k] = _compact_json_preview(raw_records[k], max_str=300, max_items=8)
+            record_index: list[dict[str, Any]] = []
+            for k in user_keys[-40:]:
+                entry_meta: dict[str, Any] = {"key": k}
+                raw_entry = raw_records.get(k)
+                if isinstance(raw_entry, Mapping) and isinstance(raw_entry.get("tags"), list):
+                    entry_meta["tags"] = list(raw_entry["tags"])
+                record_index.append(entry_meta)
             traces = raw_records.get("execution_traces")
-            trace_count = len(traces.get("value", [])) if isinstance(traces, dict) and isinstance(traces.get("value"), list) else 0
+            trace_count = (
+                len(traces.get("value", []))
+                if isinstance(traces, dict) and isinstance(traces.get("value"), list)
+                else 0
+            )
             memory_summary = {
                 "path": "/Agent/记忆",
                 "programs": sorted(mem_view.get("programs", {}).keys()),
                 "record_keys": user_keys,
-                "recent_records": recent_records,
+                "record_index": record_index,
                 "execution_trace_count": trace_count,
             }
     except WorldError:

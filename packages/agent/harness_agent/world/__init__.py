@@ -156,6 +156,19 @@ from harness_agent.world.signal_types import (
     validate_max_hops,
     validate_strategy,
 )
+from harness_agent.world.tree_maintenance import (
+    SAFE_READONLY_WORLD_PROGRAMS,
+    V2_SEED_NODE_NAMES,
+    MaintenanceAction,
+    MaintenanceReport,
+    MechanicalTreeMaintenancePolicy,
+    NullTreeMaintenancePolicy,
+    TreeMaintenancePolicy,
+    extract_generalizable_situation,
+    infer_v2_discriminating_predicate,
+    is_safe_readonly_world_program,
+    validate_maintenance_policy,
+)
 from harness_agent.world.tree_object import (
     build_tree_object_handlers,
     build_tree_object_spec,
@@ -299,4 +312,15 @@ __all__ = [
     "CognitiveDynamicsPolicy",
     "BoundedWindowRetentionPolicy",
     "default_adaptation_strategy",
+    "TreeMaintenancePolicy",
+    "MechanicalTreeMaintenancePolicy",
+    "NullTreeMaintenancePolicy",
+    "MaintenanceAction",
+    "MaintenanceReport",
+    "SAFE_READONLY_WORLD_PROGRAMS",
+    "V2_SEED_NODE_NAMES",
+    "extract_generalizable_situation",
+    "infer_v2_discriminating_predicate",
+    "is_safe_readonly_world_program",
+    "validate_maintenance_policy",
 ]

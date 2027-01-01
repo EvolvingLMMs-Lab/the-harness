@@ -36,9 +36,14 @@ from harness_agent.world.memory_objects import (
     MEMORY_OBJECT_NAME,
     build_memory_spec,
 )
+from harness_agent.world.model import ModelOutput
 from harness_agent.world.object import ObjectSpec, ProgramSpec
 from harness_agent.world.oracle_context import OracleSlotManager
 from harness_agent.world.permissions import PermissionPolicy, PermissionRule
+from harness_agent.world.tree_maintenance import (
+    MaintenanceReport,
+    TreeMaintenancePolicy,
+)
 from harness_agent.world.tree_object import (
     BEHAVIOR_TREE_OBJECT_NAME,
     build_tree_object_spec,
@@ -87,6 +92,7 @@ def default_agent_permission_policy() -> PermissionPolicy:
             PermissionRule(operation="execute", program="摘下配饰", caller="*", decision="deny"),
             PermissionRule(operation="execute", program="写入上下文", caller="*", decision="deny"),
             PermissionRule(operation="execute", program="唤醒模型", caller="*", decision="deny"),
+            PermissionRule(operation="execute", program="维护行为树", caller="*", decision="deny"),
             PermissionRule(operation="execute", program="创建子对象", caller="*", decision="deny"),
             PermissionRule(operation="execute", program="移除子对象", caller="*", decision="deny"),
         ),
@@ -125,6 +131,7 @@ def build_agent_specs(
         "on_clock": _handler_spec("on_clock", "agent.on_clock"),
         "on_local_field": _handler_spec("on_local_field", "agent.on_local_field"),
         "决策": _handler_spec("决策", "agent.decide"),
+        "维护行为树": _handler_spec("维护行为树", "agent.maintain_tree"),
         "写入上下文": _handler_spec("写入上下文", "agent.write_context"),
         "唤醒模型": _handler_spec("唤醒模型", "agent.wake_oracle"),
         "移动": _handler_spec("移动", "agent.move"),
@@ -306,6 +313,8 @@ def build_agent_handlers(
     get_host_metrics: Callable[[], dict[str, Any]] | None = None,
     get_tree_handle: Callable[[], Tree | None] | None = None,
     get_adaptation: Callable[[], AdaptationStrategy | None] | None = None,
+    get_maintenance_policy: Callable[[], TreeMaintenancePolicy | None] | None = None,
+    run_blank_model: Callable[[Mapping[str, Any]], ModelOutput] | None = None,
     schedule_flip_timer: Callable[[float, Mapping[str, Any] | None], str] | None = None,
     cancel_flip_timer: Callable[[], bool] | None = None,
     get_world_state_version: Callable[[], int] | None = None,
@@ -534,6 +543,7 @@ def build_agent_handlers(
                 "substantive_world_change": False,
                 "tree_evolved_by_oracle": False,
                 "wake_feedback": [],
+                "maintenance": None,
                 "next_flip_at": dynamics_snapshot.next_flip_at if dynamics_snapshot is not None else None,
             }
 
@@ -703,6 +713,18 @@ def build_agent_handlers(
         # 6. Append objective execution trace to /Agent/记忆 strictly AFTER 9.3 judgment (clauses 9.3, 9.4).
         trigger_dict = args.get("trigger") if isinstance(args.get("trigger"), Mapping) else {}
         trigger_kind = str(trigger_dict.get("kind") or "manual")
+        view_facts = bb_res.get("view", {}).get("facts", {}) if isinstance(bb_res.get("view"), Mapping) else {}
+        view_lf = view_facts.get("local_field") if isinstance(view_facts, Mapping) else {}
+        raw_trigger_paths = (
+            view_lf.get("changed_paths")
+            if isinstance(view_lf, Mapping) and isinstance(view_lf.get("changed_paths"), Sequence)
+            else trigger_dict.get("changed_paths")
+        )
+        trigger_paths: tuple[str, ...] = (
+            tuple(str(p).strip() for p in raw_trigger_paths if isinstance(p, str) and p.strip())
+            if isinstance(raw_trigger_paths, Sequence) and not isinstance(raw_trigger_paths, (str, bytes))
+            else ()
+        )
         trace_record = ExecutionTraceRecord(
             record_id=f"trace_{ctx.action_id}",
             timestamp=now,
@@ -718,6 +740,7 @@ def build_agent_handlers(
             error=copy.deepcopy(slot_state.get("last_error"))
             if isinstance(slot_state.get("last_error"), Mapping)
             else None,
+            trigger_paths=trigger_paths,
         )
         if _child_exists(ctx, f"/Agent/{MEMORY_OBJECT_NAME}"):
             with trace_lock:
@@ -735,6 +758,33 @@ def build_agent_handlers(
                     )
                 except WorldError:
                     pass
+
+        # 6.5 Run pluggable mechanical tree maintenance strictly AFTER 9.3 judgment & trace logging.
+        # Mechanical mutations never alter this tick's locked wake_effective or tree_evolved_by_oracle.
+        maintenance_report: MaintenanceReport | None = None
+        maintenance_policy = get_maintenance_policy() if get_maintenance_policy is not None else None
+        if maintenance_policy is not None:
+            executed_calls: list[dict[str, Any]] = []
+            for inv in invocations:
+                if isinstance(inv, Mapping) and isinstance(inv.get("calls"), Sequence):
+                    for citem in inv["calls"]:
+                        if isinstance(citem, Mapping):
+                            executed_calls.append(copy.deepcopy(dict(citem)))
+            maintenance_report = maintenance_policy.on_decision_settled(
+                ctx=ctx,
+                tree=tree,
+                view=copy.deepcopy(bb_res["view"]),
+                taken_nodes=tuple(taken_nodes),
+                woke_oracle=bool(invocations),
+                wake_node=wake_node,
+                wake_effective=wake_effective,
+                executed_calls=tuple(executed_calls),
+                now=now,
+                adaptation=adaptation,
+                world_version=get_world_state_version() if get_world_state_version is not None else 0,
+                action_id=ctx.action_id,
+                blank_model_fn=run_blank_model,
+            )
 
         # 7. Re-evaluate post-decision dynamics and schedule/cancel exact one-shot flip timer (clauses 9.2, 9.3).
         post_dynamics = None
@@ -791,8 +841,53 @@ def build_agent_handlers(
             "tree_evolved_by_oracle": tree_evolved_by_oracle,
             "wake_feedback": copy.deepcopy(wake_feedback),
             "trace": trace_record.to_dict(),
+            "maintenance": maintenance_report.to_dict() if maintenance_report is not None else None,
             "next_flip_at": final_dyn.next_flip_at if final_dyn is not None else None,
         }
+
+    def agent_maintain_tree(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
+        tree = get_tree_handle() if get_tree_handle is not None else None
+        policy = get_maintenance_policy() if get_maintenance_policy is not None else None
+        if tree is None or policy is None:
+            return {"policy": None, "mutated": False, "actions": [], "skipped": ["maintenance_unavailable"]}
+
+        metrics = get_host_metrics() if get_host_metrics is not None else {}
+        raw_now = args.get("now")
+        if isinstance(raw_now, (int, float)) and not isinstance(raw_now, bool) and math.isfinite(float(raw_now)):
+            now_val = float(raw_now)
+        else:
+            now_val = float((metrics.get("clock") or {}).get("now", 0.0))
+
+        mode = str(args.get("mode") or "prune").strip().lower()
+        if mode == "counterexample_split":
+            leaf_name = str(args.get("leaf_name") or "").strip()
+            ce_view = args.get("counterexample_view")
+            pos_view = args.get("positive_view")
+            if not leaf_name or not isinstance(ce_view, Mapping):
+                raise ProgramError(
+                    "维护行为树 counterexample_split requires 'leaf_name' and 'counterexample_view'",
+                    code="invalid_args",
+                )
+            use_blank = bool(args.get("use_blank_model_fallback", True))
+            report = policy.handle_counterexample_split(
+                ctx=ctx,
+                tree=tree,
+                leaf_name=leaf_name,
+                counterexample_view=ce_view,
+                positive_view=pos_view if isinstance(pos_view, Mapping) else None,
+                now=now_val,
+                blank_model_fn=run_blank_model if use_blank else None,
+            )
+            return report.to_dict()
+
+        adaptation = get_adaptation() if get_adaptation is not None else None
+        report = policy.run_maintenance(
+            ctx=ctx,
+            tree=tree,
+            adaptation=adaptation,
+            now=now_val,
+        )
+        return report.to_dict()
 
     def agent_write_context(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         slots = get_oracle_slots() if get_oracle_slots is not None else None
@@ -847,6 +942,7 @@ def build_agent_handlers(
                     {
                         "path": mcall.path,
                         "program_name": mcall.program_name,
+                        "args": copy.deepcopy(mcall.args),
                         "result": res,
                     }
                 )
@@ -1149,6 +1245,7 @@ def build_agent_handlers(
         "agent.on_clock": agent_on_clock,
         "agent.on_local_field": agent_on_local_field,
         "agent.decide": agent_decide,
+        "agent.maintain_tree": agent_maintain_tree,
         "agent.write_context": agent_write_context,
         "agent.wake_oracle": agent_wake_oracle,
         "agent.move": agent_move,
