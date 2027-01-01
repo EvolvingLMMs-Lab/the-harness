@@ -124,6 +124,8 @@ class TestAgentsDirSSOT(unittest.TestCase):
 
         _, about_payload = _http_json(self.base, self.tok, "GET", "/api/app/about?identity=partner-xiaoman")
         self.assertTrue(about_payload.get("fingerprint"), about_payload)
+        self.assertIsInstance((about_payload.get("workspace") or {}).get("used_mb"), (int, float))
+        self.assertIsInstance((about_payload.get("workspace") or {}).get("quota_mb"), int)
 
         # PATCH /api/partners syncs updated display_name & persona_summary back to disk.
         st_patch, patched = _http_json(

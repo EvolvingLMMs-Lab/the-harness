@@ -589,7 +589,32 @@ def about(server, body):
                     fingerprint = hashlib.sha256(raw_bytes).hexdigest()[:16]
         ws = _workspace_dir_for(server, row["id"])
         if ws is not None:
-            workspace = {"path": str(ws.resolve()), "exists": ws.is_dir()}
+            used_bytes = 0
+            if ws.is_dir():
+                for child in ws.rglob("*"):
+                    if child.is_file() and not child.is_symlink():
+                        try:
+                            used_bytes += child.stat().st_size
+                        except OSError:
+                            pass
+            quota_mb = 1024
+            try:
+                settings_file = folder / "settings.toml"
+                if settings_file.is_file():
+                    import tomllib
+
+                    raw_cfg = tomllib.loads(settings_file.read_text(encoding="utf-8"))
+                    agent_cfg = raw_cfg.get("agent") if isinstance(raw_cfg, dict) else None
+                    if isinstance(agent_cfg, dict) and agent_cfg.get("workspace_quota_mb") is not None:
+                        quota_mb = int(agent_cfg["workspace_quota_mb"])
+            except Exception:
+                pass
+            workspace = {
+                "path": str(ws.resolve()),
+                "exists": ws.is_dir(),
+                "used_mb": round(used_bytes / (1024 * 1024), 2),
+                "quota_mb": quota_mb,
+            }
         workspaces_root = str((folder.parent.parent / "workspaces").resolve())
     except Exception:
         fingerprint = None
