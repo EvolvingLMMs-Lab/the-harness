@@ -1075,6 +1075,7 @@ SCHEMA_VERSION = 1
 VALID_SCOPES = ("global", "identity")
 
 CATALOG_PAGES = (
+    {"id": "account", "scope": "global", "title": {"en": "My Profile", "zh": "个人资料"}, "aliases": ("me", "owner", "my profile")},
     {"id": "general", "scope": "global", "title": {"en": "General", "zh": "通用"}, "aliases": ()},
     {"id": "model", "scope": "global", "title": {"en": "Models & Agents", "zh": "模型与代理"}, "aliases": ("models", "models & providers")},
     {"id": "safety", "scope": "global", "title": {"en": "Safety & Defaults", "zh": "权限与安全"}, "aliases": ("permissions", "computer")},

@@ -93,6 +93,15 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const typingTimers = new Map()
     const myId = () => app.me?.participant_id || ''
     const owner = () => app.me?.display_name || app.ownerProfile?.owner_name || tt('主人', 'Owner')
+    const ownerAvatarUrl = () => {
+        const raw = String(app.me?.avatar?.url || '').trim()
+        return raw && (raw.startsWith('/') || raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('data:image/')) ? raw : ''
+    }
+    const ownerAvatarHtml = (cls = 'tk-owner', label = owner()) => {
+        const url = ownerAvatarUrl()
+        if (url) return `<span class="${cls}"><img src="${esc(url)}" alt="${esc(label)}"></span>`
+        return `<span class="${cls}">${esc([...(label || owner())][0])}</span>`
+    }
     const isMe = id => Boolean(id) && (myId() ? id === myId() : id === 'owner')
     const activeAgents = () => (app.identities || []).filter(i => i.id && !i.moved)
     const byId = id => activeAgents().find(i => i.id === id)
@@ -446,7 +455,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
 
         const who = nameOf(m)
-        const av = joined ? '' : m.mine ? `<span class="tk-owner">${esc([...owner()][0])}</span>` : tile(byId(m.sender) || { id: m.sender, name: m.name }, 34)
+        const av = joined ? '' : m.mine ? ownerAvatarHtml('tk-owner') : tile(byId(m.sender) || { id: m.sender, name: m.name }, 34)
         const stickerSrc = stickerUrlOf(m, t)
         const { imagesHtml, filesHtml } = stickerSrc
             ? { imagesHtml: `<img class="tk-sticker" src="${esc(stickerSrc)}" alt="${esc(tt('表情', 'Sticker'))}" data-tk-sticker="${esc(stickerSrc)}">`, filesHtml: '' }
@@ -829,6 +838,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     let next = null
     function refresh(changed = everything) {
+        syncOwnerAvatars()
         if (refreshing) {
             const mergedEvents = new Set([...(next?.eventThreads || []), ...(changed?.eventThreads || [])])
             next = !next ? changed : {
@@ -1538,7 +1548,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const member = p => {
             const me = isMe(p.id), row = byId(p.id) || p, name = me ? owner() : label(p)
             const canExpel = canManage && !me && p.id !== t.creatorId
-            return `<li><button type="button"${me ? ' disabled' : ` data-person="${esc(p.id)}"`}>${me ? `<span class="tk-owner">${esc([...name][0])}</span>` : tile(row, 28)}<span title="${esc(name)}">${esc(name)}</span></button>
+            return `<li><button type="button"${me ? ' disabled' : ` data-person="${esc(p.id)}"`}>${me ? ownerAvatarHtml('tk-owner', name) : tile(row, 28)}<span title="${esc(name)}">${esc(name)}</span></button>
                 ${canExpel ? `<button type="button" class="tk-icon" data-expel="${esc(p.id)}" aria-label="${tt('移出', 'Remove')} ${esc(name)}">${icon('close', 11)}</button>` : ''}</li>`
         }
         const about = t.group ? tt(`${inside.length} 人`, `${inside.length} members`) : (headerStatus(t) || '')
@@ -1599,7 +1609,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 const mine = isMe(m.sender_id || m.sender)
                 const msg = { ...m, mine }
                 return {
-                    face: mine ? `<span class="tk-face tk-owner">${esc([...owner()][0])}</span>` : tile(byId(m.sender) || { id: m.sender, name: m.name }, 34),
+                    face: mine ? ownerAvatarHtml('tk-face tk-owner') : tile(byId(m.sender) || { id: m.sender, name: m.name }, 34),
                     name: nameOf(msg),
                     time: when(m.time),
                     text: m.text ? (t.group ? named(plain(m.text)) : plain(m.text)) : snippet(msg, t),
@@ -2027,10 +2037,24 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         typingTimers.clear()
     }
 
+    function syncOwnerAvatars() {
+        const url = ownerAvatarUrl()
+        const label = owner()
+        const initial = [...(label || tt('我', 'Me'))][0]
+        for (const el of host.querySelectorAll('.tk-owner')) {
+            if (url) el.innerHTML = `<img src="${esc(url)}" alt="${esc(label)}">`
+            else el.textContent = initial
+        }
+    }
+
     function onEvent(evt) {
         if (!evt || typeof evt !== 'object') return
         const type = String(evt.type || '')
         const cap = String(evt.capability || '')
+        if (type === 'profile.updated') {
+            syncOwnerAvatars()
+            return
+        }
         if (type === 'presence.updated') {
             const pid = String(evt.target?.id || evt.actor_id || '')
             const status = String(evt.payload?.effective_status || evt.payload?.status || '').toLowerCase()

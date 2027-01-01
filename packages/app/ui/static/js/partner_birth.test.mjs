@@ -711,7 +711,7 @@ test('A5.1 static contract: CSS token cleanliness, unified partners client, SSE 
     assert.ok(apiSrc.includes('/appearance'))
 
     // app.js subscribes to partner SSE topic & events and gates newIdentity on partner.create.
-    assert.match(appSrc, /topics:\s*'presence,approval,system,talk,group,moments,partner'/)
+    assert.match(appSrc, /topics:\s*'presence,approval,system,talk,group,moments,partner(?:,profile)?'/)
     for (const ev of ['partner.created', 'partner.updated', 'partner.deleted']) {
         assert.ok(appSrc.includes(`'${ev}'`), `app.js must subscribe to ${ev}`)
     }

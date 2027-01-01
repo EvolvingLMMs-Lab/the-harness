@@ -195,14 +195,25 @@ def read_owner_profile(root: Path | None = None) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def save_owner_profile(owner_name: str, *, root: Path | None = None) -> dict[str, Any]:
-    """Persist global default owner nickname so subsequent bots auto-prefill it."""
+def save_owner_profile(
+    owner_name: str = "",
+    *,
+    bio: str | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Persist global owner nickname and bio (`agents/.owner.json`) shared across all partners."""
     from harness_agent.memory import state
 
     clean = str(owner_name or "").strip()[:80]
     current = read_owner_profile(root)
+    changed = False
     if clean:
         current["owner_name"] = clean
+        changed = True
+    if bio is not None:
+        current["bio"] = str(bio).strip()[:2000]
+        changed = True
+    if changed:
         state.agents_root(root).mkdir(parents=True, exist_ok=True)
         state.save(state.agents_root(root) / ".owner.json", current)
     return current

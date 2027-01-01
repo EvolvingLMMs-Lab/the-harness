@@ -690,6 +690,44 @@ class Handler(BaseHTTPRequestHandler):
         )
         self._json(result)
 
+    def _sync_global_owner_file(self, profile: dict) -> None:
+        """Mirror global owner display_name & bio into `<agents_root>/.owner.json` so all agents read it."""
+        agents_dir = getattr(self.server, "agents_root", None)
+        if agents_dir is None:
+            agents_dir = self.server.root / "agents"
+        owner_file = Path(agents_dir) / ".owner.json"
+        existing: dict = {}
+        if owner_file.is_file():
+            try:
+                raw = json.loads(owner_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+            except (OSError, ValueError):
+                pass
+        name = str(profile.get("display_name") or "").strip()[:80]
+        bio = str(profile.get("bio") or "").strip()[:2000]
+        if name:
+            existing["owner_name"] = name
+        existing["bio"] = bio
+        try:
+            from ..core import atomic_write
+
+            owner_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(owner_file, json.dumps(existing, ensure_ascii=False, indent=2) + "\n", private=True)
+        except OSError:
+            pass
+
+    def _me_avatar_dir(self) -> Path:
+        return Path(self.server.root) / "app" / "media" / "avatars"
+
+    def _find_me_avatar(self, participant_id: str) -> Path | None:
+        av_dir = self._me_avatar_dir()
+        for ext in ("png", "jpg", "jpeg", "webp", "gif"):
+            cand = av_dir / f"me_{participant_id}.{ext}"
+            if cand.is_file() and not cand.is_symlink():
+                return cand
+        return None
+
     def get_me(self, query):
         principal = require_permission("profile.self", target="me", server=self.server)
         profile = self.server.auth.get_participant(principal.participant_id, include_permissions=True)
@@ -704,24 +742,126 @@ class Handler(BaseHTTPRequestHandler):
 
     def patch_me(self, body):
         principal = require_permission("profile.self", target="me", server=self.server)
+        bio_val = body.get("bio") if "bio" in body else body.get("about")
         updated = self.server.auth.update_profile(
             principal.participant_id,
             display_name=body.get("display_name"),
+            bio=bio_val,
             avatar=body.get("avatar"),
             presence=body.get("presence"),
         )
-        if body.get("presence") is not None and getattr(self.server, "platform", None) is not None:
+        if principal.participant_id == getattr(self.server, "bootstrap_admin_id", "owner") and (
+            "display_name" in body or "bio" in body or "about" in body
+        ):
+            self._sync_global_owner_file(updated)
+        if getattr(self.server, "platform", None) is not None:
+            if body.get("presence") is not None:
+                self.server.platform.events.emit(
+                    "presence",
+                    "presence.updated",
+                    principal.participant_id,
+                    "participant",
+                    principal.participant_id,
+                    {"presence": updated.get("presence")},
+                    audience=None,
+                )
+            if any(k in body for k in ("display_name", "bio", "about", "avatar")):
+                self.server.platform.events.emit(
+                    "profile",
+                    "profile.updated",
+                    principal.participant_id,
+                    "participant",
+                    principal.participant_id,
+                    {
+                        "display_name": updated.get("display_name"),
+                        "bio": updated.get("bio", ""),
+                        "avatar": updated.get("avatar"),
+                    },
+                    audience=None,
+                )
+        updated["permissions"] = sorted(principal.permissions)
+        self._json(updated)
+
+    def get_me_avatar(self, query):
+        principal = require_permission("profile.self", target="me", server=self.server)
+        from ..app_services.moments import detect_image_format
+
+        path = self._find_me_avatar(principal.participant_id)
+        if path is None:
+            return self._error_envelope(HTTPStatus.NOT_FOUND, "not_found", "avatar not set")
+        blob = path.read_bytes()
+        fmt = detect_image_format(blob)
+        mime = fmt[1] if fmt else "image/png"
+        self._send_bytes(blob, mime, [("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")])
+
+    def put_me_avatar(self, body: dict):
+        principal = require_permission("profile.self", target="me", server=self.server)
+        from ..app_services.moments import detect_image_format
+
+        raw = bytes(body.get("data") or b"")
+        if not raw:
+            raise ValueError("avatar image data is empty")
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("avatar image exceeds 8 MB limit")
+        fmt = detect_image_format(raw)
+        if fmt is None:
+            raise ValueError("unsupported avatar image format; use PNG, JPEG, WebP, or GIF")
+        ext, mime = fmt
+        av_dir = self._me_avatar_dir()
+        av_dir.mkdir(parents=True, exist_ok=True)
+        for old_ext in ("png", "jpg", "jpeg", "webp", "gif"):
+            old = av_dir / f"me_{principal.participant_id}.{old_ext}"
+            if old.is_file():
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        dest = av_dir / f"me_{principal.participant_id}.{ext}"
+        dest.write_bytes(raw)
+        url = f"/api/me/avatar?v={int(time.time() * 1000)}"
+        updated = self.server.auth.update_profile(
+            principal.participant_id,
+            avatar={"kind": "asset", "url": url},
+        )
+        if getattr(self.server, "platform", None) is not None:
             self.server.platform.events.emit(
-                "presence",
-                "presence.updated",
+                "profile",
+                "profile.updated",
                 principal.participant_id,
                 "participant",
                 principal.participant_id,
-                {"presence": updated.get("presence")},
+                {"avatar": updated.get("avatar")},
                 audience=None,
             )
         updated["permissions"] = sorted(principal.permissions)
-        self._json(updated)
+        self._json({"ok": True, "url": url, "mime": mime, "size": len(raw), "profile": updated})
+
+    def delete_me_avatar(self, body: dict):
+        principal = require_permission("profile.self", target="me", server=self.server)
+        av_dir = self._me_avatar_dir()
+        for old_ext in ("png", "jpg", "jpeg", "webp", "gif"):
+            old = av_dir / f"me_{principal.participant_id}.{old_ext}"
+            if old.is_file():
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        updated = self.server.auth.update_profile(
+            principal.participant_id,
+            avatar={"kind": "none", "url": None},
+        )
+        if getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "profile",
+                "profile.updated",
+                principal.participant_id,
+                "participant",
+                principal.participant_id,
+                {"avatar": updated.get("avatar")},
+                audience=None,
+            )
+        updated["permissions"] = sorted(principal.permissions)
+        self._json({"ok": True, "profile": updated})
 
     def get_participants(self, query):
         principal = require_any_permission(("participant.manage", "partner.read"), target="participants", server=self.server)
@@ -999,7 +1139,7 @@ class Handler(BaseHTTPRequestHandler):
             return 4 * 1024 * 1024
         if method == "POST" and path == "/api/app/attachments":
             return 20 * 1024 * 1024
-        if method == "PUT" and re.fullmatch(r"/api/partners/[^/]+/avatar", path):
+        if method == "PUT" and (path == "/api/me/avatar" or re.fullmatch(r"/api/partners/[^/]+/avatar", path)):
             return 8 * 1024 * 1024
         return None
 
@@ -1815,6 +1955,8 @@ class Handler(BaseHTTPRequestHandler):
                 return lambda body: self.patch_app_packages_config(pkg, body)
             return None
         if method == "PUT":
+            if path == "/api/me/avatar":
+                return self.put_me_avatar
             if path == "/api/acl":
                 return self.put_acl
             if path == "/api/app/packages/tags":
@@ -1829,6 +1971,8 @@ class Handler(BaseHTTPRequestHandler):
                 return lambda body: self.put_partner_appearance(pid, body)
             return None
         if method == "DELETE":
+            if path == "/api/me/avatar":
+                return self.delete_me_avatar
             if path == "/api/acl":
                 return self.delete_acl
             m = re.fullmatch(r"/api/app/packages/profiles/([^/]+)", path)

@@ -3,6 +3,7 @@ import { tt, esc } from './i18n.js'
 import { keysOf, run, isStarted as keysStarted } from './keys.js'
 import { menu, menuOpen, dialogOpen, said, setNotificationMuted, dismissWithExit } from './ui.js'
 import { paletteOpen } from './palette.js'
+import { openOwnerProfileDialog } from './owner_profile.js'
 import * as update from './update.js'
 import { SHELL_PAGES } from './shell_logic.js'
 
@@ -153,13 +154,21 @@ export function mountRail(app, body, go, openWork, deps = {}) {
         drawMe()
     }
 
+    const openProfileDialogFn = deps.openOwnerProfileDialog || openOwnerProfileDialog
+
     meBtn.onclick = () => {
         const name = participantName()
         const st = currentStatus()
         const labels = statusLabels()
         const head = (st === 'resting' || st === 'offline') ? `${name} · ${labels[st]}` : name
+        const canEditMe = !app.me || hasPerm('profile.self')
         menuFn(meBtn, [
             { label: head, disabled: true },
+            ...(canEditMe ? [{
+                label: tt('编辑个人资料…', 'Edit profile…'),
+                icon: 'user',
+                run: () => openProfileDialogFn(app),
+            }, { sep: true }] : []),
             ...selectableStates().map(([id, label, _mode, sub]) => ({
                 label,
                 ...(sub ? { sub } : {}),
@@ -429,6 +438,27 @@ export function mountRail(app, body, go, openWork, deps = {}) {
     function onEvent(evt) {
         if (disposed || !evt || typeof evt !== 'object') return
         const type = evt.type
+        if (type === 'profile.updated') {
+            const myId = app.me?.participant_id
+            const targetId = evt.target?.id || evt.actor_id
+            if (!myId || targetId !== myId) return
+            const p = evt.payload || {}
+            app.me = {
+                ...(app.me || {}),
+                ...(p.display_name ? { display_name: p.display_name } : {}),
+                ...(typeof p.bio === 'string' ? { bio: p.bio } : {}),
+                ...(p.avatar && typeof p.avatar === 'object' ? { avatar: p.avatar } : {}),
+            }
+            if (p.display_name || typeof p.bio === 'string') {
+                app.ownerProfile = {
+                    ...(app.ownerProfile || {}),
+                    ...(p.display_name ? { owner_name: p.display_name } : {}),
+                    ...(typeof p.bio === 'string' ? { bio: p.bio } : {}),
+                }
+            }
+            drawMe()
+            return
+        }
         if (type === 'presence.updated') {
             const myId = app.me?.participant_id
             const targetId = evt.target?.id || evt.actor_id

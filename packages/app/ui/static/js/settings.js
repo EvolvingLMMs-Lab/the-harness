@@ -25,6 +25,7 @@ import {
 } from './settings_logic.js'
 import { openOptimizeModal, syncOptimizeSlot } from './optimize.js'
 import * as plugins from './plugins.js'
+import * as account from './pages/account.js'
 import * as general from './pages/general.js'
 import * as model from './pages/model.js'
 import * as safety from './pages/safety.js'
@@ -41,7 +42,7 @@ import * as budget from './pages/budget.js'
 import * as usage from './pages/usage.js'
 
 const PAGES = {
-    general, model, safety, rules, skills, mcp: connectors, packages, about,
+    account, general, model, safety, rules, skills, mcp: connectors, packages, about,
     profile, access, learned, channels, budget, usage,
 }
 

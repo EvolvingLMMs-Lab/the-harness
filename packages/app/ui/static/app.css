@@ -3263,3 +3263,29 @@ details.act[open] + .task-live { display: none; }
 	user-select: text;
 }
 .st-history-ring { fill: none; stroke: var(--ar-accent); stroke-width: 2.5; pointer-events: none; }
+
+/* First-class Owner Profile editor (Settings › My Profile & Rail quick modal) */
+.owner-prof-av-ctl { display: flex; align-items: center; gap: 14px; flex-wrap: nowrap; }
+.owner-prof-av {
+	width: 56px;
+	height: 56px;
+	border-radius: var(--r-lg);
+	border: 1px solid var(--line-card);
+	background: var(--ar-raise);
+	color: var(--ar-fg);
+	display: grid;
+	place-items: center;
+	font: 500 var(--fs-20)/1 var(--ar-display);
+	overflow: hidden;
+	flex: none;
+}
+.owner-prof-av img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.owner-prof-av-btns { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+.owner-prof-foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding-top: 12px; }
+.owner-prof-status { font-size: var(--fs-12); color: var(--ar-muted); margin-right: auto; }
+.dlg.owner-prof-dialog { width: min(460px, calc(100vw - 32px)); }
+.owner-prof.is-compact .sr { padding: 10px 0; grid-template-columns: 1fr; gap: 8px; }
+.owner-prof.is-compact .sr > .ctl { justify-self: stretch; width: 100%; }
+.owner-prof.is-compact .owner-prof-av-ctl { justify-content: flex-start; }
+.owner-prof.is-compact .sr > .ctl input.field,
+.owner-prof.is-compact .sr > .ctl textarea.field { width: 100%; }
