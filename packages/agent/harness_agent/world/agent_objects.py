@@ -493,6 +493,7 @@ def build_agent_handlers(
             "local_field": local_field_dict,
             "location_path": ctx.current_location_path,
             "host_metrics": metrics,
+            "clear_transient_state_keys": ["skill_results"],
         }
         if dynamics_snapshot is not None:
             sync_args["dynamics"] = dynamics_snapshot.to_dict()
@@ -552,6 +553,7 @@ def build_agent_handlers(
             slot_state=slot_state,
             allocate_slot=_allocate_slot,
             on_halt=_on_halt,
+            live_view=bb_res["view"],
         )
 
         try:

@@ -10,6 +10,7 @@ The six minimal orthogonal leaf actions (`wake`, `inject`, `skill`, `stop`, `rem
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any, Callable, Mapping
 
 from harness_agent.tree.reactions import (
@@ -20,6 +21,7 @@ from harness_agent.tree.reactions import (
     V2_ANSWERS,
     Tree,
 )
+from harness_agent.world.blackboard import BLACKBOARD_OBJECT_NAME
 from harness_agent.world.errors import BehaviorTreeError, ProgramError, WorldError
 from harness_agent.world.execution import ExecutionContext, ProgramHandler
 from harness_agent.world.object import ObjectSpec, ProgramSpec
@@ -358,6 +360,21 @@ def build_tree_object_handlers(
     }
 
 
+def _normalize_json_value(value: Any) -> Any:
+    """Recursively normalize a value into strict JSON primitives for blackboard storage."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, Mapping):
+        return {str(k): _normalize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_json_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return [_normalize_json_value(item) for item in sorted(value, key=lambda x: str(x))]
+    return str(value)
+
+
 def _compact_json_preview(value: Any, *, max_str: int = 400, max_items: int = 12, depth: int = 0) -> Any:
     """Bounded JSON-safe preview for read-only object introspection."""
     if depth >= 4:
@@ -467,17 +484,22 @@ def _collect_local_world_overview(ctx: ExecutionContext) -> dict[str, Any]:
     local_field = ctx.observe_local_field().to_dict()
     entries = local_field.get("entries")
     if isinstance(entries, Mapping):
-        for sid, item in list(entries.items())[:12]:
+        for sid, item in entries.items():
+            if len(local_signals_preview) >= 12:
+                break
             if not isinstance(item, Mapping):
                 continue
-            spath = str(item.get("source_path") or "")
+            try:
+                spath = ctx.canonical_path(str(sid))
+            except WorldError:
+                continue
             if not spath or spath == "/Agent" or spath.startswith("/Agent/"):
                 continue
             preview: dict[str, Any] = {
                 "source_id": str(sid),
                 "source_path": spath,
                 "received_strength": item.get("received_strength"),
-                "distance": item.get("distance"),
+                "payload": _compact_json_preview(item.get("payload", {}), max_str=200, max_items=8),
             }
             try:
                 sview = ctx.read_object(spath).to_dict()
@@ -507,6 +529,7 @@ def build_v2_leaf_executor(
     slot_state: dict[str, Any],
     allocate_slot: Callable[[], str],
     on_halt: Callable[[str], None] | None = None,
+    live_view: dict[str, Any] | None = None,
 ) -> Callable[[dict[str, Any], dict[str, Any]], str]:
     """Build a BT leaf executor mapping the 6 minimal orthogonal actions onto world calls."""
 
@@ -670,12 +693,53 @@ def build_v2_leaf_executor(
                 slot_state["last_error"] = exc.to_dict()
                 return FAILURE
 
-            slot_state.setdefault("skill_results", []).append(
-                {"node": node.get("name"), "path": target_path, "program": program_name, "result": res}
+            node_name = str(node.get("name") or "skill").strip() or "skill"
+            bt_status = (
+                str(res["bt_status"])
+                if isinstance(res, Mapping) and res.get("bt_status") in STATUSES
+                else SUCCESS
             )
-            if isinstance(res, Mapping) and res.get("bt_status") in STATUSES:
-                return str(res["bt_status"])
-            return SUCCESS
+            safe_res = _normalize_json_value(res)
+            record = {
+                "node": node_name,
+                "path": target_path,
+                "program": program_name,
+                "status": bt_status,
+                "result": safe_res,
+            }
+            skill_map = slot_state.setdefault("skill_results_map", {})
+            skill_map[node_name] = record
+            try:
+                written = ctx.call(
+                    f"/Agent/{BLACKBOARD_OBJECT_NAME}",
+                    "写入状态",
+                    {
+                        "key": "skill_results",
+                        "value": copy.deepcopy(skill_map),
+                        "writer_program": f"skill:{node_name}",
+                    },
+                )
+            except WorldError as exc:
+                slot_state["last_error"] = exc.to_dict()
+                return FAILURE
+
+            if isinstance(blackboard_snapshot, dict):
+                bb_entries = blackboard_snapshot.get("entries")
+                if isinstance(bb_entries, dict):
+                    bb_entries["agent_state.skill_results"] = copy.deepcopy(written)
+
+            for target_view in (live_view, view):
+                if isinstance(target_view, dict):
+                    target_facts = target_view.get("facts")
+                    if isinstance(target_facts, dict):
+                        agent_state_facts = target_facts.setdefault("agent_state", {})
+                        if isinstance(agent_state_facts, dict):
+                            agent_state_facts["skill_results"] = copy.deepcopy(skill_map)
+
+            slot_state.setdefault("skill_results", []).append(
+                {"node": node_name, "path": target_path, "program": program_name, "result": res}
+            )
+            return bt_status
 
         # 4. wake: invoke Oracle strictly on this tick's independent context slot
         if "wake" in answer:
