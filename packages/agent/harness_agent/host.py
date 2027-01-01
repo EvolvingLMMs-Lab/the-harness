@@ -212,6 +212,43 @@ def _make_agent_telemetry_provider(service):
     return _provider
 
 
+def _make_partner_provisioner(service):
+    """Provision a full native format-2 Identity when AppPlatform creates a partner."""
+
+    def _provision(action: str, **kwargs):
+        if action != "create":
+            return None
+        pid = str(kwargs.get("partner_id") or "").strip()
+        if not pid:
+            return None
+        root = kwargs.get("agents_root")
+        try:
+            state.identifier(pid)
+        except ValueError:
+            return None
+        ident = Identity(pid, root=root, create=True)
+        display_name = str(kwargs.get("display_name") or "").strip()
+        if display_name and display_name != pid:
+            ident.rename(display_name)
+        persona_summary = str(kwargs.get("persona_summary") or "").strip()
+        if persona_summary:
+            state.write_persona_md(ident.directory, "SOUL.md", persona_summary)
+        default_model = str(kwargs.get("default_model") or "").strip()
+        if default_model:
+            ident.set_setting("model", default_model, "agent")
+        avatar_meta = kwargs.get("avatar") if isinstance(kwargs.get("avatar"), dict) else {}
+        appearance_meta = kwargs.get("appearance") if isinstance(kwargs.get("appearance"), dict) else {}
+        preset = str(avatar_meta.get("preset") or "").strip()
+        if preset:
+            ident.set_avatar_preset(preset)
+        iris_mounts = appearance_meta.get("iris_mounts")
+        if isinstance(iris_mounts, dict) and iris_mounts:
+            ident.update_iris_avatar(iris_mounts=iris_mounts)
+        return ident.id
+
+    return _provision
+
+
 def background(server):
     from harness_agent.runtime.life import Service
 
@@ -219,6 +256,9 @@ def background(server):
     reg = getattr(server, "register_telemetry_provider", None)
     if callable(reg):
         reg("agent", _make_agent_telemetry_provider(service))
+    reg_prov = getattr(server, "register_partner_provisioner", None)
+    if callable(reg_prov):
+        reg_prov(_make_partner_provisioner(service))
     return service
 
 

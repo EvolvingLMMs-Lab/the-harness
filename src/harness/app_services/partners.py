@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 import re
 import secrets
-from typing import Any
+from typing import Any, Callable
 
 from ..host.auth import AuthStore, ConflictError, NotFoundError, PermissionDeniedError, Principal
 from .db import PlatformDB
@@ -53,6 +53,63 @@ def _read_json_file(path: Path, default):
         return default
 
 
+_IDENTITY_NAME_RE = re.compile(r"^\s*-\s*Name\s*:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def _read_identity_md_name(folder: Path) -> str:
+    path = folder / "IDENTITY.md"
+    if not path.is_file() or path.is_symlink():
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = _IDENTITY_NAME_RE.search(text)
+    return " ".join(m.group(1).split()).strip()[:120] if m else ""
+
+
+def _read_soul_md_summary(folder: Path) -> str:
+    path = folder / "SOUL.md"
+    if not path.is_file() or path.is_symlink():
+        return ""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    cleaned = _HTML_COMMENT_RE.sub("", raw)
+    lines = [ln for ln in cleaned.splitlines() if ln.strip() and not ln.strip().lower().startswith("# soul")]
+    return "\n".join(lines).strip()[:2000]
+
+
+def _write_identity_md(folder: Path, display_name: str) -> None:
+    content = (
+        "# Identity\n\n"
+        "<!-- Your agent's name and look. The id stays the same when the name changes. -->\n\n"
+        f"- Name: {display_name}\n"
+    )
+    (folder / "IDENTITY.md").write_text(content, encoding="utf-8")
+
+
+def _write_soul_md(folder: Path, persona_summary: str) -> None:
+    header = "# Soul\n\n<!-- Personality, tone and limits. Read at the start of every turn. -->\n"
+    body = persona_summary.strip()
+    content = f"{header}\n{body}\n" if body else header
+    (folder / "SOUL.md").write_text(content, encoding="utf-8")
+
+
+def _disk_identity_mtime(folder: Path) -> float:
+    latest = 0.0
+    for name in ("IDENTITY.md", "SOUL.md", "identity.json"):
+        cand = folder / name
+        if cand.is_file() and not cand.is_symlink():
+            try:
+                latest = max(latest, float(cand.stat().st_mtime))
+            except OSError:
+                pass
+    return latest
+
+
 class PartnerService:
     """App-side partner directory & local workspace/place resolver."""
 
@@ -63,15 +120,21 @@ class PartnerService:
         events: EventBus,
         *,
         auth: AuthStore,
+        agents_root: Path | None = None,
     ) -> None:
         self.root = Path(root)
+        self._agents_root = Path(agents_root).resolve() if agents_root is not None else (self.root / "agents")
         self.db = db
         self.events = events
         self.auth = auth
         self.avatars_dir = self.root / "app" / "media" / "avatars"
+        self._provisioner: Callable[..., Any] | None = None
+
+    def set_provisioner(self, provisioner: Callable[..., Any] | None) -> None:
+        self._provisioner = provisioner
 
     def agents_dir(self) -> Path:
-        return self.root / "agents"
+        return self._agents_root
 
     def partner_folder(self, partner_id: str) -> Path:
         clean = str(partner_id or "").strip()
@@ -80,7 +143,8 @@ class PartnerService:
         return self.agents_dir() / clean
 
     def sync_from_disk(self) -> None:
-        """Discover existing `<root>/agents/<id>/` directories into `partners` table."""
+        """Discover existing `<agents_root>/<id>/` directories into `partners` table and
+        reconcile external edits to `IDENTITY.md`, `SOUL.md`, or `identity.json`."""
         agents_root = self.agents_dir()
         if not agents_root.is_dir():
             return
@@ -92,14 +156,44 @@ class PartnerService:
                 pid = entry.name
                 if not _PARTNER_ID_RE.fullmatch(pid):
                     continue
-                existing = conn.execute("SELECT 1 FROM partners WHERE partner_id = ?", (pid,)).fetchone()
-                if existing is not None:
-                    continue
                 ident = _read_json_file(entry / "identity.json", {})
                 if not isinstance(ident, dict):
                     ident = {}
-                display_name = str(ident.get("name") or pid).strip()[:120] or pid
+                md_name = _read_identity_md_name(entry)
+                display_name = (md_name or str(ident.get("name") or "").strip() or pid)[:120]
                 default_model = str(ident.get("model") or "").strip() or None
+                persona_summary = _read_soul_md_summary(entry)
+                disk_mtime = _disk_identity_mtime(entry)
+
+                existing = conn.execute(
+                    "SELECT partner_id, display_name, default_model, persona_summary, status, updated_at "
+                    "FROM partners WHERE partner_id = ?",
+                    (pid,),
+                ).fetchone()
+                if existing is not None:
+                    if str(existing["status"]) == "deleted":
+                        continue
+                    prev_updated = float(existing["updated_at"] or 0.0)
+                    need_refresh = (
+                        disk_mtime > prev_updated + 1e-6
+                        or (str(existing["display_name"]) == pid and display_name != pid)
+                        or (not str(existing["persona_summary"] or "") and bool(persona_summary))
+                    )
+                    if need_refresh:
+                        next_name = display_name if display_name else str(existing["display_name"])
+                        next_model = default_model if default_model is not None else existing["default_model"]
+                        next_summary = persona_summary if (persona_summary or disk_mtime > prev_updated + 1e-6) else str(existing["persona_summary"] or "")
+                        if (
+                            next_name != str(existing["display_name"])
+                            or next_model != existing["default_model"]
+                            or next_summary != str(existing["persona_summary"] or "")
+                        ):
+                            conn.execute(
+                                "UPDATE partners SET display_name = ?, default_model = ?, persona_summary = ?, updated_at = ? "
+                                "WHERE partner_id = ?",
+                                (next_name, next_model, next_summary, max(now, disk_mtime), pid),
+                            )
+                    continue
                 avatar_obj = {
                     "kind": "asset" if (entry / "avatar.png").is_file() else "generated",
                     "preset": str(ident.get("avatar_preset") or "ghost-cyan"),
@@ -114,18 +208,74 @@ class PartnerService:
                 conn.execute(
                     "INSERT OR IGNORE INTO partners "
                     "(partner_id, display_name, default_model, persona_summary, avatar_json, appearance_json, workspace_dir, status, created_at, updated_at) "
-                    "VALUES (?, ?, ?, '', ?, ?, ?, 'active', ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
                     (
                         pid,
                         display_name,
                         default_model,
+                        persona_summary,
                         json.dumps(avatar_obj, ensure_ascii=False),
                         json.dumps(appearance_obj, ensure_ascii=False),
                         ws_dir,
                         now,
-                        now,
+                        max(now, disk_mtime),
                     ),
                 )
+
+    def _materialize_disk_identity(
+        self,
+        *,
+        partner_id: str,
+        display_name: str,
+        default_model: str | None,
+        persona_summary: str,
+        avatar_meta: dict[str, Any],
+        appearance_meta: dict[str, Any],
+        workspace_dir: str | None,
+        now: float,
+    ) -> None:
+        """Ensure `<agents_dir>/<partner_id>/` exists on disk so runtime & workspace endpoints resolve it."""
+        if self._provisioner is not None:
+            try:
+                self._provisioner(
+                    "create",
+                    partner_id=partner_id,
+                    display_name=display_name,
+                    default_model=default_model,
+                    persona_summary=persona_summary,
+                    avatar=avatar_meta,
+                    appearance=appearance_meta,
+                    workspace_dir=workspace_dir,
+                    agents_root=self.agents_dir(),
+                )
+            except Exception:
+                pass
+        folder = self.agents_dir() / partner_id
+        folder.mkdir(parents=True, exist_ok=True)
+        for sub in ("memory", "sessions", "workspace"):
+            (folder / sub).mkdir(exist_ok=True)
+        ident_file = folder / "identity.json"
+        if not ident_file.is_file():
+            payload: dict[str, Any] = {
+                "schema": 1,
+                "id": partner_id,
+                "created": now,
+                "name": display_name,
+                "model": default_model,
+            }
+            preset = (avatar_meta or {}).get("preset")
+            if preset:
+                payload["avatar_preset"] = str(preset)
+            ident_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if not (folder / "IDENTITY.md").is_file() or _read_identity_md_name(folder) in ("", partner_id):
+            _write_identity_md(folder, display_name)
+        if not (folder / "SOUL.md").is_file() or (persona_summary.strip() and not _read_soul_md_summary(folder)):
+            _write_soul_md(folder, persona_summary)
+        if not (folder / "USER.md").is_file():
+            (folder / "USER.md").write_text(
+                "# User\n\n<!-- What you know about your owner. -->\n",
+                encoding="utf-8",
+            )
 
     def _format_partner(self, row) -> dict[str, Any]:
         pid = str(row["partner_id"])
@@ -253,6 +403,25 @@ class PartnerService:
             row = conn.execute("SELECT * FROM partners WHERE partner_id = ?", (raw_id,)).fetchone()
             partner = self._format_partner(row)
 
+        # Materialize the partner's identity folder on disk under the unified agents_dir
+        # before emitting partner.created so Workspace/Customize/Agent endpoints resolve it immediately.
+        self._materialize_disk_identity(
+            partner_id=raw_id,
+            display_name=display_name,
+            default_model=default_model,
+            persona_summary=persona_summary,
+            avatar_meta=avatar_meta,
+            appearance_meta=appearance_meta,
+            workspace_dir=ws_dir,
+            now=now,
+        )
+        disk_mtime = _disk_identity_mtime(self.agents_dir() / raw_id)
+        if disk_mtime > now:
+            with self.db.transaction() as conn:
+                conn.execute("UPDATE partners SET updated_at = ? WHERE partner_id = ?", (disk_mtime, raw_id))
+                row = conn.execute("SELECT * FROM partners WHERE partner_id = ?", (raw_id,)).fetchone()
+                partner = self._format_partner(row)
+
         # Ensure participant exists in AuthStore with default permissions ONLY (never inherits admin).
         if self.auth.get_participant(raw_id, include_permissions=False) is None:
             self.auth.create_participant(
@@ -305,6 +474,35 @@ class PartnerService:
                 (display_name, default_model, persona_summary, avatar_json, appearance_json, ws_dir, now, pid),
             )
             updated = self._format_partner(conn.execute("SELECT * FROM partners WHERE partner_id = ?", (pid,)).fetchone())
+
+        folder = self.agents_dir() / pid
+        if folder.is_dir():
+            if "display_name" in body or "name" in body:
+                _write_identity_md(folder, display_name)
+                if self.auth.get_participant(pid, include_permissions=False) is not None:
+                    try:
+                        self.auth.update_profile(pid, display_name=display_name)
+                    except Exception:
+                        pass
+            if "persona_summary" in body:
+                _write_soul_md(folder, persona_summary)
+            if "default_model" in body:
+                ident_file = folder / "identity.json"
+                if ident_file.is_file():
+                    ident_data = _read_json_file(ident_file, {})
+                    if isinstance(ident_data, dict):
+                        ident_data["model"] = default_model
+                        ident_file.write_text(
+                            json.dumps(ident_data, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8",
+                        )
+            disk_mtime = _disk_identity_mtime(folder)
+            if disk_mtime > now:
+                with self.db.transaction() as conn:
+                    conn.execute("UPDATE partners SET updated_at = ? WHERE partner_id = ?", (disk_mtime, pid))
+                    updated = self._format_partner(
+                        conn.execute("SELECT * FROM partners WHERE partner_id = ?", (pid,)).fetchone()
+                    )
 
         self.events.emit(
             "partner",

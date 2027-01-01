@@ -96,18 +96,26 @@ def _read_legacy_chat_meta(agent_dir: Path, chat_id: str) -> dict[str, Any]:
 class LegacyChatsDbAdapter:
     """Discovers and projects existing `agents/*/sessions/chats.db` and `<data>/commons/`."""
 
-    def __init__(self, root: Path, db: PlatformDB, *, bootstrap_admin_id: str) -> None:
+    def __init__(
+        self,
+        root: Path,
+        db: PlatformDB,
+        *,
+        bootstrap_admin_id: str,
+        agents_root: Path | None = None,
+    ) -> None:
         self.root = Path(root)
+        self._agents_root = Path(agents_root).resolve() if agents_root is not None else (self.root / "agents")
         self.db = db
         self.bootstrap_admin_id = str(bootstrap_admin_id)
         self._commons_imported = False
 
     def chats_db_path(self, partner_id: str) -> Path:
-        return self.root / "agents" / str(partner_id) / "sessions" / "chats.db"
+        return self._agents_root / str(partner_id) / "sessions" / "chats.db"
 
     def sync_legacy_threads(self) -> None:
-        """Scan `<root>/agents/*/sessions/chats.db` and register stable rows in `talk_threads`."""
-        agents_dir = self.root / "agents"
+        """Scan `<agents_root>/*/sessions/chats.db` and register stable rows in `talk_threads`."""
+        agents_dir = self._agents_root
         if agents_dir.is_dir():
             for entry in sorted(agents_dir.iterdir()):
                 if not entry.is_dir() or entry.name.startswith("."):

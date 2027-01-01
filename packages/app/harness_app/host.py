@@ -245,6 +245,9 @@ def persona(server, body):
         if name not in PERSONA:
             raise ValueError(f"a persona file is one of {', '.join(PERSONA)}")
         (folder / name).write_text(str(body["text"]), encoding="utf-8")
+        plat = _platform(server)
+        if plat is not None:
+            plat.partners.sync_from_disk()
     return {"identity": row["id"], "folder": f"agents/{row['id']}/",
             "avatar_preset": row.get("avatar_preset") or "ghost-cyan",
             "has_avatar": bool(row.get("has_avatar")),
@@ -574,6 +577,16 @@ def about(server, body):
             ident_data = json.loads(ident_file.read_text(encoding="utf-8"))
             if isinstance(ident_data, dict):
                 fingerprint = ident_data.get("fingerprint")
+                if not fingerprint and ident_data.get("public_key"):
+                    import base64
+                    import hashlib
+
+                    raw_pk = str(ident_data["public_key"])
+                    try:
+                        raw_bytes = base64.b64decode(raw_pk)
+                    except Exception:
+                        raw_bytes = raw_pk.encode("utf-8")
+                    fingerprint = hashlib.sha256(raw_bytes).hexdigest()[:16]
         ws = _workspace_dir_for(server, row["id"])
         if ws is not None:
             workspace = {"path": str(ws.resolve()), "exists": ws.is_dir()}
