@@ -155,6 +155,7 @@ def _run_git(
     cmd = [git_bin, *args]
     popen_kwargs: dict[str, Any] = {
         "cwd": str(repo_dir),
+        "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "text": True,
