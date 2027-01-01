@@ -105,6 +105,13 @@ _SIDE_EFFECT_PROGRAM_TOKENS: tuple[str, ...] = (
     "set_",
 )
 
+# Persistent conversation/group channel IDs (long-lived objects, not one-off instance events).
+_PERSISTENT_CHANNEL_SEG = re.compile(r"^th(?:_grp)?_[0-9a-fA-F]{6,}$", re.IGNORECASE)
+
+# Stable channel selector argument keys permitted in Gate-0 read-only skill solidification
+# (values are still strictly validated against one-off/UUID/path/timestamp literals).
+_STABLE_CHANNEL_ARG_KEYS: frozenset[str] = frozenset({"participant_id", "group_id"})
+
 # One-off instance ID path segment patterns that must be generalized to `<parent>/*`.
 _EPHEMERAL_SEG_PREFIX_HEX = re.compile(
     r"^(?:msg|item|mom|moment|ev|evt|event|req|job|task|run|tx|sig|note|m)[_-][0-9a-fA-F]+$",
@@ -244,6 +251,8 @@ def _is_one_off_segment(seg: str) -> bool:
     s = str(seg or "").strip()
     if not s or s == "*":
         return False
+    if _PERSISTENT_CHANNEL_SEG.match(s):
+        return False
     if evolution._value_has_non_generalizable_literal(s):
         return True
     if _EPHEMERAL_SEG_DIGITS.match(s):
@@ -378,6 +387,13 @@ def _args_are_generalizable(args: Any) -> bool:
     if not isinstance(args, Mapping):
         return False
     for k, v in args.items():
+        key_lower = str(k).strip().lower()
+        if key_lower in _STABLE_CHANNEL_ARG_KEYS:
+            if not isinstance(v, str) or not v.strip():
+                return False
+            if evolution._value_has_non_generalizable_literal(v) or _is_one_off_segment(v):
+                return False
+            continue
         if evolution.is_non_generalizable_kv(str(k), v):
             return False
         if isinstance(v, str) and (v.startswith("/") and _path_has_one_off_segment(v)):

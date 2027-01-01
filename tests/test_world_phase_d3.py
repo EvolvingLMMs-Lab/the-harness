@@ -161,6 +161,7 @@ def _d3_test_handlers() -> dict[str, Any]:
     }
     for key in (
         "app.talk.sync_event",
+        "app.group.sync_event",
         "app.moments.sync_event",
         "app.calendar.sync_event",
         "app.tasks.sync_event",
@@ -285,6 +286,7 @@ class TestWorldPhaseD3(unittest.TestCase):
         maintenance_policy: TreeMaintenancePolicy | None = None,
         extra_handlers: Mapping[str, Any] | None = None,
         agent_profile: Mapping[str, Any] | None = None,
+        max_oracle_steps: int = 1,
     ) -> AgentWorldRuntime:
         handlers = _d3_test_handlers()
         if extra_handlers:
@@ -299,6 +301,7 @@ class TestWorldPhaseD3(unittest.TestCase):
             maintenance_policy=maintenance_policy,
             extra_handlers=handlers,
             agent_profile=agent_profile,
+            max_oracle_steps=max_oracle_steps,
         )
         rt.start(connect_app=False)
         self._runtimes.append(rt)
@@ -1059,6 +1062,208 @@ class TestWorldPhaseD3(unittest.TestCase):
         self.assertIsNone(exc)
         self.assertEqual(r_rev.status, "ok")
         self.assertEqual(rt.behavior_tree.node("doc_test_leaf")["order"], 100.0)
+
+    # ------------------------------------------------------------------
+    # D5-T9: tree_git._run_git detaches stdin via DEVNULL (Windows pipe safety)
+    # ------------------------------------------------------------------
+
+    def test_d5_t9_run_git_passes_stdin_devnull(self) -> None:
+        import subprocess
+        from unittest import mock
+        from harness_agent.tree import tree_git
+
+        captured: dict[str, Any] = {}
+
+        class _FakeProc:
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                del timeout
+                return "ok\n", ""
+
+        def _fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return _FakeProc()
+
+        with tempfile.TemporaryDirectory(prefix="d5_t9_") as td:
+            with (
+                mock.patch.object(tree_git, "_resolve_git_bin", return_value="git"),
+                mock.patch.object(tree_git.subprocess, "Popen", side_effect=_fake_popen),
+            ):
+                res = tree_git._run_git(Path(td), "status", "--porcelain")
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(captured["kwargs"].get("stdin"), subprocess.DEVNULL)
+
+    # ------------------------------------------------------------------
+    # D5-T10: read-only unread=False sync + silence -> y=0 -> group absorb_noise -> 0-model hit
+    # ------------------------------------------------------------------
+
+    def test_d5_t10_readonly_unread_sync_then_silence_triggers_group_absorb_noise(self) -> None:
+        from harness_agent.world.tree_maintenance import (
+            _args_are_generalizable,
+            _generalize_world_path,
+            _is_one_off_segment,
+        )
+
+        # Persistent group channel IDs are generalizable; one-off instance IDs remain blocked.
+        self.assertFalse(_is_one_off_segment("th_grp_184d85fbcfc23dd9"))
+        self.assertFalse(_is_one_off_segment("th_da2632cc11cd7755a636"))
+        self.assertEqual(
+            _generalize_world_path("/App/群聊/th_grp_184d85fbcfc23dd9"),
+            ("/App/群聊/th_grp_184d85fbcfc23dd9", False),
+        )
+        self.assertTrue(_is_one_off_segment("mom_17bb612e3dc84182edc7"))
+        self.assertTrue(_is_one_off_segment("msg_deadbeef01"))
+        self.assertTrue(_is_one_off_segment("pg_5091c7fb102bd2d44f42"))
+        self.assertIsNone(_generalize_world_path("/App/朋友圈/mom_17bb612e3dc84182edc7"))
+        self.assertFalse(_args_are_generalizable({"page_id": "pg_5091c7fb102bd2d44f42"}))
+        self.assertFalse(_args_are_generalizable({"participant_id": "msg_deadbeef01"}))
+
+        group_id = "th_grp_184d85fbcfc23dd9"
+        group_path = f"/App/群聊/{group_id}"
+        read_calls = {"count": 0}
+
+        def group_read_stub(ctx, args):
+            read_calls["count"] += 1
+            # Mimic real app_objects.py clearing unread=False on read (bumps world.state_version!)
+            ctx.call(group_path, "_d3_set_data", {"updates": {"unread": False}})
+            return {"group_id": args.get("group_id"), "messages": [{"text": "自用构建日志，不用回"}]}
+
+        def _read_then_silence(ctx_payload: Any, _cancel: Any) -> ModelOutput:
+            # Multi-step: step 1 reads group messages; step 2 stays completely silent.
+            entries = ctx_payload.get("entries") if isinstance(ctx_payload, Mapping) else []
+            has_step_receipt = any(
+                isinstance(e, Mapping) and str(e.get("key") or "").startswith("step_")
+                for e in (entries or ())
+            )
+            if not has_step_receipt:
+                return ModelOutput(
+                    text="",
+                    calls=(ModelCall(path="/App/群聊", program_name="读消息", args={"group_id": group_id, "limit": 5}),),
+                    usage={"calls": 1.0},
+                    metadata={"continue": True},
+                )
+            return ModelOutput(text="无需回复", calls=(), usage={"calls": 1.0}, metadata={"continue": False})
+
+        backend = _RecordingOracleBackend(_read_then_silence)
+        policy = MechanicalTreeMaintenancePolicy(noise_repeat_threshold=3)
+        rt = self._new_runtime(
+            "d5_t10",
+            model_backend=backend,
+            maintenance_policy=policy,
+            extra_handlers={"app.group.read_messages": group_read_stub},
+            max_oracle_steps=4,
+        )
+        # 3 build-log updates (real spatial-field propagation): Koko reads (clearing unread=False -> bumps state_version)
+        # and chooses silence -> judged y=0 -> 3rd signal triggers 0-model mechanical absorb_noise on th_grp_*.
+        _create_signal_child(rt, "/App/群聊", group_id, data={"unread": True, "seq": 1})
+        _set_signal_data(rt, group_path, {"unread": True, "seq": 2})
+        _set_signal_data(rt, group_path, {"unread": True, "seq": 3})
+
+        decs_after_3 = [
+            rec for rec in rt.world.execution_records()
+            if rec.program_name == "决策" and rec.status == "ok" and isinstance(rec.result, Mapping)
+        ]
+        self.assertEqual(len(decs_after_3), 3)
+        for idx, rec in enumerate(decs_after_3, 1):
+            self.assertFalse(
+                rec.result["substantive_world_change"],
+                f"decision {idx} read-then-silence must not count as substantive",
+            )
+            self.assertFalse(rec.result["wake_effective"], f"decision {idx} read-then-silence must judge y=0")
+
+        absorbed_leaves = [
+            n for n in rt.behavior_tree.data["nodes"]
+            if str(n.get("name", "")).startswith("mech_silence_")
+        ]
+        self.assertEqual(len(absorbed_leaves), 1, f"expected 1 mech_silence_ leaf, got {absorbed_leaves}")
+        self.assertIn(group_path, json.dumps(absorbed_leaves[0]["when"], ensure_ascii=False))
+
+        calls_after_3 = backend.call_count
+        self.assertEqual(calls_after_3, 6)  # 3 wakes × 2 steps each (read + silence)
+
+        # 4th & 5th updates on the same group: must hit mechanically grown `mech_silence_*` at 0 model calls!
+        _set_signal_data(rt, group_path, {"unread": True, "seq": 4})
+        _set_signal_data(rt, group_path, {"unread": True, "seq": 5})
+        self.assertEqual(backend.call_count, calls_after_3)
+        decs_after_5 = [
+            rec for rec in rt.world.execution_records()
+            if rec.program_name == "决策" and rec.status == "ok" and isinstance(rec.result, Mapping)
+        ]
+        self.assertEqual(len(decs_after_5), 5)
+        for rec in decs_after_5[3:]:
+            self.assertEqual(rec.result["invocations"], [])
+            taken_names = [t.get("node") if isinstance(t, Mapping) else t for t in rec.result["taken"]]
+            self.assertTrue(
+                any(str(n).startswith("mech_silence_") for n in taken_names),
+                f"expected mech_silence_* hit, got {taken_names}",
+            )
+
+    # ------------------------------------------------------------------
+    # D5-T11: stable participant_id/group_id read-only skill solidifies & pre-fetches
+    # ------------------------------------------------------------------
+
+    def test_d5_t11_stable_channel_args_solidify_readonly_skill_and_hit(self) -> None:
+        dm_path = "/App/聊天/owner"
+        read_counter = {"n": 0}
+
+        def talk_read_stub(ctx, args):
+            del ctx
+            read_counter["n"] += 1
+            return {
+                "conversation_path": dm_path,
+                "participant_id": args.get("participant_id"),
+                "messages": [{"text": f"hello #{read_counter['n']}"}],
+            }
+
+        def _read_and_reply(ctx_payload: Any, _cancel: Any) -> ModelOutput:
+            del ctx_payload
+            return ModelOutput(
+                text="replying",
+                calls=(
+                    ModelCall(path="/App/聊天", program_name="读消息", args={"participant_id": "owner", "limit": 10}),
+                    ModelCall(path="/App/聊天", program_name="发一条消息", args={"participant_id": "owner", "text": "ok"}),
+                ),
+                usage={"calls": 1.0},
+            )
+
+        backend = _RecordingOracleBackend(_read_and_reply)
+        policy = MechanicalTreeMaintenancePolicy(solidify_repeat_threshold=2)
+        rt = self._new_runtime(
+            "d5_t11",
+            model_backend=backend,
+            maintenance_policy=policy,
+            extra_handlers={"app.talk.read_messages": talk_read_stub},
+        )
+
+        # 2 effective wakes calling /App/聊天:读消息(participant_id="owner", limit=10) + 发一条消息.
+        _create_signal_child(rt, "/App/聊天", "owner", data={"unread": True, "seq": 1})
+        _set_signal_data(rt, dm_path, {"seq": 2})
+
+        decs_after_2 = [
+            rec for rec in rt.world.execution_records()
+            if rec.program_name == "决策" and rec.status == "ok" and isinstance(rec.result, Mapping)
+        ]
+        self.assertEqual(len(decs_after_2), 2)
+        self.assertTrue(decs_after_2[-1].result["substantive_world_change"])
+        self.assertTrue(decs_after_2[-1].result["wake_effective"])
+        maint2 = decs_after_2[-1].result["maintenance"]
+        self.assertTrue(maint2["mutated"], f"expected solidification on 2nd wake, got {maint2}")
+        self.assertTrue(
+            any(a["kind"] == "solidify_readonly_skill" and a["applied"] for a in maint2["actions"]),
+            f"expected solidify_readonly_skill, got {maint2}",
+        )
+
+        # 3rd wake: solidified auto_sk_* + auto_inj_* must prefetch /App/聊天:读消息 BEFORE model wakes!
+        _set_signal_data(rt, dm_path, {"seq": 3})
+        decs_after_3 = [
+            rec for rec in rt.world.execution_records()
+            if rec.program_name == "决策" and rec.status == "ok" and isinstance(rec.result, Mapping)
+        ]
+        self.assertEqual(len(decs_after_3), 3)
+        ctx_keys = [c.get("key") for c in decs_after_3[-1].result["contexts"] if isinstance(c, Mapping)]
+        self.assertTrue(any(str(k).startswith("auto_skill_") for k in ctx_keys), f"missing prefetched skill context: {ctx_keys}")
 
 
 if __name__ == "__main__":

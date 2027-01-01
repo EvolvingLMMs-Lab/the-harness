@@ -43,6 +43,7 @@ from harness_agent.world.permissions import PermissionPolicy, PermissionRule
 from harness_agent.world.tree_maintenance import (
     MaintenanceReport,
     TreeMaintenancePolicy,
+    is_safe_readonly_world_program,
 )
 from harness_agent.world.tree_object import (
     BEHAVIOR_TREE_OBJECT_NAME,
@@ -930,14 +931,25 @@ def build_agent_handlers(
             )
 
             # Strictly bracket only ModelOutput.calls to evaluate clause 9.3 effective/redundant wake
-            # (never counting automatic trace logging written afterwards by agent_decide).
-            ver_before = get_world_state_version() if get_world_state_version is not None else None
+            # (never counting automatic trace logging written afterwards by agent_decide, nor read-only
+            # observation programs whose internal cache/unread sync bumps world.state_version).
             head_before = str(tree.git_status().get("head") or "") if tree is not None else ""
+            substantive_world_change = False
 
             # Every ModelOutput.call takes effect strictly via world path calls & object permissions (clause 7.3).
             call_results: list[dict[str, Any]] = []
             for mcall in output.calls:
+                ver_call_before = get_world_state_version() if get_world_state_version is not None else None
                 res = ctx.call(mcall.path, mcall.program_name, copy.deepcopy(mcall.args))
+                ver_call_after = get_world_state_version() if get_world_state_version is not None else None
+                readonly_ok, _ = is_safe_readonly_world_program(mcall.path, mcall.program_name, mcall.args)
+                if (
+                    not readonly_ok
+                    and ver_call_before is not None
+                    and ver_call_after is not None
+                    and ver_call_after > ver_call_before
+                ):
+                    substantive_world_change = True
                 call_results.append(
                     {
                         "path": mcall.path,
@@ -951,11 +963,7 @@ def build_agent_handlers(
                 substantive_world_change = False
                 tree_evolved_by_oracle = False
             else:
-                ver_after = get_world_state_version() if get_world_state_version is not None else None
                 head_after = str(tree.git_status().get("head") or "") if tree is not None else ""
-                substantive_world_change = (
-                    ver_before is not None and ver_after is not None and ver_after > ver_before
-                )
                 tree_evolved_by_oracle = bool(tree is not None and head_after != head_before)
 
             wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
@@ -987,8 +995,8 @@ def build_agent_handlers(
 
         # Controlled multi-step receipt loop within the same independent wake slot.
         # Outer try...finally guarantees the slot is unconditionally cleared on exit.
-        ver_before = get_world_state_version() if get_world_state_version is not None else None
         head_before = str(tree.git_status().get("head") or "") if tree is not None else ""
+        substantive_world_change = False
 
         invocation_ids: list[str] = []
         all_call_results: list[dict[str, Any]] = []
@@ -1039,8 +1047,18 @@ def build_agent_handlers(
                         with self_echo_lock:
                             self_echo_state["in_flight_prefixes"].append(norm_prefix)
                             added_prefixes.append(norm_prefix)
+                    ver_call_before = get_world_state_version() if get_world_state_version is not None else None
                     try:
                         res = ctx.call(mcall.path, mcall.program_name, copy.deepcopy(mcall.args))
+                        ver_call_after = get_world_state_version() if get_world_state_version is not None else None
+                        readonly_ok, _ = is_safe_readonly_world_program(mcall.path, mcall.program_name, mcall.args)
+                        if (
+                            not readonly_ok
+                            and ver_call_before is not None
+                            and ver_call_after is not None
+                            and ver_call_after > ver_call_before
+                        ):
+                            substantive_world_change = True
                         item_rec: dict[str, Any] = {
                             "step": step_idx,
                             "path": mcall.path,
@@ -1093,11 +1111,7 @@ def build_agent_handlers(
             substantive_world_change = False
             tree_evolved_by_oracle = False
         else:
-            ver_after = get_world_state_version() if get_world_state_version is not None else None
             head_after = str(tree.git_status().get("head") or "") if tree is not None else ""
-            substantive_world_change = (
-                ver_before is not None and ver_after is not None and ver_after > ver_before
-            )
             tree_evolved_by_oracle = bool(tree is not None and head_after != head_before)
 
         wake_effective = bool(substantive_world_change or tree_evolved_by_oracle)
