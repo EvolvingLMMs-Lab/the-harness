@@ -1875,6 +1875,7 @@ const PLATFORM_EVENT_TYPES = [
     'partner.created',
     'partner.updated',
     'partner.deleted',
+    'profile.updated',
 ]
 
 function stopPlatformEvents() {
@@ -1891,7 +1892,7 @@ function startPlatformEvents() {
     stopPlatformEvents()
     let es
     try {
-        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval,system,talk,group,moments,partner' })
+        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval,system,talk,group,moments,partner,profile' })
     } catch {
         return
     }
@@ -1933,7 +1934,10 @@ async function main() {
     app.me = meRaw && typeof meRaw === 'object' && meRaw.participant_id ? meRaw : null
     app.focusMuted = app.me?.presence?.status === 'focus' || app.me?.presence?.delivery_mode === 'silent'
     setNotificationMuted(app.focusMuted)
-    app.ownerProfile = { owner_name: app.me?.display_name || catalog?.defaults?.owner_name || '' }
+    app.ownerProfile = {
+        owner_name: app.me?.display_name || catalog?.defaults?.owner_name || '',
+        bio: typeof app.me?.bio === 'string' ? app.me.bio : '',
+    }
     const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []
     setLanguage((app.values.general || {}).language)

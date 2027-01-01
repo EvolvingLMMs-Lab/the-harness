@@ -138,6 +138,41 @@ export async function updateMe(body, opts = {}) {
     return res
 }
 
+export async function uploadMeAvatar(blobOrBytes, opts = {}) {
+    const init = {
+        method: 'PUT',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(opts.contentType ? { 'Content-Type': opts.contentType } : {}),
+            ...(opts.headers || {}),
+        },
+        body: blobOrBytes,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+    }
+    try {
+        const r = await fetch('/api/me/avatar', init)
+        if (!r.ok) {
+            const payload = await r.json().catch(() => ({}))
+            return { ok: false, status: r.status, error: payload.error?.message || payload.error || r.statusText, data: payload }
+        }
+        const data = await r.json().catch(() => ({}))
+        if (data?.profile && typeof data.profile === 'object' && data.profile.participant_id) {
+            cachedMe = data.profile
+        }
+        return { ok: true, status: r.status, data }
+    } catch (err) {
+        return { ok: false, status: 0, error: String(err?.message || err || 'upload failed') }
+    }
+}
+
+export async function deleteMeAvatar(opts = {}) {
+    const res = await del('/api/me/avatar', undefined, opts)
+    if (res.ok && res.data?.profile && typeof res.data.profile === 'object' && res.data.profile.participant_id) {
+        cachedMe = res.data.profile
+    }
+    return res
+}
+
 export const approvals = (status = 'pending', opts = {}) => get('/api/approvals', status ? { status } : {}, opts)
 
 export const search = (q, { scopes, limit = 20 } = {}, opts = {}) => get('/api/search', {

@@ -3,6 +3,8 @@
 // before GET /api/settings/schema populates the runtime catalog via applyCatalog().
 
 export const PAGE_ALIASES = {
+    me: 'account',
+    owner: 'account',
     models: 'model',
     permissions: 'safety',
     computer: 'safety',
@@ -17,6 +19,7 @@ export const PAGE_ALIASES = {
 }
 
 const DEFAULT_CATALOG_PAGES = [
+    { id: 'account', scope: 'global', title: { en: 'My Profile', zh: '个人资料' }, aliases: ['me', 'owner', 'my profile'] },
     { id: 'general', scope: 'global', title: { en: 'General', zh: '通用' }, aliases: [] },
     { id: 'model', scope: 'global', title: { en: 'Models & Agents', zh: '模型与代理' }, aliases: ['models', 'models & providers'] },
     { id: 'safety', scope: 'global', title: { en: 'Safety & Defaults', zh: '权限与安全' }, aliases: ['permissions', 'computer'] },
@@ -135,7 +138,8 @@ export function catalogPageTitle(id, lang = 'en') {
 export function resolveSection(id) {
     const raw = String(id || '').trim().toLowerCase()
     const mapped = runtimeAliases[raw] || raw
-    return runtimeAllIds.includes(mapped) ? mapped : (runtimeGlobalIds[0] || 'general')
+    if (runtimeAllIds.includes(mapped)) return mapped
+    return runtimeAllIds.includes('general') ? 'general' : (runtimeGlobalIds[0] || 'general')
 }
 
 export function isIdentityPage(id) {

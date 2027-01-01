@@ -88,6 +88,7 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS participants (
     participant_id TEXT PRIMARY KEY,
     display_name   TEXT NOT NULL,
+    bio            TEXT NOT NULL DEFAULT '',
     avatar_json    TEXT NOT NULL DEFAULT '{"kind":"none","url":null}',
     presence_json  TEXT NOT NULL DEFAULT '{"status":"online","delivery_mode":"normal","updated_at":0}',
     public_key_b64 TEXT,
@@ -397,6 +398,9 @@ def open_auth_db(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA_SQL)
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(participants)").fetchall()}
+    if "bio" not in cols:
+        conn.execute("ALTER TABLE participants ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
     conn.commit()
     return conn
 
@@ -521,6 +525,7 @@ class AuthStore:
         out: dict[str, Any] = {
             "participant_id": pid,
             "display_name": str(row["display_name"]),
+            "bio": str(row["bio"] or "") if "bio" in row.keys() else "",
             "avatar": json.loads(row["avatar_json"]),
             "presence": json.loads(row["presence_json"]),
             "status": str(row["status"]),
@@ -725,6 +730,7 @@ class AuthStore:
         participant_id: str,
         *,
         display_name: str | None = None,
+        bio: str | None = None,
         avatar: dict[str, Any] | None = None,
         presence: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -742,6 +748,9 @@ class AuthStore:
                 if not clean:
                     raise ValueError("display_name must be non-empty")
                 new_name = clean
+            new_bio = str(row["bio"] or "") if "bio" in row.keys() else ""
+            if bio is not None:
+                new_bio = str(bio).strip()[:2000]
             new_avatar = json.loads(row["avatar_json"])
             if avatar is not None:
                 new_avatar = _normalize_avatar(avatar)
@@ -749,9 +758,9 @@ class AuthStore:
             if presence is not None:
                 new_presence = _normalize_presence(presence, new_presence, now)
             self._conn.execute(
-                "UPDATE participants SET display_name = ?, avatar_json = ?, presence_json = ?, updated_at = ? "
+                "UPDATE participants SET display_name = ?, bio = ?, avatar_json = ?, presence_json = ?, updated_at = ? "
                 "WHERE participant_id = ?",
-                (new_name, json.dumps(new_avatar), json.dumps(new_presence), now, participant_id),
+                (new_name, new_bio, json.dumps(new_avatar), json.dumps(new_presence), now, participant_id),
             )
             self._conn.commit()
             updated = self._conn.execute(

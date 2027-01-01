@@ -126,7 +126,7 @@ class A13SettingsSSOTContractTests(unittest.TestCase):
 
             global_ids = [p["id"] for p in pages if p["scope"] == "global"]
             identity_ids = [p["id"] for p in pages if p["scope"] == "identity"]
-            self.assertEqual(global_ids, ["general", "model", "safety", "rules", "skills", "mcp", "packages", "about"])
+            self.assertEqual(global_ids, ["account", "general", "model", "safety", "rules", "skills", "mcp", "packages", "about"])
             self.assertEqual(identity_ids, ["profile", "access", "learned", "channels", "budget", "usage"])
             self.assertEqual(set(global_ids) & set(identity_ids), set())
             all_page_ids = set(global_ids) | set(identity_ids)
