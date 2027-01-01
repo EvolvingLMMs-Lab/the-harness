@@ -1145,6 +1145,15 @@ function termTheme() {
     }
 }
 
+export function syncTerminalTheme() {
+    const next = termTheme()
+    for (const s of terms.values()) {
+        if (s && s.term && s.term.options) {
+            s.term.options.theme = next
+        }
+    }
+}
+
 function closeTermSession(key) {
     const s = terms.get(key)
     if (!s) return
@@ -1592,7 +1601,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
                     + `<button type="button" class="ov-prev-main" data-prev-open="${esc(p.url || '')}" title="${esc(p.url || '')}">`
                     + `<span class="ov-dot ${alive ? 'done' : 'cancelled'}"></span>`
                     + `<span class="ov-txt">${esc(p.title || p.url || p.id)}</span>${portTag}</button>`
-                    + `<button type="button" class="ov-prev-stop" data-prev-stop="${esc(p.id)}" aria-label="${esc(stopTip)}" title="${esc(stopTip)}">${icon('close', 12)}</button>`
+                    + `<button type="button" class="ov-prev-stop" data-prev-stop="${esc(p.id)}" aria-label="${esc(stopTip)}" data-tip="${esc(stopTip)}">${icon('close', 12)}</button>`
                     + `</div>`
             }).join('')
             + `</div></details>`

@@ -1,6 +1,6 @@
 // What the messages page sends besides words: a sticker, a wave, and messages passed on.
 import { esc, tt } from './i18n.js'
-import { dialog, closeDialog, el, overlayHost } from './ui.js'
+import { dialog, closeDialog, el, overlayHost, dismissWithExit } from './ui.js'
 import { icon } from './icons.js'
 
 const EMOJI = ['😀','😄','😅','🥹','🤔','😮','🥳','🤗','👍','🙏','👏','🙌','🎉','🍀','✨','❤️','☕','🌙']
@@ -41,7 +41,7 @@ export function pickExpression(anchor, { stickers, onEmoji, onSticker }) {
     panel.setAttribute('aria-label', tt('表情', 'Emoji'))
     panel.innerHTML = `<div class="tk-emoji">${EMOJI.map(e => `<button type="button" data-emoji="${e}">${e}</button>`).join('')}</div>`
         + (stickers ? `<div class="tk-stickers">${STICKERS.map(([id, zh, en]) =>
-            `<button type="button" data-sticker="${id}" aria-label="${esc(tt(zh, en))}" title="${esc(tt(zh, en))}"><img src="/static/app/stickers/${id}.webp" alt="" loading="lazy"></button>`).join('')}</div>` : '')
+            `<button type="button" data-sticker="${id}" aria-label="${esc(tt(zh, en))}" data-tip="${esc(tt(zh, en))}"><img src="/static/app/stickers/${id}.webp" alt="" loading="lazy"></button>`).join('')}</div>` : '')
     ;(overlayHost() || document.body).append(panel)
     const at = anchor.getBoundingClientRect()
     panel.style.left = Math.max(6, Math.min(innerWidth - panel.offsetWidth - 6, at.left)) + 'px'
@@ -52,7 +52,7 @@ export function pickExpression(anchor, { stickers, onEmoji, onSticker }) {
         closePanel = null
         document.removeEventListener('pointerdown', outside, true)
         document.removeEventListener('keydown', escape, true)
-        panel.remove()
+        dismissWithExit(panel, () => panel.remove(), 100)
     }
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('keydown', escape, true)

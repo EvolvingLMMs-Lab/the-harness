@@ -7,7 +7,7 @@
 // with the next reading of the list. The calendar's entry here is the plan's own.
 import { esc, tt, when } from './i18n.js'
 import { agent, failed } from './api.js'
-import { $, $$, ic, on, menu, overlayHost, said, toast, confirm, ask, loading, empty, problem, copy } from './ui.js'
+import { $, $$, ic, on, menu, overlayHost, said, toast, confirm, ask, loading, empty, problem, copy, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 import { buildInboxModel, markableReadChats, renderInboxHtml } from './inbox.js'
@@ -454,7 +454,7 @@ export function mount(app) {
             }
         }
         const row = e.target.closest('.pg-row')
-        if (!row || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
+        if (!row || isImeComposing(e) || e.ctrlKey || e.metaKey || e.altKey) return
         const chat = row.dataset.chat, rows = $$('.pg-row', list)
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault()

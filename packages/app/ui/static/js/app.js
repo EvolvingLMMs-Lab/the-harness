@@ -192,10 +192,19 @@ app.widgetSend = (text) => composer.send(app, text)
 function theme(choice) {
     const system = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
     const next = choice === 'light' || choice === 'dark' ? choice : system
-    document.documentElement.dataset.theme = next
+    const rootEl = document.documentElement
+    rootEl.classList.add('theme-switching')
+    rootEl.dataset.theme = next
+    void rootEl.offsetHeight
     try { localStorage.setItem('harness.theme', next) } catch { /* the next start follows the system */ }
+    panel.syncTerminalTheme()
     syncWidgetThemes(next)
     refreshPortraitTheme(app.identities)
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => rootEl.classList.remove('theme-switching'))
+    } else {
+        rootEl.classList.remove('theme-switching')
+    }
 }
 const narrow = () => matchMedia('(max-width: 699px)').matches
 
@@ -204,6 +213,7 @@ function frame() {
     document.body.innerHTML = `
 <div class="app${prefs.get('side.hidden', false) ? ' side-hidden' : ''}" data-view="chat">
 ${titlebar.frameHtml()}
+<div class="pg-reach" hidden></div>
 <div class="app-body">
 ${sidebar.frameHtml()}
 ${sash.sashHtml('side')}
@@ -220,7 +230,6 @@ ${sash.sashHtml('side')}
       ${ic('moreVert', tt('更多操作', 'More actions'), { act: 'chat-more' })}
       ${ic('overview', tt('右侧边栏', 'Right side panel'), { act: 'tools-toggle', keys: keys.keysOf('tools'), cls: 'overview-toggle', attrs: 'aria-pressed="false"' })}
     </header>
-    <div class="pg-reach" hidden></div>
     <div class="pg-canvas">
       <div class="pg-center">
         <section class="pg-chatarea" aria-label="${tt('对话', 'Chat')}">
@@ -707,6 +716,14 @@ async function openChat(chat) {
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
 app.newChat = () => newChat()
+app.openLocalFolder = async () => {
+    if (app.view !== 'chat' || app.section) await openChat(app.chat || 'main')
+    return composer.openFolder(app, { then: (place) => app.newProjectChat(place) })
+}
+app.openSshProject = async () => {
+    if (app.view !== 'chat' || app.section) await openChat(app.chat || 'main')
+    return composer.openSshProject(app, { then: (place) => app.newProjectChat(place) })
+}
 app.say = (text) => composer.send(app, text)
 app.focusComposer = () => composer.focus()
 app.openSettings = (section, opts = null) => { settings.open(app, section, false, opts); panel.syncNativeBrowser(app) }
@@ -1547,7 +1564,6 @@ function findEverywhere(words, signal) {
         onFocusRecord: (seq) => thread.focusRecord(seq),
         onOpenEvent: (e) => app.shell?.openEvent(e),
         onOpenMomentAuthor: (id) => app.shell?.openMomentAuthor(id),
-        onOpenCommons: (tab) => openCommons(tab),
         onGoPage: (page) => app.shell?.go(page),
     })
 }
@@ -1572,9 +1588,7 @@ function commands() {
             shellPages: SHELL_PAGES,
             openPage: (id) => app.shell?.go(id),
             pageKeys: (id) => keys.keysOf('page-' + id),
-            commonsTabs: commons.TABS,
             openCalendar,
-            openCommons,
             openTree: () => openCustomizations('tree'),
             openCustomizations,
             openSettings: () => settings.open(app, 'general'),

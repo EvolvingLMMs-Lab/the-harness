@@ -32,6 +32,10 @@
 	--line-card: color-mix(in srgb, var(--ar-line) 56%, transparent);
 
 	/* motion: a control's own state, a popover, a panel */
+	--t-press: 80ms;
+	--t-exit: 100ms;
+	--t-pal-in: 85ms;
+	--t-pal-out: 75ms;
 	--t-fast: .12s;
 	--t-pop: .16s;
 	--t-panel: .22s;
@@ -40,7 +44,12 @@
 	/* text on a solid fill */
 	--on-accent: var(--ar-bg);
 	--on-danger: var(--ar-bg);
+	--shadow-float: 0 4px 14px rgba(0, 0, 0, .20);
 	--pop-shadow: 0 10px 30px rgba(0, 0, 0, .34);
+	--shadow-modal: 0 16px 40px rgba(0, 0, 0, .30);
+	--shadow-panel: -10px 0 30px rgba(0, 0, 0, .28);
+	--shadow-thumb: 0 1px 2px rgba(0, 0, 0, .24);
+	--shadow-ev-hover: 0 2px 8px rgba(0, 0, 0, .20);
 	--side-drawer-shadow: 10px 0 24px rgba(0, 0, 0, .28);
 
 	/* the five outcomes of an action: colour and symbol */
@@ -106,6 +115,7 @@
 
 	--r-hair: 2px;
 	--r-xs: 4px;
+	--r-cluster: 5px;
 	--r-sm: 6px;
 	--r-md: 8px;
 	--r-lg: 12px;
@@ -133,7 +143,13 @@
 :root[data-theme="light"] {
 	--on-accent: #ffffff;
 	--on-danger: #ffffff;
+	--ar-scrim: rgba(15, 23, 42, 0.20);
+	--shadow-float: 0 4px 14px rgba(15, 23, 42, .10);
 	--pop-shadow: 0 10px 30px rgba(15, 23, 42, .14);
+	--shadow-modal: 0 16px 40px rgba(15, 23, 42, .14);
+	--shadow-panel: -10px 0 30px rgba(15, 23, 42, .12);
+	--shadow-thumb: 0 1px 2px rgba(15, 23, 42, .16);
+	--shadow-ev-hover: 0 2px 8px rgba(15, 23, 42, .10);
 	--side-drawer-shadow: 10px 0 24px rgba(15, 23, 42, .12);
 	--ar-muted: #465066;
 	--ar-dim: #525d73;

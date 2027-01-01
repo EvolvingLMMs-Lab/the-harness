@@ -376,8 +376,8 @@ function ensureLightbox() {
                 <button type="button" class="lb-zbtn lb-zoom-out" aria-label="${esc(tt('缩小', 'Zoom out'))}">${icon('minus', 14)}</button>
                 <button type="button" class="lb-zbtn lb-zoom-pct" aria-label="${esc(tt('重置缩放', 'Reset zoom'))}">100%</button>
                 <button type="button" class="lb-zbtn lb-zoom-in" aria-label="${esc(tt('放大', 'Zoom in'))}">${icon('plus', 14)}</button>
-                <button type="button" class="lb-zbtn lb-rotate-left" aria-label="${esc(tt('逆时针旋转 90°', 'Rotate left 90°'))}" title="${esc(tt('逆时针旋转 90°', 'Rotate left 90°'))}">${icon('rotateLeft', 14)}</button>
-                <button type="button" class="lb-zbtn lb-rotate-right" aria-label="${esc(tt('顺时针旋转 90°', 'Rotate right 90°'))}" title="${esc(tt('顺时针旋转 90° (R)', 'Rotate right 90° (R)'))}">${icon('rotateRight', 14)}</button>
+                <button type="button" class="lb-zbtn lb-rotate-left" aria-label="${esc(tt('逆时针旋转 90°', 'Rotate left 90°'))}" data-tip="${esc(tt('逆时针旋转 90°', 'Rotate left 90°'))}">${icon('rotateLeft', 14)}</button>
+                <button type="button" class="lb-zbtn lb-rotate-right" aria-label="${esc(tt('顺时针旋转 90°', 'Rotate right 90°'))}" data-tip="${esc(tt('顺时针旋转 90°', 'Rotate right 90°'))}" data-keys="R">${icon('rotateRight', 14)}</button>
             </div>
         </div>
     </div>`

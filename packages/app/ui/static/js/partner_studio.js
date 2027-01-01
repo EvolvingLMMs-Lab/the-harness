@@ -70,18 +70,28 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '',
     }
     const paintThumbnails = (opts, tintedEyes) => {
         const myPaint = ++paintToken
-        const images = [...view.querySelectorAll('[data-index]')]
+        const allImages = [...view.querySelectorAll('[data-index]')]
         const { face, tab } = state
         const dark = isDark()
+        const paintOne = (img) => {
+            const item = opts[Number(img.dataset.index)]
+            if (!item) return
+            const candidate = item.selected && !tintedEyes ? face : Face.pick(face, tab, item.id)
+            img.src = Face.url(candidate, 132, dark)
+        }
+        // Prioritize painting the currently selected tile immediately so it never flashes dark/empty.
+        const selectedIdx = allImages.findIndex(img => opts[Number(img.dataset.index)]?.selected)
+        if (selectedIdx >= 0) {
+            const [selectedImg] = allImages.splice(selectedIdx, 1)
+            paintOne(selectedImg)
+        }
+        const images = allImages
         const paint = () => {
             if (disposed || myPaint !== paintToken || !images[0]?.isConnected) return
             const start = performance.now()
             do {
                 const img = images.shift()
-                const item = opts[Number(img.dataset.index)]
-                if (!item) continue
-                const candidate = item.selected && !tintedEyes ? face : Face.pick(face, tab, item.id)
-                img.src = Face.url(candidate, 132, dark)
+                paintOne(img)
             } while (images.length && performance.now() - start < 9)
             if (images.length && !disposed && myPaint === paintToken) scheduleFrame(paint)
         }
@@ -156,12 +166,17 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '',
                 <div class="ps-options" data-tab="${tab}">${opts.map((item, index) =>
                     `<button type="button" data-ps="pick" data-value="${esc(item.id)}" aria-pressed="${!upload && !liveId && !tintedEyes && item.selected}"${readOnly ? ' aria-disabled="true"' : ''}>
                      <span><img alt="" data-index="${index}"></span><small>${esc(nameOf(item))}</small></button>`).join('')}</div>
-                ${!color ? '' : `<div class="ps-colors">
+                ${!color ? '' : (() => {
+                    const curHex = String(color.value || '').toLowerCase()
+                    const inPalette = palette.some(h => h.toLowerCase() === curHex)
+                    const customActive = !upload && Boolean(curHex) && !inPalette
+                    return `<div class="ps-colors">
                   ${showChannels ? `<nav>${colors.map(c => label('channel', `<i style="background:${c.value}"></i>${esc(nameOf(c))}`,
                     `data-value="${esc(c.id)}" aria-pressed="${c.id === color.id}"`)).join('')}</nav>` : ''}
-                  <div class="ps-inks">${palette.map(hex => label('color','',`title="${hex}" aria-label="${hex}" data-value="${hex}" style="background:${hex}" aria-pressed="${!liveId && !upload && hex === color.value}"${readOnly ? ' aria-disabled="true"' : ''}`)).join('')}
-                    <input type="color" value="${color.value}" aria-label="${tt('自定义颜色','Custom color')}"${readOnly ? ' disabled' : ''}>
-                  </div></div>`}
+                  <div class="ps-inks">${palette.map(hex => label('color','',`data-tip="${hex}" aria-label="${hex}" data-value="${hex}" style="background:${hex}" aria-pressed="${!upload && hex.toLowerCase() === curHex}"${readOnly ? ' aria-disabled="true"' : ''}`)).join('')}
+                    <input type="color" value="${color.value}" aria-label="${tt('自定义颜色','Custom color')}" aria-pressed="${customActive}" class="${customActive ? 'is-active' : ''}"${readOnly ? ' disabled' : ''}>
+                  </div></div>`
+                })()}
               </div>
             </div>`
         if (focusAnchor) {

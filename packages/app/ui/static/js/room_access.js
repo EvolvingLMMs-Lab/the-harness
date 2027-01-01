@@ -1,7 +1,7 @@
 // The owner manages a single Commons room. Presence is not a membership grant.
 import { agent } from './api.js'
 import { esc, tt } from './i18n.js'
-import { dialog, closeDialog, selectTriggerHtml, wireSelect } from './ui.js'
+import { dialog, closeDialog, selectTriggerHtml, wireSelect, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 
@@ -206,7 +206,7 @@ function peoplePicker(host, { people, chosen = [], all = false, onChange }) {
     }
     find.oninput = draw
     find.onkeydown = e => {
-        if (e.isComposing) return
+        if (isImeComposing(e)) return
         if (e.key === 'Backspace' && !find.value && (everybody || picked.size)) return flip(everybody ? '' : [...picked].pop())
         if (e.key !== 'Enter' || !find.value.trim()) return
         e.preventDefault()

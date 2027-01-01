@@ -131,22 +131,40 @@ const SCOPE_SELECTORS = [
     '.pg-diff',
     '.cm-file-view',
     '.cm-sc-detail-body',
+    '.tk-feed',
+    '.mom-canvas',
     '.cm-feed',
     '.pg-feed',
 ]
+
+function isVisibleScope(node) {
+    if (!node || node.hidden) return false
+    if (typeof node.closest === 'function' && node.closest('[hidden]')) return false
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        let cur = node
+        while (cur && cur.nodeType === 1) {
+            const st = window.getComputedStyle(cur)
+            if (st && (st.display === 'none' || st.visibility === 'hidden')) return false
+            cur = cur.parentElement
+        }
+    }
+    if (typeof node.getClientRects === 'function' && node.getClientRects().length === 0) return false
+    if (node.clientHeight !== undefined && node.clientHeight <= 0) return false
+    return true
+}
 
 export function findSelectableScope(hintNode = null) {
     const start = hintNode && hintNode.nodeType === 3 ? hintNode.parentElement : hintNode
     if (start && typeof start.closest === 'function') {
         for (const sel of SCOPE_SELECTORS) {
             const hit = start.closest(sel)
-            if (hit) return hit
+            if (hit && isVisibleScope(hit)) return hit
         }
     }
     if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null
-    for (const sel of ['.pg-layer.open .logs', '.pg-layer.open .logtail', '.cm-feed', '.pg-feed']) {
+    for (const sel of ['.pg-layer.open .logs', '.pg-layer.open .logtail', '.tk-feed', '.mom-canvas', '.cm-feed', '.pg-feed']) {
         const hit = document.querySelector(sel)
-        if (hit && !hit.hidden && (hit.clientHeight === undefined || hit.clientHeight > 0)) return hit
+        if (hit && isVisibleScope(hit)) return hit
     }
     return null
 }

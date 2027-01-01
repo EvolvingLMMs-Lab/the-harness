@@ -1,5 +1,5 @@
 import { esc, tt } from './i18n.js'
-import { overlayHost, menuOpen } from './ui.js'
+import { overlayHost, menuOpen, dismissWithExit, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 import { matchingRows, pickerRows } from './shell_logic.js'
@@ -13,7 +13,7 @@ export function closeAgentPicker(refocus = false) {
     active = null
     controller.abort()
     anchor.setAttribute('aria-expanded', 'false')
-    pop.remove()
+    dismissWithExit(pop, () => pop.remove(), 100)
     if (refocus && anchor && (typeof document.contains !== 'function' || document.contains(anchor))) anchor.focus()
     return true
 }
@@ -107,7 +107,7 @@ export function mountPicker(slot, app, { calendar = false, selected = app.identi
         document.addEventListener('focusin', outside, options)
         window.addEventListener('resize', closeAgentPicker, options)
         window.addEventListener('keydown', e => {
-            if (e.isComposing || e.keyCode === 229) return
+            if (isImeComposing(e)) return
             const opts = [...list.querySelectorAll('button')]
             const index = opts.indexOf(e.target)
             const focusOption = (el) => {

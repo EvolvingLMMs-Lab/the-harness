@@ -49,16 +49,24 @@ export function mountUnifiedShell(app, first = 'messages') {
         mountedKey = null
         mountedPanel = null
     }
-    function show(next, sub = tab) {
-        closeAgentPicker()
-        rail.close()
-        root.dataset.unifiedPage = next
+    function syncRailActive(page = current()) {
         for (const button of root.querySelectorAll('[data-rail-page]')) {
-            const selected = button.dataset.railPage === next
+            const selected = button.dataset.railPage === page
             button.classList.toggle('active', selected)
             if (selected) button.setAttribute('aria-current', 'page')
             else button.removeAttribute('aria-current')
         }
+    }
+    const railObserver = typeof MutationObserver === 'function'
+        ? new MutationObserver(() => syncRailActive(current()))
+        : null
+    railObserver?.observe?.(root, { attributes: true, attributeFilter: ['data-unified-page'] })
+
+    function show(next, sub = tab) {
+        closeAgentPicker()
+        rail.close()
+        root.dataset.unifiedPage = next
+        syncRailActive(next)
         if (next === 'customize') {
             if (sub !== 'appearance' && sub !== 'modules' && activeTabHandle) {
                 disposeActiveTab()
@@ -232,6 +240,7 @@ export function mountUnifiedShell(app, first = 'messages') {
             if (!before || now.moments !== before.moments || now.life[0] !== before.life[0]) feed.refresh()
         },
         dispose() {
+            railObserver?.disconnect?.()
             disposeActiveTab()
             feed.dispose()
             talk.pause()

@@ -567,11 +567,10 @@ test('A2.4 Calibration #2: runUnifiedSearch maps GET /api/search fields accurate
         onFocusRecord: (seq) => calls.push(['focus', seq]),
         onOpenEvent: (e) => calls.push(['event', e.id, e.identity, e.start]),
         onOpenMomentAuthor: (id) => calls.push(['moment', id]),
-        onOpenCommons: (tab) => calls.push(['commons', tab]),
         onGoPage: (page) => calls.push(['page', page]),
     })
     assert.equal(legacyCalled, false)
-    assert.equal(rows.length, 11)
+    assert.equal(rows.length, 10, 'must omit legacy Commons showcase entries from unified search')
     for (const r of rows) await r.run()
     assert.deepEqual(calls, [
         ['direct', 'beta'],
@@ -584,7 +583,6 @@ test('A2.4 Calibration #2: runUnifiedSearch maps GET /api/search fields accurate
         ['event', 'ev_1', 'alpha', 1700000000],
         ['moment', 'beta'],
         ['direct', 'gamma'],
-        ['commons', 'showcase'],
         ['page', 'work'],
     ])
 
@@ -636,9 +634,7 @@ test('A2.4 Palette: buildViewCommands includes all 5 primary pages with actual k
         shellPages: SHELL_PAGES,
         openPage: (id) => went.push(id),
         pageKeys: (id) => keys.keysOf('page-' + id),
-        commonsTabs: [['commons', '房间', 'Rooms', 'chat'], ['showcase', '作品橱窗', 'Showcase', 'model']],
         openCalendar: () => went.push('legacy-cal'),
-        openCommons: (tab) => went.push('commons:' + tab),
         openTree: () => went.push('tree'),
         openSettings: () => went.push('settings'),
         settingsKeys: keys.keysOf('settings'),
@@ -647,6 +643,7 @@ test('A2.4 Palette: buildViewCommands includes all 5 primary pages with actual k
     for (const expected of ['Messages', 'Workspace', 'Calendar', 'Customize', 'Moments', 'Settings']) {
         assert.ok(titles.includes(expected), `missing command: ${expected}`)
     }
+    assert.equal(titles.some((t) => /commons|showcase|feeds|公共空间|作品橱窗|世界订阅/i.test(t)), false, 'must never expose legacy Commons entries in Ctrl+K')
     assert.equal(titles.filter((t) => t === 'Calendar').length, 1, 'must not duplicate Calendar entry')
     for (const p of SHELL_PAGES) {
         const entry = cmds.find((c) => c.title === p.en)

@@ -4,7 +4,7 @@ import { esc, tt, when } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
 import { previewQuery, sourceLabel } from './shared_preview_logic.js'
-import { ask, confirm, menu, menuOpen, dialogOpen, copy, copyImage, toast } from './ui.js'
+import { ask, confirm, menu, menuOpen, dialogOpen, copy, copyImage, toast, isImeComposing, dismissWithExit, cancelExit, prefersReducedMotion } from './ui.js'
 import { sashHtml } from './sash.js'
 import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
@@ -24,7 +24,7 @@ import {
 } from './talk_logic.js'
 
 const STICKER_IDS = new Set(STICKERS.map(s => s[0]))
-const btn = (command, glyph, title) => `<button type="button" class="tk-icon" data-tk="${command}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
+const btn = (command, glyph, title, keys = '') => `<button type="button" class="tk-icon" data-tk="${command}" data-tip="${esc(title)}"${keys ? ` data-keys="${esc(keys)}"` : ''} aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
 const report = r => toast(r?.error || r?.data?.error || tt('请求失败', 'Request failed'), { error: true, fix: r?.fix })
 const tile = (row, size) => `<span class="tk-face" style="width:${size}px;height:${size}px">${renderAvatarHtml(row, { size })}</span>`
 const label = row => row.name || row.id
@@ -55,12 +55,14 @@ function stickerUrlOf(m, t) {
 }
 
 // Keep untouched rows mounted through refresh, including focus, selection and media.
-function reconcile(parent, rows, html) {
+function reconcile(parent, rows, html, { animateNew = false } = {}) {
     const old = new Map(Array.from(parent.children, el => [el.dataset.tkKey, el]))
+    const hadChildren = old.size > 0
     let here = parent.firstElementChild
     for (const row of rows) {
         const key = row.key
         let el = old.get(key)
+        const isNew = !el
         const markup = html(row)
         if (!el || el._tkMarkup !== markup) {
             const template = document.createElement('template')
@@ -68,6 +70,9 @@ function reconcile(parent, rows, html) {
             const next = template.content.firstElementChild
             next.dataset.tkKey = key
             next._tkMarkup = markup
+            if (isNew && animateNew && hadChildren && next.classList) {
+                next.classList.add('tk-enter')
+            }
             if (el) {
                 if (here === el) here = next
                 el.replaceWith(next)
@@ -136,6 +141,35 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const draft = t.draft || ''
         const reference = !t.group && draft ? (t.reference || null) : null
         prefs.set(draftStorageKey(t), { draft, reference })
+    }
+    let draftSaveTimer = null
+    let draftSaveThread = null
+    const flushDraftSave = (target = draftSaveThread) => {
+        if (draftSaveTimer) {
+            clearTimeout(draftSaveTimer)
+            draftSaveTimer = null
+        }
+        const t = target || draftSaveThread
+        draftSaveThread = null
+        if (t) saveDraft(t)
+    }
+    const scheduleDraftSave = (t) => {
+        if (!t) return
+        if (draftSaveThread && draftSaveThread !== t) flushDraftSave(draftSaveThread)
+        draftSaveThread = t
+        if (draftSaveTimer) clearTimeout(draftSaveTimer)
+        draftSaveTimer = setTimeout(() => {
+            draftSaveTimer = null
+            const target = draftSaveThread
+            draftSaveThread = null
+            if (!target) return
+            saveDraft(target)
+            updateThreadRow(target)
+        }, 250)
+    }
+    const onBeforeUnload = () => flushDraftSave(current || draftSaveThread)
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('beforeunload', onBeforeUnload)
     }
 
     const ensure = (id, group, name, chat = 'main') => {
@@ -249,14 +283,14 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     host.innerHTML = `
         <aside class="msg-side">
-          <div class="tk-search"><label>${icon('search', 14)}<input class="msg-search-input" type="search" aria-label="${tt('搜索会话', 'Search chats')}" placeholder="${tt('搜索', 'Search')}"></label>
+          <div class="tk-search"><label>${icon('search', 14)}<input class="msg-search-input" type="search" aria-label="${tt('搜索会话', 'Search chats')}" placeholder="${tt('搜索', 'Search')}"><button type="button" class="tk-search-clear" data-tk="search-clear" aria-label="${tt('清空搜索', 'Clear search')}" data-tip="${tt('清空搜索', 'Clear search')}" hidden>${icon('close', 12)}</button></label>
           ${btn('create', 'plus', tt('发起群聊', 'New group'))}</div>
           <div class="tk-list"></div>
         </aside>
         ${sashHtml('side')}
         <main class="us-stage-card msg-main-wrap">
           <div class="tk-column">
-            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏', 'Show sidebar')}">${icon('sidebar', 16)}</button><strong></strong><small></small>${btn('detail', 'more', tt('详情', 'Details'))}</header>
+            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏', 'Show sidebar')}" data-tip="${tt('展开侧栏', 'Show sidebar')}">${icon('sidebar', 16)}</button><strong></strong><small></small>${btn('detail', 'more', tt('详情', 'Details'))}</header>
             <div class="tk-flow"><div class="tk-feed" tabindex="0" role="log"><button class="tk-older" hidden data-tk="older">${tt('更早消息', 'Older messages')}</button><div class="tk-rows"></div></div>
               <button data-tk="first" class="tk-first" hidden></button><button data-tk="end" class="tk-end" hidden></button>
             </div>
@@ -266,29 +300,35 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             </div>
             <div class="tk-compose">
               <div class="tk-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="${tt('调整输入区', 'Resize composer')}"></div>
-              <div class="tk-strip"></div>
               <div class="tk-tools">
                 ${btn('emoji', 'smile', tt('表情', 'Emoji'))}
-                ${btn('capture', 'cut', tt('截图', 'Screenshot') + (keysOf('capture') ? ' · ' + keysOf('capture') : ''))}
+                ${btn('capture', 'cut', tt('截图', 'Screenshot'), keysOf('capture'))}
                 ${btn('file', 'attach', tt('添加附件', 'Attach file'))}
                 <input type="file" multiple hidden>
                 ${btn('key', 'keyboard', tt('发送快捷键', 'Send shortcut'))}
               </div>
+              <div class="tk-strip"></div>
               <textarea class="msg-textarea" aria-label="${tt('输入消息', 'Message')}"></textarea>
-              <button class="tk-send" data-tk="send">${tt('发送', 'Send')}</button>
+              <div class="tk-compose-foot">
+                <span class="tk-send-hint"></span>
+                <button class="tk-send" data-tk="send">${tt('发送', 'Send')}</button>
+              </div>
               <div class="tk-mentions" hidden></div>
             </div>
             <div class="tk-picking" hidden></div>
           </div>
+          <div class="tk-drop-overlay" hidden><span>${icon('plus', 15)}${esc(tt('松手添加附件', 'Drop to attach'))}</span></div>
           <aside class="tk-drawer" role="dialog" aria-label="${tt('详情', 'Details')}" tabindex="-1" hidden></aside>
         </main>`
 
     const stageWrap = find('.msg-main-wrap')
     const input = find('.msg-textarea'), search = find('.msg-search-input'), list = find('.tk-list')
+    const searchClear = find('.tk-search-clear')
     const feed = find('.tk-feed'), rows = find('.tk-rows'), drawer = find('.tk-drawer')
     const mentions = find('.tk-mentions'), files = find('[type=file]'), compose = find('.tk-compose')
-    const sleepBar = find('.tk-sleep-bar')
+    const sleepBar = find('.tk-sleep-bar'), dropOverlay = find('.tk-drop-overlay')
     const first = find('.tk-first'), end = find('.tk-end'), strip = find('.tk-strip'), detail = find('[data-tk=detail]')
+    const sendBtn = find('.tk-send'), sendHint = find('.tk-send-hint')
     const createBtn = find('[data-tk=create]')
 
     const updateCreateButton = () => {
@@ -342,13 +382,32 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${current === t}">
             <span class="tk-pic">${thumb(t)}${n && t.muted ? '<i></i>' : ''}</span>
             <span class="tk-summary">
-              <span><b title="${esc(t.name)}">${esc(t.name)}</b><time>${esc(when(t.updated_ts ?? t.time, { age: true, brief: true }))}</time></span>
+              <span><b>${esc(t.name)}</b><time>${esc(when(t.updated_ts ?? t.time, { age: true, brief: true }))}</time></span>
               <span><small>${prefix}${esc(summary.bodyText)}</small>
               ${t.muted ? `<span class="tk-muted" role="img" aria-label="${tt('已静音', 'Muted')}">${icon('mute', 13)}</span>` : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
             </span></button>`
     }
 
+    function updateThreadRow(t) {
+        if (!t || !list) return
+        const el = [...list.children].find(node => node.dataset?.tkKey === t.key)
+        if (!el) return
+        const markup = threadRow(t)
+        if (el._tkMarkup === markup) return
+        const template = document.createElement('template')
+        template.innerHTML = markup
+        const next = template.content.firstElementChild
+        next.dataset.tkKey = t.key
+        next._tkMarkup = markup
+        el.replaceWith(next)
+    }
+
+    function syncSearchClear() {
+        if (searchClear) searchClear.hidden = !search.value
+    }
+
     function drawList() {
+        syncSearchClear()
         const all = [...threads.values()], sorted = visibleThreads(all, search.value)
         reconcile(list, sorted, threadRow)
         list.dataset.empty = tt('没有会话', 'No conversations')
@@ -368,7 +427,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         return `<div class="tk-bubble${m.mine ? '' : ' md'}">${current.group ? highlightMentionsHtml(html) : html}</div>`
     }
 
-    function messageHtml({ message: m, date, divider, joined, picking, checked }) {
+    function messageHtml({ message: m, date, divider, joined, groupPos, picking, checked }) {
         const t = current
         const head = (date ? `<time>${esc(date)}</time>` : '') + (divider ? `<div class="tk-divider">${tt('以下为新消息', 'New messages')}</div>` : '')
         const at = `data-message="${esc(m.id)}" data-time="${esc(m.time ?? '')}"`
@@ -400,7 +459,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             : ''
         const senderName = id => isMe(id) ? owner() : byId(id)?.name || id
         const reactions = groupTalkReactions(m.reactions, myId()).map(g =>
-            `<button type="button" class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" title="${esc(g.senders.map(senderName).join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`
+            `<button type="button" class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" data-tip="${esc(g.senders.map(senderName).join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`
         ).join('')
         const stamp = m.time ? new Date(m.time * 1000).toLocaleString() : ''
         const moment = m.source_moment_id ? `<small class="tk-quote" data-source-moment="${esc(m.source_moment_id)}">${tt('来自动态', 'From Moments')}${m.moment_excerpt ? ` · ${esc(m.moment_excerpt)}` : ''}</small>` : ''
@@ -409,21 +468,47 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             ? `<button type="button" class="tk-task" data-tk="task">${icon('folder', 15)}${esc(taskTarget.label || tt('工作区', 'Workspace'))}${icon('right', 12)}</button>`
             : ''
         const showBody = !stickerSrc && (m.kind !== 'task_ref' || (m.text && m.text.trim() !== taskTarget?.label))
+        const groupCls = groupPos && groupPos !== 'single' ? ` tk-grp-${groupPos}` : ''
+        const quickPill = !picking && !m.pending
+            ? `<div class="tk-qbar" role="toolbar" aria-label="${esc(tt('快捷操作', 'Quick actions'))}">`
+                + `<button type="button" data-tk="qreact" data-tip="${esc(tt('赞一个', 'Like'))}" aria-label="${esc(tt('赞一个', 'Like'))}">👍</button>`
+                + `<button type="button" data-tk="qreply" data-tip="${esc(tt('引用回复', 'Reply'))}" aria-label="${esc(tt('引用回复', 'Reply'))}">${icon('reply', 14)}</button>`
+                + `<button type="button" data-tk="qcopy" data-tip="${esc(tt('复制', 'Copy'))}" aria-label="${esc(tt('复制', 'Copy'))}">${icon('copy', 14)}</button>`
+                + `<button type="button" data-tk="qmore" data-tip="${esc(tt('更多', 'More'))}" aria-label="${esc(tt('更多', 'More'))}">${icon('more', 14)}</button>`
+                + `</div>`
+            : ''
 
-        return `<div class="tk-entry${joined ? ' tk-joined' : ''}${picking ? ' tk-pickable' : ''}" ${at}${picking ? ` role="checkbox" tabindex="0" aria-checked="${checked}"` : ''}>
+        return `<div class="tk-entry${joined ? ' tk-joined' : ''}${groupCls}${picking ? ' tk-pickable' : ''}" ${at}${picking ? ` role="checkbox" tabindex="0" aria-checked="${checked}"` : ''}>
             ${head}
             <div class="tk-turn${m.mine ? ' tk-mine' : ''}">
               ${picking ? `<span class="tk-check">${checked ? icon('check', 12) : ''}</span>` : ''}
-              <span class="tk-author" data-sender="${esc(m.sender)}" title="${esc(stamp ? who + ' · ' + stamp : who)}">${av}</span>
+              <span class="tk-author" data-sender="${esc(m.sender)}" data-tip="${esc(stamp ? who + ' · ' + stamp : who)}">${av}</span>
               <div class="tk-content">${t.group && !m.mine && !joined ? `<small>${esc(who)}</small>` : ''}
                 ${moment}${quote}${showBody ? body(m) : ''}
                 ${imagesHtml}${filesHtml}
                 ${sharedCard('message', m)}
                 ${taskBtn}
                 ${reactions ? `<div class="tk-reactions">${reactions}</div>` : ''}
+                ${quickPill}
               </div>
               ${m.failed ? btn('retry', 'retry', tt('重试', 'Retry')) : m.client && m.pending ? icon('clock', 13) : ''}
             </div></div>`
+    }
+
+    function headerPresenceState(t) {
+        if (!t || t.error) return ''
+        if (t.typingBy) return 'typing'
+        if (t.group) return ''
+        if (t.busy) return 'focus'
+        if (isPeerSleeping(t)) return 'resting'
+        const raw = String(t.peerPresence?.effective_status || t.peerPresence?.status || '').toLowerCase()
+        if (['online', 'focus', 'resting', 'away', 'offline'].includes(raw)) return raw
+        if (t.status === tt('在线', 'Online') || t.status === '在线' || t.status === 'Online') return 'online'
+        if (t.status === tt('专注中', 'Focus') || t.status === '专注中' || t.status === 'Focus') return 'focus'
+        if (t.status === tt('睡眠中', 'Asleep') || t.status === '睡眠中' || t.status === 'Asleep') return 'resting'
+        if (t.status === tt('离开', 'Away') || t.status === '离开' || t.status === 'Away') return 'away'
+        if (t.status === tt('离线', 'Offline') || t.status === '离线' || t.status === 'Offline') return 'offline'
+        return ''
     }
 
     function headerStatus(t) {
@@ -439,16 +524,51 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         return t.status || ''
     }
 
+    let skeletonTimer = null
+    const cancelSkeleton = () => {
+        if (skeletonTimer) {
+            clearTimeout(skeletonTimer)
+            skeletonTimer = null
+        }
+    }
+    function scheduleSkeleton(t) {
+        cancelSkeleton()
+        if (!t || t.ready || t.messages.length || t.pending.length) return
+        skeletonTimer = setTimeout(() => {
+            skeletonTimer = null
+            if (current !== t || t.ready || t.messages.length || t.pending.length) return
+            rows.innerHTML = `<div class="tk-skeleton" role="status" aria-label="${esc(tt('正在加载…', 'Loading…'))}">`
+                + `<div class="tk-skel-row"><span class="tk-skel-av"></span><span class="tk-skel-bub"></span></div>`
+                + `<div class="tk-skel-row is-mine"><span class="tk-skel-av"></span><span class="tk-skel-bub"></span></div>`
+                + `<div class="tk-skel-row"><span class="tk-skel-av"></span><span class="tk-skel-bub"></span></div>`
+                + `<div class="tk-skel-row is-mine"><span class="tk-skel-av"></span><span class="tk-skel-bub"></span></div>`
+                + `</div>`
+        }, 150)
+    }
+
     function drawFlow({ reset = false, older = false } = {}) {
         const t = current
         find('.tk-column').hidden = !t
         if (!t) {
+            cancelSkeleton()
             sleepBar.hidden = true
             rows.replaceChildren()
             return
         }
-        find('.tk-head strong').textContent = find('.tk-head strong').title = t.name
-        find('.tk-head small').textContent = headerStatus(t)
+        const headName = find('.tk-head strong')
+        headName.textContent = t.name
+        const headSmall = find('.tk-head small')
+        const stText = headerStatus(t)
+        const stKind = headerPresenceState(t)
+        if (stKind) headSmall.dataset.status = stKind
+        else delete headSmall.dataset.status
+        if (stKind === 'typing') {
+            headSmall.innerHTML = `<span class="tk-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(stText)}</span>`
+        } else if (stKind) {
+            headSmall.innerHTML = `<i class="tk-pdot" aria-hidden="true"></i><span>${esc(stText)}</span>`
+        } else {
+            headSmall.textContent = stText
+        }
         sleepBar.hidden = !isPeerSleeping(t) || !!picked
 
         const follow = nearEnd(feed)
@@ -456,22 +576,40 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const offset = anchor && anchor.getBoundingClientRect().top
         find('.tk-older').hidden = !t.more
         const data = [...t.messages, ...t.pending]
+        if (t.ready || data.length) cancelSkeleton()
         const isNoticeRow = msg => !msg || msg.recalled || msg.kind === 'recalled' || msg.kind === 'system' || isWave(msg)
+        const sameCluster = (a, b, bHasDate, bHasDivider) =>
+            Boolean(a && b && !bHasDate && !bHasDivider && !isNoticeRow(a) && !isNoticeRow(b) && a.sender === b.sender && a.mine === b.mine)
+        const dates = data.map((m, i) => (m.time && (!i || m.time - data[i - 1].time > 300) ? when(m.time) : ''))
+        const dividers = data.map(m => m.id === t.divider)
         const model = data.map((m, i) => {
-            const before = data[i - 1], divider = m.id === t.divider
-            const date = m.time && (!i || m.time - before.time > 300) ? when(m.time) : ''
+            const before = data[i - 1], after = data[i + 1]
+            const date = dates[i], divider = dividers[i]
+            const joined = sameCluster(before, m, Boolean(date), divider)
+            const continuesNext = sameCluster(m, after, Boolean(dates[i + 1]), Boolean(dividers[i + 1]))
+            const groupPos = isNoticeRow(m)
+                ? 'single'
+                : joined && continuesNext ? 'mid'
+                    : joined ? 'last'
+                        : continuesNext ? 'first' : 'single'
             return {
                 key: m.id,
                 message: m,
                 divider,
                 date,
-                joined: !!before && !date && !divider && !isNoticeRow(before) && !isNoticeRow(m) && before.sender === m.sender && before.mine === m.mine,
+                joined,
+                groupPos,
                 picking: !!picked && !m.pending && !isNoticeRow(m),
                 checked: !!picked?.has(m.id),
             }
         })
-        reconcile(rows, model, messageHtml)
-        rows.dataset.empty = t.ready ? tt('暂无消息', 'No messages') : ''
+        if (!t.ready && !data.length) {
+            if (!rows.querySelector('.tk-skeleton')) rows.replaceChildren()
+            rows.dataset.empty = ''
+        } else {
+            reconcile(rows, model, messageHtml, { animateNew: !reset && !older && Boolean(t.ready) })
+            rows.dataset.empty = t.ready ? tt('暂无消息', 'No messages') : ''
+        }
         if (reset && t.divider) jump(t.divider)
         else if (reset || (!older && follow)) feed.scrollTop = feed.scrollHeight
         else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - offset
@@ -646,8 +784,9 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                     coveredPeers.add(t.peerId)
                 }
                 if (t === current) {
-                    const nextLastId = t.lastMessage?.msg_id || t.lastMessage?.id || ''
-                    if (t.updated_ts !== prevUpdated || nextLastId !== prevLastId || (eventThreads && eventThreads.has(tid))) {
+                    const nextLastId = String(t.lastMessage?.msg_id || t.lastMessage?.id || '')
+                    const alreadyHaveLast = Boolean(nextLastId) && t.messages.some(m => m.id === nextLastId)
+                    if ((nextLastId && !alreadyHaveLast) || (!nextLastId && t.updated_ts !== prevUpdated) || (eventThreads && eventThreads.has(tid))) {
                         currentChanged = true
                     }
                 }
@@ -709,6 +848,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     async function select(t, reference) {
+        flushDraftSave(current || draftSaveThread)
+        cancelSkeleton()
         openDetails(false)
         hideMentions()
         pick(null)
@@ -756,7 +897,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
         drawList()
         drawFlow({ reset: true })
-        if (t) return load(t)
+        if (t && !picked && !dialogOpen() && !menuOpen() && document.activeElement !== search) {
+            input.focus({ preventScroll: true })
+        }
+        if (t) {
+            scheduleSkeleton(t)
+            return load(t)
+        }
     }
 
     const showCurrent = () => list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
@@ -1104,9 +1251,18 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const cap = find('[data-tk=capture]')
         if (!cap) return
         const key = ok ? keysOf('capture') : ''
-        const title = key ? tt('截图', 'Screenshot') + ' · ' + key : tt('截图', 'Screenshot')
-        cap.title = title
+        const title = tt('截图', 'Screenshot')
+        cap.dataset.tip = title
+        if (key) cap.dataset.keys = key
+        else delete cap.dataset.keys
+        cap.removeAttribute('title')
         cap.setAttribute('aria-label', title)
+    }
+
+    function syncSendButton() {
+        const t = current
+        if (!t || !sendBtn) return
+        sendBtn.disabled = !!t.uploading || (!input.value.trim() && !t.files.length)
     }
 
     function composeUI() {
@@ -1115,20 +1271,32 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         find('[data-tk=file]').hidden = false
         find('[data-tk=capture]').hidden = false
         input.placeholder = ctrlSend
-            ? tt('输入消息，Ctrl+Enter 发送', 'Message, Ctrl+Enter to send')
-            : tt('输入消息，Enter 发送，Shift+Enter 换行', 'Message, Enter to send, Shift+Enter for newline')
+            ? tt('输入消息…', 'Write a message…')
+            : tt('输入消息…', 'Write a message…')
+        if (sendHint) {
+            sendHint.textContent = ctrlSend
+                ? tt('Ctrl+Enter 发送 · Enter 换行', 'Ctrl+Enter to send · Enter for newline')
+                : tt('Enter 发送 · Shift+Enter 换行', 'Enter to send · Shift+Enter for newline')
+        }
         strip.innerHTML = (t.reference ? `<button type="button" data-tk="unreference">${tt('来自动态', 'From Moments')} · ${esc((t.reference.moment_excerpt || t.reference.source_moment_id).slice(0, 96))}${icon('close', 11)}</button>` : '')
             + (t.quote ? `<button type="button" data-tk="unquote">${icon('reply', 12)}${esc(t.quote.text.slice(0, 96))}${icon('close', 11)}</button>` : '')
             + t.files.map((f, i) => `<button type="button" data-drop="${i}">${icon(isImageAttachment(f) ? 'image' : 'file', 12)}${esc(f.name)}${icon('close', 11)}</button>`).join('')
-        find('.tk-send').disabled = !!t.uploading || (!input.value.trim() && !t.files.length)
+        syncSendButton()
     }
 
-    function edited() {
+    function edited({ immediate = false } = {}) {
         if (!current) return
+        const hadDraft = Boolean((current.draft || '').trim())
         current.draft = input.value
-        saveDraft(current)
-        composeUI()
-        drawList()
+        const hasDraftNow = Boolean((current.draft || '').trim())
+        syncSendButton()
+        if (immediate) {
+            flushDraftSave(current)
+            updateThreadRow(current)
+            return
+        }
+        scheduleDraftSave(current)
+        if (hadDraft !== hasDraftNow) updateThreadRow(current)
     }
     function hideMentions() {
         mentions.hidden = true
@@ -1167,7 +1335,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     input.onblur = hideMentions
     input.onclick = searchMentions
     input.onkeydown = e => {
-        if (e.isComposing) return
+        if (isImeComposing(e)) return
         if (mention) {
             if (e.key === 'Escape') {
                 if (menuOpen()) return
@@ -1224,9 +1392,35 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     files.onchange = () => { upload(current, [...files.files]); files.value = '' }
-    compose.ondragover = e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }
-    compose.ondrop = e => {
-        if (!e.dataTransfer.files.length) return
+    let dragDepth = 0
+    const hasFileDrag = e => Array.from(e.dataTransfer?.types || []).includes('Files')
+    const setDropHighlight = (on) => {
+        if (dropOverlay) dropOverlay.hidden = !on
+    }
+    stageWrap.ondragenter = e => {
+        if (!current || picked || !hasFileDrag(e)) return
+        e.preventDefault()
+        dragDepth++
+        setDropHighlight(true)
+    }
+    stageWrap.ondragover = e => {
+        if (!current || picked || !hasFileDrag(e)) return
+        e.preventDefault()
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+        setDropHighlight(true)
+    }
+    stageWrap.ondragleave = e => {
+        if (!dragDepth) return
+        dragDepth = Math.max(0, dragDepth - 1)
+        if (dragDepth === 0 || !stageWrap.contains(e.relatedTarget)) {
+            dragDepth = 0
+            setDropHighlight(false)
+        }
+    }
+    stageWrap.ondrop = e => {
+        dragDepth = 0
+        setDropHighlight(false)
+        if (!current || picked || !e.dataTransfer?.files?.length) return
         e.preventDefault()
         e.stopPropagation()
         upload(current, [...e.dataTransfer.files])
@@ -1278,9 +1472,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             if (!t.messages.some(x => x.id === created.id)) {
                 t.messages = [...t.messages, created]
             }
+            t.lastMessage = res.data.message
             t.updated_ts = Math.max(Number(t.updated_ts || 0), Number(created.time || 0))
             t.time = t.updated_ts
             t.preview = formatLastMessagePreview(created, { nameOf: displayNameOf, isGroup: t.group, myId: myId(), tt })
+            if (t === current) drawFlow()
+            drawList()
+            return
         }
         if (t === current) drawFlow()
         drawList()
@@ -1289,7 +1487,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     function send() {
         const t = current
-        if (find('.tk-send').disabled || !t) return
+        if (sendBtn.disabled || !t) return
         const client = crypto.randomUUID()
         const raw = input.value.trim()
         const quotePrefix = t.quote?.partial ? '> ' + t.quote.text.split('\n').join('\n> ') + '\n\n' : ''
@@ -1316,7 +1514,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         t.quote = t.reference = null
         input.value = ''
         hideMentions()
-        edited()
+        composeUI()
+        edited({ immediate: true })
         input.focus()
         deliver(t, m)
     }
@@ -1362,11 +1561,16 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     let watching
     function openDetails(open) {
-        if (open === !drawer.hidden) return
-        drawer.hidden = !open
+        const isOpen = !drawer.hidden && !drawer.classList.contains('is-exiting')
+        if (open === isOpen) return
         detail.setAttribute('aria-expanded', open)
         watching?.abort()
-        if (!open) return
+        if (!open) {
+            dismissWithExit(drawer, () => { drawer.hidden = true }, 110)
+            return
+        }
+        cancelExit(drawer)
+        drawer.hidden = false
         details()
         drawer.scrollTop = 0
         drawer.focus({ preventScroll: true })
@@ -1376,7 +1580,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             if (!menuOpen() && !dialogOpen() && !drawer.contains(e.target) && !detail.contains(e.target)) openDetails(false)
         }, options)
         document.addEventListener('keydown', e => {
-            if (e.key !== 'Escape' || e.isComposing || menuOpen() || dialogOpen() || keysStarted()) return
+            if (e.key !== 'Escape' || isImeComposing(e) || menuOpen() || dialogOpen() || keysStarted()) return
             e.preventDefault()
             e.stopPropagation()
             openDetails(false)
@@ -1610,6 +1814,38 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             return
         }
         switch (b.dataset.tk) {
+            case 'search-clear':
+                search.value = ''
+                drawList()
+                search.focus()
+                return
+            case 'qreact': {
+                const m = t?.messages.find(x => x.id === id)
+                if (m) return react(t, m, '👍')
+                return
+            }
+            case 'qreply': {
+                const m = t?.messages.find(x => x.id === id)
+                if (m) {
+                    t.quote = { id: m.id, text: m.text || snippet(m, t), partial: false }
+                    composeUI()
+                    input.focus()
+                }
+                return
+            }
+            case 'qcopy': {
+                const m = t?.messages.find(x => x.id === id)
+                if (m) copy(m.text || snippet(m, t))
+                return
+            }
+            case 'qmore': {
+                const node = b.closest('.tk-entry')
+                const m = t?.messages.find(x => x.id === id)
+                if (!m || !node) return
+                const items = messageActions(t, m, node)
+                if (items.length) menu(b, items, { align: 'end', cls: !m.pending ? 'tk-reactions-menu' : '' })
+                return
+            }
             case 'preview': {
                 const item = t.messages.find(m => m.id === id)
                 if (item) return showSharedPreview('message', item)
@@ -1642,7 +1878,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 return
             }
             case 'file': files.click(); return
-            case 'end': feed.scrollTop = feed.scrollHeight; return
+            case 'end':
+                if (typeof feed.scrollTo === 'function') {
+                    feed.scrollTo({ top: feed.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+                } else {
+                    feed.scrollTop = feed.scrollHeight
+                }
+                return
             case 'first': jump(t.divider); first.hidden = true; return
             case 'quote': return locate(t, m => m.id === b.dataset.ref)
             case 'capture': return app.shell?.screenshot?.()
@@ -1706,12 +1948,12 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     find('.tk-head small').onclick = () => { if (current?.error) load(current) }
     const grip = find('.tk-grip')
     function height(h) {
-        const v = Math.max(100, Math.min(360, h))
+        const v = Math.max(116, Math.min(360, h))
         compose.style.setProperty('--tk-height', v + 'px')
         grip.setAttribute('aria-valuenow', v)
         prefs.set('talk.height', v)
     }
-    height(prefs.get('talk.height', 110))
+    height(prefs.get('talk.height', 124))
     grip.onpointerdown = e => {
         const y = e.clientY, start = compose.clientHeight
         grip.setPointerCapture(e.pointerId)
@@ -1738,18 +1980,45 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     let eventRefreshTimer = null
     const pendingEventThreads = new Set()
-    function scheduleEventRefresh(threadId = '') {
-        if (threadId) pendingEventThreads.add(threadId)
+    const pendingEventMsgIds = new Map() // tid -> Set<msgId> | null (null = non-dedupable event, must reload)
+    function scheduleEventRefresh(threadId = '', msgId = '') {
+        if (threadId) {
+            pendingEventThreads.add(threadId)
+            if (msgId) {
+                const cur = pendingEventMsgIds.get(threadId)
+                if (cur !== null) {
+                    const set = cur || new Set()
+                    set.add(msgId)
+                    pendingEventMsgIds.set(threadId, set)
+                }
+            } else {
+                pendingEventMsgIds.set(threadId, null)
+            }
+        }
         if (eventRefreshTimer) return
         eventRefreshTimer = setTimeout(() => {
             eventRefreshTimer = null
-            const eventThreads = new Set(pendingEventThreads)
+            const eventThreads = new Set()
+            let anyRemaining = pendingEventThreads.size === 0
+            for (const tid of pendingEventThreads) {
+                const ids = pendingEventMsgIds.get(tid)
+                const t = threads.get(tid)
+                const allCovered = Boolean(t && ids && ids.size > 0 && [...ids].every(id => t.messages.some(m => m.id === id)))
+                if (!allCovered) {
+                    eventThreads.add(tid)
+                    anyRemaining = true
+                }
+            }
             pendingEventThreads.clear()
+            pendingEventMsgIds.clear()
+            if (!anyRemaining) return
             refresh({ chats: null, rooms: true, eventThreads })
         }, 60)
     }
 
     function pause() {
+        flushDraftSave(current || draftSaveThread)
+        cancelSkeleton()
         if (eventRefreshTimer) {
             clearTimeout(eventRefreshTimer)
             eventRefreshTimer = null
@@ -1804,6 +2073,9 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
         if (cap === 'talk' || cap === 'group' || type.startsWith('talk.') || type.startsWith('group.')) {
             const tid = String(evt.target?.id || evt.payload?.thread_id || '')
+            const evtMsgId = type === 'talk.message.created'
+                ? String(evt.payload?.msg_id || evt.payload?.id || evt.payload?.message?.msg_id || evt.payload?.message?.id || '')
+                : ''
             if (type === 'talk.message.created' && tid) {
                 const existing = threads.get(tid)
                 if (existing) {
@@ -1811,16 +2083,20 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                         existing.hidden = false
                         drawList()
                     }
+                    if (existing.typingBy && existing.typingBy === evt.actor_id) {
+                        existing.typingBy = null
+                    }
+                    // Skip redundant 100-message reload when this SSE event echoes a message already applied by deliver().
+                    if (evtMsgId && existing.messages.some(m => m.id === evtMsgId)) {
+                        return
+                    }
                     if (existing === current && !nearEnd(feed) && !isMe(evt.actor_id)) {
                         existing.awayUnread = (existing.awayUnread || 0) + 1
                         updateEnd()
                     }
-                    if (existing.typingBy && existing.typingBy === evt.actor_id) {
-                        existing.typingBy = null
-                    }
                 }
             }
-            scheduleEventRefresh(tid)
+            scheduleEventRefresh(tid, evtMsgId)
         }
     }
 

@@ -17,7 +17,7 @@ import { calendarScope } from './shell_logic.js'
 import { sashHtml } from './sash.js'
 import { esc, tt, outcome, usd } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
+import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect, dismissWithExit, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { pageHeader } from './page-header.js'
@@ -55,8 +55,35 @@ const WEEKDAYS = () => tt(['周一', '周二', '周三', '周四', '周五', '�
 const monthName = (d) => tt(`${d.getFullYear()}年${d.getMonth() + 1}月`, d.toLocaleString('en', { month: 'long', year: 'numeric' }))
 const dayName = (d) => tt(`${d.getMonth() + 1}月${d.getDate()}日 ${WEEKDAYS()[(d.getDay() + 6) % 7]}`, d.toLocaleDateString('en', { weekday: 'short', month: 'short', day: 'numeric' }))
 const local = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-const title = () => (view === 'day' ? tt(`${anchor.getFullYear()}年${anchor.getMonth() + 1}月${anchor.getDate()}日`, anchor.toLocaleDateString('en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }))
-    : view === 'year' ? String(anchor.getFullYear()) : monthName(view === 'week' ? weekStart(anchor) : anchor))
+export function formatCalendarTitle(viewMode, anchorDate, { tt: t = tt } = {}) {
+    const d = anchorDate instanceof Date ? anchorDate : new Date(anchorDate)
+    if (viewMode === 'day') {
+        return t(
+            `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`,
+            d.toLocaleDateString('en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }),
+        )
+    }
+    if (viewMode === 'year') return String(d.getFullYear())
+    if (viewMode === 'week') {
+        const ws = weekStart(d)
+        const we = plus(ws, 6)
+        if (ws.getFullYear() === we.getFullYear() && ws.getMonth() === we.getMonth()) {
+            return t(`${ws.getFullYear()}年${ws.getMonth() + 1}月`, ws.toLocaleString('en', { month: 'long', year: 'numeric' }))
+        }
+        if (ws.getFullYear() === we.getFullYear()) {
+            return t(
+                `${ws.getFullYear()}年${ws.getMonth() + 1}月 – ${we.getMonth() + 1}月`,
+                `${ws.toLocaleString('en', { month: 'short' })} – ${we.toLocaleString('en', { month: 'short' })} ${ws.getFullYear()}`,
+            )
+        }
+        return t(
+            `${ws.getFullYear()}年${ws.getMonth() + 1}月 – ${we.getFullYear()}年${we.getMonth() + 1}月`,
+            `${ws.toLocaleString('en', { month: 'short', year: 'numeric' })} – ${we.toLocaleString('en', { month: 'short', year: 'numeric' })}`,
+        )
+    }
+    return t(`${d.getFullYear()}年${d.getMonth() + 1}月`, d.toLocaleString('en', { month: 'long', year: 'numeric' }))
+}
+const title = () => formatCalendarTitle(view, anchor)
 
 // what an entry is drawn as: whose it is
 function cls(e) {
@@ -359,7 +386,7 @@ const groupTime = ({ start, end }) => {
     return a === b ? a : `${a}–${b}`
 }
 const statusText = (status) => status === 'waiting' ? tt('待处理', 'Pending') : outcome(status)
-const mark = (e) => { const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome; return oc && oc !== 'waiting' ? `<span class="oc ${esc(oc)}" title="${esc(outcome(oc))}"></span>` : '' }
+const mark = (e) => { const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome; return oc && oc !== 'waiting' ? `<span class="oc ${esc(oc)}" data-tip="${esc(outcome(oc))}"></span>` : '' }
 const label = (e) => `${e.title}, ${span(e)}, ${who(e)}${e.refused ? ', ' + tt('被安全层拒绝', 'refused by the safety layer') : missed(e) ? ', ' + outcome('missed') : e.outcome ? ', ' + statusText(e.outcome) : ''}`
 const nodeOf = (e) => $(`.pc-body .pc-ev[data-id="${CSS.escape(String(e.id))}"][data-start="${e.start}"]`)
 const attrs = (e) => `data-id="${esc(e.id)}" data-start="${e.start}" aria-label="${esc(label(e))}"`
@@ -408,7 +435,7 @@ function grid(body) {
             const h = Math.max(14, Math.min(dayBottom - y0, y1 - y0))
             const text = sleepLabel(e)
             const tip = `${text} · ${hm(date(Math.max(e.start, start)))}–${e.live ? tt('现在', 'now') : hm(date(Math.min(e.end, end)))}`
-            return `<div class="pc-sleep${e.live ? ' live' : ''}" style="top:${y0}px;height:${h}px" title="${esc(tip)}">${h >= 18 ? `<span>${esc(text)}</span>` : ''}</div>`
+            return `<div class="pc-sleep${e.live ? ' live' : ''}" style="top:${y0}px;height:${h}px" data-tip="${esc(tip)}">${h >= 18 ? `<span>${esc(text)}</span>` : ''}</div>`
         }).join('')
         const items = here.filter((e) => cls(e) !== 'sleep').map((e) => {
             const y = px(Math.max(e.start, start))
@@ -441,7 +468,7 @@ function timedEntry({ entry: e, group, category, top, bottom, leftPct, widthPct,
         const parts = [urgent ? tt(`${urgent} 需关注`, `${urgent} flagged`) : '', running ? tt(`${running} 进行中`, `${running} running`) : '', plans && cat !== 'owner' ? tt(`${plans} 计划`, `${plans} planned`) : ''].filter(Boolean).join(tt('，', ', '))
         const summary = [catLabel, groupTime(g), entryCount(group.length), parts || badge].filter(Boolean).join(' · ')
         const title = group.find((x) => priority(x) === (urgent ? 0 : 1))?.title
-        return `<button type="button" class="pc-ev pc-group ${esc(cat)}${urgent ? ' flagged' : plans ? ' planned' : ''}" data-group="${index}" style="${style}" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(summary)}" title="${esc(summary)}">`
+        return `<button type="button" class="pc-ev pc-group ${esc(cat)}${urgent ? ' flagged' : plans ? ' planned' : ''}" data-group="${index}" style="${style}" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(summary)}" data-tip="${esc(summary)}">`
             + `<span><strong>${esc(catLabel)}</strong><i class="cnt">${group.length}</i>${badge ? `<em>${esc(badge)}</em>` : ''}</span>`
             + `${height >= 34 ? `<small>${esc(title || groupTime(g))}</small>` : ''}</button>`
     }
@@ -513,7 +540,9 @@ function closePop(refocus = false) {
     if (!pop) return false
     const back = pop._back
     if (back?.matches('.pc-group')) { back.setAttribute('aria-expanded', 'false'); back.classList.remove('sel'); chosen = null }
-    pop.remove(); pop = null
+    const closing = pop
+    pop = null
+    dismissWithExit(closing, () => closing.remove(), 100)
     $$('.pc .ghost').forEach((g) => g.remove())
     if (refocus && back && document.contains(back)) back.focus()
     return true
@@ -945,7 +974,7 @@ export function actions(given, { blocked }) {
     }, true)
     // the calendar's own keys, while it is in view and nothing else has the keyboard
     document.addEventListener('keydown', (ev) => {
-        if (!app || app.view !== 'calendar' || app.section || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing || ev.keyCode === 229 || blocked()) return
+        if (!app || app.view !== 'calendar' || app.section || ev.ctrlKey || ev.metaKey || ev.altKey || isImeComposing(ev) || blocked()) return
         const t = ev.target
         if (t && t.closest && t.closest('input:not([type="checkbox"]), textarea, select, [contenteditable]')) return // typing is typing
         const key = meant(ev, 'calendar')

@@ -52,7 +52,7 @@
 .dlg.ps-wide { width: min(920px,calc(100vw - 24px)); padding: 0; max-height: 94dvh }
 .ps-studio { container-type: inline-size; min-width: 0; width: 100%; overflow: hidden }
 .ps-studio header { display: flex; flex: none; gap: 8px; align-items: center; height: var(--topbar-h, 48px); padding: 0 12px 0 20px; border-bottom: 1px solid var(--line-soft) }
-.ps-studio header strong { margin-right: auto; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font: 600 var(--fs-14) var(--ar-display) }
+.ps-studio header strong { margin-right: auto; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font: 500 var(--fs-14) var(--ar-display) }
 .ps-columns { display: grid; grid-template-columns: minmax(0,40fr) minmax(0,60fr); min-height: 380px; height: min(560px,68dvh); grid-template-rows: minmax(0,1fr) }
 .ps-preview { display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--ps-subtle); gap: 22px; padding: 7%; min-width: 0 }
 .ps-preview img { width: min(94%,302px); max-height: 75%; aspect-ratio: 1; object-fit: contain; border-radius: 24%; display: block }
@@ -62,21 +62,26 @@
 .ps-controls nav.ps-filter button { padding: 4px 8px; font-size: var(--fs-12) }
 .ps-controls nav button.btn[aria-pressed=true] { background: var(--ps-tint); color: var(--ar-accent) }
 .ps-options { display: grid; flex: 1; min-height: 0; align-content: start; grid-template-columns: repeat(auto-fill,minmax(84px,1fr)); gap: 8px; overflow: auto; overscroll-behavior: contain; padding: 3px }
-.ps-options button { display: grid; gap: 4px; padding: 5px; border: 1.5px solid transparent; border-radius: var(--r-lg); cursor: pointer; text-align: center; color: var(--ar-muted); min-width: 0; background: var(--ps-subtle) }
+.ps-options button { display: grid; gap: 4px; padding: 5px; border: 1.5px solid transparent; border-radius: var(--r-lg); cursor: pointer; text-align: center; color: var(--ar-muted); min-width: 0; background: var(--ps-subtle); transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast), transform var(--t-press) var(--ease) }
 .ps-options button:hover, .ps-options button[aria-pressed=true] { background: var(--ps-tint); color: var(--ar-accent) }
 .ps-options button[aria-pressed=true] { border-color: var(--ar-accent) }
-.ps-options span { display: block; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: var(--r-md) }
+.ps-options button:not(:disabled):not([aria-disabled="true"]):active { transform: scale(.97) }
+.ps-options span { display: block; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: var(--r-md); background: color-mix(in srgb, var(--ar-raise) 55%, var(--ar-surface)) }
 .ps-options small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-11); line-height: 18px }
-.ps-options img { width: 100%; display: block }
+.ps-options img { width: 100%; display: block; transition: transform var(--t-pop) var(--ease) }
+.ps-options:not([data-tab=eyes]):not([data-tab=wear]) button:not(:disabled):not([aria-disabled="true"]):hover img { transform: scale(1.04) }
 .ps-options[data-tab=eyes] img { transform: scale(2); transform-origin: 50% 56% }
+.ps-options[data-tab=eyes] button:not(:disabled):not([aria-disabled="true"]):hover img { transform: scale(2.08) }
 .ps-options[data-tab=wear] img { transform: scale(1.8); transform-origin: 50% 100% }
+.ps-options[data-tab=wear] button:not(:disabled):not([aria-disabled="true"]):hover img { transform: scale(1.87) }
 .ps-colors { border-top: 1px solid var(--ps-line); padding-top: 8px }
 .ps-colors nav i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 4px; border: 1px solid var(--ps-line) }
-.ps-inks { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 7px 3px 2px }
-.ps-inks .btn, .ps-inks input { width: 20px; height: 20px; min-width: 0; min-height: 0; box-sizing: border-box; padding: 0; border: 1px solid var(--ps-line); cursor: pointer; border-radius: 50% }
+.ps-inks { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; padding: 7px 3px 2px }
+.ps-inks .btn, .ps-inks input { width: 22px; height: 22px; min-width: 0; min-height: 0; box-sizing: border-box; padding: 0; border: 1px solid var(--ps-line); cursor: pointer; border-radius: 50%; transition: transform var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease) }
 .ps-inks input[type=color] { appearance: none; overflow: hidden; background: var(--swatch-wheel) }
 .ps-inks input[type=color]::-webkit-color-swatch-wrapper { display: none }
-.ps-inks .btn:hover, .ps-inks [aria-pressed=true] { outline: 2px solid var(--ar-accent); outline-offset: 1px }
+.ps-inks .btn:not(:disabled):not([aria-disabled="true"]):hover, .ps-inks input:not(:disabled):hover { transform: scale(1.14) }
+.ps-inks [aria-pressed=true], .ps-inks input.is-active { outline: none; box-shadow: 0 0 0 2px var(--ar-bg), 0 0 0 4px var(--ar-accent) }
 @container (max-width: 620px) {
     .ps-columns { grid-template-columns: 1fr; height: min(700px,77dvh); grid-template-rows: auto minmax(0,1fr) }
     .ps-preview { flex-direction: row; flex-wrap: wrap; padding: 12px; gap: 12px }
@@ -102,9 +107,9 @@
 .ps-studio header .btn, .ps-preview .btn { border: 1px solid var(--ps-line); background: var(--ar-bg); color: var(--ar-fg); font-size: var(--fs-13); font-weight: 500; padding: 0 14px; height: 30px; border-radius: var(--r-sm); cursor: pointer }
 .ps-studio header .btn:not(:disabled):hover, .ps-preview .btn:hover { background: var(--ps-tint); color: var(--ar-accent) }
 .ps-studio header [data-ps=save] { color: var(--on-accent); background: var(--ar-accent); font-weight: 600; border-color: transparent }
-.ps-studio header [data-ps=save]:disabled { opacity: .5; cursor: default }
+.ps-studio header .btn[data-ps=save]:disabled { background: var(--ar-raise); color: var(--ar-dim); border-color: var(--line-soft); opacity: .75; cursor: default }
 .ps-preview > div:not(.ps-status) { display: flex; gap: 10px; align-items: center }
-.ps-studio .ps-inks button.btn, .ps-card .ps-inks button.btn { padding: 0; min-width: 0; width: 20px; height: 20px; min-height: 0; flex: none; border-radius: 50% }
+.ps-studio .ps-inks button.btn, .ps-card .ps-inks button.btn { padding: 0; min-width: 0; width: 22px; height: 22px; min-height: 0; flex: none; border-radius: 50% }
 .ps-card .ps-mini { align-items: start }
 .ps-card .ps-mini button.btn { min-width: 50px }
 .ps-card .ps-pop nav { scrollbar-width: none }
@@ -128,8 +133,8 @@
 .ps-studio.is-readonly .ps-options button, .ps-studio.is-readonly .ps-inks .btn, .ps-studio.is-readonly .ps-inks input { cursor: default; opacity: .72 }
 .ps-studio.is-readonly .ps-options button:hover { background: var(--ps-subtle); color: var(--ar-muted) }
 .ps-studio.is-readonly .ps-options button[aria-pressed=true]:hover { background: var(--ps-tint); color: var(--ar-accent) }
-.ps-studio.is-readonly .ps-inks .btn:hover { outline: none }
-.ps-studio.is-readonly .ps-inks .btn[aria-pressed=true]:hover { outline: 2px solid var(--ar-accent); outline-offset: 1px }
+.ps-studio.is-readonly .ps-inks .btn:hover { transform: none }
+.ps-studio.is-readonly .ps-inks .btn[aria-pressed=true]:hover { box-shadow: 0 0 0 2px var(--ar-bg), 0 0 0 4px var(--ar-accent) }
 @container (max-width: 620px) {
     .ps-studio header { padding: 0 13px }
     .ps-studio .ps-controls nav > button.btn.quiet { padding: 5px 7px }
