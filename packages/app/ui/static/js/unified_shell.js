@@ -222,6 +222,7 @@ export function mountUnifiedShell(app, first = 'messages') {
             feed.onEvent?.(evt)
         },
         refreshMe: rail.refreshMe,
+        syncModelState: talk.syncModelState,
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
         openMomentAuthor: id => { app.openSocial('moments'); feed.openAuthor(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
