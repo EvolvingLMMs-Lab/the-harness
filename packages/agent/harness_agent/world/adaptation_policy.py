@@ -201,8 +201,8 @@ class CognitiveDynamicsPolicy:
                 init_jitter=effective_jitter,
             )
         )
-        self._redundant_streak: int = 0
-        self._waste_pressure: float = 0.0
+        self._node_redundant_streak: dict[str, int] = {}
+        self._node_waste_pressure: dict[str, float] = {}
         self._node_base_tau: dict[str, float] = {}
 
     @property
@@ -234,25 +234,40 @@ class CognitiveDynamicsPolicy:
 
         with self._lock:
             eq = self._dynamics.sync_world_quota(t_now, quota_snapshot=quota_map, persist=False)
-            waste = self._waste_pressure
-            eff_threshold = min(
-                self._dynamics.threshold_max,
-                max(self._dynamics.threshold_min, float(eq["gamma"]) + waste),
-            )
-            eff_shadow = max(0.0, eff_threshold - self._dynamics.threshold_min)
-            eff_regime = "resource_bound" if eff_shadow > 1e-9 else str(eq["regime"])
 
-            node_views: dict[str, NodeDriveView] = {}
+            parsed_nodes: list[tuple[str, Mapping[str, Any], bool]] = []
             proactive_names: set[str] = set()
-            earliest_flip: float | None = None
-
             for raw_node in nodes:
                 if not isinstance(raw_node, Mapping):
                     continue
                 node_name = str(raw_node.get("name") or "").strip()
                 if not node_name:
                     continue
+                is_proactive = _is_proactive_wake_candidate(raw_node)
+                if is_proactive:
+                    proactive_names.add(node_name)
+                parsed_nodes.append((node_name, raw_node, is_proactive))
 
+            # Order-independent proactive floor: a single redundant proactive branch backs off
+            # on its own threshold_offset without dragging down healthy siblings or passive nodes;
+            # top-level threshold rises only when all active proactive branches share backoff.
+            proactive_waste_floor = (
+                min(self._node_waste_pressure.get(n, 0.0) for n in proactive_names)
+                if proactive_names
+                else 0.0
+            )
+            eff_threshold = min(
+                self._dynamics.threshold_max,
+                max(self._dynamics.threshold_min, float(eq["gamma"]) + proactive_waste_floor),
+            )
+            eff_shadow = max(0.0, eff_threshold - self._dynamics.threshold_min)
+            eff_regime = "resource_bound" if eff_shadow > 1e-9 else str(eq["regime"])
+
+            node_views: dict[str, NodeDriveView] = {}
+            earliest_flip: float | None = None
+
+            for node_name, raw_node, is_proactive in parsed_nodes:
+                node_waste = self._node_waste_pressure.get(node_name, 0.0)
                 self._dynamics.ensure_node(node_name, now=t_now)
                 eval_node, eval_loops = _prepare_eval_node_and_tensions(raw_node, tensions)
                 snap = self._dynamics.node_snapshot(
@@ -260,12 +275,8 @@ class CognitiveDynamicsPolicy:
                     now=t_now,
                     loops=eval_loops,
                     field_boost=local_field_boost,
-                    threshold_offset=waste,
+                    threshold_offset=node_waste,
                 )
-
-                is_proactive = _is_proactive_wake_candidate(raw_node)
-                if is_proactive:
-                    proactive_names.add(node_name)
 
                 ready_at: float | None = None
                 if oracle_configured and quota_available and is_proactive:
@@ -275,7 +286,7 @@ class CognitiveDynamicsPolicy:
                         eval_loops=eval_loops,
                         now=t_now,
                         snap=snap,
-                        waste=waste,
+                        waste=node_waste,
                     )
                     if ready_at is not None and ready_at > t_now:
                         if earliest_flip is None or ready_at < earliest_flip:
@@ -421,8 +432,8 @@ class CognitiveDynamicsPolicy:
             base_tau = self._node_base_tau[node_name]
 
             if effective:
-                self._redundant_streak = 0
-                self._waste_pressure = 0.0
+                self._node_redundant_streak[node_name] = 0
+                self._node_waste_pressure[node_name] = 0.0
                 self._dynamics.set_node_tau_fatigue(node_name, base_tau, now=t_now, persist=False)
                 weights = self._dynamics.reinforce_chain(
                     [node_name, *precursors],
@@ -432,14 +443,16 @@ class CognitiveDynamicsPolicy:
                     persist=True,
                 )
             else:
-                self._redundant_streak += 1
-                self._waste_pressure = self.waste_pressure_max * (
-                    1.0 - math.exp(-self.waste_pressure_rate * self._redundant_streak)
+                streak = self._node_redundant_streak.get(node_name, 0) + 1
+                self._node_redundant_streak[node_name] = streak
+                node_waste = self.waste_pressure_max * (
+                    1.0 - math.exp(-self.waste_pressure_rate * streak)
                 )
+                self._node_waste_pressure[node_name] = node_waste
                 backed_tau = base_tau * (
                     1.0
                     + self.max_backoff_tau_multiplier
-                    * (1.0 - math.exp(-self.backoff_tau_rate * self._redundant_streak))
+                    * (1.0 - math.exp(-self.backoff_tau_rate * streak))
                 )
                 self._dynamics.set_node_tau_fatigue(node_name, backed_tau, now=t_now, persist=False)
                 weights = self._dynamics.reinforce_chain(
@@ -456,8 +469,64 @@ class CognitiveDynamicsPolicy:
                 "effective": bool(effective),
                 "reward": round(float(reward), 6),
                 "weights": copy.deepcopy(weights),
-                "redundant_streak": self._redundant_streak,
-                "waste_pressure": round(self._waste_pressure, 6),
+                "redundant_streak": self._node_redundant_streak.get(node_name, 0),
+                "waste_pressure": round(self._node_waste_pressure.get(node_name, 0.0), 6),
+                "equilibrium": copy.deepcopy(eq),
+            }
+
+    def record_wake_usage(
+        self,
+        node_name: str,
+        *,
+        now: float,
+        steps: int = 1,
+        duration_seconds: float | None = None,
+        cost_usd: float | None = None,
+    ) -> dict[str, Any]:
+        """Feed real multi-step call load, turn duration, and cost back into KKT conservation."""
+        t_now = float(now)
+        total_steps = max(1, int(steps))
+        extra_steps = max(0, total_steps - 1)
+        dur_val = (
+            float(duration_seconds)
+            if isinstance(duration_seconds, (int, float))
+            and not isinstance(duration_seconds, bool)
+            and math.isfinite(float(duration_seconds))
+            and float(duration_seconds) > 0.0
+            else None
+        )
+        cost_val = (
+            float(cost_usd)
+            if isinstance(cost_usd, (int, float))
+            and not isinstance(cost_usd, bool)
+            and math.isfinite(float(cost_usd))
+            and float(cost_usd) > 0.0
+            else None
+        )
+        with self._lock:
+            eq = self._dynamics.equilibrium_state(t_now)
+            for _ in range(extra_steps):
+                eq = self._dynamics.record_wake(
+                    t_now,
+                    woke=True,
+                    node_name=node_name,
+                    persist=False,
+                )
+            if dur_val is not None or cost_val is not None:
+                eq = self._dynamics.record_turn_metrics(
+                    t_now,
+                    duration_seconds=dur_val,
+                    cost_usd=cost_val,
+                    persist=True,
+                )
+            elif extra_steps > 0:
+                self._dynamics.persist(now=t_now)
+            return {
+                "node_name": node_name,
+                "steps": total_steps,
+                "extra_steps_recorded": extra_steps,
+                "duration_seconds": dur_val,
+                "cost_usd": cost_val,
                 "equilibrium": copy.deepcopy(eq),
             }
 

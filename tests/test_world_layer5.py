@@ -666,10 +666,18 @@ class WorldLayer5Tests(unittest.TestCase):
         self.assertFalse(res_readonly["tree_evolved_by_oracle"])
         self.assertFalse(res_readonly["wake_effective"])
 
-        # Counterexample 2: Quiet world with 3 consecutive redundant flips -> slow_weight drops,
-        # global_threshold rises, and next flip interval strictly increases (dt_1 < dt_2 < dt_3).
+        # Counterexample 2: Quiet world with 3 consecutive redundant flips -> proactive slow_weight drops,
+        # global_threshold rises, and next flip interval strictly increases (dt_1 < dt_2 < dt_3),
+        # while passive wake_on_local_field stays isolated from proactive quiet backoff.
         backend_quiet = _RecordingOracleBackend(lambda ctx, c=None: ModelOutput(text="quiet", calls=(), usage={"calls": 1.0}))
         rt_q = self._new_runtime("t93_quiet_backoff", model_backend=backend_quiet, initial_time=40_000.0)
+        passive_init_w = rt_q.adaptation_strategy.dynamics.evaluate(
+            now=40_000.0,
+            nodes=list(rt_q.behavior_tree.data["nodes"]),
+            local_field={"location": None, "entries": {}},
+            quota_snapshot={"available": True, "limit": 100.0, "remaining": 90.0, "window_seconds": None},
+            oracle_configured=True,
+        ).nodes["wake_on_local_field"].slow_weight
         weights: list[float] = []
         thresholds: list[float] = []
         intervals: list[float] = []
@@ -689,8 +697,9 @@ class WorldLayer5Tests(unittest.TestCase):
                 quota_snapshot={"available": True, "limit": 100.0, "remaining": 90.0, "window_seconds": None},
                 oracle_configured=True,
             )
-            weights.append(snap.nodes["wake_on_local_field"].slow_weight)
+            weights.append(snap.nodes["wake_on_proactive_flip"].slow_weight)
             thresholds.append(snap.global_threshold)
+            self.assertEqual(snap.nodes["wake_on_local_field"].slow_weight, passive_init_w)
 
         self.assertEqual(backend_quiet.call_count, 3)
         self.assertGreater(weights[0], weights[1])
@@ -700,8 +709,8 @@ class WorldLayer5Tests(unittest.TestCase):
         self.assertLess(intervals[0], intervals[1])
         self.assertLess(intervals[1], intervals[2])
 
-        # Positive: Substantive world mutation -> effective == True & slow_weight rises.
-        w_before = weights[-1]
+        # Positive: Substantive world mutation -> effective == True & wake_on_local_field slow_weight rises.
+        w_before = passive_init_w
         backend_quiet.set_handler(
             lambda ctx, c=None: ModelOutput(
                 text="writing_note",

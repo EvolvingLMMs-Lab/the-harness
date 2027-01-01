@@ -662,6 +662,11 @@ def build_v2_leaf_executor(
             except WorldError as exc:
                 slot_state["last_error"] = exc.to_dict()
                 return FAILURE
+            inject_node_name = str(node.get("name") or "").strip()
+            if payload and inject_node_name:
+                eff_injects = slot_state.setdefault("effective_inject_nodes", [])
+                if inject_node_name not in eff_injects:
+                    eff_injects.append(inject_node_name)
             return SUCCESS
 
         # 3. skill: deterministic world object program call (zero model cost, full object permissions)
@@ -739,6 +744,10 @@ def build_v2_leaf_executor(
             slot_state.setdefault("skill_results", []).append(
                 {"node": node_name, "path": target_path, "program": program_name, "result": res}
             )
+            if bt_status != FAILURE:
+                eff_skills = slot_state.setdefault("effective_skill_nodes", [])
+                if node_name not in eff_skills:
+                    eff_skills.append(node_name)
             return bt_status
 
         # 4. wake: invoke Oracle strictly on this tick's independent context slot

@@ -214,6 +214,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_c1_dual_track_e2e",
     "test_c2_real_model_harness",
     "test_world_phase_d1",
+    "test_world_phase_d2",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
