@@ -88,7 +88,7 @@ export function historyDialog({ kind = 'all', load, search, row, picture, onPick
             list.innerHTML = imageItems.map(({ m, f }) => {
                 const r = row(m)
                 const src = picture(f)
-                return `<button type="button" data-id="${esc(m.id)}" title="${esc(r.name + ' · ' + r.time)}"><img src="${esc(src)}" alt="${esc(f.name || '')}" loading="lazy"></button>`
+                return `<button type="button" data-id="${esc(m.id)}" data-tip="${esc(r.name + ' · ' + r.time)}"><img src="${esc(src)}" alt="${esc(f.name || '')}" loading="lazy"></button>`
             }).join('')
             return
         }

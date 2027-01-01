@@ -3,7 +3,7 @@
 // page or settings section, a chat by its title, the model, the theme); the panel lists the
 // shortcuts, from the same table the key handler acts on (keys.js).
 import { esc, tt } from './i18n.js'
-import { $, $$, el, dialog, closeDialog, menuOpen, closeMenu } from './ui.js'
+import { $, $$, el, dialog, closeDialog, menuOpen, closeMenu, dismissWithExit, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { SHORTCUTS, GROUPS, label, nameOf, mac } from './keys.js'
 
@@ -17,8 +17,10 @@ let box = null, all = [], shown = [], at = 0, returnTo = null
 export const paletteOpen = () => !!box
 export function closePalette() {
     if (!box) return false
-    box.remove(); box = null
+    const closing = box
+    box = null
     asking?.abort(); clearTimeout(wait)
+    dismissWithExit(closing, () => closing.remove(), 75)
     if (returnTo && document.contains(returnTo)) returnTo.focus()
     returnTo = null
     return true
@@ -35,11 +37,32 @@ function rank(command, words, whole) {
 function draw() {
     const input = box.querySelector('input'), list = box.querySelector('.pal-list')
     const whole = input.value.trim().toLowerCase(), words = whole.split(/\s+/).filter(Boolean)
-    shown = all.map((c, i) => [rank(c, words, whole), i, c]).filter((r) => r[0] >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, ROWS).map((r) => r[2]).concat(whole ? found : [])
+    let matched = all.map((c, i) => [rank(c, words, whole), i, c]).filter((r) => r[0] >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, ROWS).map((r) => r[2])
+    if (!whole) {
+        const byGroup = new Map()
+        for (const c of matched) {
+            const g = c.group || ''
+            if (!byGroup.has(g)) byGroup.set(g, [])
+            byGroup.get(g).push(c)
+        }
+        matched = [...byGroup.values()].flat()
+    }
+    shown = matched.concat(whole ? found : [])
     at = Math.min(at, Math.max(0, shown.length - 1))
-    list.innerHTML = shown.length ? shown.map((c, i) => `<div class="po${i === at ? ' on' : ''}" role="option" id="pal-${i}" aria-selected="${i === at}" data-i="${i}">`
-        + `<span class="pi">${c.icon ? icon(c.icon, 14) : ''}</span><span class="pt">${esc(c.title)}</span>${c.group ? `<span class="pg">${esc(c.group)}</span>` : ''}${c.keys ? `<kbd>${esc(c.keys)}</kbd>` : ''}</div>`).join('')
-        : `<div class="pal-none">${esc(tt('空', 'Empty'))}</div>`
+    const groupedBrowse = !whole
+    let lastGroup = ''
+    list.innerHTML = shown.length ? shown.map((c, i) => {
+        const grp = c.group || ''
+        let eyebrow = ''
+        if (groupedBrowse && grp && grp !== lastGroup) {
+            lastGroup = grp
+            eyebrow = `<div class="pal-group" role="presentation">${esc(grp)}</div>`
+        }
+        const inlineGroup = !groupedBrowse && grp ? `<span class="pg">${esc(grp)}</span>` : ''
+        return `${eyebrow}<div class="po${i === at ? ' on' : ''}" role="option" id="pal-${i}" aria-selected="${i === at}" data-i="${i}">`
+            + `<span class="pi">${c.icon ? icon(c.icon, 14) : ''}</span><span class="pt">${esc(c.title)}</span>${inlineGroup}${c.keys ? `<kbd>${esc(c.keys)}</kbd>` : ''}</div>`
+    }).join('')
+        : `<div class="pal-none">${esc(tt('无匹配结果', 'No matching results'))}</div>`
     input.setAttribute('aria-activedescendant', shown.length ? `pal-${at}` : '')
     const on = list.querySelector('.po.on')
     if (on) on.scrollIntoView({ block: 'nearest' })
@@ -84,7 +107,7 @@ export function openPalette(commands, { find = null } = {}) {
         }, FIND_MS)
     })
     box.addEventListener('keydown', (e) => {
-        if (e.isComposing || e.keyCode === 229) return
+        if (isImeComposing(e)) return
         if (e.key === 'ArrowDown') { e.preventDefault(); at = shown.length ? (at + 1) % shown.length : 0; draw() }
         else if (e.key === 'ArrowUp') { e.preventDefault(); at = shown.length ? (at - 1 + shown.length) % shown.length : 0; draw() }
         else if (e.key === 'Home' && e.ctrlKey) { e.preventDefault(); at = 0; draw() }
@@ -132,9 +155,7 @@ export function buildViewCommands({
     shellPages = null,
     openPage = null,
     pageKeys = null,
-    commonsTabs = [],
     openCalendar,
-    openCommons,
     openTree,
     openCustomizations,
     openSettings,
@@ -160,18 +181,6 @@ export function buildViewCommands({
         ...(!hasCalendarPage && openCalendar
             ? [{ title: t('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() }]
             : []),
-        ...(openCommons ? [
-            { title: t('公共空间', 'Commons'), group: go, icon: 'chat', also: 'commons rooms spaces 公共空间 空间 房间', run: () => openCommons('commons') },
-            ...commonsTabs
-                .filter(([id]) => id !== 'commons')
-                .map(([id, zh, en, icName]) => ({
-                    title: `${t('公共空间', 'Commons')} › ${t(zh, en)}`,
-                    group: go,
-                    icon: icName || 'chat',
-                    also: `commons ${id} ${zh} ${en} 公共空间`,
-                    run: () => openCommons(id),
-                })),
-        ] : []),
         { title: t('行为树', 'Behavior Tree'), group: go, icon: 'branch', also: 'behavior tree skill tree customizations 行为树 技能树 自定义', run: runTree },
         { title: t('设置', 'Settings'), group: go, icon: 'settings', keys: settingsKeys, run: () => openSettings() },
     ]
@@ -192,7 +201,6 @@ export async function runUnifiedSearch(words, {
     onFocusRecord,
     onOpenEvent,
     onOpenMomentAuthor,
-    onOpenCommons,
     onGoPage,
 } = {}) {
     const name = (id) => {
@@ -218,7 +226,6 @@ export async function runUnifiedSearch(words, {
         const events = Array.isArray(got.calendar) ? got.calendar : []
         const moments = Array.isArray(got.moments) ? got.moments : []
         const partners = Array.isArray(got.partners) ? got.partners : []
-        const showcase = Array.isArray(got.showcase) ? got.showcase : []
         const tasks = Array.isArray(got.tasks) ? got.tasks : []
 
         const threadById = new Map()
@@ -354,15 +361,6 @@ export async function runUnifiedSearch(words, {
                 icon: 'user',
                 group: p.persona_summary ? `${t('伙伴', 'Partner')} · ${p.persona_summary.slice(0, 48)}` : t('伙伴', 'Partner'),
                 run: () => onOpenDirect?.(pid),
-            })
-        }
-
-        for (const s of showcase) {
-            out.push({
-                title: s.title || s.summary || s.id || t('作品', 'Showcase'),
-                icon: 'model',
-                group: `${t('作品橱窗', 'Showcase')}${s.author_id ? ' · ' + name(s.author_id) : ''}`,
-                run: () => onOpenCommons?.('showcase'),
             })
         }
 

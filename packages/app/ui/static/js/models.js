@@ -9,7 +9,7 @@
 // lists its catalog), and keeps a model of a source when it is picked (action "use").
 import { esc, tt, language, modelName } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $$, el, overlayHost, dialog, closeDialog, radios, empty, problem, loading, menu, closeMenu, menuOpen, toast } from './ui.js'
+import { $$, el, overlayHost, dialog, closeDialog, radios, empty, problem, loading, menu, closeMenu, menuOpen, toast, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { isStarted as keysStarted } from './keys.js'
 import { modelVariantTags } from './settings_logic.js'
@@ -463,7 +463,7 @@ export function mountModelCombobox(host, {
         + `<input class="field mcb-in" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-label="${esc(ariaLabel || tt('模型', 'Model'))}" placeholder="${esc(placeholder || tt('搜索或输入模型 ID…', 'Search or enter model ID…'))}" value="${esc(value)}">`
         + `<span class="mcb-acts">`
         + `<span class="spin mcb-spin" hidden aria-hidden="true"></span>`
-        + (onRefresh ? `<button type="button" class="mcb-ic" data-mcb-refresh title="${esc(tt('刷新模型列表', 'Refresh models'))}" aria-label="${esc(tt('刷新模型列表', 'Refresh models'))}">${icon('retry', 13)}</button>` : '')
+        + (onRefresh ? `<button type="button" class="mcb-ic" data-mcb-refresh data-tip="${esc(tt('刷新模型列表', 'Refresh models'))}" aria-label="${esc(tt('刷新模型列表', 'Refresh models'))}">${icon('retry', 13)}</button>` : '')
         + `<button type="button" class="mcb-ic" data-mcb-toggle tabindex="-1" aria-label="${esc(tt('展开模型列表', 'Toggle model list'))}">${icon('down', 12)}</button>`
         + `</span></div>`
     const wrap = host.querySelector('[data-mcb]')
@@ -608,7 +608,7 @@ export function mountModelCombobox(host, {
         if (onChange) onChange(input.value.trim(), items.find((m) => m.id === input.value.trim()) || null)
     })
     input.addEventListener('keydown', (e) => {
-        if (e.isComposing) return
+        if (isImeComposing(e)) return
         if (e.key === 'ArrowDown') {
             e.preventDefault()
             if (!popup) open()

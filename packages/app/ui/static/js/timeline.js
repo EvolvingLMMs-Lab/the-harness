@@ -855,8 +855,8 @@ function renderInspector(span, st) {
             <span class="tl-pill is-${esc(span.status || 'done')}">${esc(statusLabel)}</span>
             <span class="grow"></span>
             ${canJump ? `<button type="button" class="tl-btn" data-tl-jump="${esc(String(span.focusSeq))}" data-tl-step="${esc(span.stepKey || '')}">${icon('right', 12)}<span>${tt('定位', 'Jump')}</span></button>` : ''}
-            ${copyPayload ? `<button type="button" class="tl-ic-btn" data-tl-copy="1" title="${tt('复制', 'Copy')}">${icon('copy', 12)}</button>` : ''}
-            <button type="button" class="tl-ic-btn" data-tl-close-insp="1" title="${tt('关闭', 'Close')}">${icon('close', 12)}</button>
+            ${copyPayload ? `<button type="button" class="tl-ic-btn" data-tl-copy="1" data-tip="${tt('复制', 'Copy')}" aria-label="${tt('复制', 'Copy')}">${icon('copy', 12)}</button>` : ''}
+            <button type="button" class="tl-ic-btn" data-tl-close-insp="1" data-tip="${tt('关闭', 'Close')}" aria-label="${tt('关闭', 'Close')}">${icon('close', 12)}</button>
         </div>
         <div class="tl-insp-meta">${chips.filter(Boolean).map((c) => `<span>${esc(c)}</span>`).join('')}</div>
         <div class="tl-insp-tabs">
@@ -921,7 +921,7 @@ function renderPanelView(host, st) {
         <button type="button" class="tl-chip${st.errorsOnly ? ' on' : ''}${allStats.failedCount ? ' has-err' : ''}" data-tl-errors="1" aria-pressed="${st.errorsOnly}">
             <span>${tt('失败', 'Errors')}</span>${allStats.failedCount ? `<b>${allStats.failedCount}</b>` : ''}
         </button>
-        <button type="button" class="tl-chip" data-tl-order="1" aria-pressed="${st.turnOrder === 'asc'}" title="${st.turnOrder === 'desc' ? tt('最新轮次在前', 'Newest turn first') : tt('最早轮次在前', 'Oldest turn first')}">
+        <button type="button" class="tl-chip" data-tl-order="1" aria-pressed="${st.turnOrder === 'asc'}" data-tip="${st.turnOrder === 'desc' ? tt('最新轮次在前', 'Newest turn first') : tt('最早轮次在前', 'Oldest turn first')}">
             ${icon(st.turnOrder === 'desc' ? 'down' : 'up', 12)}<span>${st.turnOrder === 'desc' ? tt('最新', 'Newest') : tt('最早', 'Oldest')}</span>
         </button>
         ${st.zoom ? `<button type="button" class="tl-chip on" data-tl-reset-zoom="1">${tt('重置缩放', 'Reset zoom')}</button>` : ''}
@@ -1084,7 +1084,7 @@ function renderPanelView(host, st) {
                 ${renderRowMain(s)}
                 ${tok ? `<span class="tl-lrow-tok">${esc(tok)}</span>` : ''}
                 ${dur ? `<span class="tl-lrow-dur">${esc(dur)}</span>` : ''}
-                ${canJump ? `<button type="button" class="tl-lrow-jump" data-tl-jump="${esc(String(s.focusSeq))}" data-tl-step="${esc(s.stepKey || '')}" title="${tt('在对话中定位', 'Jump in chat')}">${icon('right', 11)}</button>` : ''}
+                ${canJump ? `<button type="button" class="tl-lrow-jump" data-tl-jump="${esc(String(s.focusSeq))}" data-tl-step="${esc(s.stepKey || '')}" data-tip="${tt('在对话中定位', 'Jump in chat')}" aria-label="${tt('在对话中定位', 'Jump in chat')}">${icon('right', 11)}</button>` : ''}
             </div>`
         }).join('')
         return `<div class="tl-tgroup${collapsed ? ' is-collapsed' : ''}">

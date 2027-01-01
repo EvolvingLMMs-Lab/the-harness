@@ -1778,7 +1778,7 @@ export async function openSshProject(app, { then, initialHost = '', initialPort 
 <div class="ssh-nav">
   <input class="field ssh-dir-input" data-ssh-dir spellcheck="false" value="${esc(initialPath || home)}" placeholder="/path/to/project">
   <button type="button" class="btn quiet" data-ssh-go>${tt('前往', 'Go')}</button>
-  <button type="button" class="btn quiet" data-ssh-hidden aria-pressed="false" title="${tt('显示隐藏目录', 'Show hidden folders')}">.*</button>
+  <button type="button" class="btn quiet" data-ssh-hidden aria-pressed="false" data-tip="${tt('显示隐藏目录', 'Show hidden folders')}">.*</button>
 </div>
 <div class="ssh-crumbs" data-ssh-crumbs></div>
 ${recent.length ? `<div class="ssh-recent" data-ssh-recent>${recent.map((p) => `<button type="button" class="ssh-crumb" data-jump="${esc(p)}" title="${esc(p)}">${esc(p.split('/').filter(Boolean).pop() || p)}</button>`).join('')}</div>` : ''}

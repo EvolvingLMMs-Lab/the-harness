@@ -4,7 +4,7 @@
 // system's picker takes the region. In a browser the screen is asked for here.
 // The picture stays on this computer until the owner copies it or puts it in a message.
 import { language, tt } from './i18n.js'
-import { el, toast } from './ui.js'
+import { el, toast, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { combo, mac } from './keys.js'
 
@@ -243,11 +243,11 @@ export function edit(picture, { windows = [], over, whole, insert, onSelect, onC
     const layer = el('div', 'cap', `<div class="cap-view"><canvas class="cap-marks" width="${width}" height="${height}"></canvas>
           <div class="cap-area">${HANDLES.map(h => `<i data-handle="${h}"></i>`).join('')}<output></output></div></div>
         <div class="cap-bar" role="toolbar" aria-label="${name}" hidden>
-          ${TOOLS.map(([id, glyph, zh, en]) => `<button type="button" data-tool="${id}" aria-pressed="false" aria-label="${tt(zh, en)}" title="${tt(zh, en)}">${icon(glyph)}</button>`).join('')}
+          ${TOOLS.map(([id, glyph, zh, en]) => `<button type="button" data-tool="${id}" aria-pressed="false" aria-label="${tt(zh, en)}" data-tip="${tt(zh, en)}">${icon(glyph)}</button>`).join('')}
           <span class="cap-colors">${COLORS.map(c => `<button type="button" data-color="${c}" aria-label="${c}" style="--c:${c}"></button>`).join('')}</span>
-          <button type="button" data-do="undo" aria-label="${tt('撤销', 'Undo')}" title="${tt('撤销', 'Undo')} · ${mac ? '⌘Z' : 'Ctrl+Z'}">${icon('rewind')}</button>
-          <button type="button" data-do="redo" aria-label="${tt('重做', 'Redo')}" title="${tt('重做', 'Redo')} · ${mac ? '⇧⌘Z' : 'Ctrl+Y'}">${icon('forward')}</button>
-          <button type="button" data-do="clear" aria-label="${tt('清空', 'Clear')}" title="${tt('清空标注', 'Clear annotations')}">${icon('clear')}</button>
+          <button type="button" data-do="undo" aria-label="${tt('撤销', 'Undo')}" data-tip="${tt('撤销', 'Undo')}" data-keys="${mac ? '⌘Z' : 'Ctrl+Z'}">${icon('rewind')}</button>
+          <button type="button" data-do="redo" aria-label="${tt('重做', 'Redo')}" data-tip="${tt('重做', 'Redo')}" data-keys="${mac ? '⇧⌘Z' : 'Ctrl+Y'}">${icon('forward')}</button>
+          <button type="button" data-do="clear" aria-label="${tt('清空', 'Clear')}" data-tip="${tt('清空标注', 'Clear annotations')}">${icon('clear')}</button>
           <span class="cap-gap"></span>
           <button type="button" class="btn quiet" data-do="cancel">${tt('取消', 'Cancel')}</button>
           <button type="button" class="btn${insert ? ' quiet' : ''}" data-do="copy">${tt('复制', 'Copy')}</button>
@@ -337,7 +337,7 @@ export function edit(picture, { windows = [], over, whole, insert, onSelect, onC
         }
         field.onkeydown = ev => {
             ev.stopPropagation()
-            if (ev.isComposing) return
+            if (isImeComposing(ev)) return
             if (ev.key === 'Enter') finish(true)
             if (ev.key === 'Escape') finish(false)
         }

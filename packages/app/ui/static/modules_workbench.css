@@ -93,7 +93,7 @@
     padding: 10px;
 }
 .mw-index button b, .mw-index small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mw-index button b { color: var(--ar-fg); font-weight: 550; font-size: var(--fs-13); }
+.mw-index button b { color: var(--ar-fg); font-weight: 600; font-size: var(--fs-13); }
 .mw-index small, .mw-detail small { color: var(--ar-dim); font-size: var(--fs-12); margin-top: 3px; }
 .mw-workbench .mw-index button[aria-current=true] { background: var(--mw-accent); color: var(--ar-accent); }
 .mw-index .is-changed::before { content: ''; position: absolute; left: 0; height: 22px; width: 2.5px; border-radius: var(--r-hair); background: var(--ar-accent); }
@@ -186,11 +186,13 @@
 .mw-param-reset { padding: 4px 6px; }
 .mw-detail button[role=switch] i {
     width: 30px; height: 18px; display: block; border-radius: var(--r-md);
-    padding: 3px; background: var(--ar-line);
+    padding: 3px; background: var(--ar-line); transition: background-color var(--t-pop) var(--ease);
 }
-.mw-detail button[role=switch] i::before { content: ''; display: block; height: 12px; width: 12px; background: var(--ar-bg); border-radius: 50%; }
+.mw-detail button[role=switch] i::before { content: ''; display: block; height: 12px; width: 12px; background: var(--ar-bg); border-radius: 50%; transition: transform var(--t-pop) var(--ease), width var(--t-press) var(--ease); }
 .mw-detail button[aria-checked=true] i { background: var(--ar-accent); }
-.mw-detail button[aria-checked=true] i::before { transform: translateX(12px); }
+.mw-detail button[aria-checked=true] i::before { transform: translateX(12px); background: var(--on-accent); }
+.mw-detail button[role=switch]:not(:disabled):active i::before { width: 14px; }
+.mw-detail button[role=switch][aria-checked=true]:not(:disabled):active i::before { transform: translateX(10px); }
 .mw-empty { display: grid; justify-items: center; text-align: center; color: var(--ar-muted); gap: 8px; padding: 10vh 0; }
 @container (max-width: 760px) {
     .mw-workbench .mw-topbar { gap: 4px; padding-inline: 10px; }

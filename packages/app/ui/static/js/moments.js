@@ -8,7 +8,7 @@ import { previewQuery, sourceLabel } from './shared_preview_logic.js'
 import { openAttachmentPreview } from './attachments.js'
 import { tt, esc, when } from './i18n.js'
 import { icon } from './icons.js'
-import { confirm, copy, copyImage, ic, menu, menuOpen, said } from './ui.js'
+import { confirm, copy, copyImage, ic, menu, menuOpen, said, isImeComposing } from './ui.js'
 import { isStarted as keysStarted } from './keys.js'
 import {
     MAX_MOMENT_IMAGE_BYTES, buildMomentContextMenuSpec, computeMomentsBadgeCount,
@@ -89,7 +89,27 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     let connected = false, pending = false
     let pendingFile = null, pendingFileName = '', previewUrl = '', uploadedMedia = null, dragDepth = 0
     let cursor = null, hasMore = false, pageVersion = 0, fetching = false
-    let sseTimer = null, disposed = false
+    let sseTimer = null, skelTimer = null, disposed = false
+    const clearSkeleton = () => {
+        if (skelTimer) {
+            clearTimeout(skelTimer)
+            skelTimer = null
+        }
+        const sk = feed.querySelector('.mom-skeleton')
+        if (sk) sk.remove()
+    }
+    const scheduleSkeleton = () => {
+        if (connected || posts.length || skelTimer) return
+        skelTimer = setTimeout(() => {
+            skelTimer = null
+            if (disposed || connected || posts.length) return
+            if (feed.querySelector('.mom-post, .mom-skeleton')) return
+            feed.innerHTML = `<div class="mom-skeleton" role="status" aria-label="${esc(tt('正在加载…', 'Loading…'))}">`
+                + `<div class="mom-skel-post"><span class="mom-skel-av"></span><div class="mom-skel-body"><span class="mom-skel-line w-sm"></span><span class="mom-skel-line w-lg"></span><span class="mom-skel-line w-md"></span></div></div>`
+                + `<div class="mom-skel-post"><span class="mom-skel-av"></span><div class="mom-skel-body"><span class="mom-skel-line w-sm"></span><span class="mom-skel-line w-lg"></span><span class="mom-skel-line w-md"></span></div></div>`
+                + `</div>`
+        }, 150)
+    }
 
     const myId = () => String(app.me?.participant_id || '').trim()
     const isMine = id => isOwner(id, myId())
@@ -228,7 +248,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     }
     compose.oninput = syncComposer
     compose.onkeydown = e => {
-        if (e.isComposing || editor.hidden) return
+        if (isImeComposing(e) || editor.hidden) return
         if (e.key === 'Escape') {
             if (menuOpen() || keysStarted()) return
             e.preventDefault()
@@ -393,33 +413,98 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
                 ${card || (source ? '<small class="mom-source">' + esc(tt('来源 · ', 'Source · ') + source) + '</small>' : '')}
                 ${mediaHtml}
                 <div class="mom-actions">
-                    <button type="button" data-heart aria-pressed="${liked}" aria-label="${esc(tt('点赞', 'Like'))}" title="${esc(people)}">${heart}${likes.length || ''}</button>
-                    <button type="button" data-reply aria-label="${esc(tt('回复', 'Reply'))}">${icon('chat', 16)}${comments.length || ''}</button>
+                    <button type="button" data-heart aria-pressed="${liked}" aria-label="${esc(tt('点赞', 'Like'))}" data-tip="${esc(people || tt('点赞', 'Like'))}">${heart}${likes.length || ''}</button>
+                    <button type="button" data-reply aria-label="${esc(tt('回复', 'Reply'))}" data-tip="${esc(tt('回复', 'Reply'))}">${icon('chat', 16)}${comments.length || ''}</button>
                     ${openDirect && !isMine(author(p)) ? '<button type="button" data-direct>' + esc(tt('私聊', 'Message')) + '</button>' : ''}
-                    ${isMine(author(p)) ? `<button type="button" data-delete aria-label="${esc(tt('删除动态', 'Delete moment'))}">${icon('trash', 15)}</button>` : ''}
+                    ${isMine(author(p)) ? `<button type="button" data-delete aria-label="${esc(tt('删除动态', 'Delete moment'))}" data-tip="${esc(tt('删除动态', 'Delete moment'))}">${icon('trash', 15)}</button>` : ''}
                 </div>
                 ${lines ? `<div class="mom-reply-well">${lines}</div>` : ''}
             </div>
         </article>`
     }
 
+    function parsePostNode(html) {
+        if (typeof document.createElement === 'function') {
+            const tpl = document.createElement('template')
+            if ('content' in tpl && tpl.content) {
+                tpl.innerHTML = html
+                if (tpl.content.firstElementChild) return tpl.content.firstElementChild
+            }
+        }
+        const wrap = document.createElement('div')
+        wrap.innerHTML = html
+        return wrap.firstElementChild
+    }
+
     function drawFeed() {
         const visible = filterMomentsByAuthor(posts, active).slice(0, limit)
         const previous = find('.mom-reply')
         const focus = previous?.contains(document.activeElement)
-        feed.innerHTML = visible.map(renderPost).join('')
-        if (!visible.length && connected) {
-            feed.innerHTML = '<div class="mom-empty">' + esc(tt('空', 'Empty')) + '</div>'
+        if (connected || visible.length) clearSkeleton()
+
+        // Remove non-post sentinel elements before keyed reconciliation.
+        for (const el of Array.from(feed.children)) {
+            if (!el.dataset?.moment) el.remove()
         }
-        if (hasMore && cursor) feed.insertAdjacentHTML('beforeend', '<button type="button" class="mom-more">' + esc(tt('加载更多', 'Load more')) + '</button>')
+
+        if (!visible.length) {
+            for (const el of Array.from(feed.children)) el.remove()
+            if (connected) {
+                const emptyText = active
+                    ? tt('暂无该伙伴的动态', 'No moments yet')
+                    : tt('暂无动态', 'No moments yet')
+                const emptyNode = document.createElement('div')
+                emptyNode.className = 'mom-empty'
+                emptyNode.textContent = emptyText
+                feed.append(emptyNode)
+            }
+            if (previous) { previous.remove(); reply = null }
+            return
+        }
+
+        // Keyed DOM reconcile: reuse untouched <article data-moment="..."> nodes & <img> instances in place.
+        const existing = new Map()
+        for (const el of Array.from(feed.children)) {
+            if (el.dataset?.moment) existing.set(el.dataset.moment, el)
+        }
+        let cursorNode = feed.firstElementChild
+        for (const post of visible) {
+            const id = String(post.id)
+            const html = renderPost(post)
+            let node = existing.get(id)
+            if (!node || node._momMarkup !== html) {
+                const next = parsePostNode(html)
+                if (next) {
+                    next._momMarkup = html
+                    if (node) {
+                        if (cursorNode === node) cursorNode = next
+                        node.replaceWith(next)
+                    }
+                    node = next
+                }
+            }
+            existing.delete(id)
+            if (node && node !== cursorNode) feed.insertBefore(node, cursorNode)
+            if (node) cursorNode = node.nextElementSibling
+        }
+        for (const stale of existing.values()) stale.remove()
+
+        if (hasMore && cursor) {
+            const moreBtn = document.createElement('button')
+            moreBtn.type = 'button'
+            moreBtn.className = 'mom-more'
+            moreBtn.textContent = tt('加载更多', 'Load more')
+            feed.append(moreBtn)
+        }
         if (reply && previous) {
-            const row = Array.from(feed.children).find(el => el.dataset.moment === reply.post)
+            const row = Array.from(feed.children).find(el => el.dataset?.moment === reply.post)
             if (row) {
                 for (const extra of host.querySelectorAll('.mom-reply')) {
                     if (extra !== previous) extra.remove()
                 }
-                row.querySelector('.mom-content').append(previous)
-                if (focus) previous.querySelector('input').focus({ preventScroll: true })
+                const contentEl = row.querySelector('.mom-content')
+                if (contentEl && previous.parentNode !== contentEl) contentEl.append(previous)
+                if (focus) previous.querySelector('input')?.focus({ preventScroll: true })
             } else {
                 previous.remove()
                 reply = null
@@ -469,6 +554,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
 
     let lastReceipt = ''
     function accept(result, unavailable) {
+        clearSkeleton()
         // Leave a focused reply and any pending IME composition untouched on identical polls.
         const receipt = result && JSON.stringify([
             result.posts,
@@ -536,6 +622,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     }, accept, { myId })
 
     function refresh() {
+        scheduleSkeleton()
         return read()
     }
     async function nextPage() {
@@ -630,7 +717,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             send.disabled = !field.value.trim()
         }
         field.onkeydown = e => {
-            if (e.isComposing) return
+            if (isImeComposing(e)) return
             if (e.key === 'Escape') {
                 if (menuOpen() || keysStarted()) return
                 e.preventDefault()
@@ -640,19 +727,92 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         }
         form.onsubmit = async e => {
             e.preventDefault()
-            if (send.disabled || !field.value.trim()) return
-            const payload = { moment_id: post.id, text: field.value.trim() }
+            const draftText = field.value.trim()
+            if (send.disabled || !draftText) return
+            const payload = { moment_id: post.id, text: draftText }
             if (comment) payload.reply_to = comment.id
-            field.disabled = send.disabled = true
-            if (await write('comment', payload)) {
-                if (replyDrafts.get(key) === field.value) replyDrafts.delete(key)
-                if (form.isConnected) { reply = null; form.remove() }
-            } else {
-                field.disabled = send.disabled = false
-                field.focus()
+            const optimisticId = `optimistic:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`
+            const optimisticComment = {
+                id: optimisticId,
+                author_id: myId() || 'owner',
+                author_name: participantName(myId()),
+                text: draftText,
+                ...(comment ? { reply_to: comment.id, reply_to_name: name(comment) } : {}),
+            }
+            const prevComments = list(post.comments)
+            post.comments = [...prevComments, optimisticComment]
+            lastReceipt = ''
+            if (replyDrafts.get(key) === field.value) replyDrafts.delete(key)
+            field.value = ''
+            if (form.isConnected) { reply = null; form.remove() }
+            drawFeed()
+            try {
+                const receipt = await act('comment', payload, JSON.stringify(['comment', post.id]))
+                if (receipt && receipt.ok !== false && receipt.data?.ok !== false) {
+                    const serverComment = receipt.data?.comment
+                    if (serverComment && serverComment.id) {
+                        post.comments = list(post.comments).map(c => (c.id === optimisticId ? serverComment : c))
+                        lastReceipt = ''
+                        drawFeed()
+                    } else {
+                        await refresh()
+                    }
+                    return
+                }
+                throw new Error(receipt?.error || tt('评论失败，请重试', 'Comment failed. Please retry.'))
+            } catch (err) {
+                post.comments = list(post.comments).filter(c => c.id !== optimisticId)
+                lastReceipt = ''
+                replyDrafts.set(key, draftText)
+                drawFeed()
+                const freshRow = Array.from(feed.children).find(el => el.dataset?.moment === post.id)
+                if (freshRow) startReply(freshRow, post, comment)
+                said({ error: err?.message }, tt('操作失败，请重试', 'Operation failed. Please retry.'))
             }
         }
         field.focus()
+    }
+    async function optimisticLike(row, post, hit) {
+        const nextLiked = hit.getAttribute('aria-pressed') !== 'true'
+        const prevLikes = [...list(post.likes)]
+        const prevLikedByMe = post.liked_by_me
+        const prevLikedByViewer = post.liked_by_viewer
+        const me = myId() || 'owner'
+        const filtered = prevLikes.filter(x => !isMine(x.id || x.author_id || x))
+        const nextLikes = nextLiked
+            ? [...filtered, { id: me, name: participantName(me) }]
+            : filtered
+        post.likes = nextLikes
+        post.liked_by_me = nextLiked
+        post.liked_by_viewer = nextLiked
+        lastReceipt = ''
+        // Update the heart button in-place so the post's own <img> stays untouched and heart bounce plays cleanly.
+        const people = nextLikes.map(x => name({ author_id: x.id || x.author_id || x, author_name: x.name })).join(', ')
+        hit.setAttribute('aria-pressed', String(nextLiked))
+        hit.dataset.tip = people || tt('点赞', 'Like')
+        hit.innerHTML = heart + (nextLikes.length || '')
+        if (row) row._momMarkup = renderPost(post)
+        if (nextLiked && hit.classList) {
+            hit.classList.remove('is-pop')
+            void hit.offsetWidth
+            hit.classList.add('is-pop')
+            setTimeout(() => hit.classList.remove('is-pop'), 260)
+        }
+        try {
+            const receipt = await act('like', { moment_id: post.id, liked: nextLiked }, JSON.stringify(['like', post.id]))
+            if (receipt && receipt.ok !== false && receipt.data?.ok !== false) {
+                return
+            }
+            if (receipt === null) return
+            throw new Error(receipt?.error || tt('点赞失败，请重试', 'Like failed. Please retry.'))
+        } catch (err) {
+            post.likes = prevLikes
+            post.liked_by_me = prevLikedByMe
+            post.liked_by_viewer = prevLikedByViewer
+            lastReceipt = ''
+            drawFeed()
+            said({ error: err?.message }, tt('操作失败，请重试', 'Operation failed. Please retry.'))
+        }
     }
     const postIn = row => row && posts.find(p => p.id === row.dataset.moment)
     const commentIn = (post, target) => list(post.comments).find(c => c.id === target.closest('[data-response]')?.dataset.response)
@@ -680,7 +840,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         if (hit.matches('.shared-card')) return showSharedPreview('moment', post)
         if (hit.hasAttribute('data-direct')) return direct(post)
         if (hit.hasAttribute('data-delete')) return deleteOwn(post, list(post.comments).find(c => c.id === hit.dataset.delete))
-        if (hit.hasAttribute('data-heart')) write('like', { moment_id: post.id, liked: hit.getAttribute('aria-pressed') !== 'true' })
+        if (hit.hasAttribute('data-heart')) return optimisticLike(row, post, hit)
         if (hit.hasAttribute('data-reply') || hit.hasAttribute('data-response')) startReply(row, post, commentIn(post, hit))
         if (hit.matches('.mom-image, .mom-sticker')) preview(post)
     }
@@ -779,6 +939,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             disposed = true
             clearTimeout(sseTimer)
             sseTimer = null
+            clearSkeleton()
             revokePreviewUrl()
         },
     }

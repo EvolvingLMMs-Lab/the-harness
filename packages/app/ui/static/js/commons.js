@@ -1112,7 +1112,7 @@ function bindRoomsKeyboard(root, app) {
     roomsEl._kbBound = true
     roomsEl.addEventListener('keydown', (e) => {
         const row = e.target && e.target.closest && e.target.closest('.cm-room-row')
-        if (!row || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
+        if (!row || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return
         const rid = row.dataset.room
         if (!rid) return
         const rows = [...roomsEl.querySelectorAll('.cm-room-row')]

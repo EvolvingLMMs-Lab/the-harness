@@ -186,15 +186,13 @@ test('App README lists the current settings page titles and Commons tabs', async
     }
 })
 
-test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior Tree, and Settings', () => {
+test('palette.buildViewCommands covers Calendar, Behavior Tree, and Settings with zero legacy Commons entries', () => {
     assert.equal(typeof palette.buildViewCommands, 'function', 'palette.js must export buildViewCommands')
     const calls = []
     const cmds = palette.buildViewCommands({
         tt: (_zh, en) => en,
         go: 'Go to',
-        commonsTabs: commons.TABS,
         openCalendar: () => calls.push(['calendar']),
-        openCommons: (tab) => calls.push(['commons', tab]),
         openTree: () => calls.push(['tree']),
         openSettings: () => calls.push(['settings']),
         settingsKeys: '⌘,',
@@ -202,35 +200,27 @@ test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior 
 
     const byTitle = new Map(cmds.map((c) => [c.title, c]))
     assert.ok(byTitle.has('Calendar'))
-    assert.ok(byTitle.has('Commons'))
-    assert.ok(byTitle.has('Commons › Showcase'))
-    assert.ok(byTitle.has('Commons › Feeds'))
+    assert.equal(byTitle.has('Commons'), false)
+    assert.equal(byTitle.has('Commons › Showcase'), false)
+    assert.equal(byTitle.has('Commons › Feeds'), false)
     assert.ok(byTitle.has('Behavior Tree'))
     assert.equal(byTitle.has('Customizations'), false)
     assert.ok(byTitle.has('Settings'))
     assert.equal(byTitle.get('Settings').keys, '⌘,')
 
-    byTitle.get('Commons').run()
-    byTitle.get('Commons › Showcase').run()
-    byTitle.get('Commons › Feeds').run()
+    byTitle.get('Calendar').run()
     byTitle.get('Behavior Tree').run()
     byTitle.get('Settings').run()
     assert.deepEqual(calls, [
-        ['commons', 'commons'],
-        ['commons', 'showcase'],
-        ['commons', 'feeds'],
+        ['calendar'],
         ['tree'],
         ['settings'],
     ])
 
     // Live palette filtering across English & Chinese keywords
     for (const [query, expectedTitle] of [
-        ['commons', 'Commons'],
-        ['公共空间', 'Commons'],
-        ['showcase', 'Commons › Showcase'],
-        ['作品橱窗', 'Commons › Showcase'],
-        ['feeds', 'Commons › Feeds'],
-        ['世界订阅', 'Commons › Feeds'],
+        ['calendar', 'Calendar'],
+        ['日历', 'Calendar'],
         ['行为树', 'Behavior Tree'],
         ['tree', 'Behavior Tree'],
     ]) {
@@ -245,9 +235,19 @@ test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior 
         palette.closePalette()
     }
 
+    // Legacy Commons queries yield zero matches and show friendly empty copy
+    palette.openPalette(cmds)
+    const layer = appBody.children.find((c) => c.className === 'pal-layer')
+    const inp = layer.querySelector('input')
+    const list = layer.querySelector('.pal-list')
+    inp.value = '公共空间'
+    inp.dispatch('input', {})
+    assert.match(list.innerHTML, /No matching results|无匹配结果/)
+    palette.closePalette()
+
     const appSrc = read('js/app.js')
     assert.match(appSrc, /buildViewCommands\(/, 'app.js commands() must consume palette.buildViewCommands()')
-    assert.match(appSrc, /commonsTabs:\s*commons\.TABS/, 'app.js must pass commons.TABS into buildViewCommands')
+    assert.doesNotMatch(appSrc, /commonsTabs:\s*commons\.TABS/, 'app.js must not leak legacy commons.TABS into buildViewCommands')
     assert.match(appSrc, /openTree:/, 'app.js must pass openTree into buildViewCommands')
 })
 

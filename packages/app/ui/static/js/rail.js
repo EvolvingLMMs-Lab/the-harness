@@ -1,7 +1,7 @@
 import { agent, approvals as fetchApprovals, decideApproval as sendApprovalDecision, updateMe as sendUpdateMe } from './api.js'
 import { tt, esc } from './i18n.js'
 import { keysOf, run, isStarted as keysStarted } from './keys.js'
-import { menu, menuOpen, dialogOpen, said, setNotificationMuted } from './ui.js'
+import { menu, menuOpen, dialogOpen, said, setNotificationMuted, dismissWithExit } from './ui.js'
 import { paletteOpen } from './palette.js'
 import * as update from './update.js'
 import { SHELL_PAGES } from './shell_logic.js'
@@ -252,12 +252,13 @@ export function mountRail(app, body, go, openWork, deps = {}) {
     function close(refocus = false, { force = false } = {}) {
         if (!panel) return false
         if (!force && (isPaletteOpen() || isDialogOpen())) return false
+        const closingPanel = panel
         listener?.abort()
         listener = null
-        panel.remove()
         panel = null
         staleA1.clear()
         trigger.setAttribute('aria-expanded', 'false')
+        dismissWithExit(closingPanel, () => closingPanel.remove(), 100)
         if (refocus && trigger && (typeof document.contains !== 'function' || document.contains(trigger))) trigger.focus()
         return true
     }
