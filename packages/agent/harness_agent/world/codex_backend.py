@@ -112,13 +112,37 @@ Standard world object programs:
   - `删记录`: {"key"}
 - `/Agent/行为树`:
   - `读树`: {}
-  - `添加节点`: {"name", "parent", "when", "do", "order" (optional), "about" (optional)}
-  - `修改节点`: {"name", "when" (optional), "do" (optional), "about" (optional)}
-  - `包裹节点`: {"target", "wrapper_name", "kind" (optional), "when" (optional), "about" (optional)}
+  - `查节点`: {"name"}
+  - `添加节点`: {"name", "parent", "when", "do" (optional for composites), "kind" (optional: "leaf"|"selector"|"sequence"|"parallel"), "selection" (optional: "ordered"|"modulated"), "before" (optional), "after" (optional), "order" (optional), "tags" (optional), "decorator" (optional), "about" (optional)}
+  - `修改节点`: {"name", "when" (optional), "do" (optional), "about" (optional), "kind" (optional), "selection" (optional), "tags" (optional), "decorator" (optional)}
+  - `包裹节点`: {"target", "wrapper_name", "kind" (optional), "selection" (optional), "when" (optional), "about" (optional)}
+  - `移动节点`: {"name", "parent", "before" (optional), "after" (optional), "order" (optional)}
   - `启停节点`: {"name", "enabled"}
   - `移除节点`: {"name"}
   - `版本日志`: {"limit" (optional)}
-  (v2 leaf `do` supports only one of: {"wake": true}, {"inject": {...}}, {"skill": "/Path:program", "args": {...}}, {"remind": {"path": "/App/...", "program": "...", "args": {...}}}, {"stop": {...}}, {"nothing": true}.)
+  - `版本状态`: {}
+  - `回滚提交`: {"commit_ref"}
+  - `重置版本`: {"ref"}
+
+Behavior tree specification reference:
+- `when` predicate syntax:
+  - {"always": true}
+  - {"all": [<cond>, ...]}, {"any": [<cond>, ...]}, {"not": <cond>}
+  - {"fact": "<dotted.path>", "<op>": <value>} where `<op>` is one of: `is`, `not_is`, `in`, `not_in`, `has`, `contains`, `matches`, `below`, `lte`, `above`, `gte`, `exists`
+- Blackboard fact paths:
+  - `trigger.kind` ("local_field_changed" or "dynamics_flip"), `trigger.changed_paths`
+  - `local_field.changed_paths`, `local_field.unread_paths`, `local_field.active_paths`, `local_field.alert_paths`, `local_field.paths`, `local_field.by_path.<path>.state`, `local_field.by_path.<path>.summary.<key>`
+  - `agent_state.skill_results.<node_name>.result` (populated in the current tick when a `skill` leaf runs; an `inject` leaf can include it via `"bb_keys": ["agent_state.skill_results.<node_name>"]`)
+  - `dynamics.nodes.<node_name>.gate_open`, `dynamics.nodes.<node_name>.refractory_ok`, `dynamics.nodes.<node_name>.gate_drive`
+  - `oracle.configured`, `quota.available`
+- `dynamics_flip`: a scheduled host clock wake fired when a proactive branch's continuous dynamics gate opens and its refractory period completes.
+- v2 leaf `do` formats (exactly one per leaf; `stop` may optionally pair with `remind`):
+  - {"wake": true} or {"wake": {"estimated_cost": <number>}}
+  - {"inject": {"key": "<slice_key>", "bb_keys": [...], "memory_keys": [...], "object_paths": [...], "text": "..."}}
+  - {"skill": "/Path:program", "args": {...}} or {"skill": {"path": "/Path", "program": "...", "args": {...}}}
+  - {"remind": {"path": "/App/...", "program": "...", "args": {...}}}
+  - {"stop": true} or {"stop": {"target": "<node>"}} or {"stop": {"path": "/Path", "program": "...", "args": {...}}}
+  - {"nothing": true}
 """
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -272,7 +296,7 @@ class CodexSubscriptionBackend:
     def build_command(
         self,
         *,
-        schema_path: Path,
+        schema_path: Path | None,
         output_path: Path,
         workdir: Path,
     ) -> list[str]:
@@ -284,13 +308,17 @@ class CodexSubscriptionBackend:
             "--skip-git-repo-check",
             "--sandbox",
             "read-only",
-            "--output-schema",
-            str(schema_path),
-            "-o",
-            str(output_path),
-            "-C",
-            str(workdir),
         ]
+        if schema_path is not None:
+            cmd.extend(["--output-schema", str(schema_path)])
+        cmd.extend(
+            [
+                "-o",
+                str(output_path),
+                "-C",
+                str(workdir),
+            ]
+        )
         if self._model:
             cmd.extend(["-m", self._model])
         if self._reasoning_effort:
@@ -327,8 +355,26 @@ class CodexSubscriptionBackend:
         )
         tree = ProcessTree(proc, own_process_group=True)
 
+        prompt_bytes = prompt_text.encode("utf-8")
         stdout_chunks: list[bytes] = []
         stderr_chunks: list[bytes] = []
+
+        def _feed_stdin(pipe: Any, data: bytes) -> None:
+            if pipe is None:
+                return
+            try:
+                view = memoryview(data)
+                chunk_size = 4096
+                for offset in range(0, len(view), chunk_size):
+                    pipe.write(view[offset : offset + chunk_size])
+                pipe.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
         def _drain(pipe: Any, sink: list[bytes]) -> None:
             try:
@@ -337,24 +383,14 @@ class CodexSubscriptionBackend:
             except Exception:
                 pass
 
+        t_in = threading.Thread(target=_feed_stdin, args=(proc.stdin, prompt_bytes), daemon=True)
         t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks), daemon=True)
         t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks), daemon=True)
+        t_in.start()
         t_out.start()
         t_err.start()
 
         try:
-            if proc.stdin is not None:
-                try:
-                    proc.stdin.write(prompt_text.encode("utf-8"))
-                    proc.stdin.flush()
-                except BrokenPipeError:
-                    pass
-                finally:
-                    try:
-                        proc.stdin.close()
-                    except OSError:
-                        pass
-
             deadline = time.monotonic() + timeout_seconds
             while proc.poll() is None:
                 if cancellation is not None and cancellation.event.is_set():
@@ -365,6 +401,7 @@ class CodexSubscriptionBackend:
                     raise ModelError(f"Codex model execution timed out after {timeout_seconds:g}s")
                 time.sleep(0.05)
 
+            t_in.join(timeout=2.0)
             t_out.join(timeout=5.0)
             t_err.join(timeout=5.0)
             if cancellation is not None and cancellation.event.is_set():
@@ -382,6 +419,7 @@ class CodexSubscriptionBackend:
                     tree.terminate(force=True)
             finally:
                 tree.close()
+                t_in.join(timeout=1.0)
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     if stream is not None:
                         try:
@@ -398,18 +436,30 @@ class CodexSubscriptionBackend:
         if cancellation is not None:
             cancellation.check()
 
-        prompt_text = format_neutral_prompt(context)
+        blank_mode = isinstance(context, Mapping) and context.get("mode") == "blank_json"
+        if blank_mode:
+            sys_text = str(context.get("system") or "").strip()
+            usr_text = str(context.get("prompt") or "").strip()
+            prompt_text = f"{sys_text}\n\n{usr_text}\n" if sys_text else f"{usr_text}\n"
+            custom_schema = context.get("output_schema")
+            schema_obj: Mapping[str, Any] | None = custom_schema if isinstance(custom_schema, Mapping) else None
+        else:
+            prompt_text = format_neutral_prompt(context)
+            schema_obj = WORLD_CALL_OUTPUT_SCHEMA
+
         t0 = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="harness_codex_exec_") as td:
             tmp = Path(td)
             workdir = tmp / "empty_cwd"
             workdir.mkdir(parents=True, exist_ok=True)
-            schema_path = tmp / "output_schema.json"
             output_path = tmp / "last_message.json"
-            schema_path.write_text(
-                json.dumps(WORLD_CALL_OUTPUT_SCHEMA, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            schema_path: Path | None = None
+            if schema_obj is not None:
+                schema_path = tmp / "output_schema.json"
+                schema_path.write_text(
+                    json.dumps(dict(schema_obj), ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
             cmd = self.build_command(
                 schema_path=schema_path,
                 output_path=output_path,
@@ -433,6 +483,18 @@ class CodexSubscriptionBackend:
             raise ModelError(f"codex exec failed with exit code {rc}: {err_excerpt}")
 
         payload_text = file_text.strip() or stdout_text.strip()
+        if blank_mode:
+            return ModelOutput(
+                text=payload_text,
+                calls=(),
+                usage=_normalize_usage({"calls": 1.0}),
+                metadata={
+                    "backend": "codex_subscription",
+                    "mode": "blank_json",
+                    "seconds": elapsed,
+                    "model": self._model,
+                },
+            )
         return parse_structured_model_response(
             payload_text,
             backend_name="codex_subscription",
@@ -461,19 +523,28 @@ class StructuredChatModelBackend:
     ) -> ModelOutput:
         if cancellation is not None:
             cancellation.check()
-        try:
-            serialized = json.dumps(context, ensure_ascii=False, indent=2, default=str)
-        except Exception:
-            serialized = str(context)
+
+        blank_mode = isinstance(context, Mapping) and context.get("mode") == "blank_json"
+        if blank_mode:
+            system_prompt = str(context.get("system") or "")
+            user_text = str(context.get("prompt") or "")
+        else:
+            system_prompt = NEUTRAL_PROTOCOL_PROMPT
+            try:
+                serialized = json.dumps(context, ensure_ascii=False, indent=2, default=str)
+            except Exception:
+                serialized = str(context)
+            user_text = f"Current wake context slot (JSON):\n{serialized}"
+
         messages = [
             {
                 "role": "user",
-                "content": [{"type": "input_text", "text": f"Current wake context slot (JSON):\n{serialized}"}],
+                "content": [{"type": "input_text", "text": user_text}],
             }
         ]
         try:
             reply = self._chat_model.complete(
-                NEUTRAL_PROTOCOL_PROMPT,
+                system_prompt,
                 messages,
                 cancellation=cancellation,
             )
@@ -487,6 +558,15 @@ class StructuredChatModelBackend:
         seconds = getattr(reply, "seconds", None)
         if isinstance(seconds, (int, float)):
             extra_meta["seconds"] = float(seconds)
+        if blank_mode:
+            extra_meta["backend"] = self._model_label
+            extra_meta["mode"] = "blank_json"
+            return ModelOutput(
+                text=str(getattr(reply, "text", "") or ""),
+                calls=(),
+                usage=_normalize_usage(getattr(reply, "usage", None)),
+                metadata=extra_meta,
+            )
         return parse_structured_model_response(
             str(getattr(reply, "text", "") or ""),
             backend_name=self._model_label,
