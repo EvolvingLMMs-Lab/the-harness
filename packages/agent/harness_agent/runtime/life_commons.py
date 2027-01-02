@@ -2967,8 +2967,8 @@ class _LifeCommonsMixin:
         return {"error": f"unknown feeds op {op!r} (expected list, subscribe, unsubscribe, read, read_article, poll)"}
 
     def showcase_action(self, chat, request) -> dict:
-        """Manage passive private-space Showcase works (never spams chat):
-        op='list' | 'publish' | 'read' | 'remove'."""
+        """Manage passive Showcase works (bridged to `platform.showcase` when mounted):
+        op='list' | 'publish' | 'read' | 'remove' | 'comment'."""
         denied = self._deny_if_worker(chat, "showcase")
         if denied is not None:
             return denied
@@ -2978,7 +2978,13 @@ class _LifeCommonsMixin:
         if denied_maint is not None:
             return denied_maint
         if op == "list":
-            return {"items": self.showcase_store.list()}
+            author_id = str(req.get("author_id") or "").strip() or None
+            kind = str(req.get("kind") or "all").strip().lower() or "all"
+            tag = str(req.get("tag") or "").strip() or None
+            try:
+                return {"items": self.showcase_store.list(author_id=author_id, kind=kind, tag=tag)}
+            except ValueError as err:
+                return {"error": str(err)}
         if op == "read":
             try:
                 return {"item": self.showcase_store.read_item(str(req.get("id") or ""))}
@@ -2986,6 +2992,17 @@ class _LifeCommonsMixin:
                 return {"error": str(err)}
         if self.levels.get(chat) == "other":
             return {"error": "other participants cannot publish to or modify your showcase"}
+        if op == "comment":
+            try:
+                res = self.showcase_store.add_comment(
+                    str(req.get("id") or ""),
+                    str(req.get("text") or ""),
+                    reply_to=req.get("reply_to"),
+                )
+            except ValueError as err:
+                return {"error": str(err)}
+            self.chats.record(chat, "showcase", quiet=True, op="comment", id=str(req.get("id") or ""))
+            return res
         if op == "publish":
             try:
                 item = self.showcase_store.publish(
@@ -3008,7 +3025,7 @@ class _LifeCommonsMixin:
                 return {"error": str(err)}
             self.chats.record(chat, "showcase", quiet=True, op="remove", id=res["removed"])
             return {"ok": True, **res}
-        return {"error": f"unknown showcase op {op!r} (expected list, publish, read, remove)"}
+        return {"error": f"unknown showcase op {op!r} (expected list, publish, read, remove, comment)"}
 
     _DEPARTURE_AWAY_PRESENCE = "外出中"
 

@@ -9,7 +9,7 @@ import re
 import secrets
 import threading
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem, authority as safety
 from harness_agent.memory.state import save
@@ -2837,8 +2837,98 @@ class _LifeChatsMixin:
             raise ValueError(f"{verb}: file exceeds maximum size of {max_bytes} bytes")
         return resolved
 
+    def _platform_tasks_service(self):
+        plat = getattr(self, "platform", None)
+        if plat is None:
+            return None
+        return getattr(plat, "tasks", None)
+
+    def _platform_principal(self):
+        from harness.sdk import DEFAULT_PARTICIPANT_PERMISSIONS, Principal
+
+        pid = str(getattr(self.identity, "id", "") or "agent").strip() or "agent"
+        display_name = str(getattr(self.identity, "name", "") or pid).strip() or pid
+        plat = getattr(self, "platform", None)
+        auth = getattr(plat, "auth", None) if plat is not None else None
+        if auth is not None:
+            try:
+                row = auth.get_participant(pid)
+                if row is not None and isinstance(row.get("permissions"), (list, tuple, set, frozenset)):
+                    return Principal(
+                        participant_id=pid,
+                        display_name=str(row.get("display_name") or display_name),
+                        permissions=frozenset(row["permissions"]),
+                        token_id="agent-runtime",
+                    )
+            except Exception:
+                pass
+        return Principal(
+            participant_id=pid,
+            display_name=display_name,
+            permissions=frozenset(DEFAULT_PARTICIPANT_PERMISSIONS),
+            token_id="agent-runtime",
+        )
+
+    @staticmethod
+    def _map_state_to_board_status(raw_status: Any = None, raw_state: Any = None) -> str | None:
+        if raw_status is not None and str(raw_status).strip():
+            return str(raw_status).strip().lower()
+        if raw_state is not None and str(raw_state).strip():
+            st = str(raw_state).strip().lower()
+            return {
+                "queued": "open",
+                "open": "open",
+                "running": "claimed",
+                "blocked": "claimed",
+                "claimed": "claimed",
+                "completed": "completed",
+                "cancelled": "cancelled",
+                "failed": "cancelled",
+            }.get(st, st)
+        return None
+
+    def _build_platform_task_patch(self, req: dict) -> dict:
+        patch: dict = {}
+        mapped_status = self._map_state_to_board_status(req.get("status"), req.get("state"))
+        if mapped_status is not None:
+            patch["status"] = mapped_status
+        if req.get("title") is not None:
+            patch["title"] = req["title"]
+        elif req.get("task_name") is not None:
+            patch["title"] = req["task_name"]
+        if req.get("description") is not None:
+            patch["description"] = req["description"]
+        elif req.get("outline") is not None:
+            patch["description"] = req["outline"]
+        if "assignee_id" in req:
+            patch["assignee_id"] = req.get("assignee_id")
+        if "target_ref" in req:
+            patch["target_ref"] = req.get("target_ref")
+        if "condition" in req:
+            patch["condition"] = req.get("condition")
+        if "prerequisites" in req:
+            patch["prerequisites"] = req.get("prerequisites")
+        if "reward_spec" in req:
+            patch["reward_spec"] = req.get("reward_spec")
+        if "result" in req:
+            patch["result"] = req.get("result")
+        elif req.get("result_summary") is not None:
+            patch["result"] = {"summary": str(req.get("result_summary") or "")}
+        if isinstance(req.get("metadata"), dict):
+            patch["metadata"] = dict(req["metadata"])
+        meta_patch: dict = {}
+        if req.get("last_progress") is not None:
+            meta_patch["last_progress"] = str(req.get("last_progress") or "")
+        if req.get("exit_code") is not None:
+            meta_patch["exit_code"] = req.get("exit_code")
+        if meta_patch:
+            patch["metadata_patch"] = meta_patch
+        return patch
+
     def task_board_action(self, chat: str, request: dict | None) -> dict:
-        """Manage the identity's unified Live Task Board (`tasks.json`) & Outbox with L4 gating."""
+        """Manage the identity's unified Live Task Board (`tasks.json` + mounted `platform.tasks`) & Outbox with L4 gating."""
+        from harness.sdk import ConflictError, NotFoundError, PermissionDeniedError
+
         req = dict(request) if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
         denied_maint = self._deny_if_maintenance(chat, "task", op=op)
@@ -2850,12 +2940,45 @@ class _LifeChatsMixin:
         )
         _, trust = self._experience_place_and_trust(chat)
         room = self._commons_room_of(chat)
+        ptasks = self._platform_tasks_service()
+
         if op == "list":
             tasks = self.task_board.project(
                 trust="private_owner" if is_verified_private else trust,
                 room=room,
             )
+            status_filter = str(req.get("status") or "").strip().lower()
+            assignee_filter = str(req.get("assignee_id") or "").strip()
+            creator_filter = str(req.get("creator_id") or "").strip()
+            if status_filter:
+                tasks = [
+                    t for t in tasks
+                    if str(t.get("status") or t.get("state") or "").strip().lower() == status_filter
+                ]
+            if assignee_filter:
+                tasks = [t for t in tasks if str(t.get("assignee_id") or "").strip() == assignee_filter]
+            if creator_filter:
+                tasks = [t for t in tasks if str(t.get("creator_id") or "").strip() == creator_filter]
             return {"ok": True, "tasks": tasks}
+
+        if op == "get":
+            tid = str(req.get("task_id") or "").strip()
+            if not tid:
+                return {"error": "task_id is required for get"}
+            local_items = self.task_board.project(
+                trust="private_owner" if is_verified_private else trust,
+                room=room,
+            )
+            found = next((t for t in local_items if str(t.get("task_id") or "") == tid), None)
+            if found is not None:
+                return {"ok": True, "task": found}
+            if ptasks is not None and is_verified_private:
+                try:
+                    return ptasks.get_task(self._platform_principal(), tid)
+                except (NotFoundError, PermissionDeniedError, ValueError) as exc:
+                    return {"error": str(exc)}
+            return {"error": f"task not found: {tid!r}"}
+
         if not is_verified_private:
             denied = self._deny_if_worker(chat, "task")
             if denied is not None:
@@ -2863,6 +2986,41 @@ class _LifeChatsMixin:
             return {"error": "task board mutations are denied outside authorized private owner contexts"}
         if op == "outbox":
             return {"ok": True, "steps": self.task_board.outbox.list_steps(req.get("task_id"))}
+        if op == "claim":
+            tid = str(req.get("task_id") or "").strip()
+            if not tid:
+                return {"error": "task_id is required for claim"}
+            if ptasks is None:
+                return {"error": "platform tasks board is not mounted"}
+            try:
+                return ptasks.claim(self._platform_principal(), tid)
+            except ConflictError as exc:
+                return {"ok": False, "error": str(exc), "conflict": True}
+            except (NotFoundError, PermissionDeniedError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
+        if op == "create":
+            if ptasks is not None:
+                create_body = {
+                    "title": req.get("title") if req.get("title") is not None else req.get("task_name"),
+                    "description": req.get("description") if req.get("description") is not None else req.get("outline", ""),
+                    "assignee_id": req.get("assignee_id"),
+                    "target_ref": req.get("target_ref"),
+                    "condition": req.get("condition"),
+                    "prerequisites": req.get("prerequisites"),
+                    "reward_spec": req.get("reward_spec"),
+                    "metadata": req.get("metadata") if isinstance(req.get("metadata"), dict) else {},
+                }
+                try:
+                    return ptasks.create(self._platform_principal(), create_body)
+                except (PermissionDeniedError, ValueError) as exc:
+                    return {"ok": False, "error": str(exc)}
+            # Fallback to local task_board when platform is unmounted.
+            req = {
+                **req,
+                "task_name": req.get("task_name") if req.get("task_name") is not None else req.get("title"),
+                "outline": req.get("outline") if req.get("outline") is not None else req.get("description"),
+            }
+            op = "upsert"
         if op == "revoke":
             tid = str(req.get("task_id") or "").strip()
             if not tid:
@@ -2916,20 +3074,42 @@ class _LifeChatsMixin:
                 return err.to_dict()
             except ValueError as exc:
                 return {"error": str(exc)}
+            if not removed and ptasks is not None:
+                try:
+                    res = ptasks.delete(self._platform_principal(), tid)
+                    return {"ok": True, "removed": True, "task_id": tid, **res}
+                except NotFoundError:
+                    return {"ok": True, "removed": False, "task_id": tid}
+                except (PermissionDeniedError, ValueError) as exc:
+                    return {"error": str(exc)}
             return {"ok": True, "removed": removed, "task_id": tid}
         if op == "update":
             tid = str(req.get("task_id") or "").strip()
             if not tid:
                 return {"error": "task_id is required for update"}
             if self.task_board.get(tid) is None:
+                if ptasks is not None and ptasks.get_raw(tid) is not None:
+                    patch = self._build_platform_task_patch(req)
+                    try:
+                        return ptasks.update(self._platform_principal(), tid, patch)
+                    except (NotFoundError, PermissionDeniedError, ConflictError, ValueError) as exc:
+                        return {"ok": False, "error": str(exc)}
                 return {"error": f"task not found: {tid!r}"}
         elif op not in ("upsert", "add"):
             return {
                 "error": (
-                    f"unknown task op {op!r}; expected list, upsert, update, "
+                    f"unknown task op {op!r}; expected list, get, claim, create, upsert, update, "
                     "revoke, bump_auth, remove, resolve_unverified, or outbox"
                 )
             }
+        if op in ("upsert", "add"):
+            tid_opt = str(req.get("task_id") or "").strip()
+            if tid_opt and self.task_board.get(tid_opt) is None and ptasks is not None and ptasks.get_raw(tid_opt) is not None:
+                patch = self._build_platform_task_patch(req)
+                try:
+                    return ptasks.update(self._platform_principal(), tid_opt, patch)
+                except (NotFoundError, PermissionDeniedError, ConflictError, ValueError) as exc:
+                    return {"ok": False, "error": str(exc)}
         if "auth_rev" in req and req.get("auth_rev") is not None:
             return {"error": "auth_rev cannot be set directly; use op='revoke' or op='bump_auth'"}
         meta = self.chats.meta(chat)

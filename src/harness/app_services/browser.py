@@ -623,6 +623,8 @@ class BrowserService:
         fetcher: Fetcher | None = None,
         search_provider: SearchProvider | None = None,
         workspace_resolver: WorkspaceResolver | None = None,
+        root: Path | None = None,
+        agents_root: Path | None = None,
     ) -> None:
         self.db = db
         self.events = events
@@ -633,6 +635,123 @@ class BrowserService:
         self._fetcher: Fetcher | None = fetcher
         self._search_provider: SearchProvider | None = search_provider
         self._workspace_resolver: WorkspaceResolver | None = workspace_resolver
+        self.root = Path(root).resolve() if root is not None else None
+        self._agents_root = (
+            Path(agents_root).resolve()
+            if agents_root is not None
+            else (self.root / "agents" if self.root is not None else None)
+        )
+        if self._agents_root is not None or self.root is not None:
+            self._import_legacy_once()
+
+    @staticmethod
+    def _normalize_sub_items(raw_items: Any, default_url: str) -> list[dict[str, Any]]:
+        if not isinstance(raw_items, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for it in raw_items[:MAX_SUB_ITEMS]:
+            if not isinstance(it, dict):
+                continue
+            item_url = str(it.get("url") or it.get("link") or default_url).strip()
+            item_title = str(it.get("title") or item_url)[:300]
+            item_id = str(it.get("id") or "").strip() or hashlib.sha256(
+                f"{item_title}|{item_url}".encode("utf-8")
+            ).hexdigest()[:16]
+            entry: dict[str, Any] = {
+                "id": item_id,
+                "title": item_title,
+                "url": item_url,
+                "link": item_url,
+                "summary": str(it.get("summary") or "")[:500],
+            }
+            if it.get("published"):
+                entry["published"] = str(it["published"])
+            if it.get("seen_at") is not None:
+                try:
+                    entry["seen_at"] = float(it["seen_at"])
+                except (TypeError, ValueError):
+                    pass
+            out.append(entry)
+        return out
+
+    def _import_legacy_feeds_file(self, conn, feeds_file: Path, *, owner_id: str, now: float) -> None:
+        if not feeds_file.is_file():
+            return
+        try:
+            raw = json.loads(feeds_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        rows = raw.get("feeds") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            return
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            url = str(row.get("url") or "").strip()
+            if not url:
+                continue
+            try:
+                validate_web_url(url)
+            except ValueError:
+                continue
+            existing = conn.execute(
+                "SELECT sub_id FROM browser_subscriptions WHERE owner_id = ? AND url = ?",
+                (owner_id, url),
+            ).fetchone()
+            if existing is not None:
+                continue
+            raw_fid = str(row.get("id") or "").strip()
+            sub_id = f"leg_{owner_id}_{raw_fid}" if raw_fid else f"sub_{secrets.token_hex(10)}"
+            title = str(row.get("title") or url).strip()[:200] or url
+            items = self._normalize_sub_items(row.get("items"), url)
+            raw_seen = row.get("seen_ids") if isinstance(row.get("seen_ids"), list) else []
+            seen_ids = [str(s) for s in raw_seen if str(s or "").strip()]
+            if not seen_ids:
+                seen_ids = [str(it["id"]) for it in items if it.get("id")]
+            seen_ids = seen_ids[-300:]
+            created_at = float(row.get("created") or now)
+            updated_at = float(row.get("last_checked") or created_at)
+            conn.execute(
+                "INSERT OR IGNORE INTO browser_subscriptions "
+                "(sub_id, owner_id, url, title, last_hash, seen_ids_json, items_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)",
+                (
+                    sub_id,
+                    owner_id,
+                    url,
+                    title,
+                    json.dumps(seen_ids, ensure_ascii=False),
+                    json.dumps(items, ensure_ascii=False),
+                    created_at,
+                    updated_at,
+                ),
+            )
+
+    def _import_legacy_once(self) -> None:
+        if self.db.meta_get("migrated_browser_feeds") == "1":
+            return
+        now = self.db.now()
+        with self.db.transaction() as conn:
+            if self._agents_root is not None and self._agents_root.is_dir():
+                for entry in sorted(self._agents_root.iterdir()):
+                    if not entry.is_dir() or entry.name.startswith("."):
+                        continue
+                    self._import_legacy_feeds_file(
+                        conn,
+                        entry / "feeds.json",
+                        owner_id=entry.name,
+                        now=now,
+                    )
+            commons_candidates: list[Path] = []
+            if self._agents_root is not None:
+                commons_candidates.append((self._agents_root.parent / "commons" / "feeds.json").resolve())
+            if self.root is not None:
+                cand = (self.root / "commons" / "feeds.json").resolve()
+                if cand not in commons_candidates:
+                    commons_candidates.append(cand)
+            for cfile in commons_candidates:
+                self._import_legacy_feeds_file(conn, cfile, owner_id="commons", now=now)
+        self.db.meta_set("migrated_browser_feeds", "1")
 
     def set_fetcher(self, fetcher: Fetcher | None) -> None:
         self._fetcher = fetcher
@@ -1122,6 +1241,145 @@ class BrowserService:
                 )
             conn.execute("DELETE FROM browser_subscriptions WHERE sub_id = ?", (sid,))
         return {"ok": True, "sub_id": sid, "deleted": True}
+
+    def list_subscriptions_raw(self, owner_id: str) -> list[dict[str, Any]]:
+        """Internal helper for runtime subscription bridges (includes seen_ids)."""
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        with self.db.lock() as conn:
+            rows = conn.execute(
+                "SELECT * FROM browser_subscriptions WHERE owner_id = ? "
+                "ORDER BY updated_at DESC, sub_id DESC",
+                (oid,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            formatted = self._format_sub(r)
+            try:
+                seen_ids = json.loads(r["seen_ids_json"]) if r["seen_ids_json"] else []
+            except ValueError:
+                seen_ids = []
+            formatted["seen_ids"] = [str(s) for s in seen_ids if str(s or "").strip()] if isinstance(seen_ids, list) else []
+            out.append(formatted)
+        return out
+
+    def sync_subscription(
+        self,
+        owner_id: str,
+        *,
+        url: str,
+        sub_id: str | None = None,
+        title: str = "",
+        last_hash: str = "",
+        seen_ids: list[str] | None = None,
+        items: list[dict[str, Any]] | None = None,
+        created_at: float | None = None,
+        updated_at: float | None = None,
+        emit_new_items: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Upsert a subscription row for `owner_id` so runtime feeds and `browser_subscriptions` stay unified."""
+        oid = str(owner_id or "").strip()
+        clean_url = str(url or "").strip()
+        if not oid:
+            raise ValueError("owner_id is required")
+        validate_web_url(clean_url)
+        now = self.db.now()
+        eff_updated = float(updated_at) if updated_at is not None else now
+        eff_created = float(created_at) if created_at is not None else eff_updated
+        norm_items = self._normalize_sub_items(items or [], clean_url)
+        norm_seen = [str(s) for s in (seen_ids or []) if str(s or "").strip()][-300:]
+        if not norm_seen and norm_items:
+            norm_seen = [str(it["id"]) for it in norm_items if it.get("id")][-300:]
+        sub_title = str(title or "").strip()[:200] or clean_url
+        req_sid = str(sub_id or "").strip() or None
+
+        with self.db.transaction() as conn:
+            existing = None
+            if req_sid:
+                existing = conn.execute(
+                    "SELECT * FROM browser_subscriptions WHERE sub_id = ? AND owner_id = ?",
+                    (req_sid, oid),
+                ).fetchone()
+            if existing is None:
+                existing = conn.execute(
+                    "SELECT * FROM browser_subscriptions WHERE owner_id = ? AND url = ?",
+                    (oid, clean_url),
+                ).fetchone()
+            if existing is not None:
+                eff_sid = str(existing["sub_id"])
+                conn.execute(
+                    "UPDATE browser_subscriptions SET url = ?, title = ?, last_hash = ?, "
+                    "seen_ids_json = ?, items_json = ?, updated_at = ? WHERE sub_id = ?",
+                    (
+                        clean_url,
+                        sub_title,
+                        str(last_hash or existing["last_hash"] or ""),
+                        json.dumps(norm_seen, ensure_ascii=False),
+                        json.dumps(norm_items, ensure_ascii=False),
+                        eff_updated,
+                        eff_sid,
+                    ),
+                )
+            else:
+                eff_sid = req_sid or f"sub_{secrets.token_hex(10)}"
+                # Guard against primary key collision across owners.
+                collision = conn.execute(
+                    "SELECT 1 FROM browser_subscriptions WHERE sub_id = ?",
+                    (eff_sid,),
+                ).fetchone()
+                if collision is not None:
+                    eff_sid = f"sub_{secrets.token_hex(10)}"
+                conn.execute(
+                    "INSERT INTO browser_subscriptions "
+                    "(sub_id, owner_id, url, title, last_hash, seen_ids_json, items_json, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        eff_sid,
+                        oid,
+                        clean_url,
+                        sub_title,
+                        str(last_hash or ""),
+                        json.dumps(norm_seen, ensure_ascii=False),
+                        json.dumps(norm_items, ensure_ascii=False),
+                        eff_created,
+                        eff_updated,
+                    ),
+                )
+            row = conn.execute("SELECT * FROM browser_subscriptions WHERE sub_id = ?", (eff_sid,)).fetchone()
+            sub = self._format_sub(row)
+            sub["seen_ids"] = norm_seen
+
+        if emit_new_items:
+            aud = None if oid == "commons" else [oid]
+            self.events.emit(
+                "browser",
+                "browser.subscription.updated",
+                oid,
+                "browser_subscription",
+                sub["sub_id"],
+                {
+                    "sub_id": sub["sub_id"],
+                    "url": sub["url"],
+                    "title": sub["title"],
+                    "new_items": self._normalize_sub_items(emit_new_items[:10], clean_url),
+                },
+                audience=aud,
+            )
+        return sub
+
+    def delete_subscription_raw(self, owner_id: str, target: str) -> bool:
+        """Delete a subscription by `sub_id` or `url` for `owner_id`."""
+        oid = str(owner_id or "").strip()
+        key = str(target or "").strip()
+        if not oid or not key:
+            return False
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM browser_subscriptions WHERE owner_id = ? AND (sub_id = ? OR url = ?)",
+                (oid, key, key),
+            )
+            return cur.rowcount > 0
 
     def get_shared_preview(
         self,

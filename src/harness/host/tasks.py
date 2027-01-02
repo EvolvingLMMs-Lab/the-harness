@@ -2100,27 +2100,41 @@ class TaskHandler(Handler):
                                "code": problem.code, **onboarding.sign_in_offer(body.get("provider"), problem)})
         self._json({"ok": True, "detail": f"answered in {tried['seconds']} s", **tried})
 
+    _BOARD_TASK_KEYS = frozenset({
+        "title", "description", "assignee_id", "target_ref",
+        "condition", "prerequisites", "reward_spec", "metadata",
+    })
+    _LEGACY_TASK_RUN_KEYS = frozenset({
+        "text", "model", "model_entry", "model_options", "confirmation",
+        "workspace", "runtime", "files", "reasoning_effort", "profile",
+        "agent", "folder", "isolation", "frontend", "mcp_tools",
+        "library", "budget", "space", "ssh", "experiment",
+    })
+
     def post_tasks(self, body):
-        if (
-            "title" in body
-            and not any(k in body for k in ("workspace", "model_entry", "experiment"))
-            and getattr(self.server, "platform", None) is not None
-        ):
-            res = self.server.platform.tasks.create(self.principal, body)
-            self._json(res, HTTPStatus.CREATED)
-            return
-        confirmation = {"always": "always", "never": "never"}.get(body.get("confirmation"))
-        self._json({"run": self.server.app.start(self.server, body.get("text"), body.get("model"), confirmation,
-                                                 body.get("workspace") or None, body.get("runtime") or None,
-                                                 body.get("files") or (), body.get("reasoning_effort"),
-                                                 body.get("profile") or None,
-                                                 agent=body.get("agent"), folder=body.get("folder"),
-                                                 isolation=body.get("isolation"), frontend=body.get("frontend"),
-                                                 mcp_tools=body.get("mcp_tools") or (),
-                                                 model_entry=body.get("model_entry"),
-                                                 model_options=body.get("model_options") or None,
-                                                 library=body.get("library"), budget=body.get("budget"),
-                                                 space=body.get("space") or None, ssh=body.get("ssh") or None)})
+        payload = body if isinstance(body, dict) else {}
+        if getattr(self.server, "platform", None) is not None:
+            has_board_key = any(k in payload for k in self._BOARD_TASK_KEYS)
+            has_legacy_key = any(k in payload for k in self._LEGACY_TASK_RUN_KEYS)
+            # Only route to legacy TaskHost conversation launch when the request
+            # explicitly carries conversation-run parameters and no bulletin-board fields;
+            # invalid/empty app_tasks requests validate via platform.tasks.create (-> 400).
+            if has_board_key or not has_legacy_key:
+                res = self.server.platform.tasks.create(self.principal, payload)
+                self._json(res, HTTPStatus.CREATED)
+                return
+        confirmation = {"always": "always", "never": "never"}.get(payload.get("confirmation"))
+        self._json({"run": self.server.app.start(self.server, payload.get("text"), payload.get("model"), confirmation,
+                                                 payload.get("workspace") or None, payload.get("runtime") or None,
+                                                 payload.get("files") or (), payload.get("reasoning_effort"),
+                                                 payload.get("profile") or None,
+                                                 agent=payload.get("agent"), folder=payload.get("folder"),
+                                                 isolation=payload.get("isolation"), frontend=payload.get("frontend"),
+                                                 mcp_tools=payload.get("mcp_tools") or (),
+                                                 model_entry=payload.get("model_entry"),
+                                                 model_options=payload.get("model_options") or None,
+                                                 library=payload.get("library"), budget=payload.get("budget"),
+                                                 space=payload.get("space") or None, ssh=payload.get("ssh") or None)})
 
     def post_conversations_message(self, body):
         """A message to a conversation the host parked for its workspace continues it first."""

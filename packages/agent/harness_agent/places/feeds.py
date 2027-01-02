@@ -1022,6 +1022,8 @@ class FeedWatch:
         fetcher=None,
         article_fetcher=None,
         scope: str = "personal",
+        platform=None,
+        owner_id: str | None = None,
     ):
         self.directory = Path(directory)
         self.path = self.directory / "feeds.json"
@@ -1029,10 +1031,195 @@ class FeedWatch:
         self.scope = str(scope or "personal").strip() or "personal"
         self._fetcher = fetcher or self._default_fetch
         self._article_fetcher = article_fetcher or self._default_fetch_article
+        self._platform = platform
+        self._owner_id = str(owner_id or ("commons" if self.scope == "shared" else self.directory.name)).strip() or "commons"
         self._lock = threading.RLock()
         self._polling = False
         self._article_cache: OrderedDict[tuple[str, str, str, str], dict[str, Any]] = OrderedDict()
         self._data: dict[str, Any] = self._load()
+        if self._platform_browser() is not None:
+            with self._lock:
+                self._sync_from_platform_unlocked()
+
+    def attach_platform(self, platform, *, owner_id: str | None = None) -> None:
+        with self._lock:
+            self._platform = platform
+            if owner_id:
+                self._owner_id = str(owner_id).strip()
+            if self._platform_browser() is not None:
+                self._sync_from_platform_unlocked()
+
+    def _platform_browser(self):
+        plat = self._platform
+        if plat is None:
+            return None
+        browser = getattr(plat, "browser", None)
+        if browser is None:
+            return None
+        if not (
+            callable(getattr(browser, "list_subscriptions_raw", None))
+            and callable(getattr(browser, "sync_subscription", None))
+            and callable(getattr(browser, "delete_subscription_raw", None))
+        ):
+            return None
+        return browser
+
+    def _fetch_feed_bytes(self, url: str) -> tuple[bytes, str]:
+        if self._fetcher is type(self)._default_fetch:
+            browser = self._platform_browser()
+            injected = getattr(browser, "_fetcher", None) if browser is not None else None
+            if callable(injected):
+                got = injected(url)
+                if isinstance(got, dict):
+                    raw_body = got.get("body", b"")
+                    blob = raw_body if isinstance(raw_body, bytes) else str(raw_body).encode("utf-8")
+                    return blob, str(got.get("mime") or "")
+        return self._fetcher(url)
+
+    @staticmethod
+    def _normalize_platform_items_for_watch(items: Any, fallback_url: str, fallback_ts: float) -> list[dict[str, Any]]:
+        if not isinstance(items, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            link = str(it.get("link") or it.get("url") or fallback_url).strip()
+            entry = {
+                "id": str(it.get("id") or ""),
+                "title": str(it.get("title") or link),
+                "link": link,
+                "url": link,
+                "summary": str(it.get("summary") or ""),
+                "published": str(it.get("published") or ""),
+                "seen_at": float(it.get("seen_at") or fallback_ts),
+            }
+            if entry["id"] or entry["title"]:
+                out.append(entry)
+        return out
+
+    def _push_row_to_platform_unlocked(
+        self,
+        row: dict[str, Any],
+        *,
+        emit_new_items: list[dict[str, Any]] | None = None,
+    ) -> None:
+        browser = self._platform_browser()
+        if browser is None:
+            return
+        url = str(row.get("url") or "").strip()
+        if not url:
+            return
+        try:
+            synced = browser.sync_subscription(
+                self._owner_id,
+                sub_id=str(row.get("id") or "").strip() or None,
+                url=url,
+                title=str(row.get("title") or url),
+                seen_ids=[str(s) for s in (row.get("seen_ids") or []) if str(s or "").strip()],
+                items=_row_items(row),
+                created_at=float(row["created"]) if row.get("created") is not None else None,
+                updated_at=float(row["last_checked"]) if row.get("last_checked") is not None else None,
+                emit_new_items=emit_new_items,
+            )
+            if isinstance(synced, dict) and synced.get("sub_id"):
+                row["id"] = str(synced["sub_id"])
+                row["_platform_synced"] = True
+        except Exception:
+            pass
+
+    def _sync_from_platform_unlocked(self) -> None:
+        browser = self._platform_browser()
+        if browser is None:
+            return
+        try:
+            platform_rows = browser.list_subscriptions_raw(self._owner_id)
+        except Exception:
+            return
+
+        local_feeds = list(self._data.get("feeds") or [])
+        by_id = {str(f.get("id") or ""): f for f in local_feeds if isinstance(f, dict) and f.get("id")}
+        by_url = {str(f.get("url") or ""): f for f in local_feeds if isinstance(f, dict) and f.get("url")}
+        platform_ids: set[str] = set()
+        platform_urls: set[str] = set()
+        merged: list[dict[str, Any]] = []
+        changed = False
+
+        for prow in platform_rows:
+            sid = str(prow.get("sub_id") or prow.get("id") or "").strip()
+            purl = str(prow.get("url") or "").strip()
+            if not sid or not purl:
+                continue
+            platform_ids.add(sid)
+            platform_urls.add(purl)
+            local = by_id.get(sid) or by_url.get(purl)
+            updated_at = float(prow.get("updated_at") or prow.get("created_at") or self.clock())
+            created_at = float(prow.get("created_at") or updated_at)
+            norm_items = self._normalize_platform_items_for_watch(prow.get("items"), purl, updated_at)
+            seen_ids = [str(s) for s in (prow.get("seen_ids") or []) if str(s or "").strip()]
+            if not seen_ids and norm_items:
+                seen_ids = [str(it["id"]) for it in norm_items if it.get("id")]
+            if local is not None:
+                row = dict(local)
+                if row.get("id") != sid:
+                    changed = True
+                row["id"] = sid
+                row["url"] = purl
+                row["title"] = str(prow.get("title") or row.get("title") or purl)
+                row["created"] = float(row.get("created") or created_at)
+                if prow.get("updated_at") is not None and (
+                    row.get("last_checked") is None or float(prow["updated_at"]) > float(row["last_checked"])
+                ):
+                    row["items"] = norm_items
+                    row["seen_ids"] = seen_ids[-MAX_SEEN_IDS:]
+                    row["last_checked"] = float(prow["updated_at"])
+                    changed = True
+                elif not row.get("items") and norm_items:
+                    row["items"] = norm_items
+                    row["seen_ids"] = seen_ids[-MAX_SEEN_IDS:]
+                    changed = True
+                row["_platform_synced"] = True
+                merged.append(row)
+            else:
+                changed = True
+                merged.append({
+                    "id": sid,
+                    "url": purl,
+                    "title": str(prow.get("title") or purl),
+                    "source_type": None,
+                    "added_by": self._owner_id,
+                    "interval_seconds": DEFAULT_INTERVAL_SECONDS,
+                    "created": created_at,
+                    "last_checked": updated_at if norm_items else None,
+                    "last_error": None,
+                    "seen_ids": seen_ids[-MAX_SEEN_IDS:],
+                    "items": norm_items,
+                    "_platform_synced": True,
+                })
+
+        # Push any previously unsynced local feeds into platform.browser; drop ones deleted from platform.
+        for local in local_feeds:
+            if not isinstance(local, dict):
+                continue
+            lid = str(local.get("id") or "")
+            lurl = str(local.get("url") or "")
+            if lid in platform_ids or lurl in platform_urls:
+                continue
+            if local.get("_platform_synced"):
+                self._evict_article_cache_for_feed(lid)
+                changed = True
+                continue
+            row = dict(local)
+            self._push_row_to_platform_unlocked(row)
+            if row.get("_platform_synced"):
+                merged.append(row)
+                changed = True
+            else:
+                merged.append(row)
+
+        if changed or len(merged) != len(local_feeds):
+            self._data["feeds"] = merged
+            self._save()
 
     def _load(self) -> dict[str, Any]:
         raw = read(self.path, {"feeds": []})
@@ -1270,6 +1457,7 @@ class FeedWatch:
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
+            self._sync_from_platform_unlocked()
             out = []
             for f in self._data.get("feeds") or []:
                 items = _row_items(f)
@@ -1307,6 +1495,7 @@ class FeedWatch:
         clean_added_by = str(added_by or "").strip()[:80]
         custom_title = str(title or "").strip()[:120]
         with self._lock:
+            self._sync_from_platform_unlocked()
             feeds = self._data.setdefault("feeds", [])
             for existing in feeds:
                 if existing.get("url") == clean_url:
@@ -1315,6 +1504,7 @@ class FeedWatch:
                     if clean_added_by and not existing.get("added_by"):
                         existing["added_by"] = clean_added_by
                     existing["interval_seconds"] = iv
+                    self._push_row_to_platform_unlocked(existing)
                     self._save()
                     return {"subscribed": self._public_feed(existing), "already": True}
             fid = "f" + hashlib.sha256(f"{clean_url}|{time.time_ns()}".encode("utf-8")).hexdigest()[:10]
@@ -1333,6 +1523,8 @@ class FeedWatch:
                 "items": [],
             }
             feeds.append(row)
+            self._push_row_to_platform_unlocked(row)
+            fid = str(row["id"])
             self._save()
         if not seed_existing:
             with self._lock:
@@ -1341,7 +1533,7 @@ class FeedWatch:
 
         seed_ts = self.clock()
         try:
-            raw_bytes, ctype = self._fetcher(clean_url)
+            raw_bytes, ctype = self._fetch_feed_bytes(clean_url)
             detected_title, parsed_items, source_type = parse_feed_payload_with_type(
                 raw_bytes,
                 clean_url,
@@ -1353,6 +1545,7 @@ class FeedWatch:
                 if found is not None:
                     found["last_checked"] = seed_ts
                     found["last_error"] = str(exc)[:240]
+                    self._push_row_to_platform_unlocked(found)
                     self._save()
                     return {"subscribed": self._public_feed(found)}
             return {"subscribed": self._public_feed(row)}
@@ -1393,11 +1586,18 @@ class FeedWatch:
                 )
                 if existing is not None:
                     self._data["feeds"] = [f for f in feeds if f.get("id") != fid]
+                    browser = self._platform_browser()
+                    if browser is not None:
+                        try:
+                            browser.delete_subscription_raw(self._owner_id, fid)
+                        except Exception:
+                            pass
                     if custom_title:
                         existing["title"] = custom_title
                     if clean_added_by and not existing.get("added_by"):
                         existing["added_by"] = clean_added_by
                     existing["interval_seconds"] = iv
+                    self._push_row_to_platform_unlocked(existing)
                     self._save()
                     return {
                         "subscribed": self._public_feed(existing),
@@ -1427,6 +1627,7 @@ class FeedWatch:
                 seed_only=True,
                 preserve_title=bool(custom_title),
             )
+            self._push_row_to_platform_unlocked(found)
             self._save()
             result: dict[str, Any] = {"subscribed": self._public_feed(found)}
             if discovered_url:
@@ -1438,15 +1639,26 @@ class FeedWatch:
     def unsubscribe(self, feed_id: str) -> dict[str, Any]:
         target = str(feed_id or "").strip()
         with self._lock:
+            self._sync_from_platform_unlocked()
             feeds = self._data.get("feeds") or []
-            removed_ids = [
-                str(f.get("id") or "")
+            removed_rows = [
+                f
                 for f in feeds
                 if f.get("id") == target or f.get("url") == target
             ]
+            removed_ids = [str(f.get("id") or "") for f in removed_rows]
             kept = [f for f in feeds if f.get("id") != target and f.get("url") != target]
             if len(kept) == len(feeds):
                 raise ValueError(f"no feed {target!r}")
+            browser = self._platform_browser()
+            if browser is not None:
+                for rm in removed_rows:
+                    try:
+                        browser.delete_subscription_raw(self._owner_id, str(rm.get("id") or ""))
+                        if rm.get("url"):
+                            browser.delete_subscription_raw(self._owner_id, str(rm.get("url") or ""))
+                    except Exception:
+                        pass
             for rid in removed_ids:
                 self._evict_article_cache_for_feed(rid)
             self._data["feeds"] = kept
@@ -1460,6 +1672,7 @@ class FeedWatch:
         if not fid or not iid:
             return False
         with self._lock:
+            self._sync_from_platform_unlocked()
             row = next((f for f in (self._data.get("feeds") or []) if f.get("id") == fid), None)
             if row is None:
                 return False
@@ -1540,6 +1753,7 @@ class FeedWatch:
             }
 
         with self._lock:
+            self._sync_from_platform_unlocked()
             row = next((f for f in (self._data.get("feeds") or []) if f.get("id") == fid), None)
             if row is None:
                 return {
@@ -1669,6 +1883,7 @@ class FeedWatch:
 
     def read_items(self, feed_id: str | None = None, *, limit: int = 20) -> list[dict[str, Any]]:
         with self._lock:
+            self._sync_from_platform_unlocked()
             rows: list[dict[str, Any]] = []
             for f in self._data.get("feeds") or []:
                 if feed_id and f.get("id") != feed_id:
@@ -1769,7 +1984,7 @@ class FeedWatch:
             url = row["url"]
         now_ts = self.clock()
         try:
-            raw_bytes, ctype = self._fetcher(url)
+            raw_bytes, ctype = self._fetch_feed_bytes(url)
             detected_title, parsed_items, source_type = parse_feed_payload_with_type(
                 raw_bytes,
                 url,
@@ -1797,6 +2012,7 @@ class FeedWatch:
                 source_type=source_type,
                 seed_only=seed_only,
             )
+            self._push_row_to_platform_unlocked(row, emit_new_items=deltas if deltas and not seed_only else None)
             self._save()
         return deltas
 
@@ -1804,6 +2020,7 @@ class FeedWatch:
         """Check one or all due feeds and return ONLY newly discovered items (0-LLM delta)."""
         t = self.clock() if now is None else float(now)
         with self._lock:
+            self._sync_from_platform_unlocked()
             targets = []
             for f in self._data.get("feeds") or []:
                 if feed_id and f.get("id") != feed_id:
@@ -1819,6 +2036,7 @@ class FeedWatch:
 
     def has_due(self, now: float) -> bool:
         with self._lock:
+            self._sync_from_platform_unlocked()
             for f in self._data.get("feeds") or []:
                 last = f.get("last_checked")
                 iv = float(f.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS)

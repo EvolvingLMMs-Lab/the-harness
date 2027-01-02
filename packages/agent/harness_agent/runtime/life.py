@@ -450,7 +450,7 @@ class Life(
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
         self.experience = ExperienceStream(identity.directory, clock=clock)
-        self.task_board = TaskBoard(identity, clock=clock)
+        self.task_board = TaskBoard(identity, clock=clock, platform=self.platform)
         self._approval_blocked_tasks: dict[str, list[str]] = {}
         self.worker_registry = WorkerRegistry(identity, task_board=self.task_board, clock=clock)
         self.maintenance = MaintenanceEngine(self)
@@ -471,8 +471,14 @@ class Life(
         self.contagion = ContagionMonitor(clock=clock)
         self._last_body_frame: dict | None = None
         self._last_room_to_personal_wake_at: float | None = None
-        self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
-        self.showcase_store = Showcase(identity, clock=clock)
+        self.feeds = FeedWatch(
+            identity.directory,
+            clock=clock,
+            fetcher=feed_fetcher,
+            platform=self.platform,
+            owner_id=identity.id,
+        )
+        self.showcase_store = Showcase(identity, clock=clock, platform=self.platform)
         self._feeds_poll_lock = threading.Lock()
         self._feeds_polling = False
         self.hooks["tick:feeds"] = self._feeds_tick
@@ -5679,6 +5685,9 @@ class Service:
             if self._commons is None:
                 root = agents_root().parent / "commons"
                 space = CommonsSpace(root)
+                plat = getattr(self.server, "platform", None)
+                if plat is not None and hasattr(space.feeds, "attach_platform"):
+                    space.feeds.attach_platform(plat, owner_id="commons")
                 try:
                     space.start()
                 except Exception:

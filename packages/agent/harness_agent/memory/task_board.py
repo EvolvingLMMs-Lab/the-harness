@@ -683,18 +683,149 @@ def _clean_departure_anchor(anchor: dict[str, Any] | None) -> dict[str, Any] | N
 
 
 class TaskBoard:
-    """Per-identity persistent Live Task Board backed by `<identity>/tasks.json`."""
+    """Per-identity persistent Live Task Board backed by `<identity>/tasks.json`
+    (with optional read-through projection of mounted `platform.tasks`)."""
 
-    def __init__(self, identity_or_dir: Any, *, clock=time.time) -> None:
+    def __init__(self, identity_or_dir: Any, *, clock=time.time, platform=None, owner_id: str | None = None) -> None:
         if hasattr(identity_or_dir, "directory"):
             self.directory = Path(identity_or_dir.directory)
+            default_owner = str(getattr(identity_or_dir, "id", "") or "").strip() or self.directory.name
+            default_name = str(getattr(identity_or_dir, "name", "") or default_owner).strip() or default_owner
         else:
             self.directory = Path(identity_or_dir)
+            default_owner = self.directory.name
+            default_name = default_owner
         self.path = self.directory / "tasks.json"
         self._lock_path = self.directory / ".tasks.lock"
         self._lock = threading.RLock()
         self.clock = clock
+        self._platform = platform
+        self._owner_id = str(owner_id or default_owner).strip() or default_owner
+        self._owner_name = default_name
         self.outbox = TaskOutbox(self.directory, task_board=self, clock=clock, auto_recover=True)
+
+    def attach_platform(self, platform, *, owner_id: str | None = None) -> None:
+        with self._lock:
+            self._platform = platform
+            if owner_id:
+                self._owner_id = str(owner_id).strip()
+
+    def _platform_tasks(self):
+        plat = self._platform
+        if plat is None:
+            return None
+        return getattr(plat, "tasks", None)
+
+    def _platform_principal(self):
+        from harness.sdk import DEFAULT_PARTICIPANT_PERMISSIONS, Principal
+
+        pid = self._owner_id or "agent"
+        auth = getattr(self._platform, "auth", None)
+        if auth is not None:
+            try:
+                row = auth.get_participant(pid)
+                if row is not None and isinstance(row.get("permissions"), (list, tuple, set, frozenset)):
+                    return Principal(
+                        participant_id=pid,
+                        display_name=str(row.get("display_name") or self._owner_name or pid),
+                        permissions=frozenset(row["permissions"]),
+                        token_id="agent-runtime",
+                    )
+            except Exception:
+                pass
+        return Principal(
+            participant_id=pid,
+            display_name=self._owner_name or pid,
+            permissions=frozenset(DEFAULT_PARTICIPANT_PERMISSIONS),
+            token_id="agent-runtime",
+        )
+
+    @staticmethod
+    def _platform_status_to_state(status: str) -> str:
+        low = str(status or "open").strip().lower()
+        return {
+            "open": "queued",
+            "claimed": "running",
+            "completed": "completed",
+            "cancelled": "cancelled",
+        }.get(low, "queued")
+
+    def _project_platform_tasks(
+        self,
+        *,
+        is_private: bool,
+        include_terminal: bool,
+        existing_ids: set[str],
+    ) -> list[dict[str, Any]]:
+        ptasks = self._platform_tasks()
+        if ptasks is None:
+            return []
+        try:
+            principal = self._platform_principal()
+            res = ptasks.list_tasks(principal, limit=200)
+        except Exception:
+            return []
+        items = res.get("items") if isinstance(res, dict) else None
+        if not isinstance(items, list):
+            return []
+        projected_rows: list[dict[str, Any]] = []
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            tid = str(row.get("task_id") or row.get("id") or "").strip()
+            if not tid or tid in existing_ids:
+                continue
+            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            visibility = str(meta.get("visibility") or "public").strip().lower()
+            if not is_private and visibility == "assignee_only":
+                continue
+            board_status = str(row.get("status") or "open").strip().lower()
+            state = self._platform_status_to_state(board_status)
+            if not include_terminal and state not in _ACTIVE_TASK_STATES:
+                continue
+            raw_res = row.get("result")
+            if isinstance(raw_res, dict):
+                res_summary = _clean_text(raw_res.get("summary") or json.dumps(raw_res, ensure_ascii=False), 240)
+            elif raw_res is not None:
+                res_summary = _clean_text(raw_res, 240)
+            else:
+                res_summary = ""
+            last_prog = _clean_text(meta.get("last_progress") or "", 240)
+            updated_at = float(row.get("updated_at") or row.get("created_at") or 0.0)
+            projected: dict[str, Any] = {
+                "task_id": tid,
+                "task_name": _clean_text(row.get("title") or tid, 140),
+                "state": state,
+                "outline": _clean_text(row.get("description") or "", 300),
+                "last_progress": last_prog,
+                "result_summary": res_summary,
+                "last_reported_at": updated_at,
+                "heartbeat_stale": False,
+                "exit_code": meta.get("exit_code"),
+            }
+            if is_private:
+                projected.update({
+                    "id": tid,
+                    "source": "platform",
+                    "status": board_status,
+                    "title": str(row.get("title") or ""),
+                    "description": str(row.get("description") or ""),
+                    "creator_id": str(row.get("creator_id") or ""),
+                    "assignee_id": row.get("assignee_id"),
+                    "audience": "private" if visibility == "assignee_only" else "shared",
+                    "target_ref": row.get("target_ref"),
+                    "condition": row.get("condition"),
+                    "prerequisites": row.get("prerequisites"),
+                    "reward_spec": row.get("reward_spec"),
+                    "result": raw_res,
+                    "metadata": dict(meta),
+                    "created_at": float(row.get("created_at") or updated_at),
+                    "updated_at": updated_at,
+                })
+            else:
+                projected = {k: v for k, v in projected.items() if k in _SHARED_PROJECTION_FIELDS}
+            projected_rows.append(projected)
+        return projected_rows
 
     def _read_unlocked(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -1269,6 +1400,14 @@ class TaskBoard:
                     if k in _SHARED_PROJECTION_FIELDS or k == "stale_note"
                 }
             out.append(projected)
+        existing_ids = {str(item.get("task_id") or "") for item in out}
+        out.extend(
+            self._project_platform_tasks(
+                is_private=is_private,
+                include_terminal=include_terminal,
+                existing_ids=existing_ids,
+            )
+        )
         return out
 
     def render_projection(
@@ -1303,6 +1442,10 @@ class TaskBoard:
             name = item["task_name"]
             state = item["state"]
             details: list[str] = []
+            if is_private and item.get("source") == "platform":
+                details.append(f"board_status={item.get('status') or state}")
+                if item.get("assignee_id"):
+                    details.append(f"assignee={item['assignee_id']}")
             if is_private and item.get("audience"):
                 details.append(f"audience={item['audience']}")
             if item.get("outline"):
