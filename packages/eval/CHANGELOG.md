@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+- On Windows, the session host and every Python process The Harness starts open Python's own files in their real folder. In an environment made by uv they went through a directory link, which on some versions of Windows used up the computer's memory over days.
+
 ## 0.3.3
 
 - Background subprocesses on Windows now consistently pass `CREATE_NO_WINDOW` through a shared helper so the desktop app no longer flashes black console windows.
