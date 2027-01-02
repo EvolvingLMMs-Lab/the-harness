@@ -1573,7 +1573,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
         files: isFull ? tt('打开文件', 'Open File') : tt('文件', 'Files'),
         terminal: tt('终端', 'Terminal'),
         browser: tt('浏览器', 'Browser'),
-        plugins: tt('插件', 'Plugins'),
+        plugins: tt('MCP 服务', 'MCP'),
     }[t.id] || t.label || t.id)
     const unavailableReason = (t) => (t.id === 'changes'
         ? tt('需要本地 Git 工作区', 'Requires a local Git workspace')
@@ -1589,7 +1589,8 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
             const arg = t.id === 'plugins' ? 'mcp' : t.id
             const badge = t.badge > 0 ? `<span class="ov-badge">${t.badge}</span>` : ''
             const chev = t.id === 'plugins' ? icon('right', 12) : ''
-            return `<button type="button" class="ov-tool" data-act="${act}"${arg ? ` data-arg="${esc(arg)}"` : ''}>`
+            const tip = t.id === 'plugins' ? ` data-tip="${esc(tt('前往设置 · MCP 服务', 'Open Settings · MCP'))}"` : ''
+            return `<button type="button" class="ov-tool" data-act="${act}"${arg ? ` data-arg="${esc(arg)}"` : ''}${tip}>`
                 + `${icon(t.id, 14)}<span>${esc(toolLabel(t))}</span>${badge}${chev}</button>`
         }).join('')
         + `</div>`

@@ -6,7 +6,7 @@ import { prefs } from './prefs.js'
 
 export const PARTS = {
     side: { axis: 'x', base: 232, min: 180, max: 440, grows: 1, of: '.pg-settings.open nav, .pg-side, .msg-side, .cust-nav-col, .pc-left', zh: '侧边栏', en: 'the sidebar' },
-    panel: { axis: 'x', base: 540, min: 360, max: 1100, grows: -1, of: '.pg-panel', zh: '右侧边栏', en: 'the right side panel' },
+    panel: { axis: 'x', base: 540, min: 320, max: 1100, grows: -1, of: '.pg-panel', zh: '右侧边栏', en: 'the right side panel' },
     terminal: { axis: 'y', base: 240, min: 140, max: 620, grows: -1, of: '.pg-term-drawer', zh: '终端高度', en: 'the terminal height' },
     custom: { axis: 'x', base: 280, min: 200, max: 560, grows: 1, of: '.cu-left', zh: '自定义左栏', en: 'the customizations list' },
 }

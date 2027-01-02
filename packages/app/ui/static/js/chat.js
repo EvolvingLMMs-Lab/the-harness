@@ -1014,7 +1014,7 @@ function thought(text, ctx, dk = '', seconds = null) {
     return `<details class="thinking"${dk ? ` data-dk="${esc(dk)}"` : ''}><summary>${icon('right', 12)}<span>${esc(thoughtSummaryLabel(seconds))}</span></summary><div class="tx">${esc(text)}</div></details>`
 }
 
-const badge = (end) => (end ? `<span class="oc ${esc(end)}">${outcome(end)}</span>` : `<span class="oc pending"><span class="spin"></span>${outcome('pending')}</span>`)
+const badge = (end) => (end ? `<span class="oc ${esc(end)}">${outcome(end)}</span>` : `<span class="oc pending has-spin"><span class="spin"></span>${outcome('pending')}</span>`)
 
 export function fmtDur(sec) {
     if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return ''
