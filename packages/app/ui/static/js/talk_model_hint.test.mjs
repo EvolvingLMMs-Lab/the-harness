@@ -24,3 +24,22 @@ test('Messages shows gentle no-model banner wired to app.hasUsableModel and app.
     assert.match(appJs, /app\.shell\?\.syncModelState\?\.\(\)/)
     assert.match(shellJs, /syncModelState:\s*talk\.syncModelState/)
 })
+
+test('Onboarding refreshes app.modelHint after connecting a model and after creating the first partner', () => {
+    const onboardingJs = read('js/onboarding.js')
+
+    const nextIdx = onboardingJs.indexOf('if (btn.dataset.next)')
+    assert.ok(nextIdx !== -1, 'expected btn.dataset.next handler in onboarding.js')
+    const nextSnippet = onboardingJs.slice(nextIdx, nextIdx + 220)
+    assert.match(nextSnippet, /app\.modelHint\(\)/)
+    assert.ok(
+        nextSnippet.indexOf('app.modelHint()') < nextSnippet.indexOf('ownerStep(app, d, f)'),
+        'Step 1 Continue must refresh app.modelHint() before advancing to ownerStep',
+    )
+
+    const onCreatedIdx = onboardingJs.indexOf('onCreated: async () =>')
+    assert.ok(onCreatedIdx !== -1, 'expected onCreated callback in partnerStep')
+    const onCreatedSnippet = onboardingJs.slice(onCreatedIdx, onCreatedIdx + 220)
+    assert.match(onCreatedSnippet, /await post\('\/api\/app\/onboarded'/)
+    assert.match(onCreatedSnippet, /await app\.modelHint\(\)/)
+})
