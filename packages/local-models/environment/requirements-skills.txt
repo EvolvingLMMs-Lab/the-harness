@@ -49,7 +49,7 @@ bitsandbytes==0.50.2
 diffusers==0.38.0
 modelscope==1.40.1            # imported by the Wan backbone loader at import time
 pandas==3.0.6                 # imported by openwam.dataloader at import time
-pyarrow==25.0.1               # ditto
+pyarrow==26.0.1               # ditto
 
 # Simate-beta (XPolicyLab/policy/Simate_beta, the simate service): its tokenizer.
 sentencepiece==0.2.2

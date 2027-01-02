@@ -244,7 +244,7 @@ protobuf==7.36.2
 psutil==5.9.8
 ptyprocess==0.7.0
 pure_eval==0.2.4
-pyarrow==25.0.1
+pyarrow==26.0.1
 pycares==4.8.0
 pycocotools==2.0.11
 pycollada==0.9.3
