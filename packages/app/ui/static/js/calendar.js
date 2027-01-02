@@ -348,9 +348,9 @@ function draw() {
 }
 
 function schedulesView(body) {
-    const planned = entries.filter(scheduled).sort((a, b) => a.start - b.start)
+    const planned = visible().filter(scheduled).sort((a, b) => a.start - b.start)
     if (!planned.length) {
-        body.innerHTML = `<div class="pc-sched"><div class="st st-empty"><b>${tt('暂无定时任务', 'No scheduled automations')}</b>${readOnly() ? '' : `<button type="button" class="b" data-act="cal-create">${icon('plus', 14)}${tt('新建任务', 'Create schedule')}</button>`}</div></div>`
+        body.innerHTML = `<div class="pc-sched"><div class="st st-empty"><b>${tt('暂无日程', 'No upcoming events')}</b>${readOnly() ? '' : `<button type="button" class="b" data-act="cal-create">${icon('plus', 14)}${tt('新建日程', 'New event')}</button>`}</div></div>`
         return
     }
     const seen = new Set(), uniq = []
@@ -763,6 +763,15 @@ function wirePointer(body) {
         col.append(g)
         return g
     }
+    body.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest('.pc-pop, .pc-group')) return
+        const node = ev.target.closest('.pc-ev:not(.ghost)')
+        if (!node) return
+        const e = entry(node)
+        if (!e || !mine(e)) return
+        closePop()
+        form({ ...e, edit: e })
+    })
     body.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0 || ev.target.closest('.pc-pop, .pc-group')) return
         const node = ev.target.closest('.pc-ev:not(.ghost)')
