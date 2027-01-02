@@ -278,8 +278,9 @@ class Life(
                  runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
                  model_ready=None, model_entry_ready=None,
                  commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None,
-                 preview_handler=None):
+                 preview_handler=None, server=None):
         self.identity = identity
+        self.server = server
         self.connection = connection          # the host (harness.sdk.Host)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
         self.model_factory = model            # () -> ChatModel of this identity
@@ -5624,75 +5625,6 @@ class Life(
             reply_policy=scoped_reply_policy,
         )
 
-    def approve_send(self, chat, request) -> tuple:
-        """A command that sends (a push): the safety layer's rule for sending, then the owner."""
-        from harness.sdk import approval as approval_ssot
-
-        place = self.places.get(self.chats.meta(chat).get("place"))
-        verdict, reason = self.check(chat, "task", place=place, effect="send")
-        if verdict == "refuse":
-            return "refused", reason
-        if verdict == "allow":
-            return "approved", "full access"
-        presented = approval_ssot.present({
-            "kind": "send",
-            "command": request.get("send"),
-            "description": str(request.get("goal") or "")[:200],
-        })
-        return self.approvals.ask(
-            chat,
-            presented["what"],
-            verb="send",
-            place=getattr(place, "id", None),
-            effect="send",
-            title=presented["title"],
-            target=presented["target"],
-            effect_label=presented["effect_label"],
-            detail=presented.get("detail"),
-            policy_reason=reason,
-        )
-
-    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None, target_chat=None):
-        """A reply goes back where it was asked: the place's chat (a reply to the message that
-        woke it), or the owner's channel chat."""
-        if not answer:
-            return
-        meta = self.chats.meta(chat)
-        if chat == MAIN and channel and (reply_to or chat in self.reply_to):
-            place, message = reply_to if reply_to else self.reply_to.pop(chat)
-            found = self.places.get(place)
-            names = (self.channel_kinds.get(place) or {}).get("messages") or {}
-            if found is not None and hasattr(found, "act"):
-                if message and names.get("reply"):
-                    verb, obj, label = names["reply"], message, "reply"
-                elif target_chat and names.get("send"):
-                    verb, obj, label = names["send"], target_chat, "send"
-                else:
-                    verb, obj, label = None, None, None
-                if verb:
-                    outcome = found.act(verb, {"text": answer}, obj)
-                    self.chats.record(chat, "outcome", verb=label, channel=channel, **outcome_fields(outcome))
-            return
-        if meta.get("kind") == "place":
-            found = self.places.get(meta.get("place"))
-            # How a reply is said there is what the place's channel declares; a place that
-            # declares none keeps the reply in its record.
-            names = (self.channel_kinds.get(meta.get("place")) or {}).get("messages") or {}
-            if found is None or not hasattr(found, "act") or not (names.get("reply") or names.get("send")):
-                return
-            message = next((e["data"].get("message") for e in reversed(list(events))
-                            if (e.get("data") or {}).get("message") and e.get("addressed")), None)
-            if message is None:
-                message = next((e["data"].get("message") for e in reversed(list(events))
-                                if (e.get("data") or {}).get("message")), None)
-            verb, obj = (names["reply"], message) if message and names.get("reply") else (names.get("send"),
-                                                                                              meta.get("thing"))
-            if not verb:
-                return
-            self.chats.record(chat, "action", verb=verb, object=obj, args={"text": answer})
-            outcome = self.act(chat, verb, obj, {"text": answer})
-            self.chats.record(chat, "outcome", verb=verb, **outcome_fields(outcome))
-
 
 WAKE = """My thinking here stays private by default: plain-text wrap-up (or <done>brief note</done> / end_turn_silent) sends nothing to this conversation.
 I use life.send(text="...") only when I deliberately choose to message here, life.react(reaction="👌") for a lightweight reaction on a message, or life.set_presence(text="...") to update my ambient status.
@@ -5737,6 +5669,7 @@ class Service:
         self._lock = threading.Lock()
         self._name_locks: dict[str, threading.RLock] = {}
         self._commons: CommonsSpace | None = None
+        self._cleanup_callbacks: list = []
 
     def get_commons(self) -> CommonsSpace:
         """Lazily start and return the host-wide zero-config local multi-agent Commons space."""
@@ -5888,7 +5821,8 @@ class Service:
                     model_entry_ready=lambda name=None: model_ready(name or identity.model_entry()),
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler,
-                    preview_handler=preview_handler)
+                    preview_handler=preview_handler,
+                    server=self.server)
 
     def start(self) -> None:
         from harness_agent.memory import sources as sources_mod
@@ -5979,6 +5913,13 @@ class Service:
             self._commons = None
             bridge = getattr(self, "_talk_bridge", None)
             self._talk_bridge = None
+            cleanups = list(self._cleanup_callbacks)
+            self._cleanup_callbacks.clear()
+        for cb in cleanups:
+            try:
+                cb()
+            except Exception:
+                pass
         if bridge is not None:
             try:
                 bridge.close()

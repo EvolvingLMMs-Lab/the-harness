@@ -4,7 +4,7 @@
 // is encrypted with a passphrase and restored from a file picked here; retiring and deleting
 // say what goes and ask first.
 import { esc, tt, usd } from '../i18n.js'
-import { post, get } from '../api.js'
+import { post, get, partners } from '../api.js'
 import { $$, on, dialog, closeDialog, press, toast, row, mark, lock } from '../ui.js'
 import { importDialog } from '../onboarding.js'
 
@@ -199,7 +199,10 @@ async function remove() {
         + `</ul>`
     press(d.querySelector('[data-default]'), async () => {
         if (d.querySelector('[data-confirm]').value.trim() !== c.id) return failedIn(d, { error: tt(`输入 ${c.id} 才能删除。`, `Type ${c.id} to delete it.`) })
-        const r = await post('/api/agent/identity', { action: 'delete', id: c.id })
+        let r = await partners.remove(c.id)
+        if (!r.ok && (r.status === 404 || r.status === 405 || r.code === 'not_found')) {
+            r = await post('/api/agent/identity', { action: 'delete', id: c.id })
+        }
         if (!r.ok) return failedIn(d, r)
         closeDialog(); toast(tt(`已删除 ${c.id}`, `Deleted ${c.id}`))
         await c.app.identityGone(c.id)

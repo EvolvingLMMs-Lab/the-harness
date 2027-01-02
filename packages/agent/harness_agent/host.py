@@ -213,15 +213,26 @@ def _make_agent_telemetry_provider(service):
 
 
 def _make_partner_provisioner(service):
-    """Provision a full native format-2 Identity when AppPlatform creates a partner."""
+    """Provision or tear down a full native format-2 Identity when AppPlatform creates or deletes a partner."""
 
     def _provision(action: str, **kwargs):
-        if action != "create":
-            return None
         pid = str(kwargs.get("partner_id") or "").strip()
         if not pid:
             return None
         root = kwargs.get("agents_root")
+        if action == "delete":
+            srv = getattr(service, "server", None)
+            if srv is not None:
+                _close_life(srv, pid)
+                _detach_commons(srv, pid)
+            elif service is not None and hasattr(service, "close_life"):
+                service.close_life(pid)
+            folder = state.agents_root(root) / pid
+            if folder.is_dir():
+                state.delete(pid, root=root)
+            return pid
+        if action != "create":
+            return None
         try:
             state.identifier(pid)
         except ValueError:
@@ -254,6 +265,59 @@ def _make_partner_provisioner(service):
     return _provision
 
 
+def _make_approval_decision_listener(service):
+    """Unblock waiting `Life.approvals` turns immediately when `POST /api/approvals/{id}/decide` decides them."""
+
+    def _on_decided(updated: dict) -> None:
+        approval_id = str(updated.get("approval_id") or "").strip()
+        status = str(updated.get("status") or "").strip().lower()
+        if not approval_id or status not in ("approved", "denied"):
+            return
+        accept = status == "approved"
+        reason = str(updated.get("decision_reason") or "")
+        decider = str(updated.get("decision_by") or "app")
+        scope = {
+            "once": "once",
+            "session": "session",
+            "always": "place",
+        }.get(str(updated.get("remember_scope") or "once").strip().lower(), "once")
+        payload = updated.get("request_payload") if isinstance(updated.get("request_payload"), dict) else {}
+        candidate_ids = [
+            str(cid).strip()
+            for cid in (payload.get("identity"), payload.get("partner_id"), updated.get("requester_id"))
+            if cid and str(cid).strip()
+        ]
+        lives_map = getattr(service, "lives", None) or {}
+        ordered_lives = []
+        seen = set()
+        for cid in candidate_ids:
+            life = lives_map.get(cid)
+            if life is not None and id(life) not in seen:
+                seen.add(id(life))
+                ordered_lives.append(life)
+        for life in (service.active() if hasattr(service, "active") else list(lives_map.values())):
+            if id(life) not in seen:
+                seen.add(id(life))
+                ordered_lives.append(life)
+        for life in ordered_lives:
+            approvals_obj = getattr(life, "approvals", None)
+            if approvals_obj is None:
+                continue
+            row = approvals_obj._find_row(approval_id)
+            if row is not None and row.get("state") == "waiting":
+                approvals_obj.answer(
+                    approval_id,
+                    accept,
+                    reason,
+                    by=decider,
+                    scope=scope,
+                    actor_id=decider,
+                )
+                return
+
+    return _on_decided
+
+
 def background(server):
     from harness_agent.runtime.life import Service
     from harness_agent.runtime.talk_bridge import TalkReplyBridge
@@ -265,6 +329,10 @@ def background(server):
     reg_prov = getattr(server, "register_partner_provisioner", None)
     if callable(reg_prov):
         reg_prov(_make_partner_provisioner(service))
+    host_approvals = getattr(server, "approvals", None)
+    if host_approvals is not None and hasattr(host_approvals, "add_decision_listener"):
+        unsub = host_approvals.add_decision_listener(_make_approval_decision_listener(service))
+        service._cleanup_callbacks.append(unsub)
     bridge = TalkReplyBridge(server, service)
     if bridge.start():
         service.attach_talk_bridge(bridge)
@@ -350,6 +418,16 @@ def _detach_commons(server, ident_id: str) -> None:
         space.unregister_member(ident_id)
 
 
+def _mark_partner_deleted(server, ident_id: str) -> None:
+    platform = getattr(server, "platform", None)
+    partners_svc = getattr(platform, "partners", None) if platform is not None else None
+    if partners_svc is not None and hasattr(partners_svc, "mark_deleted"):
+        try:
+            partners_svc.mark_deleted(str(ident_id), actor_id=_caller_actor(server))
+        except Exception:
+            pass
+
+
 def _is_untouched_default(ident_id: str) -> bool:
     from harness_agent.places.chats import Chats
 
@@ -423,6 +501,7 @@ def avatar(server, body):
             require_permission("partner.update", target=f"partner:{target.id}", server=server)
         raw_src = body.get("avatar_source")
         avatar_src = str(raw_src).strip() if raw_src is not None and str(raw_src).strip() else None
+        blob = None
         try:
             if body.get("clear"):
                 target.clear_avatar()
@@ -461,25 +540,49 @@ def avatar(server, body):
                 "provide a valid avatar_source ('generated'|'uploaded'|'preset') and verified M3 iris skin/mounts",
                 code="invalid_avatar",
             ) from None
-        return {"identity": target.id, **target.avatar_info()}
+        info = target.avatar_info()
+        platform = getattr(server, "platform", None)
+        partners_svc = getattr(platform, "partners", None) if platform is not None else None
+        if partners_svc is not None and hasattr(partners_svc, "sync_agent_avatar"):
+            try:
+                partners_svc.sync_agent_avatar(
+                    target.id,
+                    png_bytes=blob,
+                    clear=bool(body.get("clear")),
+                    preset=str(body["avatar_preset"]) if body.get("avatar_preset") else None,
+                    avatar_source=info.get("avatar_source"),
+                    iris_skin=info.get("iris_skin"),
+                    iris_mounts=info.get("iris_mounts"),
+                    update_iris=bool(has_iris_mutation),
+                )
+            except Exception:
+                pass
+        return {"identity": target.id, **info}
 
-    avatar_path = target.directory / "avatar.png"
-    if not avatar_path.is_file() or avatar_path.is_symlink():
-        payload = _json.dumps({"error": "avatar not found"}).encode("utf-8")
+    platform = getattr(server, "platform", None)
+    partners_svc = getattr(platform, "partners", None) if platform is not None else None
+    found_av = partners_svc.get_avatar(target.id) if partners_svc is not None else None
+    if found_av is not None:
+        data, mime = found_av
+    else:
+        avatar_path = target.directory / "avatar.png"
+        if not avatar_path.is_file() or avatar_path.is_symlink():
+            payload = _json.dumps({"error": "avatar not found"}).encode("utf-8")
 
-        def _missing(handler):
-            handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
-                          [("X-Content-Type-Options", "nosniff")])
+            def _missing(handler):
+                handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
+                              [("X-Content-Type-Options", "nosniff")])
 
-        return _missing
-    data = avatar_path.read_bytes()
+            return _missing
+        data = avatar_path.read_bytes()
+        mime = "image/png"
     headers = [
         ("X-Content-Type-Options", "nosniff"),
         ("Cache-Control", "private, max-age=3600"),
     ]
 
     def _serve(handler):
-        handler._send(HTTPStatus.OK, data, "image/png", headers)
+        handler._send(HTTPStatus.OK, data, mime, headers)
 
     return _serve
 
@@ -669,7 +772,23 @@ def identity_change(server, body):
     user_body = str(body.get("user") or "").strip()
     lang = str(body.get("lang") or "zh")
     if owner_name:
-        presets_mod.save_owner_profile(owner_name)
+        admin_id = str(getattr(server, "bootstrap_admin_id", "owner"))
+        presets_mod.save_owner_profile(
+            owner_name,
+            auth_store=getattr(server, "auth", None),
+            participant_id=admin_id,
+        )
+        platform = getattr(server, "platform", None)
+        if platform is not None and getattr(platform, "events", None) is not None:
+            platform.events.emit(
+                "profile",
+                "profile.updated",
+                admin_id,
+                "participant",
+                admin_id,
+                {"display_name": owner_name[:80]},
+                audience=None,
+            )
     combined_user = (
         user_body if (user_body and (not owner_name or owner_name in user_body))
         else presets_mod.format_user_md(owner_name, user_body, lang=lang)
@@ -725,6 +844,7 @@ def identity_change(server, body):
         _close_life(server, name)
         state.delete(name)
         _detach_commons(server, name)
+        _mark_partner_deleted(server, name)
     elif action == "setup":
         require_permission("partner.update", target=f"partner:{name or 'setup'}", server=server)
         cur_id = str(name or state.resolve()).strip()
@@ -752,6 +872,7 @@ def identity_change(server, body):
                 _close_life(server, cur_id)
                 state.delete(cur_id)
                 _detach_commons(server, cur_id)
+                _mark_partner_deleted(server, cur_id)
         else:
             target = Identity(cur_id, create=False)
             if display:
@@ -2100,8 +2221,59 @@ def approvals(server, body):
     if req_key is not None and not isinstance(req_key, list):
         require_permission("approval.decide", target=f"approval:{req_key}", server=server)
         actor = _caller_actor(server)
-        return found.approvals.answer(req_key, bool(body.get("accept")), str(body.get("reason") or ""),
-                                      by=actor, scope=str(body.get("scope") or "once"), actor_id=actor)
+        accept = bool(body.get("accept"))
+        reason = str(body.get("reason") or "")
+        scope = str(body.get("scope") or "once")
+        if found.approvals._find_row(req_key) is not None:
+            return found.approvals.answer(req_key, accept, reason, by=actor, scope=scope, actor_id=actor)
+        host_store = getattr(server, "approvals", None)
+        if host_store is not None:
+            existing = host_store.get(str(req_key))
+            if existing is not None:
+                from harness.host.auth import GoneError
+
+                mapped_scope = {"once": "once", "session": "session", "place": "always"}.get(
+                    scope.strip().lower(), "once"
+                )
+                decision = "approve" if accept else "deny"
+                try:
+                    updated = host_store.decide(
+                        str(req_key),
+                        _principal_for_platform(server),
+                        decision,
+                        reason=reason,
+                        remember_scope=mapped_scope,
+                    )
+                except GoneError:
+                    latest = host_store.get(str(req_key)) or existing
+                    return {"id": str(req_key), "state": latest.get("status", "handled"), "handled_elsewhere": True}
+                platform = getattr(server, "platform", None)
+                if platform is not None and getattr(platform, "events", None) is not None:
+                    platform.events.emit(
+                        "approval",
+                        "approval.decided",
+                        actor,
+                        "approval",
+                        str(req_key),
+                        {
+                            "approval_id": str(req_key),
+                            "status": updated.get("status"),
+                            "decision": decision,
+                            "object_kind": updated.get("object_kind"),
+                            "object_id": updated.get("object_id"),
+                            "action": updated.get("action"),
+                            "remember_scope": updated.get("remember_scope"),
+                        },
+                        audience={"participants": [updated.get("requester_id"), actor], "perm": "approval.decide"},
+                    )
+                return {
+                    "id": str(req_key),
+                    "state": "approved" if accept else "rejected",
+                    "handled_elsewhere": False,
+                    "scope": scope,
+                    "decided_by": actor,
+                }
+        return found.approvals.answer(req_key, accept, reason, by=actor, scope=scope, actor_id=actor)
     principal = current_principal()
     if principal is not None and not principal.has_permission("approval.decide"):
         return {"pending": []}
@@ -2622,10 +2794,22 @@ def take(server, body):
         result = taking.retire(identity, notify_host=False)
         _close_life(server, identity.id)
         _detach_commons(server, identity.id)
+        platform = getattr(server, "platform", None)
+        if platform is not None and getattr(platform, "partners", None) is not None:
+            try:
+                platform.partners.sync_from_disk()
+            except Exception:
+                pass
         return {**result, "paused_in_host": True}
     if action == "unretire":
         identity = _identity(body, allow_retired=True)
         result = taking.unretire(identity, notify_host=False)
+        platform = getattr(server, "platform", None)
+        if platform is not None and getattr(platform, "partners", None) is not None:
+            try:
+                platform.partners.sync_from_disk()
+            except Exception:
+                pass
         service = (getattr(server, "background", None) or {}).get("agent")
         resumed = False
         if service is not None:
