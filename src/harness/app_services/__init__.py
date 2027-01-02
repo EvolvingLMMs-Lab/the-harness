@@ -272,7 +272,7 @@ class AppPlatform:
             "size_bytes": len(data),
         }
 
-    def read_attachment(self, principal: Principal, attachment_id: str) -> tuple[bytes, str, str] | None:
+    def resolve_attachment_path(self, principal: Principal, attachment_id: str) -> tuple[Path, str, str] | None:
         aid = str(attachment_id or "").strip()
         if not _SAFE_ATT_ID_RE.fullmatch(aid):
             return None
@@ -307,7 +307,14 @@ class AppPlatform:
         resolved = path.resolve()
         if self.attachments_dir.resolve() not in resolved.parents:
             raise PermissionDeniedError("invalid attachment path", target=f"attachment:{aid}")
-        return resolved.read_bytes(), str(row["mime"]), str(row["filename"])
+        return resolved, str(row["mime"]), str(row["filename"])
+
+    def read_attachment(self, principal: Principal, attachment_id: str) -> tuple[bytes, str, str] | None:
+        found = self.resolve_attachment_path(principal, attachment_id)
+        if found is None:
+            return None
+        resolved, mime, filename = found
+        return resolved.read_bytes(), mime, filename
 
     def close(self) -> None:
         if self._task_policy_unsub is not None:

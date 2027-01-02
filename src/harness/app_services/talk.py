@@ -13,7 +13,10 @@ Implements v2 Contract §3.2(1-2) and Product Handbook 1.2 §5:
 
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
+from pathlib import Path
 import re
 import secrets
 from typing import Any
@@ -45,6 +48,44 @@ THREAD_ACTIONS: frozenset[str] = frozenset({
 SEARCH_KINDS: frozenset[str] = frozenset({"all", "image", "file", "link", "task_ref"})
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _IMAGE_EXT_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|bmp|svg|avif|heic|heif)$", re.IGNORECASE)
+COMMONS_THREAD_PREFIX = "th_commons_"
+_COMMONS_FILE_MAX_BYTES = 512 * 1024
+_COMMONS_EXT_KINDS: dict[str, str] = {
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".html": "html",
+    ".htm": "html",
+    ".svg": "image",
+    ".png": "image",
+    ".jpg": "image",
+    ".jpeg": "image",
+    ".gif": "image",
+    ".webp": "image",
+    ".json": "json",
+    ".toml": "json",
+    ".yaml": "json",
+    ".yml": "json",
+    ".py": "code",
+    ".js": "code",
+    ".mjs": "code",
+    ".ts": "code",
+    ".tsx": "code",
+    ".css": "code",
+    ".sh": "code",
+    ".rs": "code",
+    ".go": "code",
+    ".c": "code",
+    ".cpp": "code",
+    ".h": "code",
+    ".sql": "code",
+}
+
+
+def commons_slug_from_thread_id(thread_id: str) -> str | None:
+    tid = str(thread_id or "").strip()
+    if tid.startswith(COMMONS_THREAD_PREFIX) and len(tid) > len(COMMONS_THREAD_PREFIX):
+        return tid[len(COMMONS_THREAD_PREFIX):]
+    return None
 
 
 def _is_image_attachment(att: Any) -> bool:
@@ -1113,3 +1154,361 @@ class TalkService:
             if mrow is None:
                 return None
             return self._format_db_message(row)
+
+    # ── Live Commons <-> Talk sync & Commons shared files ──
+
+    def ingest_commons_room(
+        self,
+        *,
+        room_slug: str,
+        title: str = "",
+        creator_id: str = "",
+        members: list[str] | None = None,
+        created_at: float | None = None,
+        emit_event: bool = True,
+        action: str = "synced",
+    ) -> dict[str, Any]:
+        """Ensure a Commons room is projected as a `th_commons_<slug>` Talk group thread."""
+        slug = str(room_slug or "").strip()
+        if not slug:
+            raise ValueError("room_slug is required")
+        thread_id = f"{COMMONS_THREAD_PREFIX}{slug}"
+        clean_title = str(title or slug).strip()[:160] or slug
+        now = float(created_at) if created_at is not None else self.db.now()
+        creator = str(creator_id or self.legacy.bootstrap_admin_id).strip() or self.legacy.bootstrap_admin_id
+        member_list = sorted({str(m).strip() for m in (members or []) if str(m or "").strip()} | {creator})
+
+        with self.db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT thread_id, title FROM talk_threads WHERE thread_id = ?",
+                (thread_id,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO talk_threads "
+                    "(thread_id, thread_type, dm_pair_key, title, creator_id, updated_ts, created_at) "
+                    "VALUES (?, 'group', NULL, ?, ?, ?, ?)",
+                    (thread_id, clean_title, creator, now, now),
+                )
+            elif clean_title and str(existing["title"] or "") != clean_title and action in ("renamed", "created"):
+                conn.execute(
+                    "UPDATE talk_threads SET title = ?, updated_ts = MAX(updated_ts, ?) WHERE thread_id = ?",
+                    (clean_title, now, thread_id),
+                )
+            for pid in member_list:
+                role = "admin" if pid == creator else "member"
+                conn.execute(
+                    "INSERT OR IGNORE INTO talk_members "
+                    "(thread_id, participant_id, role, joined_at) VALUES (?, ?, ?, ?)",
+                    (thread_id, pid, role, now),
+                )
+            active_members = self._active_member_ids(conn, thread_id)
+
+        if emit_event:
+            self.events.emit(
+                "group",
+                "group.updated",
+                creator,
+                "group",
+                thread_id,
+                {
+                    "action": action,
+                    "title": clean_title,
+                    "members": active_members,
+                    "thread_type": "group",
+                    "source": "commons",
+                    "commons_room": slug,
+                },
+                audience=active_members,
+            )
+        return {"thread_id": thread_id, "title": clean_title, "members": active_members}
+
+    def ingest_commons_message(
+        self,
+        *,
+        room_slug: str,
+        room_title: str = "",
+        commons_msg_id: str,
+        sender_id: str,
+        text: str,
+        created_at: float | None = None,
+        mentions: list[str] | None = None,
+        reply_to_id: str | None = None,
+        members: list[str] | None = None,
+        creator_id: str = "",
+    ) -> dict[str, Any] | None:
+        """Persist a live Commons room message into `th_commons_<slug>` and emit `talk.message.created`."""
+        slug = str(room_slug or "").strip()
+        raw_mid = str(commons_msg_id or "").strip()
+        sender = str(sender_id or "").strip()
+        body = str(text or "")
+        if not slug or not raw_mid or not sender or not body.strip():
+            return None
+        thread_id = f"{COMMONS_THREAD_PREFIX}{slug}"
+        msg_id = f"m_commons_{slug}_{raw_mid}"
+        now = float(created_at) if created_at is not None else self.db.now()
+        clean_title = str(room_title or slug).strip()[:160] or slug
+        creator = str(creator_id or self.legacy.bootstrap_admin_id).strip() or self.legacy.bootstrap_admin_id
+        norm_mentions = [str(m).strip() for m in (mentions or []) if str(m or "").strip()]
+        member_list = sorted({str(m).strip() for m in (members or []) if str(m or "").strip()} | {sender, creator})
+
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO talk_threads "
+                "(thread_id, thread_type, dm_pair_key, title, creator_id, updated_ts, created_at) "
+                "VALUES (?, 'group', NULL, ?, ?, ?, ?)",
+                (thread_id, clean_title, creator, now, now),
+            )
+            for pid in member_list:
+                role = "admin" if pid == creator else "member"
+                conn.execute(
+                    "INSERT OR IGNORE INTO talk_members "
+                    "(thread_id, participant_id, role, joined_at) VALUES (?, ?, ?, ?)",
+                    (thread_id, pid, role, now),
+                )
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO talk_messages "
+                "(msg_id, thread_id, sender_id, kind, text, reply_to_id, mentions_json, delivery_priority, created_at) "
+                "VALUES (?, ?, ?, 'text', ?, ?, ?, 'normal', ?)",
+                (
+                    msg_id,
+                    thread_id,
+                    sender,
+                    body,
+                    str(reply_to_id).strip() if reply_to_id else None,
+                    json.dumps(norm_mentions, ensure_ascii=False),
+                    now,
+                ),
+            )
+            if cur.rowcount == 0:
+                return None
+            msg_seq = int(cur.lastrowid)
+            conn.execute(
+                "UPDATE talk_threads SET updated_ts = MAX(updated_ts, ?) WHERE thread_id = ?",
+                (now, thread_id),
+            )
+            conn.execute(
+                "UPDATE talk_members SET hidden = 0 WHERE thread_id = ? AND left_at IS NULL",
+                (thread_id,),
+            )
+            conn.execute(
+                "UPDATE talk_members SET last_read_msg_id = ?, last_read_seq = MAX(last_read_seq, ?), marked_unread = 0 "
+                "WHERE thread_id = ? AND participant_id = ?",
+                (msg_id, msg_seq, thread_id, sender),
+            )
+            active_members = self._active_member_ids(conn, thread_id)
+            for ment in norm_mentions:
+                if ment.lower() == "all":
+                    conn.execute(
+                        "UPDATE talk_members SET mention_me = 1 "
+                        "WHERE thread_id = ? AND participant_id != ? AND left_at IS NULL",
+                        (thread_id, sender),
+                    )
+                elif ment != sender and ment in active_members:
+                    conn.execute(
+                        "UPDATE talk_members SET mention_me = 1 "
+                        "WHERE thread_id = ? AND participant_id = ? AND left_at IS NULL",
+                        (thread_id, ment),
+                    )
+            msg_row = conn.execute("SELECT * FROM talk_messages WHERE msg_id = ?", (msg_id,)).fetchone()
+            msg = self._format_db_message(msg_row)
+
+        self.events.emit(
+            "group",
+            "talk.message.created",
+            sender,
+            "thread",
+            thread_id,
+            {
+                "msg_id": msg_id,
+                "thread_type": "group",
+                "kind": "text",
+                "text": body[:200],
+                "delivery_priority": "normal",
+                "mentions": norm_mentions,
+                "source": "commons",
+                "commons_room": slug,
+                "commons_msg_id": raw_mid,
+            },
+            audience=active_members,
+        )
+        return msg
+
+    def ingest_commons_reaction(
+        self,
+        *,
+        room_slug: str,
+        target_msg_id: str,
+        emoji: str,
+        sender_id: str,
+        active: bool,
+        created_at: float | None = None,
+    ) -> None:
+        """Mirror a live Commons reaction change into `talk_reactions` and emit `talk.message.reacted`."""
+        slug = str(room_slug or "").strip()
+        mid = str(target_msg_id or "").strip()
+        tok = str(emoji or "").strip()
+        sender = str(sender_id or "").strip()
+        if not slug or not mid or not tok or not sender:
+            return
+        thread_id = f"{COMMONS_THREAD_PREFIX}{slug}"
+        now = float(created_at) if created_at is not None else self.db.now()
+        with self.db.transaction() as conn:
+            trow = conn.execute("SELECT 1 FROM talk_threads WHERE thread_id = ?", (thread_id,)).fetchone()
+            if trow is None:
+                return
+            if active:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO talk_reactions (msg_id, emoji, participant_id, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (mid, tok, sender, now),
+                )
+                changed = cur.rowcount > 0
+            else:
+                cur = conn.execute(
+                    "DELETE FROM talk_reactions WHERE msg_id = ? AND emoji = ? AND participant_id = ?",
+                    (mid, tok, sender),
+                )
+                changed = cur.rowcount > 0
+            if not changed:
+                return
+            members = self._active_member_ids(conn, thread_id)
+        self.events.emit(
+            "group",
+            "talk.message.reacted",
+            sender,
+            "thread",
+            thread_id,
+            {
+                "msg_id": mid,
+                "emoji": tok,
+                "active": bool(active),
+                "thread_type": "group",
+                "source": "commons",
+                "commons_room": slug,
+            },
+            audience=members,
+        )
+
+    @staticmethod
+    def _commons_file_kind_and_mime(path: Path) -> tuple[str, str]:
+        ext = path.suffix.lower()
+        kind = _COMMONS_EXT_KINDS.get(ext, "text")
+        mime, _ = mimetypes.guess_type(path.name)
+        if ext in (".md", ".markdown"):
+            mime = "text/markdown"
+        return kind, mime or "text/plain"
+
+    def _load_commons_files_meta(self, files_dir: Path) -> dict[str, dict[str, Any]]:
+        meta_path = files_dir.parent / "files.json"
+        if not meta_path.is_file():
+            return {}
+        try:
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def list_thread_files(
+        self,
+        principal: Principal,
+        thread_id: str,
+        *,
+        prefix: str = "",
+    ) -> dict[str, Any]:
+        """List shared Commons files for a `th_commons_*` group thread."""
+        _require_cap(principal, "talk.use", f"thread:{thread_id}")
+        self.legacy.sync_legacy_threads()
+        with self.db.lock() as conn:
+            self._get_thread_row(conn, thread_id)
+            self._require_member(conn, thread_id, principal.participant_id)
+        slug = commons_slug_from_thread_id(thread_id)
+        if not slug:
+            return {"thread_id": str(thread_id), "commons_room": None, "files": []}
+        files_dir = self.legacy.commons_files_dir()
+        if not files_dir.is_dir():
+            return {"thread_id": str(thread_id), "commons_room": slug, "files": []}
+        clean_prefix = str(prefix or "").strip().replace("\\", "/").strip("/")
+        files_meta = self._load_commons_files_meta(files_dir)
+        base = files_dir.resolve()
+        out: list[dict[str, Any]] = []
+        for p in files_dir.rglob("*"):
+            if not p.is_file() or p.is_symlink():
+                continue
+            try:
+                rel = p.resolve().relative_to(base).as_posix()
+                st = p.stat()
+            except (OSError, ValueError):
+                continue
+            if clean_prefix and not (rel == clean_prefix or rel.startswith(clean_prefix + "/")):
+                continue
+            meta = files_meta.get(rel) or {}
+            kind, mime = self._commons_file_kind_and_mime(p)
+            parent_dir = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            out.append({
+                "path": rel,
+                "name": p.name,
+                "dir": parent_dir,
+                "size": int(st.st_size),
+                "updated": float(meta.get("updated") or st.st_mtime),
+                "kind": kind,
+                "mime": mime,
+                "author": str(meta.get("author") or ""),
+                "author_name": str(meta.get("author_name") or meta.get("author") or ""),
+            })
+        out.sort(key=lambda r: (-float(r["updated"]), r["path"]))
+        return {"thread_id": str(thread_id), "commons_room": slug, "files": out}
+
+    def read_thread_file(
+        self,
+        principal: Principal,
+        thread_id: str,
+        rel_path: str,
+    ) -> dict[str, Any]:
+        """Read one shared Commons file for a `th_commons_*` group thread (sandboxed)."""
+        _require_cap(principal, "talk.use", f"thread:{thread_id}")
+        self.legacy.sync_legacy_threads()
+        with self.db.lock() as conn:
+            self._get_thread_row(conn, thread_id)
+            self._require_member(conn, thread_id, principal.participant_id)
+        slug = commons_slug_from_thread_id(thread_id)
+        if not slug:
+            raise NotFoundError(f"thread {thread_id!r} has no shared Commons files", target=f"thread:{thread_id}")
+        raw = str(rel_path or "").strip().replace("\\", "/").lstrip("/")
+        if not raw or "\x00" in raw or ":" in raw:
+            raise ValueError("shared file path must be a clean relative path")
+        parts = [p for p in raw.split("/") if p]
+        if not parts or any(p in (".", "..") or any(ord(ch) < 32 for ch in p) for p in parts):
+            raise ValueError(f"invalid shared file path {rel_path!r}")
+        rel = "/".join(parts)
+        files_dir = self.legacy.commons_files_dir()
+        base = files_dir.resolve()
+        target = (base / rel).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError:
+            raise PermissionDeniedError("invalid shared file path", target=f"thread:{thread_id}") from None
+        if not target.is_file() or target.is_symlink():
+            raise NotFoundError(f"shared file not found: {rel}", target=f"file:{rel}")
+        st = target.stat()
+        if st.st_size > _COMMONS_FILE_MAX_BYTES:
+            raise ValueError(f"shared file exceeds {_COMMONS_FILE_MAX_BYTES} bytes limit")
+        files_meta = self._load_commons_files_meta(files_dir)
+        meta = files_meta.get(rel) or {}
+        kind, mime = self._commons_file_kind_and_mime(target)
+        raw_bytes = target.read_bytes()
+        row: dict[str, Any] = {
+            "path": rel,
+            "name": target.name,
+            "size": len(raw_bytes),
+            "updated": float(meta.get("updated") or st.st_mtime),
+            "kind": kind,
+            "mime": mime,
+            "author": str(meta.get("author") or ""),
+            "author_name": str(meta.get("author_name") or meta.get("author") or ""),
+        }
+        if kind == "image" and target.suffix.lower() != ".svg":
+            row["content_b64"] = base64.b64encode(raw_bytes).decode("ascii")
+        else:
+            row["content"] = raw_bytes.decode("utf-8", errors="replace")
+        return {"thread_id": str(thread_id), "commons_room": slug, "file": row}

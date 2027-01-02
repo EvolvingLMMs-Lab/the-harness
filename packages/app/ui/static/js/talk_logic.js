@@ -581,3 +581,9 @@ export function directRoute(id, receipt) {
 export function threadKey(id, group, chat = 'main') {
     return group ? 'room:' + id : 'dm:' + JSON.stringify([id, chat])
 }
+
+export function isCommonsThread(thread) {
+    if (!thread || !thread.group) return false
+    const tid = String(thread.threadId || thread.thread_id || thread.key || '')
+    return Boolean(thread.legacyRoomId || tid.startsWith('th_commons_'))
+}

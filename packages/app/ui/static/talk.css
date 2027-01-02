@@ -259,6 +259,15 @@
 .tk-drawer li .tk-owner { width:28px; height:28px; font-size:var(--fs-12); }
 .tk-drawer li [data-expel] { opacity:0; }
 .tk-drawer li:is(:hover,:focus-within) [data-expel] { opacity:1; }
+.tk-shared-empty { margin:4px 8px 2px; font-size:var(--fs-12); color:var(--ar-dim); }
+.tk-shared-files li { padding-right:0; }
+.msg-main-wrap .tk-drawer .tk-shared-row { min-height:30px; padding:4px 8px; gap:8px; font-size:var(--fs-12); }
+.tk-drawer .tk-shared-row>span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tk-drawer .tk-shared-row>em { flex:none; max-width:84px; font-size:var(--fs-11); }
+.dlg.tk-file-dialog { width:min(680px,calc(100vw - 32px)); max-height:min(76vh,680px); display:flex; flex-direction:column; gap:10px; }
+.tk-shared-view { flex:1; min-height:120px; overflow:auto; padding:10px 12px; border:1px solid var(--line-soft); border-radius:var(--r-md); background:var(--ar-bg); font-size:var(--fs-13); line-height:1.55; }
+.tk-shared-pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--mono); font-size:var(--fs-12); }
+.tk-shared-img { display:block; max-width:100%; height:auto; margin:0 auto; border-radius:var(--r-sm); }
 .tk-muted { display:grid; place-items:center; }
 .menu.tk-reactions-menu .mi:nth-child(-n+5) { display:flex; padding:4px; justify-content:center; text-align:center; font-size:var(--fs-20); }
 .menu.tk-reactions-menu .mi:nth-child(-n+5) .mk { display:none; }

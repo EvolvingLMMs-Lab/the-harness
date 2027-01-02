@@ -1391,7 +1391,7 @@ class Life(
         if chat not in self.chats.ids(include_internal=bool(allow_internal)):
             raise ValueError(f"no chat {chat!r}")
         self._purge_queued_reviews_for(chat)
-        attached = self.chats.attachments(chat, list(files)) if files else []
+        attached = self._resolve_say_files(chat, files, allow_internal=bool(allow_internal)) if files else []
         expanded = slash_commands.expand(
             text,
             identity=self.identity,
@@ -2946,10 +2946,6 @@ class Life(
             self.contagion.record_zero_llm(1)
             self._handle_soft_leaf_execution(chat, taken, event, True)
             return True
-
-    def remind(self, text, *, chat=None, node=None, kind="reminder") -> None:
-        """Remind the owner: in the main conversation (the list marks it)."""
-        self.chats.record(MAIN, kind, text=text, **({"in_chat": chat} if chat else {}), **({"node": node} if node else {}))
 
     def _route_waiting(self, chat) -> None:
         if self._is_departed(chat):
@@ -5563,13 +5559,14 @@ class Service:
         self._name_locks: dict[str, threading.RLock] = {}
         self._commons: CommonsSpace | None = None
         self._cleanup_callbacks: list = []
+        self._talk_bridge = None
 
     def get_commons(self) -> CommonsSpace:
         """Lazily start and return the host-wide zero-config local multi-agent Commons space."""
+        created_space = None
         with self._lock:
             if self._commons is None:
-                root = agents_root().parent / "commons"
-                space = CommonsSpace(root)
+                space = CommonsSpace(agents_root().parent / "commons")
                 plat = getattr(self.server, "platform", None)
                 if plat is not None and hasattr(space.feeds, "attach_platform"):
                     space.feeds.attach_platform(plat, owner_id="commons")
@@ -5577,8 +5574,11 @@ class Service:
                     space.start()
                 except Exception:
                     pass
-                self._commons = space
-            return self._commons
+                self._commons = created_space = space
+            space, bridge = self._commons, self._talk_bridge
+        if created_space is not None and bridge is not None:
+            bridge.on_commons_ready(created_space)
+        return space
 
     def _lock_for(self, name: str) -> threading.RLock:
         with self._lock:
@@ -5708,7 +5708,7 @@ class Service:
                 return {"error": "desktop app package is not installed in this host"}
             return agent_preview(self.server, op=op, identity=identity, chat=chat, **kwargs)
 
-        return Life(identity, connection=connection, model=chat_model,
+        life = Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
@@ -5720,6 +5720,9 @@ class Service:
                     preview_handler=preview_handler,
                     server=self.server,
                     platform=getattr(self.server, "platform", None))
+        if self._talk_bridge is not None:
+            self._talk_bridge.bind_life(life)
+        return life
 
     def start(self) -> None:
         from harness_agent.memory import sources as sources_mod
