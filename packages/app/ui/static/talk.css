@@ -184,6 +184,10 @@
 .msg-main-wrap .tk-mentions button { width:100%; display:block; padding:6px; text-align:left; border-radius:var(--r-xs); }
 .tk-drawer { position:absolute; z-index:var(--z-drawer,30); top:54px; right:10px; width:min(268px,calc(100% - 20px)); max-height:calc(100% - 64px); overflow:auto; overscroll-behavior:contain; padding:0 10px; background:var(--ar-surface); opacity:1; isolation:isolate; border:1px solid var(--line-card); border-radius:var(--r-lg); box-shadow:var(--shadow-modal); outline:0; animation:tk-drawer-in var(--t-pop) var(--ease) both; }
 .tk-drawer.is-exiting { animation:tk-drawer-out var(--t-exit) ease-in both; }
+@media (min-width:900px) {
+    .tk-drawer { position:static; flex:none; width:268px; max-height:none; height:100%; border:0; border-left:1px solid var(--tk-edge); border-radius:0; box-shadow:none; animation:none; }
+    .tk-drawer.is-exiting { animation:none; }
+}
 @keyframes tk-drawer-in { from { clip-path:inset(0 0 0 100% round var(--r-lg)); transform:translateX(10px); } to { clip-path:inset(0 0 0 0 round var(--r-lg)); transform:none; } }
 @keyframes tk-drawer-out { from { clip-path:inset(0 0 0 0 round var(--r-lg)); transform:none; } to { clip-path:inset(0 0 0 100% round var(--r-lg)); transform:translateX(10px); } }
 .tk-drawer section { padding:8px 0; }

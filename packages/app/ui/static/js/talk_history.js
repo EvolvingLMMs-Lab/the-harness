@@ -11,7 +11,7 @@ const KINDS = [
     ['image', '图片', 'Images', m => m.kind === 'image' || (m.files || []).some(isImageAttachment)],
     ['file', '文件', 'Files', m => m.kind === 'file' || (m.files || []).some(f => !isImageAttachment(f))],
     ['link', '链接', 'Links', m => /https?:\/\//i.test(m.text || '')],
-    ['task_ref', '工作区', 'Workspace', m => m.kind === 'task_ref' || !!(m.task || m.task_ref)],
+    ['task_ref', '工作卡片', 'Work cards', m => m.kind === 'task_ref' || !!(m.task || m.task_ref)],
 ]
 
 function normalizeKind(kind) {
