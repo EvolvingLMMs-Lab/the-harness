@@ -413,13 +413,9 @@ class LegacyChatsDbAdapter:
         except OSError:
             return None
 
-    def _normalize_commons_actor(self, raw_id: Any, *, from_owner: bool = False) -> str:
+    def _normalize_commons_actor(self, raw_id: Any) -> str:
         sid = str(raw_id or "").strip()
-        if from_owner and sid in ("", "owner", "local"):
-            return self.bootstrap_admin_id
-        if sid in ("", "local"):
-            return self.bootstrap_admin_id
-        if sid == "owner":
+        if not sid or sid == "local":
             return self.bootstrap_admin_id
         return sid
 
@@ -514,7 +510,7 @@ class LegacyChatsDbAdapter:
                 thread_id = f"th_commons_{slug}"
                 title = str(meta.get("title") or slug).strip() or slug
                 raw_creator = meta.get("creator") or meta.get("created_by") or self.bootstrap_admin_id
-                creator_id = self._normalize_commons_actor(raw_creator, from_owner=(str(raw_creator) in ("owner", "local")))
+                creator_id = self._normalize_commons_actor(raw_creator)
                 created_at = float(meta.get("created") or meta.get("created_at") or now)
 
                 membership_mode = str(meta.get("membership_mode") or "open_default").strip().lower()
@@ -562,7 +558,6 @@ class LegacyChatsDbAdapter:
                                 emoji = str(row.get("reaction") or "").strip()
                                 r_sender = self._normalize_commons_actor(
                                     row.get("sender") or row.get("sender_id"),
-                                    from_owner=bool(row.get("from_owner")),
                                 )
                                 r_active = (rec_type != "reaction_removed") and (row.get("active") is not False)
                                 r_rev = int(row.get("reaction_rev") or 0)
@@ -592,10 +587,8 @@ class LegacyChatsDbAdapter:
                             if raw_id:
                                 commons_id_to_talk_id[raw_id] = mid
 
-                            from_owner = bool(row.get("from_owner"))
                             sender = self._normalize_commons_actor(
                                 row.get("sender") or row.get("sender_id"),
-                                from_owner=from_owner,
                             )
                             if sender and (not is_explicit or sender in members):
                                 members.add(sender)
@@ -603,11 +596,7 @@ class LegacyChatsDbAdapter:
                             last_ts = max(last_ts, ts)
 
                             raw_mentions = row.get("mentions") if isinstance(row.get("mentions"), list) else []
-                            norm_mentions = [
-                                self.bootstrap_admin_id if str(m).strip() == "owner" else str(m).strip()
-                                for m in raw_mentions
-                                if str(m).strip()
-                            ]
+                            norm_mentions = [str(m).strip() for m in raw_mentions if str(m).strip()]
                             raw_reply_to = str(row.get("reply_to") or row.get("reply_to_id") or "").strip() or None
                             reply_to_id = (
                                 commons_id_to_talk_id.get(raw_reply_to, f"m_commons_{slug}_{raw_reply_to}")
