@@ -38,7 +38,7 @@ test('SSOT: JS page IDs match backend src/harness/settings.py CATALOG_PAGES', ()
 test('resolveSection resolves legacy aliases cleanly', () => {
     assert.equal(resolveSection('permissions'), 'safety')
     assert.equal(resolveSection('computer'), 'safety')
-    assert.equal(resolveSection('packages'), 'packages')
+    assert.equal(resolveSection('packages'), 'general')
     assert.equal(resolveSection('integrations'), 'mcp')
     assert.equal(resolveSection('connectors'), 'mcp')
     assert.equal(resolveSection('mcp'), 'mcp')

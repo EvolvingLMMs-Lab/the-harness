@@ -26,7 +26,6 @@ const DEFAULT_CATALOG_PAGES = [
     { id: 'rules', scope: 'global', title: { en: 'Rules', zh: '规则' }, aliases: ['instructions'] },
     { id: 'skills', scope: 'global', title: { en: 'Skills', zh: '技能' }, aliases: [] },
     { id: 'mcp', scope: 'global', title: { en: 'MCP', zh: 'MCP 服务' }, aliases: ['connectors', 'integrations'] },
-    { id: 'packages', scope: 'global', title: { en: 'Packages', zh: '扩展包' }, aliases: [] },
     { id: 'about', scope: 'global', title: { en: 'Data & About', zh: '数据与关于' }, aliases: [] },
     { id: 'profile', scope: 'identity', title: { en: 'Profile & Persona', zh: '概览与人设' }, aliases: ['personalization', 'data'] },
     { id: 'access', scope: 'identity', title: { en: 'Tools & Access', zh: '工具与权限' }, aliases: ['capabilities', 'tools'] },
