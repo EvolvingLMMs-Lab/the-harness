@@ -609,6 +609,8 @@ class TaskHost:
                 row.get("problem")
             if row["format"] == "harness" and not problem and row["name"] not in loaded:
                 problem = "did not load"
+            if row["name"] in seen_names and not problem:
+                continue
             seen_names.add(row["name"])
             rows.append({**row, "on": row["name"] not in off and not problem, **({"problem": problem} if problem else {})})
         for row in addons.user_skills(self.directory):
