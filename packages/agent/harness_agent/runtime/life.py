@@ -283,7 +283,6 @@ class Life(
         self.server = server
         self.connection = connection          # the host (harness.sdk.Host)
         self.platform = platform if platform is not None else getattr(server, "platform", None)
-        self._platform_event_unsub = None
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
         self.model_factory = model            # () -> ChatModel of this identity
         self.model_config_fn = model_config   # (name?) -> ChatModel config dict for dedicated calls
@@ -960,13 +959,7 @@ class Life(
     def close(self, *, quitting=True) -> None:
         """Quit: interrupt active turns cleanly, preserve resumable task checkpoints, then stop."""
         self.closing.set()
-        unsub = getattr(self, "_platform_event_unsub", None)
-        self._platform_event_unsub = None
-        if callable(unsub):
-            try:
-                unsub()
-            except Exception:
-                pass
+        self._unwatch_platform_events()
         if hasattr(self, "learning") and hasattr(self.learning, "stop_background"):
             try:
                 self.learning.stop_background()

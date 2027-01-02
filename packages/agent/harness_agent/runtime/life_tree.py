@@ -292,6 +292,15 @@ class _LifeTreeMixin:
         spending.add_charge_listener(on_charge)
         self._external_watchers = (on_settings, on_charge)
 
+    def _unwatch_platform_events(self) -> None:
+        unsub = getattr(self, "_platform_event_unsub", None)
+        self._platform_event_unsub = None
+        if callable(unsub):
+            try:
+                unsub()
+            except Exception:
+                pass
+
     def _external_look(self) -> None:
         """One coalesced look after state changed outside the loop (budget, modes, spending)."""
         if self.closing.is_set() or self._loop_external_pending.is_set():
