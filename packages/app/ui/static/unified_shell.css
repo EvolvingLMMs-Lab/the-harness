@@ -515,10 +515,10 @@
 .rail-requests {
     position: absolute;
     left: 64px;
-    bottom: 14px;
+    bottom: 148px;
     width: min(370px, 78vw);
     max-width: calc(100vw - 76px);
-    max-height: min(76vh, calc(100vh - 28px));
+    max-height: min(68vh, calc(100vh - 168px));
     overflow: auto;
     padding: 14px 16px;
     color: var(--ar-fg);

@@ -93,7 +93,13 @@ function renderAcpHtml(acp, { canWrite = true } = {}) {
         : (agents.length ? agents.map((a) => {
             const ver = a.update_available && a.installed_version && a.version ? `${a.installed_version} → ${a.version}` : (a.installed_version || a.version || '')
             const canUpdate = a.state === 'connected' && a.source !== 'custom' && Boolean(a.installed_version || a.version)
-            return row({ title: esc(a.name || a.id), sub: esc([a.id, ver, a.signed_in === false ? tt(`未登录：${a.sign_in}`, `not signed in: ${a.sign_in}`) : a.plan ? tt(`用${a.plan === 'your Claude plan' ? '你的 Claude 订阅' : a.plan === 'your ChatGPT plan' ? '你的 ChatGPT 订阅' : a.plan}`, `uses ${a.plan}`) : ''].filter(Boolean).join(' · ')),
+            const planZh = {
+                'your Claude plan': '你的 Claude 订阅',
+                'your ChatGPT plan': '你的 ChatGPT 订阅',
+                'your Google AI plan': '你的 Google AI 订阅',
+                'your Grok plan': '你的 Grok 订阅',
+            }
+            return row({ title: esc(a.name || a.id), sub: esc([a.id, ver, a.signed_in === false ? tt(`未登录：${a.sign_in}`, `not signed in: ${a.sign_in}`) : a.plan ? tt(`用${planZh[a.plan] || a.plan}`, `uses ${a.plan}`) : ''].filter(Boolean).join(' · ')),
                 marks: mark({ connected: tt('已连接', 'connected'), found: tt('本机已安装', 'installed'), available: tt('目录可用', 'in registry') }[a.state] || a.state, a.state === 'connected' ? 'eff' : 'prop')
                     + (a.signed_in === true ? mark(tt('已登录', 'signed in'), 'eff') : a.signed_in === false ? mark(tt('未登录', 'not signed in'), 'prop') : '')
                     + (a.update_available ? mark(tt('可更新', 'update available'), 'prop') : ''),

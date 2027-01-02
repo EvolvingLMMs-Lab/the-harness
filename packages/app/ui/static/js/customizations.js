@@ -821,7 +821,7 @@ async function renderTree(app, body) {
                     return true
                 }
                 if (inPlane(name, 'safety')) {
-                    toast(tt('安全门控为 L4 硬护栏平面，禁止直接挂载外部子树', 'Safety plane (L4) cannot mount imported subtrees'), { error: true })
+                    toast(tt('安全门控节点不支持挂载外部子树', 'Safety guard nodes cannot mount imported subtrees'), { error: true })
                     return true
                 }
                 if (inPlane(name, 'context_assembly') && !isPreviewInjectOnly()) {

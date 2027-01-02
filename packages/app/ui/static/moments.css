@@ -215,6 +215,7 @@
 .mom-news-list time { color: var(--ar-dim); font-size: var(--fs-11); font-variant-numeric: tabular-nums; }
 .mom-canvas [data-delete] { color: var(--ar-dim); opacity: 0; }
 .mom-canvas .mom-actions [data-delete] { margin-left: auto; }
+.mom-canvas .mom-line [data-delete] { margin-left: auto; flex: none; }
 .mom-canvas :is(.mom-post:hover .mom-actions, .mom-line:hover, .mom-post:focus-within .mom-actions, .mom-line:focus-within) [data-delete] { opacity: 1; }
 .mom-canvas [data-delete]:hover { color: var(--ar-outcome-failed) !important; }
 .mom-line {
