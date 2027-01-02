@@ -2123,6 +2123,7 @@ class TaskHandler(Handler):
                 res = self.server.platform.tasks.create(self.principal, payload)
                 self._json(res, HTTPStatus.CREATED)
                 return
+        require_permission("host.control", target="tasks:legacy_start", server=self.server)
         confirmation = {"always": "always", "never": "never"}.get(payload.get("confirmation"))
         self._json({"run": self.server.app.start(self.server, payload.get("text"), payload.get("model"), confirmation,
                                                  payload.get("workspace") or None, payload.get("runtime") or None,
@@ -2138,6 +2139,7 @@ class TaskHandler(Handler):
 
     def post_conversations_message(self, body):
         """A message to a conversation the host parked for its workspace continues it first."""
+        require_permission("host.control", target="conversation:message", server=self.server)
         run = self.server.conversations.resolve(body.get("run"))
         conversation = self.server.conversations.get(run) if run else None
         if getattr(conversation, "parked", False) and conversation.status in ("FINISHED", "ERROR"):
@@ -2145,11 +2147,13 @@ class TaskHandler(Handler):
         super().post_conversations_message(body)
 
     def post_sessions_resume(self, body):
+        require_permission("host.control", target="session:resume", server=self.server)
         run = self.server.app.resume(self.server, body.get("id") or None)
         found = self.server.conversations.session_of(run)
         self._json({"run": run, "id": found[0] if found else None})
 
     def post_conversations_handoff(self, body):
+        require_permission("host.control", target="conversation:handoff", server=self.server)
         source = self.server.conversations.resolve(body.get("run"))
         if source is None:
             self.server.directory(body.get("run"))
@@ -2184,6 +2188,7 @@ class TaskHandler(Handler):
         })
 
     def post_sessions_import(self, body):
+        require_permission("host.control", target="session:import", server=self.server)
         from ..core import atomic_write
         from ..extensions import first
         from .sessions import history
@@ -2214,6 +2219,7 @@ class TaskHandler(Handler):
         self._json({"run": run, "id": identifier, "duplicate": False})
 
     def post_sessions_discover(self, body):
+        require_permission("host.control", target="session:discover", server=self.server)
         from ..extensions import first
 
         discover = first("discover_sessions")
@@ -2223,6 +2229,7 @@ class TaskHandler(Handler):
         self._json(discover(agent, body.get("folder"), body.get("cursor")))
 
     def post_sessions_observe(self, body):
+        require_permission("host.control", target="session:observe", server=self.server)
         agent, identifier = body.get("agent"), body.get("external_id")
         if (not isinstance(agent, str) or not agent.startswith(("cloud:", "acp:")) or not isinstance(identifier, str)
                 or not identifier or len(identifier) > 256):
@@ -2233,6 +2240,7 @@ class TaskHandler(Handler):
         self._json({"run": run})
 
     def post_conversations_reconnect(self, body):
+        require_permission("host.control", target="conversation:reconnect", server=self.server)
         from .sessions import history
 
         if body.get("released") is not True:
@@ -2258,6 +2266,7 @@ class TaskHandler(Handler):
         self._json({"run": run, "id": row["id"]})
 
     def get_app_screen(self, query):
+        require_permission("host.control", target="app:screen", server=self.server)
         run = (query.get("run") or [""])[0] or None
         try:
             image = self.server.app.workspaces.screen(run)
@@ -2274,6 +2283,7 @@ class TaskHandler(Handler):
         """The last lines of a log of the data folder's logs/ (default host.log; `name`: another
         one there, as a Problem's `log` names it): {path, lines}. A page shows it in its
         window, wherever the host is."""
+        require_permission("host.control", target="app:log", server=self.server)
         name = Path((query.get("name") or ["host.log"])[0] or "host.log").name
         try:
             count = max(1, min(int((query.get("lines") or ["200"])[0]), 5000))
@@ -2319,7 +2329,13 @@ class TaskHandler(Handler):
 
     def post_app_skills_switch(self, body):
         require_permission("modules.manage", target="skills", server=self.server)
-        self._json(self.server.app.switch_skill(str(body.get("name")), bool(body.get("on"))))
+        raw_name = body.get("name")
+        raw_on = body.get("on")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("name must be a non-empty string")
+        if not isinstance(raw_on, bool):
+            raise ValueError("on must be a boolean")
+        self._json(self.server.app.switch_skill(raw_name.strip(), raw_on))
 
     def get_app_packages(self, query):
         self._json(self._packages_state())
@@ -2386,8 +2402,14 @@ class TaskHandler(Handler):
 
     def post_app_packages_enable(self, body):
         require_permission("modules.manage", target="modules:enable", server=self.server)
-        name = str(body.get("name"))
-        on = bool(body.get("on"))
+        raw_name = body.get("name")
+        raw_on = body.get("on")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("name must be a non-empty string")
+        if not isinstance(raw_on, bool):
+            raise ValueError("on must be a boolean")
+        name = raw_name.strip()
+        on = raw_on
         self.server.app.packages.enable(name, on)
         if getattr(self.server, "platform", None) is not None:
             self.server.platform.events.emit(
@@ -2403,14 +2425,17 @@ class TaskHandler(Handler):
 
     def post_conversations_agents(self, body):
         """Switch sub-agents on for a running conversation (the user's own switch)."""
+        require_permission("host.control", target="conversation:agents", server=self.server)
         self._conversation(body).enable_agents()
         self._json({"ok": True})
 
     def post_app_takeover(self, body):
+        require_permission("host.control", target="app:takeover", server=self.server)
         self._conversation(body).pause()
         self._json({"ok": True})
 
     def post_app_handback(self, body):
+        require_permission("host.control", target="app:handback", server=self.server)
         self._conversation(body).send_message(HANDBACK)
         self._json({"ok": True})
 

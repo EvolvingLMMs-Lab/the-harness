@@ -431,6 +431,7 @@ def overview(server, body):
     force_refresh = _truthy(_one(body, "refresh")) or _truthy(_one(body, "force"))
     row = app_host._identity_row(server, identity_arg)
     identity_id = row["id"]
+    app_host._require_identity_access(server, identity_id, write=False)
     meta = app_host._chat_meta(server, identity_id, chat_id)
     places = app_host._places_map(server, identity_id)
 

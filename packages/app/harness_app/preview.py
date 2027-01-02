@@ -60,7 +60,64 @@ _SECRET_ENV_KEYS = frozenset({
     "HARNESS_SESSION_TOKEN",
     "HARNESS_API_TOKEN",
     "HARNESS_SESSION_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENROUTER_API_KEY",
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "NPM_TOKEN",
+    "PYPI_TOKEN",
 })
+
+_SECRET_ENV_SUFFIXES = (
+    "_API_KEY",
+    "_API_TOKEN",
+    "_ACCESS_KEY",
+    "_SECRET_KEY",
+    "_PRIVATE_KEY",
+    "_AUTH_TOKEN",
+    "_TOKEN",
+    "_SECRET",
+    "_PASSWORD",
+    "_PASSWD",
+    "_CREDENTIAL",
+    "_CREDENTIALS",
+)
+
+_SECRET_ENV_PREFIXES = (
+    "AWS_",
+    "OPENAI_",
+    "ANTHROPIC_",
+    "GEMINI_",
+    "OPENROUTER_",
+    "GITHUB_",
+    "GH_",
+    "HUGGINGFACE_",
+    "HF_",
+    "WANDB_",
+    "STRIPE_",
+    "SLACK_",
+    "DISCORD_",
+    "TELEGRAM_",
+    "HARNESS_HOST_",
+    "HARNESS_SESSION_",
+    "HARNESS_API_",
+)
+
+
+def _is_secret_env_key(name: str) -> bool:
+    upper = str(name or "").upper()
+    if upper in _SECRET_ENV_KEYS:
+        return True
+    if any(upper.startswith(p) for p in _SECRET_ENV_PREFIXES):
+        return True
+    if any(upper.endswith(s) for s in _SECRET_ENV_SUFFIXES):
+        return True
+    return False
 
 _STATIC_MIMES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -749,14 +806,15 @@ class PreviewManager:
 
         port = self._ensure_static_server()
         clean_title = str(title or "").strip()[:120] or default_title or "Preview"
-        root_key = (str(identity), str(resolved_mount))
+        chat_id = str(chat or "main")
+        root_key = (str(identity), chat_id, str(resolved_mount))
 
         with self._lock:
             existing_slug = self._slug_by_root.get(root_key)
             if existing_slug and existing_slug in self._mounts_by_slug:
                 mount = self._mounts_by_slug[existing_slug]
                 mount.entry_rel = entry_rel
-                mount.chat = str(chat or mount.chat)
+                mount.chat = chat_id
                 mount.source_path = source_path or mount.source_path
                 if str(title or "").strip():
                     mount.title = clean_title
@@ -768,7 +826,7 @@ class PreviewManager:
                 id=mount_id,
                 slug=slug,
                 identity=str(identity),
-                chat=str(chat or "main"),
+                chat=chat_id,
                 root_dir=resolved_mount,
                 entry_rel=entry_rel,
                 source_path=source_path or str(resolved_target),
@@ -814,7 +872,7 @@ class PreviewManager:
             if self._host_port and requested_port == int(self._host_port):
                 raise ValueError("preview service cannot bind the Ghost Bot host port")
 
-        base_env = {k: v for k, v in os.environ.items() if k.upper() not in _SECRET_ENV_KEYS}
+        base_env = {k: v for k, v in os.environ.items() if not _is_secret_env_key(k)}
         base_env["HOST"] = "127.0.0.1"
         base_env["PYTHONUTF8"] = "1"
         base_env["PYTHONIOENCODING"] = "utf-8"

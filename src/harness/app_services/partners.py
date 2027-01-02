@@ -918,24 +918,34 @@ class PartnerService:
 
     # ── Pure stdlib disk helpers for packages/app decoupling ──
 
+    def _safe_agent_folder(self, partner_id: str) -> tuple[str, Path]:
+        clean = str(partner_id or "").strip()
+        if not clean or ".." in clean or not _PARTNER_ID_RE.fullmatch(clean):
+            raise ValueError(f"invalid identity {partner_id!r}")
+        base = self.agents_dir().resolve()
+        folder = (base / clean).resolve()
+        if folder.parent != base:
+            raise ValueError(f"invalid identity {partner_id!r}")
+        return clean, folder
+
     def get_partner_row(self, partner_id: str | None = None) -> dict[str, Any]:
         """Resolve a partner row (syncing disk agents) for desktop workspace endpoints."""
         self.sync_from_disk()
         with self.db.lock() as conn:
             if partner_id:
+                clean, folder = self._safe_agent_folder(partner_id)
                 row = conn.execute(
                     "SELECT * FROM partners WHERE partner_id = ? AND status != 'deleted'",
-                    (str(partner_id).strip(),),
+                    (clean,),
                 ).fetchone()
                 if row is not None:
                     return self._format_partner(row)
                 # Direct folder fallback if folder exists on disk.
-                folder = self.agents_dir() / str(partner_id).strip()
-                if folder.is_dir():
+                if folder.is_dir() and not folder.is_symlink():
                     return {
-                        "id": str(partner_id).strip(),
-                        "partner_id": str(partner_id).strip(),
-                        "name": str(partner_id).strip(),
+                        "id": clean,
+                        "partner_id": clean,
+                        "name": clean,
                         "folder": str(folder),
                         "avatar_preset": "ghost-cyan",
                         "has_avatar": (folder / "avatar.png").is_file(),
@@ -952,7 +962,10 @@ class PartnerService:
 
     def read_places_map(self, partner_id: str) -> dict[str, dict[str, Any]]:
         """Read `<data>/agents/<partner_id>/places.json` via pure stdlib JSON."""
-        folder = self.agents_dir() / str(partner_id).strip()
+        try:
+            _, folder = self._safe_agent_folder(partner_id)
+        except ValueError:
+            return {}
         raw = _read_json_file(folder / "places.json", [])
         out: dict[str, dict[str, Any]] = {}
         if isinstance(raw, list):
@@ -966,7 +979,10 @@ class PartnerService:
         return out
 
     def read_chat_meta(self, partner_id: str, chat_id: str) -> dict[str, Any]:
-        folder = self.agents_dir() / str(partner_id).strip()
+        try:
+            _, folder = self._safe_agent_folder(partner_id)
+        except ValueError:
+            return {}
         if not chat_id or "/" in chat_id or "\\" in chat_id or ".." in chat_id:
             return {}
         data = _read_json_file(folder / "sessions" / str(chat_id) / "meta.json", {})

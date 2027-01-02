@@ -91,6 +91,7 @@ from .auth import (
     PermissionDeniedError,
     Principal,
     UnauthorizedError,
+    current_http_method_scope,
     current_principal_scope,
     require_any_permission,
     require_permission,
@@ -249,6 +250,17 @@ _ATT_FORCE_ATTACHMENT_TYPES = frozenset({"image/svg+xml"})
 _ATT_PDF_MIME = "application/pdf"
 _ATT_PDF_CSP = "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'"
 _ATT_SANDBOX_CSP = "default-src 'none'; sandbox"
+
+
+def _reject_non_finite_json(constant: str):
+    raise ValueError(f"non-finite JSON constant not allowed: {constant}")
+
+
+def _parse_json_object(raw: bytes) -> dict:
+    data = json.loads(raw or b"{}", parse_constant=_reject_non_finite_json)
+    if not isinstance(data, dict):
+        raise ValueError("send a JSON object")
+    return data
 
 
 def _safe_attachment_response(mime: str, filename: str) -> tuple[str, list[tuple[str, str]]]:
@@ -649,10 +661,7 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem(f"the request is larger than the {limit / 1024 / 1024:g} MB this route takes",
                           "send something smaller", code="too_large")
         self._body_read = True
-        data = json.loads(self.rfile.read(size) or b"{}")
-        if not isinstance(data, dict):
-            raise ValueError("send a JSON object")
-        return data
+        return _parse_json_object(self.rfile.read(size))
 
     def _optional_body(self) -> dict:
         try:
@@ -664,23 +673,93 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return self._body()
 
+    def _allowed_origins(self) -> set[str]:
+        allowed = {
+            "tauri://localhost",
+            "https://tauri.localhost",
+            "http://tauri.localhost",
+        }
+        addr = getattr(self.server, "server_address", None)
+        port = int(addr[1]) if isinstance(addr, tuple) and len(addr) >= 2 and addr[1] else None
+        if port:
+            for host in ("127.0.0.1", "localhost", "[::1]"):
+                allowed.add(f"http://{host}:{port}")
+                allowed.add(f"https://{host}:{port}")
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        if host_hdr and "/" not in host_hdr and " " not in host_hdr:
+            allowed.add(f"http://{host_hdr}")
+            allowed.add(f"https://{host_hdr}")
+        return allowed
+
+    def _check_csrf(self, *, write: bool = True) -> None:
+        allowed = self._allowed_origins()
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        origin = (self.headers.get("Origin") or "").strip()
+        if write:
+            if fetch_site == "cross-site":
+                raise PermissionDeniedError(
+                    "cross-site write request blocked by CSRF policy",
+                    target="csrf",
+                    next_action="send write requests from the local Harness UI or with an explicit API token",
+                )
+            if origin:
+                norm_origin = origin.lower().rstrip("/")
+                if norm_origin == "null" or norm_origin not in allowed:
+                    raise PermissionDeniedError(
+                        f"cross-origin write request from {origin!r} blocked by CSRF policy",
+                        target="csrf",
+                        next_action="send write requests from the local Harness UI origin",
+                    )
+        if getattr(self, "_authenticated_via", None) == "cookie":
+            if fetch_site and fetch_site not in ("same-origin", "none"):
+                raise PermissionDeniedError(
+                    "cross-origin cookie request blocked",
+                    target="csrf",
+                    next_action="authenticate with an explicit Bearer token",
+                )
+            if origin:
+                norm_origin = origin.lower().rstrip("/")
+                if norm_origin == "null" or norm_origin not in allowed:
+                    raise PermissionDeniedError(
+                        "cross-origin cookie request blocked",
+                        target="csrf",
+                        next_action="authenticate with an explicit Bearer token",
+                    )
+            if write:
+                referer = (self.headers.get("Referer") or "").strip()
+                if referer:
+                    parsed_ref = urlparse(referer)
+                    ref_origin = f"{parsed_ref.scheme.lower()}://{parsed_ref.netloc.lower()}" if parsed_ref.scheme and parsed_ref.netloc else ""
+                    if ref_origin not in allowed:
+                        raise PermissionDeniedError(
+                            "cross-origin cookie write blocked by Referer check",
+                            target="csrf",
+                            next_action="send write requests from the local Harness UI origin",
+                        )
+
     def _extract_token(self, query) -> str | None:
+        self._authenticated_via = None
         auth_header = (self.headers.get("Authorization") or "").strip()
         if auth_header.lower().startswith("bearer "):
             tok = auth_header[7:].strip()
             if tok:
+                self._authenticated_via = "header"
                 return tok
         part_tok = (self.headers.get("X-Participant-Token") or "").strip()
         if part_tok:
+            self._authenticated_via = "header"
             return part_tok
         session_key = (self.headers.get("X-Session-API-Key") or "").strip()
         if session_key:
+            self._authenticated_via = "header"
             return session_key
         query_tok = (query.get("token") or [None])[0]
         if query_tok:
+            self._authenticated_via = "query"
             return str(query_tok)
         cookie = SimpleCookie(self.headers.get("Cookie") or "")
         if COOKIE in cookie and cookie[COOKIE].value:
+            self._authenticated_via = "cookie"
             return str(cookie[COOKIE].value)
         return None
 
@@ -2142,7 +2221,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         clean_query = sanitize_caller_fields(query)
         try:
-            with current_principal_scope(self.principal):
+            self._check_csrf(write=False)
+            with current_http_method_scope("GET"), current_principal_scope(self.principal):
                 if url.path in found:
                     folder, page = found[url.path]
                     return self._page(query, page or self.server.page, folder, diagnose=url.path == "/")
@@ -2195,11 +2275,13 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and url.path in ("/api/auth/challenge", "/api/auth/token"):
             self.server.touch()
             try:
+                self._check_csrf(write=True)
                 body = self._body()
                 if url.path == "/api/auth/challenge":
                     return self.post_auth_challenge(body)
                 return self.post_auth_token(body)
             except AuthError as error:
+                self._discard_body()
                 return self._auth_error(error)
             except (Problem, ValueError, KeyError) as error:
                 return self._refused(error)
@@ -2214,6 +2296,11 @@ class Handler(BaseHTTPRequestHandler):
                 "missing or invalid participant token",
                 next_action="authenticate with a valid Bearer token or Ed25519 challenge",
             )
+        try:
+            self._check_csrf(write=True)
+        except AuthError as error:
+            self._discard_body()
+            return self._auth_error(error)
         route = self._match_write_route(method, url.path)
         if route is None:
             self._discard_body()
@@ -2228,7 +2315,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raw_body = self._optional_body() if method == "DELETE" else self._body()
                 clean_body = sanitize_caller_fields(raw_body)
-            with current_principal_scope(self.principal):
+            with current_http_method_scope(method), current_principal_scope(self.principal):
                 if idem_key:
                     idem_tuple = (self.principal.participant_id, method, url.path, idem_key)
                     with self.server.idempotency_lock(idem_tuple):
@@ -2300,11 +2387,13 @@ class Handler(BaseHTTPRequestHandler):
                     "confirmation": ["never", "always"]})
 
     def post_conversations(self, body):
+        require_permission("host.control", target="conversation:start", server=self.server)
         run = self.server.start_conversation(body)
         found = self.server.conversations.session_of(run)
         self._json({"run": run, "session": found[0] if found else None})
 
     def post_conversations_message(self, body):
+        require_permission("host.control", target="conversation:message", server=self.server)
         self._conversation(body).send_message(str(body.get("text") or ""), files=body.get("files") or ())
         self.server.conversations.interact(self.server.conversations.resolve(body.get("run")))
         self._json({"ok": True})
@@ -2316,48 +2405,62 @@ class Handler(BaseHTTPRequestHandler):
         return getattr(conversation, method)(*args)
 
     def post_conversations_steer(self, body):
+        require_permission("host.control", target="conversation:steer", server=self.server)
         self._control(body, "steer", "steer", str(body.get("text") or ""), body.get("files") or ())
         self.server.conversations.interact(self.server.conversations.resolve(body.get("run")))
         self._json({"ok": True})
 
     def post_conversations_cancel(self, body):
+        require_permission("host.control", target="conversation:cancel", server=self.server)
         self._control(body, "cancel_turn", "cancel")
         self._json({"ok": True})
 
     def post_conversations_config(self, body):
+        require_permission("host.control", target="conversation:config", server=self.server)
         self._json(self._control(body, "configure", "set_config", body.get("id"), body.get("value")))
 
     def post_conversations_answer(self, body):
+        require_permission("host.control", target="conversation:answer", server=self.server)
         self._control(body, "answer", "answer", body.get("request_id"), body.get("content"))
         self._json({"ok": True})
 
     def post_conversations_diff(self, body):
+        require_permission("host.control", target="conversation:diff", server=self.server)
         self._json(self._control(body, "diff", "diff"))
 
     def post_conversations_merge(self, body):
+        require_permission("host.control", target="conversation:merge", server=self.server)
         self._json(self._control(body, "merge", "merge"))
 
     def post_conversations_discard(self, body):
+        require_permission("host.control", target="conversation:discard", server=self.server)
         self._json(self._control(body, "discard", "discard"))
 
     def post_conversations_terminal(self, body):
+        require_permission("terminal.use", target="conversation:terminal", server=self.server)
+        require_permission("host.control", target="conversation:terminal", server=self.server)
         self._control(body, "terminal_input", "terminal_input", body.get("text"))
         self._json({"ok": True})
 
     def post_conversations_terminal_resize(self, body):
+        require_permission("terminal.use", target="conversation:terminal", server=self.server)
+        require_permission("host.control", target="conversation:terminal", server=self.server)
         self._control(body, "terminal_resize", "terminal_resize", body.get("columns"), body.get("rows"))
         self._json({"ok": True})
 
     def post_conversations_pause(self, body):
+        require_permission("host.control", target="conversation:pause", server=self.server)
         self._conversation(body).pause()
         self._json({"ok": True})
 
     def post_conversations_resume(self, body):
+        require_permission("host.control", target="conversation:resume", server=self.server)
         self._conversation(body).resume()
         self.server.conversations.interact(self.server.conversations.resolve(body.get("run")))
         self._json({"ok": True})
 
     def post_conversations_confirm(self, body):
+        require_permission("approval.decide", target="conversation:confirm", server=self.server)
         if type(body.get("accept")) is not bool:
             raise ValueError("accept must be a boolean")
         self._conversation(body).confirm(body["accept"], str(body.get("reason") or ""),
@@ -2366,12 +2469,14 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     def post_conversations_model(self, body):
+        require_permission("host.control", target="conversation:model", server=self.server)
         run = self.server.conversations.resolve(body.get("run"))
         changed = self._conversation(body).set_model(body.get("model") or None, body.get("reasoning_effort"))
         self.server.model_changed(run, changed)
         self._json({"ok": True, **changed})
 
     def post_conversations_close(self, body):
+        require_permission("host.control", target="conversation:close", server=self.server)
         self._conversation(body).close()
         self._json({"ok": True})
 
@@ -2414,9 +2519,11 @@ class Handler(BaseHTTPRequestHandler):
         return {**row, "selected_agent": found[1]}
 
     def get_sessions(self, query):
+        require_permission("host.control", target="sessions:list", server=self.server)
         self._json({"sessions": self.server.conversations.sessions()})
 
     def get_sessions_show(self, query):
+        require_permission("host.control", target="sessions:show", server=self.server)
         row = self._session((query.get("id") or [""])[0])
         lines = int((query.get("lines") or ["40"])[0])
         for agent in row["agents"]:
@@ -2431,6 +2538,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(row)
 
     def post_sessions_stop(self, body):
+        require_permission("host.control", target="sessions:stop", server=self.server)
         row = self._session(body.get("id"))
         chosen = [agent for agent in row["agents"] if body.get("agent") in (None, agent["id"])]
         if not chosen:
@@ -2466,12 +2574,14 @@ class Handler(BaseHTTPRequestHandler):
         self._json(self.server.info())
 
     def get_libraries(self, query):
+        require_permission("host.control", target="libraries:list", server=self.server)
         from ..paths import home
         from harness.runtime.learning import learner
 
         self._json({"libraries": learner.libraries(), "root": str(home() / "libraries")})
 
     def get_library(self, query):
+        require_permission("host.control", target="libraries:read", server=self.server)
         from ..paths import home
         from harness.core import memory as memory_view
         from harness.runtime.learning.library import Library
@@ -2487,6 +2597,7 @@ class Handler(BaseHTTPRequestHandler):
                     "entries": memory_view.rows(library=directory)})
 
     def get_runs(self, query):
+        require_permission("host.control", target="runs:list", server=self.server)
         limit = int((query.get("limit") or ["500"])[0])
         episodes = runs.list_episodes(self.server.root, limit)
         for episode in episodes:
@@ -2495,6 +2606,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"root": str(self.server.root), "episodes": episodes})
 
     def get_meta(self, query):
+        require_permission("host.control", target="runs:meta", server=self.server)
         directory = self._run(query)
         summary = runs.summary(directory)
         self._json({"manifest": runs._read_json(directory / "manifest.json"),
@@ -2504,6 +2616,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def get_events(self, query):
         if query.get("run"):
+            require_permission("host.control", target="runs:events", server=self.server)
             after = int((query.get("after") or ["-1"])[0])
             names = {}  # filled from the records before `after` too
             self._json([{**record, "view": view} for record in runs.read_records(self._run(query))
@@ -2515,9 +2628,11 @@ class Handler(BaseHTTPRequestHandler):
         self._json(self.server.platform.events.poll(self.principal, after=after, limit=limit, topics=topics))
 
     def get_lanes(self, query):
+        require_permission("host.control", target="runs:lanes", server=self.server)
         self._json(lanes_of(self._run(query)))
 
     def get_file(self, query):
+        require_permission("host.control", target="runs:file", server=self.server)
         directory = self._run(query)
         name = (query.get("name") or [""])[0]
         path = (directory / name).resolve()
@@ -2526,6 +2641,7 @@ class Handler(BaseHTTPRequestHandler):
         self._file(path, runs.MEDIA_TYPES[path.suffix])
 
     def get_stream(self, query):
+        require_permission("host.control", target="runs:stream", server=self.server)
         run_id = (query.get("run") or [None])[0]
         directory = self._run(query)
         after = int(self.headers.get("Last-Event-ID") or (query.get("after") or ["-1"])[0])

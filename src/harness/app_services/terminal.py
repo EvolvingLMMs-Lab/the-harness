@@ -224,38 +224,65 @@ class TerminalExecService:
             timeout_sec = max(0.2, min(float(timeout_raw), MAX_TIMEOUT_SEC))
 
         wait = body.get("wait", True) is not False
+        supplied_approval_id = str(body.get("approval_id") or "").strip() or None
+        used_approval_id: str | None = None
 
-        try:
-            self.acl.enforce(
-                "terminal",
-                workspace_id,
-                principal,
-                "exec",
-                default="allow",
-                approval_store=self.approvals,
-                scope_summary=f"exec ({workspace_id}): {cmd_display[:120]}",
-                request_payload={
+        if supplied_approval_id:
+            consumed = self.approvals.consume_approved(
+                supplied_approval_id,
+                requester_id=principal.participant_id,
+                object_kind="terminal",
+                object_id=workspace_id,
+                action="exec",
+                expected_payload={
                     "command": cmd_display,
                     "cwd": str(cwd_path),
                     "workspace_id": workspace_id,
                 },
             )
-        except ApprovalRequiredError as exc:
-            self.events.emit(
-                "approval",
-                "approval.requested",
-                principal.participant_id,
-                "approval",
-                str(exc.approval_id or ""),
-                {
-                    "approval_id": exc.approval_id,
-                    "object_kind": "terminal",
-                    "object_id": workspace_id,
-                    "action": "exec",
-                },
-                audience={"participants": [principal.participant_id], "perm": "approval.decide"},
-            )
-            raise
+            if consumed is None:
+                raise PermissionDeniedError(
+                    f"approval {supplied_approval_id!r} is invalid, mismatched, or already consumed",
+                    target=f"terminal:{workspace_id}",
+                    next_action="request a fresh approval for this command",
+                )
+            used_approval_id = consumed["approval_id"]
+        else:
+            # Only the canonical "local" workspace defaults to allow when no rule matches;
+            # arbitrary/unregistered workspace_id values fail closed so callers cannot invent
+            # fresh IDs to bypass object ACLs on "local" or "*".
+            default_effect = "allow" if workspace_id == "local" else "deny"
+            try:
+                self.acl.enforce(
+                    "terminal",
+                    workspace_id,
+                    principal,
+                    "exec",
+                    default=default_effect,
+                    approval_store=self.approvals,
+                    scope_summary=f"exec ({workspace_id}): {cmd_display[:120]}",
+                    request_payload={
+                        "command": cmd_display,
+                        "cwd": str(cwd_path),
+                        "workspace_id": workspace_id,
+                    },
+                )
+            except ApprovalRequiredError as exc:
+                self.events.emit(
+                    "approval",
+                    "approval.requested",
+                    principal.participant_id,
+                    "approval",
+                    str(exc.approval_id or ""),
+                    {
+                        "approval_id": exc.approval_id,
+                        "object_kind": "terminal",
+                        "object_id": workspace_id,
+                        "action": "exec",
+                    },
+                    audience={"participants": [principal.participant_id], "perm": "approval.decide"},
+                )
+                raise
 
         env = dict(os.environ)
         extra_env = body.get("env")
@@ -269,9 +296,9 @@ class TerminalExecService:
         with self.db.transaction() as conn:
             conn.execute(
                 "INSERT INTO terminal_execs "
-                "(exec_id, actor_id, workspace_id, cwd, command, status, started_at) "
-                "VALUES (?, ?, ?, ?, ?, 'running', ?)",
-                (exec_id, principal.participant_id, workspace_id, str(cwd_path), cmd_display, started_at),
+                "(exec_id, actor_id, workspace_id, cwd, command, status, approval_id, started_at) "
+                "VALUES (?, ?, ?, ?, ?, 'running', ?, ?)",
+                (exec_id, principal.participant_id, workspace_id, str(cwd_path), cmd_display, used_approval_id, started_at),
             )
 
         spawn_kwargs: dict[str, Any] = {

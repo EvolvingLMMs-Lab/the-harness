@@ -147,11 +147,18 @@ def star_repository(*, runner=None, which=None, data_dir: Path | None = None) ->
 
 def github_star(server, body):
     """GET: check star status + milestone. POST: star repo or dismiss milestone."""
+    from harness import sdk
+
     action = str(_one(body, "action") or "").strip().lower()
     if action == "star":
+        sdk.require_write_method("github_star(star)")
+        sdk.require_permission("host.control", target="app:github_star", server=server)
         return star_repository()
     if action == "dismiss_milestone":
+        sdk.require_write_method("github_star(dismiss_milestone)")
+        sdk.require_permission("host.control", target="app:github_star", server=server)
         return dismiss_contribution_milestone()
+    sdk.require_any_permission(("host.control", "settings.global.read"), target="app:github_star", server=server)
     result = check_starred()
     result["milestone"] = read_contribution_milestone()
     return result
