@@ -836,8 +836,41 @@ def usage(server, body):
             "today": today, **({"week": account.week()} if _one(body.get("week")) else {})}
 
 
+def _idle_life_status() -> dict:
+    return {
+        "identity": None,
+        "name": "",
+        "alive": False,
+        "paused": False,
+        "paused_own": False,
+        "asleep": False,
+        "busy": [],
+        "stopping": [],
+        "places": [],
+    }
+
+
+def _active_lives(server) -> list:
+    service = (getattr(server, "background", None) or {}).get("agent")
+    if service is None:
+        return []
+    return list(service.active() if hasattr(service, "active") else service.lives.values())
+
+
 def life(server, body):
     """The identity's life: alive, paused, busy chats, places."""
+    if not _one(body.get("identity")):
+        names = state.identities()
+        if not names:
+            return _idle_life_status()
+        if len(names) > 1 and not state.current():
+            active = _active_lives(server)
+            return {
+                **_idle_life_status(),
+                "alive": any(item.alive for item in active),
+                "paused": bool(active) and all(item.paused for item in active),
+                "busy": sorted({c for item in active for c in item.busy if c != "maintenance"}),
+            }
     return _life(server, body).status()
 
 
@@ -1675,12 +1708,38 @@ def new_chat(server, body):
 
 
 def pause(server, body):
+    if not _one(body.get("identity")):
+        names = state.identities()
+        if not names:
+            return _idle_life_status()
+        if len(names) > 1 and not state.current():
+            active = _active_lives(server)
+            for item in active:
+                item.pause()
+            return {
+                **_idle_life_status(),
+                "alive": any(item.alive for item in active),
+                "paused": bool(active),
+            }
     found = _life(server, body)
     found.pause()
     return found.status()
 
 
 def resume(server, body):
+    if not _one(body.get("identity")):
+        names = state.identities()
+        if not names:
+            return _idle_life_status()
+        if len(names) > 1 and not state.current():
+            active = _active_lives(server)
+            for item in active:
+                item.resume()
+            return {
+                **_idle_life_status(),
+                "alive": any(item.alive for item in active),
+                "paused": False,
+            }
     found = _life(server, body)
     found.resume()
     return found.status()

@@ -161,6 +161,7 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
                 if (activeAsDefault) {
                     await post('/api/app/settings', { model: { reasoning_effort: 'default' } })
                 }
+                if (app && app.modelHint) app.modelHint()
                 const cached = lastCatalog.provider === r.data.provider ? lastCatalog.models : null
                 drawKept(r.data, cached)
             } else {
@@ -443,7 +444,12 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
     }
     if (cancel) cancel.onclick = closeDialog
     press(btn, async () => {
-        if (btn.dataset.next) { if (first) return ownerStep(app, d, f); closeDialog(); if (app.modelHint) app.modelHint(); return after && after() }
+        if (btn.dataset.next) {
+            if (app && app.modelHint) app.modelHint()
+            if (first) return ownerStep(app, d, f)
+            closeDialog()
+            return after && after()
+        }
         const o = opts[chosen]
         const body = { provider: o.provider, model: o.model, ...(o.name ? { name: o.name } : {}) }
         if (o.more) {
@@ -481,6 +487,7 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
                 : tt(`${r.data.source || '模型'} 连接成功 · ${r.data.seconds} 秒 · 已保存（默认模型未更改）`, `${r.data.source || 'Model'} connected · ${r.data.seconds} s · saved (default model unchanged)`)}</span>`
             btn.textContent = tt('继续', 'Continue'); btn.dataset.next = '1'
             btn.focus()
+            if (app && app.modelHint) app.modelHint()
             kept(r.data, asDefault)
         } else {
             const why = (r.data && (r.data.detail || r.data.error)) || r.error || tt('连接失败', 'Connection failed')
@@ -556,6 +563,7 @@ export async function partnerStep(app, existingDialog, f, initial = {}) {
         },
         onCreated: async () => {
             await post('/api/app/onboarded', {})
+            if (app && app.modelHint) await app.modelHint()
         },
         onAddProvider: (draft) => modelDialog(app, {
             after: async () => {
