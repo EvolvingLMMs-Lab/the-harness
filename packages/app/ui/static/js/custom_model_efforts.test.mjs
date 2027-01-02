@@ -105,7 +105,55 @@ test('buildEffortSavePayload preserves entry fields, prunes stale effort_default
 test('pages/model.js gates model-efforts editor to custom provider and posts action save', () => {
     const src = readFileSync(path.join(__dirname, 'pages', 'model.js'), 'utf8')
     assert.match(src, /m\.provider === 'custom'\s*\?\s*act\(tt\('思考强度', 'Efforts'\), 'model-efforts', m\.id\)/)
+    assert.match(src, /on\('model-more', \(n\) => models\.more\(n\.dataset\.arg, n\.dataset\.source, \{ baseUrl: n\.dataset\.baseUrl \|\| '', then: \(\) => c\.reload\(\) \}\)\)/)
+    assert.match(src, /data-base-url="\$\{esc\(g\.baseUrl \|\| ''\)\}"/)
     assert.match(src, /on\('model-efforts'/)
     assert.match(src, /models\.buildEffortSavePayload\(/)
     assert.doesNotMatch(src, /efforts_manual/)
+})
+
+test('bySource preserves baseUrl and offered/use forward base_url with isolated cache keys', async () => {
+    const groups = models.bySource([
+        { id: 'c1', provider: 'custom', model: 'group/gpt', base_url: 'http://127.0.0.1:3425/v1', name: 'group/gpt', enabled: true },
+        { id: 'a1', provider: 'acp:codex-acp', model: 'gpt-6.3-astra', base_url: null, name: '6.3 Astra', enabled: true },
+    ])
+    const customGroup = groups.find((g) => g.provider === 'custom')
+    assert.ok(customGroup)
+    assert.equal(customGroup.baseUrl, 'http://127.0.0.1:3425/v1')
+
+    const calls = []
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = async (url, init = {}) => {
+        calls.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null })
+        const body = String(url).includes('/api/app/models/catalog')
+            ? { models: [{ id: String(url).includes('3425') ? 'group/gpt' : 'other/model' }], current: null, efforts: [] }
+            : { entry: { id: 'c2', provider: 'custom', model: 'group/gpt-2', base_url: 'http://127.0.0.1:3425/v1' }, models: [] }
+        return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => body,
+            text: async () => JSON.stringify(body),
+        }
+    }
+    try {
+        models.clearOfferedCache()
+        const catA = await models.offered('custom', '', { baseUrl: 'http://127.0.0.1:3425/v1/' })
+        const catACached = await models.offered('custom', '', { baseUrl: 'http://127.0.0.1:3425/v1' })
+        const catB = await models.offered('custom', '', { baseUrl: 'http://127.0.0.1:4567/v1' })
+        assert.deepEqual(catA.models.map((m) => m.id), ['group/gpt'])
+        assert.equal(catACached, catA)
+        assert.deepEqual(catB.models.map((m) => m.id), ['other/model'])
+        assert.equal(calls.length, 2)
+        assert.match(calls[0].url, /base_url=http%3A%2F%2F127\.0\.0\.1%3A3425%2Fv1/)
+        assert.match(calls[1].url, /base_url=http%3A%2F%2F127\.0\.0\.1%3A4567%2Fv1/)
+
+        await models.use('custom', 'group/gpt-2', { baseUrl: 'http://127.0.0.1:3425/v1' })
+        assert.equal(calls[2].method, 'POST')
+        assert.equal(calls[2].body.action, 'use')
+        assert.equal(calls[2].body.base_url, 'http://127.0.0.1:3425/v1')
+    } finally {
+        models.clearOfferedCache()
+        globalThis.fetch = prevFetch
+    }
 })

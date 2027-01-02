@@ -188,6 +188,7 @@ class CatalogDialectDiscoveryTests(unittest.TestCase):
 
 class RefreshPreservationAndSettingsContractTests(unittest.TestCase):
     def setUp(self):
+        onboarding._OFFERED.clear()
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.directory = Path(self._tmp.name)
         self._env = mock.patch.dict(
@@ -198,6 +199,7 @@ class RefreshPreservationAndSettingsContractTests(unittest.TestCase):
         self.app = TaskHost(self.directory)
 
     def tearDown(self):
+        onboarding._OFFERED.clear()
         self.app.close()
         self._env.stop()
         self._tmp.cleanup()
@@ -316,6 +318,158 @@ class RefreshPreservationAndSettingsContractTests(unittest.TestCase):
         cleared = self.app.models({**row2, "action": "save", "efforts": []})
         row3 = next(r for r in cleared if r["id"] == row["id"])
         self.assertEqual(row3["efforts"], [])
+
+    def test_choose_passes_base_url_for_non_default_custom_endpoint_and_discovers_efforts(self):
+        # Active global default is an ACP agent (not custom).
+        providers.save(self.directory, {"provider": "acp:codex-acp", "model": "gpt-6.3-astra", "base_url": None})
+        self.app.models({
+            "action": "save",
+            "provider": "custom",
+            "model": "group/gpt",
+            "base_url": "http://127.0.0.1:3425/v1",
+            "name": "group/gpt",
+            "efforts": [],
+        })
+        payload = {
+            "data": [{
+                "id": "group/gpt",
+                "name": "Magpie GPT",
+                "reasoning": {"supported_efforts": ["low", "medium", "high"], "default_effort": "medium"},
+            }]
+        }
+        seen_urls = []
+
+        def fake_open_url(url, headers=None, timeout=12):
+            seen_urls.append(url)
+            return _fake_response(payload)
+
+        with mock.patch("harness.providers.open_url", side_effect=fake_open_url):
+            kept = onboarding.choose(
+                self.directory,
+                {"provider": "custom", "model": "group/gpt", "base_url": "http://127.0.0.1:3425/v1"},
+                set_default=True,
+            )
+
+        self.assertEqual(seen_urls, ["http://127.0.0.1:3425/v1/models"])
+        self.assertEqual(kept["efforts"], ["low", "medium", "high"])
+        self.assertEqual(kept.get("effort_default"), "medium")
+        self.assertEqual(kept["name"], "Magpie GPT")
+
+    def test_choose_preserves_manual_efforts_and_metadata_when_custom_catalog_omits_them(self):
+        providers.save(self.directory, {"provider": "acp:codex-acp", "model": "gpt-6.3-astra", "base_url": None})
+        self.app.models({
+            "action": "save",
+            "provider": "custom",
+            "model": "group/gpt",
+            "base_url": "http://127.0.0.1:3425/v1",
+            "name": "My Magpie",
+            "efforts": ["low", "medium", "high", "persistent"],
+            "effort_default": "low",
+            "images": False,
+            "stream": False,
+            "context_window": 131072,
+        })
+        # Gateway catalog omits effort metadata (bare OpenAI /v1/models response).
+        bare_payload = {"data": [{"id": "group/gpt", "object": "model"}]}
+
+        with mock.patch("harness.providers.open_url", return_value=_fake_response(bare_payload)):
+            kept = onboarding.choose(
+                self.directory,
+                {"provider": "custom", "model": "group/gpt", "base_url": "http://127.0.0.1:3425/v1"},
+                set_default=True,
+            )
+
+        self.assertEqual(kept["efforts"], ["low", "medium", "high", "persistent"])
+        self.assertEqual(kept.get("effort_default"), "low")
+        self.assertEqual(kept["name"], "My Magpie")
+        self.assertIs(kept["images"], False)
+        self.assertIs(kept["stream"], False)
+        self.assertEqual(kept["context_window"], 131072)
+
+        # Even if the catalog endpoint fails completely, existing manual efforts remain intact.
+        onboarding._OFFERED.clear()
+        with mock.patch("harness.providers.open_url", side_effect=OSError("connection refused")):
+            kept_on_err = onboarding.choose(
+                self.directory,
+                {"provider": "custom", "model": "group/gpt", "base_url": "http://127.0.0.1:3425/v1"},
+                set_default=True,
+            )
+        self.assertEqual(kept_on_err["efforts"], ["low", "medium", "high", "persistent"])
+        self.assertEqual(kept_on_err.get("effort_default"), "low")
+
+    def test_describe_and_catalog_endpoint_pass_base_url_and_isolate_cache(self):
+        providers.save(self.directory, {"provider": "acp:codex-acp", "model": "gpt-6.3-astra", "base_url": None})
+        saved = self.app.models({
+            "action": "save",
+            "provider": "custom",
+            "model": "group/gpt",
+            "base_url": "http://127.0.0.1:3425/v1",
+            "name": "group/gpt",
+            "efforts": [],
+        })
+        entry_id = next(r["id"] for r in saved if r["model"] == "group/gpt")
+        responses = []
+        handler = mock.MagicMock()
+        handler.server = SimpleNamespace(app=self.app)
+        handler._json.side_effect = responses.append
+
+        payload_a = {"data": [{"id": "group/gpt", "reasoning_levels": ["low", "high"]}]}
+        payload_b = {"data": [{"id": "other/model", "reasoning_levels": ["medium"]}]}
+        seen_urls = []
+
+        def fake_open_url(url, headers=None, timeout=12):
+            seen_urls.append(url)
+            return _fake_response(payload_a if "3425" in url else payload_b)
+
+        with mock.patch("harness.providers.open_url", side_effect=fake_open_url):
+            TaskHandler.post_app_models(handler, {"action": "describe", "id": entry_id})
+            row_after = next(r for r in self.app.models() if r["id"] == entry_id)
+            self.assertEqual(row_after["efforts"], ["low", "high"])
+
+            # GET /api/app/models/catalog with saved base_url (even with trailing slash) queries and caches it.
+            responses.clear()
+            TaskHandler.get_app_models_catalog(handler, {"provider": ["custom"], "base_url": ["http://127.0.0.1:3425/v1/"]})
+            self.assertEqual([m["id"] for m in responses[-1]["models"]], ["group/gpt"])
+            calls_after_first = len(seen_urls)
+
+            # Repeat GET and cached_described() hit the per-base_url cache without another network call.
+            TaskHandler.get_app_models_catalog(handler, {"provider": ["custom"], "base_url": ["http://127.0.0.1:3425/v1"]})
+            self.assertEqual(len(seen_urls), calls_after_first)
+            cached = onboarding.cached_described({
+                "provider": "custom",
+                "model": "group/gpt",
+                "base_url": "http://127.0.0.1:3425/v1",
+            })
+            self.assertIsNotNone(cached)
+            self.assertEqual(cached["efforts"], ["low", "high"])
+
+            # GET /api/app/models/catalog rejects unsaved base_url to avoid leaking saved credentials.
+            with self.assertRaisesRegex(ValueError, "saved model endpoint"):
+                TaskHandler.get_app_models_catalog(
+                    handler,
+                    {"provider": ["custom"], "base_url": ["https://attacker.example/v1"]},
+                )
+            self.assertFalse(any("attacker.example" in u for u in seen_urls))
+
+            # POST /api/app/models/catalog with an unsaved base_url still bypasses _OFFERED cache.
+            onboarding._OFFERED.clear()
+            TaskHandler.post_app_models_catalog(handler, {
+                "provider": "custom",
+                "base_url": "http://127.0.0.1:4567/v1",
+            })
+            self.assertEqual(onboarding._OFFERED, {})
+
+            # Switching saved custom default base_url must not collide in _OFFERED cache.
+            providers.save(self.directory, {"provider": "custom", "model": "group/gpt", "base_url": "http://127.0.0.1:3425/v1"})
+            out_a = onboarding.offered(self.directory, "custom")
+            self.assertEqual([m["id"] for m in out_a["models"]], ["group/gpt"])
+
+            providers.save(self.directory, {"provider": "custom", "model": "other/model", "base_url": "http://127.0.0.1:4567/v1"})
+            out_b = onboarding.offered(self.directory, "custom")
+            self.assertEqual([m["id"] for m in out_b["models"]], ["other/model"])
+
+        self.assertIn("http://127.0.0.1:3425/v1/models", seen_urls)
+        self.assertIn("http://127.0.0.1:4567/v1/models", seen_urls)
 
 
 if __name__ == "__main__":
