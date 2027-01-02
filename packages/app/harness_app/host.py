@@ -45,6 +45,31 @@ STATIC = Path(__file__).resolve().parents[1] / "ui" / "static"
 PERSONA = ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md")
 # Bytes of a diff the Changes tab shows.
 DIFF_LIMIT = 400_000
+# Hard cap on raw file / artifact reads to avoid unbounded RAM allocations.
+MAX_RAW_FILE_BYTES = 50 * 1024 * 1024
+
+
+def _require_identity_access(server, identity_id: str | None, *, write: bool = False) -> None:
+    """Enforce capability permission and cross-identity ownership for `/api/app/*` routes."""
+    target = f"identity:{identity_id or '*'}"
+    if write:
+        sdk.require_any_permission(("partner.update", "host.control"), target=target, server=server)
+        return
+    principal = sdk.current_principal()
+    if principal is None:
+        sdk.require_any_permission(("host.control", "partner.read"), target=target, server=server)
+        return
+    if principal.has_permission("host.control") or principal.has_permission("partner.update"):
+        return
+    if identity_id and principal.participant_id == str(identity_id) and (
+        principal.has_permission("partner.read") or principal.has_permission("talk.use")
+    ):
+        return
+    raise sdk.PermissionDeniedError(
+        f"not authorized to access identity {identity_id!r}",
+        permission="partner.read",
+        target=target,
+    )
 
 
 def _one(body, key, default=None):
@@ -231,10 +256,13 @@ def elsewhere(server, body):
     """Detect external agent profiles on this computer; POST {kind}: import via optional provider."""
     kind = _one(body, "kind")
     if kind:
+        sdk.require_write_method("elsewhere(import)")
+        sdk.require_any_permission(("partner.create", "host.control"), target="app:elsewhere", server=server)
         provider = _telemetry(server, "elsewhere")
         if callable(provider):
             return provider("import", kind=str(kind))
         raise ValueError(f"import provider for {kind!r} is not installed")
+    sdk.require_any_permission(("host.control", "partner.read"), target="app:elsewhere", server=server)
     return {"found": _elsewhere(server)}
 
 
@@ -242,6 +270,8 @@ def persona(server, body):
     row = _identity_row(server, _one(body, "identity"))
     folder = Path(row["folder"])
     if body.get("file") is not None and body.get("text") is not None:
+        sdk.require_write_method("persona(save)")
+        _require_identity_access(server, row["id"], write=True)
         name = str(body["file"])
         if name not in PERSONA:
             raise ValueError(f"a persona file is one of {', '.join(PERSONA)}")
@@ -249,6 +279,8 @@ def persona(server, body):
         plat = _platform(server)
         if plat is not None:
             plat.partners.sync_from_disk()
+    else:
+        _require_identity_access(server, row["id"], write=False)
     return {"identity": row["id"], "folder": f"agents/{row['id']}/",
             "avatar_preset": row.get("avatar_preset") or "ghost-cyan",
             "has_avatar": bool(row.get("has_avatar")),
@@ -267,6 +299,8 @@ def avatar(server, body):
     if not partner_id:
         partner_id = _identity_row(server, None)["id"]
     if body.get("data") is not None:
+        sdk.require_write_method("avatar(upload)")
+        sdk.require_any_permission(("partner.update", "host.control"), target=f"avatar:{partner_id}", server=server)
         principal = _effective_principal(server)
         raw = body["data"]
         if isinstance(raw, str):
@@ -274,6 +308,7 @@ def avatar(server, body):
 
             raw = base64.b64decode(raw)
         return plat.partners.put_avatar(principal, partner_id, bytes(raw))
+    sdk.require_any_permission(("partner.read", "talk.use", "moments.use", "host.control"), target=f"avatar:{partner_id}", server=server)
     found = plat.partners.get_avatar(partner_id)
     if found is None:
         raise ValueError(f"no avatar for {partner_id!r}")
@@ -325,6 +360,7 @@ def _pictures_by_address(answer):
 
 
 def moment_media(server, body):
+    sdk.require_permission("moments.use", target="moments:media", server=server)
     plat = _platform(server)
     if plat is None:
         raise ValueError("moments service is unavailable")
@@ -340,6 +376,8 @@ def stickers(server, body):
     POST {action: save | upload | use | pin | delete}: manage user's local sticker library."""
     action = str(_one(body, "action") or "").strip().lower()
     if action:
+        sdk.require_write_method(f"stickers({action})")
+        sdk.require_any_permission(("talk.use", "host.control"), target=f"stickers:{action}", server=server)
         if action == "save":
             row = _stickers.save_remote(
                 str(_one(body, "url") or ""),
@@ -379,6 +417,7 @@ def stickers(server, body):
             return {"ok": True, "removed": removed}
         raise ValueError(f"unknown sticker action {action!r}")
 
+    sdk.require_any_permission(("talk.use", "moments.use", "host.control"), target="stickers:read", server=server)
     q = str(_one(body, "q") or "").strip()
     raw_limit = _one(body, "limit")
     limit = int(raw_limit) if raw_limit not in (None, "") else 24
@@ -392,6 +431,7 @@ def stickers(server, body):
 
 def sticker_media(server, body):
     """GET {id} for local saved stickers, or {preview, fallback?} for allowlisted remote previews."""
+    sdk.require_any_permission(("talk.use", "moments.use", "host.control"), target="stickers:media", server=server)
     sid = str(_one(body, "id") or "").strip()
     if sid:
         found = _stickers.read_local_media(sid)
@@ -457,6 +497,10 @@ def skill(server, body):
     """GET {identity?, scope?, name}: the files of a bot-learned skill or a global/package skill."""
     raw_name = str(_one(body, "name") or "").strip()
     scope = str(_one(body, "scope") or "").strip().lower()
+    if scope != "global" and _one(body, "identity"):
+        _require_identity_access(server, str(_one(body, "identity")).strip(), write=False)
+    else:
+        sdk.require_any_permission(("partner.read", "settings.global.read", "host.control"), target="app:skill", server=server)
     if (
         not raw_name
         or raw_name in (".", "..")
@@ -538,6 +582,7 @@ def folders(server, body):
     editor's "Open Folder" lists them: {path, parent, folders: [{name, path, git}], roots}.
     Without `path`: the home folder. Hidden folders are left out; `git` says a repository
     starts there. `roots`: the home folder and, on Windows, the drives."""
+    sdk.require_permission("host.control", target="app:folders", server=server)
     import os
     import string
 
@@ -572,6 +617,7 @@ def folders(server, body):
 def place(server, body):
     """GET {identity, chat?, place?}: the folder the chat's or draft's place works in, its changes and its files."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
+    _require_identity_access(server, identity, write=False)
     folder = _place_folder(server, identity, _one(body, "chat") or None, place_id=_one(body, "place") or None)
     if folder is None:
         return {"folder": None, "diff": "", "files": []}
@@ -634,6 +680,8 @@ def _command():
 
 
 def about(server, body):
+    row = _identity_row(server, _one(body, "identity"))
+    _require_identity_access(server, row["id"], write=False)
     version = sdk.version
 
     try:  # the build's own version on a channel that numbers its builds (0.87.0-dev.412)
@@ -642,7 +690,6 @@ def about(server, body):
         version = channel.version()
     except ImportError:  # a core from before channels
         pass
-    row = _identity_row(server, _one(body, "identity"))
     downloads = Path.home() / "Downloads"
     fingerprint = None
     workspace = None
@@ -797,6 +844,7 @@ def _ssh_call(ssh_row: dict, method: str, params: dict | None = None, *, timeout
 
 def ssh_hosts(server, body):
     """GET: list SSH Host aliases parsed from ~/.ssh/config (including recursive Include)."""
+    sdk.require_permission("host.control", target="app:ssh", server=server)
     from harness.sdk import ssh as harness_ssh
 
     return {"hosts": harness_ssh.parse_ssh_config()}
@@ -805,6 +853,8 @@ def ssh_hosts(server, body):
 def ssh_probe(server, body):
     """POST {host, user?, port?, path?, identity?}: verify SSH connectivity, remote $HOME, OS,
     and return previously opened folders on this host (Cursor Remote-SSH step 1)."""
+    sdk.require_write_method("ssh_probe")
+    sdk.require_permission("host.control", target="app:ssh", server=server)
     from harness.sdk import Problem, ssh as harness_ssh
 
     try:
@@ -837,6 +887,7 @@ def ssh_probe(server, body):
 def ssh_browse(server, body):
     """GET/POST {host, user?, port?, path?, hidden?}: browse remote directories (including
     arbitrary paths like /pfs/... and directory symlinks) for the Remote Folder Picker."""
+    sdk.require_permission("host.control", target="app:ssh", server=server)
     from harness.sdk import Problem, ssh as harness_ssh
 
     try:
@@ -857,6 +908,7 @@ def ssh_browse(server, body):
 def place_tree(server, body):
     """GET {identity, chat?, place?, path?}: lazy directory listing inside a project/worktree or SSH project."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
+    _require_identity_access(server, identity, write=False)
     chat = _one(body, "chat") or None
     place_id = _one(body, "place") or None
     ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
@@ -1259,6 +1311,7 @@ def place_file(server, body):
     A bare name that several project files end with returns `{ambiguous, query, matches, truncated}` instead.
     """
     identity = _identity_row(server, _one(body, "identity"))["id"]
+    _require_identity_access(server, identity, write=False)
     chat = _one(body, "chat") or None
     place_id = _one(body, "place") or None
     raw_input = str(_one(body, "path") or "").strip()
@@ -1289,8 +1342,14 @@ def place_file(server, body):
             raise
         return {"ambiguous": True, "query": raw_input, "matches": err.matches, "truncated": err.truncated}
     size = target.stat().st_size
+    if raw_requested and size > MAX_RAW_FILE_BYTES:
+        raise sdk.Problem(
+            f"file exceeds the {MAX_RAW_FILE_BYTES // (1024 * 1024)} MB raw download limit",
+            "open the file locally with the system app",
+            code="too_large",
+        )
     with target.open("rb") as stream:
-        raw = stream.read() if raw_requested else stream.read(_FILE_LIMIT)
+        raw = stream.read(MAX_RAW_FILE_BYTES) if raw_requested else stream.read(_FILE_LIMIT)
     mime = _file_mime(rel, target.name, raw.startswith(b"%PDF-"))
     if raw_requested:
         inline_safe = mime == PDF_MIME or mime in _INLINE_MEDIA_MIMES
@@ -1317,6 +1376,7 @@ def _file_mime(path: str, name: str, pdf_signature: bool) -> str:
 def place_search(server, body):
     """GET {identity, chat?, place?, q}: fuzzy path search inside a project (local or SSH) for @ mentions."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
+    _require_identity_access(server, identity, write=False)
     chat = _one(body, "chat") or None
     place_id = _one(body, "place") or None
     query = str(_one(body, "q") or "").strip().lower()
@@ -1369,6 +1429,12 @@ def place_changes(server, body):
     """GET {identity, chat?, place?}: structured per-file git diff + worktree status (local or SSH).
     POST {action: revert, identity, chat?, place?, path}: revert one file in the project/worktree/SSH repo."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
+    action = _one(body, "action")
+    if action == "revert":
+        sdk.require_write_method("place_changes(revert)")
+        _require_identity_access(server, identity, write=True)
+    else:
+        _require_identity_access(server, identity, write=False)
     chat = _one(body, "chat") or None
     place_id = _one(body, "place") or None
     ssh_row = _place_ssh(server, identity, chat, place_id=place_id)
@@ -1462,6 +1528,10 @@ def place_changes(server, body):
 def terminal(server, body):
     """Interactive PTY terminal sessions: open, input, resize, close, list, read, stream."""
     action = str(_one(body, "action") or "list")
+    sdk.require_permission("terminal.use", target=f"app:terminal:{action}", server=server)
+    sdk.require_permission("host.control", target=f"app:terminal:{action}", server=server)
+    if action in ("open", "input", "resize", "close"):
+        sdk.require_write_method(f"terminal({action})")
     if action == "list":
         return {"sessions": _terminal.list_sessions()}
     if action == "open":
@@ -1542,6 +1612,8 @@ def _reveal_path(target: Path) -> None:
 
 def open_path(server, body):
     """POST {path, reveal?, editor?, identity?, chat?, place?, base_dir?}: open or reveal a local path."""
+    sdk.require_write_method("open_path")
+    sdk.require_permission("host.control", target="app:open_path", server=server)
     raw = str(_one(body, "path") or "").strip()
     if not raw or "\x00" in raw:
         raise ValueError("path is required")
@@ -1606,6 +1678,8 @@ def open_path(server, body):
 
 def pick_folder(server, body):
     """POST {initial?, title?}: invoke modern native OS folder dialog; returns {path, cancelled, supported}."""
+    sdk.require_write_method("pick_folder")
+    sdk.require_permission("host.control", target="app:pick_folder", server=server)
     from . import dialogs
 
     initial = str(_one(body, "initial") or "").strip()
@@ -1615,6 +1689,8 @@ def pick_folder(server, body):
 
 def pick_file(server, body):
     """POST {initial?, title?, extensions?}: invoke native OS file dialog; returns {path, cancelled, supported}."""
+    sdk.require_write_method("pick_file")
+    sdk.require_permission("host.control", target="app:pick_file", server=server)
     from . import dialogs
 
     initial = str(_one(body, "initial") or "").strip()
@@ -1628,6 +1704,17 @@ def rules(server, body):
     """GET/POST {identity, chat?, scope?, file?, text?, action?, mem_scope?, place?}:
     read or edit Global, Project, Persona, and Scoped Memory files."""
     row = _identity_row(server, _one(body, "identity"))
+    action = str(body.get("action") or "").strip().lower()
+    is_write = body.get("file") is not None and (body.get("text") is not None or action in ("delete", "archive", "restore"))
+    if is_write:
+        sdk.require_write_method("rules(write)")
+        scope_w = str(body.get("scope") or "")
+        if scope_w == "global":
+            sdk.require_permission("settings.global.write", target="rules:global", server=server)
+        else:
+            _require_identity_access(server, row["id"], write=True)
+    else:
+        _require_identity_access(server, row["id"], write=False)
     chat = _one(body, "chat") or None
     raw_place = _one(body, "place") or None
     identity_dir = Path(row["folder"])
@@ -1854,7 +1941,10 @@ def _list_artifacts(directory: Path) -> list[dict]:
 
 def artifacts(server, body):
     """GET {identity, chat}: list local Markdown/HTML/image/video artifacts for a chat, newest first."""
-    directory = _artifacts_dir(server, _one(body, "identity"), _one(body, "chat") or "main")
+    raw_identity = _one(body, "identity")
+    identity_id = str(raw_identity).strip() if raw_identity else _identity_row(server, None)["id"]
+    _require_identity_access(server, identity_id, write=False)
+    directory = _artifacts_dir(server, raw_identity, _one(body, "chat") or "main")
     return {"artifacts": _list_artifacts(directory)}
 
 
@@ -1865,6 +1955,8 @@ def artifact(server, body):
     import hashlib
 
     identity = _one(body, "identity")
+    identity_id = str(identity).strip() if identity else _identity_row(server, None)["id"]
+    _require_identity_access(server, identity_id, write=False)
     chat = _one(body, "chat") or "main"
     directory = _artifacts_dir(server, identity, chat)
     name = str(_one(body, "name") or "").strip()
@@ -1889,6 +1981,12 @@ def artifact(server, body):
     if directory.resolve() not in target.parents or not target.is_file():
         raise ValueError(f"artifact not found: {name}")
     st = target.stat()
+    if st.st_size > MAX_RAW_FILE_BYTES:
+        raise sdk.Problem(
+            f"artifact exceeds the {MAX_RAW_FILE_BYTES // (1024 * 1024)} MB limit",
+            "open the artifact file locally",
+            code="too_large",
+        )
     raw_bytes = target.read_bytes()
     if raw_requested:
         headers = [
@@ -2011,6 +2109,11 @@ def previews(server, body):
     chat = _one(body, "chat") or "main"
     place_id = _one(body, "place") or None
     action = str(_one(body, "action") or "list").strip().lower()
+    if action in ("start", "mount", "stop"):
+        sdk.require_write_method(f"previews({action})")
+        sdk.require_permission("host.control", target=f"previews:{action}", server=server)
+    else:
+        _require_identity_access(server, identity, write=False)
     mgr = _preview.manager_for(server)
 
     try:

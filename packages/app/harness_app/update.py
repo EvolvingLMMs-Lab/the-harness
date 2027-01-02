@@ -550,8 +550,15 @@ def agent_update(server, *, op: str = "status", identity: str | None = None,
 
 
 def update(server, body):
+    from harness import sdk
+
     global _pending
     action = _one(body, "action")
+    if action:
+        sdk.require_write_method(f"update({action})")
+        sdk.require_permission("host.control", target="app:update", server=server)
+    else:
+        sdk.require_any_permission(("host.control", "settings.global.read"), target="app:update", server=server)
     chat = _one(body, "chat")
     if chat:
         _last_chat["chat"] = str(chat)

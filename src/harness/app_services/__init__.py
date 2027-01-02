@@ -250,9 +250,12 @@ class AppPlatform:
         dest = self.attachments_dir / stored_name
         dest.write_bytes(data)
 
-        detected_mime = str(mime or "").split(";", 1)[0].strip().lower()
-        if not detected_mime:
-            detected_mime = (mimetypes.guess_type(safe_name)[0] or "application/octet-stream").lower()
+        raw_mime = str(mime or "").split(";", 1)[0].strip().lower()
+        if raw_mime and re.fullmatch(r"[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}", raw_mime):
+            detected_mime = raw_mime
+        else:
+            guessed = (mimetypes.guess_type(safe_name)[0] or "").split(";", 1)[0].strip().lower()
+            detected_mime = guessed if re.fullmatch(r"[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}", guessed) else "application/octet-stream"
 
         now = self.db.now()
         with self.db.transaction() as conn:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import json
+import math
 from pathlib import Path
 import secrets
 from typing import Any
@@ -38,12 +39,19 @@ def _parse_ts(value: Any, *, default: float | None = None) -> float:
             return float(default)
         raise ValueError("timestamp is required")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        ts = float(value)
+        if not math.isfinite(ts):
+            raise ValueError(f"timestamp must be finite: {value!r}")
+        return ts
     text = str(value).strip()
     try:
-        return float(text)
+        ts = float(text)
     except ValueError:
         pass
+    else:
+        if not math.isfinite(ts):
+            raise ValueError(f"timestamp must be finite: {value!r}")
+        return ts
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:

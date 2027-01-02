@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import hashlib
 from http import HTTPStatus
 import json
+import math
 from pathlib import Path
 import re
 import secrets
@@ -249,6 +250,11 @@ class GoneError(AuthError):
     code = "gone"
 
 
+class MethodNotAllowedError(AuthError):
+    status = int(HTTPStatus.METHOD_NOT_ALLOWED)
+    code = "method_not_allowed"
+
+
 # ── Principal & request-scoped ContextVar ──
 
 @dataclass(frozen=True)
@@ -270,6 +276,10 @@ _CURRENT_PRINCIPAL: contextvars.ContextVar[Principal | None] = contextvars.Conte
     "harness_current_principal",
     default=None,
 )
+_CURRENT_HTTP_METHOD: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "harness_current_http_method",
+    default=None,
+)
 
 
 def current_principal() -> Principal | None:
@@ -285,6 +295,32 @@ def current_principal_scope(principal: Principal | None):
         yield principal
     finally:
         _CURRENT_PRINCIPAL.reset(token)
+
+
+def current_http_method() -> str | None:
+    """Return the active HTTP method (e.g. 'GET', 'POST'), or None outside HTTP."""
+    return _CURRENT_HTTP_METHOD.get()
+
+
+@contextmanager
+def current_http_method_scope(method: str | None):
+    """Bind the active HTTP method for the lifetime of a request."""
+    norm = str(method).upper() if method else None
+    token = _CURRENT_HTTP_METHOD.set(norm)
+    try:
+        yield norm
+    finally:
+        _CURRENT_HTTP_METHOD.reset(token)
+
+
+def require_write_method(action: str = "this action") -> None:
+    """Reject state-mutating actions invoked over read-only HTTP methods (GET/HEAD)."""
+    method = _CURRENT_HTTP_METHOD.get()
+    if method in ("GET", "HEAD"):
+        raise MethodNotAllowedError(
+            f"{action} cannot be invoked via HTTP {method}",
+            next_action="send a JSON POST request instead",
+        )
 
 
 def require_permission(
@@ -401,6 +437,9 @@ def open_auth_db(db_path: Path) -> sqlite3.Connection:
     cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(participants)").fetchall()}
     if "bio" not in cols:
         conn.execute("ALTER TABLE participants ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+    apr_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(approvals)").fetchall()}
+    if "consumed_at" not in apr_cols:
+        conn.execute("ALTER TABLE approvals ADD COLUMN consumed_at REAL")
     conn.commit()
     return conn
 
@@ -439,6 +478,8 @@ def _validate_public_key_b64(raw: str | None) -> str | None:
         raise ValueError("public_key_b64 must be valid base64") from exc
     if len(decoded) != 32:
         raise ValueError("public_key_b64 must decode to a 32-byte Ed25519 public key")
+    if not ed25519.is_valid_public_key(decoded):
+        raise ValueError("public_key_b64 must be a canonical prime-order Ed25519 public key")
     return base64.b64encode(decoded).decode("ascii")
 
 
@@ -480,6 +521,9 @@ class AuthStore:
 
     CHALLENGE_RATE_LIMIT = 60
     CHALLENGE_RATE_WINDOW_SEC = 60.0
+    CHALLENGE_MAX_TTL_SEC = 300.0
+    CHALLENGE_MAX_TRACKED_PIDS = 1024
+    TOKEN_LAST_USED_THROTTLE_SEC = 60.0
 
     def __init__(
         self,
@@ -949,7 +993,7 @@ class AuthStore:
         with self._lock:
             row = self._conn.execute(
                 "SELECT t.token_id, t.participant_id, t.scopes_json, t.expires_at, t.revoked_at, "
-                "       p.display_name, p.status "
+                "       t.last_used_at, p.display_name, p.status "
                 "FROM participant_tokens t "
                 "JOIN participants p ON p.participant_id = t.participant_id "
                 "WHERE t.token_hash = ?",
@@ -969,11 +1013,13 @@ class AuthStore:
             if row["scopes_json"]:
                 scopes = frozenset(json.loads(row["scopes_json"]))
                 perms &= set(scopes)
-            self._conn.execute(
-                "UPDATE participant_tokens SET last_used_at = ? WHERE token_id = ?",
-                (now, str(row["token_id"])),
-            )
-            self._conn.commit()
+            last_used = row["last_used_at"]
+            if last_used is None or (now - float(last_used)) >= self.TOKEN_LAST_USED_THROTTLE_SEC:
+                self._conn.execute(
+                    "UPDATE participant_tokens SET last_used_at = ? WHERE token_id = ?",
+                    (now, str(row["token_id"])),
+                )
+                self._conn.commit()
         return Principal(
             participant_id=pid,
             display_name=str(row["display_name"]),
@@ -989,17 +1035,12 @@ class AuthStore:
         pid = str(participant_id or "").strip()
         if not pid:
             raise ValueError("participant_id is required")
+        ttl_val = float(ttl_sec)
+        if not math.isfinite(ttl_val):
+            raise ValueError("ttl_sec must be a finite number")
+        clamped_ttl = min(max(1.0, ttl_val), self.CHALLENGE_MAX_TTL_SEC)
         now = self._now()
         with self._lock:
-            hits = self._challenge_hits.setdefault(pid, deque())
-            cutoff = now - self.CHALLENGE_RATE_WINDOW_SEC
-            while hits and hits[0] < cutoff:
-                hits.popleft()
-            if len(hits) >= self.CHALLENGE_RATE_LIMIT:
-                raise ConflictError(
-                    "too many challenge requests; retry shortly",
-                    target=f"participant:{pid}",
-                )
             row = self._conn.execute(
                 "SELECT participant_id, public_key_b64, status FROM participants WHERE participant_id = ?",
                 (pid,),
@@ -1010,10 +1051,39 @@ class AuthStore:
                     target=f"participant:{pid}",
                     next_action="register a valid Ed25519 public_key_b64 for this participant",
                 )
+            try:
+                pub_bytes = base64.b64decode(str(row["public_key_b64"]), validate=True)
+            except (binascii.Error, ValueError):
+                pub_bytes = b""
+            if not ed25519.is_valid_public_key(pub_bytes):
+                raise UnauthorizedError(
+                    "participant public key is not a valid prime-order Ed25519 key",
+                    target=f"participant:{pid}",
+                    next_action="register a valid Ed25519 public_key_b64 for this participant",
+                )
+            cutoff = now - self.CHALLENGE_RATE_WINDOW_SEC
+            if len(self._challenge_hits) >= self.CHALLENGE_MAX_TRACKED_PIDS:
+                stale_pids = [
+                    k for k, dq in self._challenge_hits.items()
+                    if not dq or dq[-1] < cutoff
+                ]
+                for stale in stale_pids:
+                    self._challenge_hits.pop(stale, None)
+                while len(self._challenge_hits) >= self.CHALLENGE_MAX_TRACKED_PIDS and pid not in self._challenge_hits:
+                    oldest_pid = next(iter(self._challenge_hits))
+                    self._challenge_hits.pop(oldest_pid, None)
+            hits = self._challenge_hits.setdefault(pid, deque())
+            while hits and hits[0] < cutoff:
+                hits.popleft()
+            if len(hits) >= self.CHALLENGE_RATE_LIMIT:
+                raise ConflictError(
+                    "too many challenge requests; retry shortly",
+                    target=f"participant:{pid}",
+                )
             hits.append(now)
             challenge_id = f"chg_{secrets.token_hex(8)}"
             nonce_b64 = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-            expires_at = now + max(1.0, float(ttl_sec))
+            expires_at = now + clamped_ttl
             self._conn.execute(
                 "INSERT INTO auth_challenges (challenge_id, participant_id, nonce_b64, created_at, expires_at, consumed_at) "
                 "VALUES (?, ?, ?, ?, ?, NULL)",
@@ -1144,6 +1214,7 @@ __all__ = [
     "DEFAULT_PARTICIPANT_PERMISSIONS",
     "DELIVERY_MODES",
     "GoneError",
+    "MethodNotAllowedError",
     "NEW_PARTICIPANT_DEFAULT_PERMISSIONS",
     "NotFoundError",
     "PERMISSIONS",
@@ -1153,11 +1224,14 @@ __all__ = [
     "SPOOF_FIELDS",
     "UnauthorizedError",
     "active_actor_id",
+    "current_http_method",
+    "current_http_method_scope",
     "current_principal",
     "current_principal_scope",
     "hash_token",
     "open_auth_db",
     "require_any_permission",
     "require_permission",
+    "require_write_method",
     "sanitize_caller_fields",
 ]

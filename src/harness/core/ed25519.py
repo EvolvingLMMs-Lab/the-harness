@@ -108,15 +108,39 @@ def sign(seed: bytes, message: bytes) -> bytes:
     return big_r + int.to_bytes(s, 32, "little")
 
 
+_IDENTITY = (0, 1, 1, 0)
+
+
+def _is_small_order(point: tuple[int, int, int, int]) -> bool:
+    """Whether `point` lies in the 8-torsion subgroup (order dividing 8, including identity)."""
+    return _equal(_mul(8, point), _IDENTITY)
+
+
+def is_valid_public_key(public: bytes) -> bool:
+    """Whether `public` is a canonical 32-byte Ed25519 public key outside the small-order subgroup."""
+    if not isinstance(public, (bytes, bytearray)) or len(public) != 32:
+        return False
+    raw = bytes(public)
+    point = _decode(raw)
+    if point is None or _encode(point) != raw:
+        return False
+    return not _is_small_order(point)
+
+
 def verify(public: bytes, message: bytes, signature: bytes) -> bool:
     """Whether `signature` is the key's signature of `message`."""
     if len(public) != 32 or len(signature) != 64:
         return False
-    point, big_r = _decode(public), _decode(signature[:32])
+    r_bytes = signature[:32]
+    point, big_r = _decode(public), _decode(r_bytes)
     s = int.from_bytes(signature[32:], "little")
     if point is None or big_r is None or s >= _L:
         return False
-    h = _hint(signature[:32] + public + message) % _L
+    if _encode(point) != public or _encode(big_r) != r_bytes:
+        return False
+    if _is_small_order(point) or _is_small_order(big_r):
+        return False
+    h = _hint(r_bytes + public + message) % _L
     return _equal(_mul(s, _G), _add(big_r, _mul(h, point)))
 
 
@@ -131,4 +155,4 @@ def fingerprint(public: bytes) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(public).digest()).decode().rstrip("=")
 
 
-__all__ = ["generate", "public_key", "sign", "verify", "fingerprint"]
+__all__ = ["generate", "public_key", "sign", "verify", "is_valid_public_key", "fingerprint"]

@@ -182,7 +182,9 @@ class AclStore:
         default: str = "deny",
     ) -> AclDecision:
         """Evaluate object ACL in strict specificity order:
-        (participant, action) -> (participant, '*') -> ('*', action) -> ('*', '*') -> default.
+        Exact object_id first: (oid, pid, act) -> (oid, pid, '*') -> (oid, '*', act) -> (oid, '*', '*');
+        then wildcard object_id '*' (when oid != '*'): ('*', pid, act) -> ('*', pid, '*') -> ('*', '*', act) -> ('*', '*', '*');
+        then default.
         """
         if default not in ACL_EFFECTS:
             raise ValueError(f"default effect must be one of {sorted(ACL_EFFECTS)}")
@@ -191,20 +193,23 @@ class AclStore:
         pid = _clean_token(participant_id, "participant_id")
         act = _clean_token(action, "action")
 
-        candidates = (
-            (pid, act),
-            (pid, "*"),
-            ("*", act),
-            ("*", "*"),
+        oid_order = (oid,) if oid == "*" else (oid, "*")
+        candidates = tuple(
+            (target_oid, subj, act_cand)
+            for target_oid in oid_order
+            for subj, act_cand in ((pid, act), (pid, "*"), ("*", act), ("*", "*"))
         )
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM object_acls "
-                "WHERE object_kind = ? AND object_id = ? "
+                "WHERE object_kind = ? AND object_id IN (?, '*') "
                 "  AND subject_id IN (?, '*') AND action IN (?, '*')",
                 (kind, oid, pid, act),
             ).fetchall()
-        by_key = {(str(r["subject_id"]), str(r["action"])): self._format_rule(r) for r in rows}
+        by_key = {
+            (str(r["object_id"]), str(r["subject_id"]), str(r["action"])): self._format_rule(r)
+            for r in rows
+        }
         for key in candidates:
             rule = by_key.get(key)
             if rule is not None:
@@ -621,6 +626,61 @@ class ApprovalStore:
             )
         self._notify_decision_listeners(updated)
         return updated
+
+    def consume_approved(
+        self,
+        approval_id: str,
+        *,
+        requester_id: str,
+        object_kind: str,
+        object_id: str,
+        action: str,
+        expected_payload: dict[str, Any] | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically consume a single-use approved `approval_id` matching the request parameters.
+
+        Returns the formatted approval row if this call transitioned `consumed_at` from NULL,
+        else None (unapproved, expired, mismatched, or already consumed).
+        """
+        aid = str(approval_id or "").strip()
+        if not aid:
+            return None
+        ts = self._now(now)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM approvals WHERE approval_id = ?", (aid,)
+            ).fetchone()
+            if row is None:
+                return None
+            if str(row["status"]) != "approved":
+                return None
+            if "consumed_at" in row.keys() and row["consumed_at"] is not None:
+                return None
+            if (
+                str(row["requester_id"]) != str(requester_id)
+                or str(row["object_kind"]) != str(object_kind)
+                or str(row["object_id"]) != str(object_id)
+                or str(row["action"]) != str(action)
+            ):
+                return None
+            if expected_payload:
+                stored_payload = json.loads(row["request_payload"]) if row["request_payload"] else {}
+                for k, v in expected_payload.items():
+                    if stored_payload.get(k) != v:
+                        return None
+            cur = self._conn.execute(
+                "UPDATE approvals SET consumed_at = ? "
+                "WHERE approval_id = ? AND status = 'approved' AND consumed_at IS NULL",
+                (ts, aid),
+            )
+            self._conn.commit()
+            if cur.rowcount != 1:
+                return None
+            updated = self._conn.execute(
+                "SELECT * FROM approvals WHERE approval_id = ?", (aid,)
+            ).fetchone()
+            return self._format_row(updated) if updated is not None else None
 
 
 __all__ = [

@@ -389,6 +389,10 @@ _NAMES = {
     "Trace": "harness.core.trace:Trace",
     "read_records": "harness.core.episodes:read_records",
     "resolve_acp_model_choice": "harness.model_list:resolve_acp_model_choice",
+    "current_http_method": "harness.host.auth:current_http_method",
+    "current_http_method_scope": "harness.host.auth:current_http_method_scope",
+    "require_write_method": "harness.host.auth:require_write_method",
+    "MethodNotAllowedError": "harness.host.auth:MethodNotAllowedError",
 }
 
 __all__ = sorted((*_NAMES, "validate_position", "Ghost", "Agent"))

@@ -18,11 +18,13 @@ import time
 
 from harness.sdk import (
     Host,
+    PermissionDeniedError,
     Problem,
     active_actor_id,
     current_principal,
     require_any_permission,
     require_permission,
+    require_write_method,
 )
 from harness_agent.memory import state
 from harness_agent.cli import model
@@ -56,6 +58,29 @@ def _has_object_manage(server, object_kind: str, object_id: str) -> bool:
     if acl is None:
         return False
     return acl.evaluate(object_kind, object_id, principal.participant_id, "manage", default="deny").effect == "allow"
+
+
+def _require_identity_access(server, identity_id: str | None, *, write: bool = False) -> None:
+    """Enforce capability permission and cross-identity ownership on `/api/agent/*` routes."""
+    target = f"identity:{identity_id or '*'}"
+    if write:
+        require_any_permission(("partner.update", "host.control"), target=target, server=server)
+        return
+    principal = current_principal()
+    if principal is None:
+        require_any_permission(("host.control", "partner.read"), target=target, server=server)
+        return
+    if principal.has_permission("host.control") or principal.has_permission("partner.update"):
+        return
+    if identity_id and principal.participant_id == str(identity_id) and (
+        principal.has_permission("partner.read") or principal.has_permission("talk.use")
+    ):
+        return
+    raise PermissionDeniedError(
+        f"not authorized to access identity {identity_id!r}",
+        permission="partner.read",
+        target=target,
+    )
 
 
 def _identity(body, *, allow_retired: bool = False):
@@ -356,6 +381,8 @@ def recover(server, body):
     """POST {identity?, diagnose?}: deterministically self-heal corrupt runtime state and
     restart the agent background service in-process; when `diagnose` is true and the
     service is still down, run a bounded Life-free agent diagnosis/repair turn."""
+    require_write_method("recover")
+    require_permission("host.control", target="agent:recover", server=server)
     from harness_agent.runtime.recover import recover_host
 
     ident = body.get("identity")
@@ -367,8 +394,11 @@ def recover(server, body):
 def dialogue(server, body):
     """One turn in a chat of the identity (the main conversation by default): through its life
     when the host runs it, so every frontend shares one queue."""
+    require_write_method("dialogue")
+    require_permission("talk.use", target="agent:dialogue", server=server)
     if (getattr(server, "background", None) or {}).get("agent") is not None:
         life = _life(server, body)
+        _require_identity_access(server, life.identity.id, write=False)
         chat = body.get("session") or body.get("chat") or "main"
         result = life.say(chat, body["text"], wait=True, timeout=float(body.get("timeout") or 900)) or {}
         if result.get("error") or result.get("asleep"):
@@ -377,6 +407,7 @@ def dialogue(server, body):
                 **({"interrupted": result["interrupted"]} if result.get("interrupted") else {}),
                 **({"removed": True} if result.get("removed") else {})}
     identity = _identity(body)
+    _require_identity_access(server, identity.id, write=False)
     identity.live()
     session = Session(identity, model(body.get("model")), session=body.get("session"))
     try:
@@ -386,7 +417,9 @@ def dialogue(server, body):
 
 
 def memory(server, body):
-    return _identity(body).memory()
+    identity = _identity(body)
+    _require_identity_access(server, identity.id, write=False)
+    return identity.memory()
 
 
 def identities(server, body):
@@ -497,9 +530,12 @@ def avatar(server, body):
     is_write = any(k in body for k in write_keys)
     target = _identity(body, allow_retired=not is_write)
     if is_write:
+        require_write_method("avatar(write)")
         principal = current_principal()
         if principal is not None and principal.participant_id != target.id:
             require_permission("partner.update", target=f"partner:{target.id}", server=server)
+        elif principal is not None:
+            require_any_permission(("profile.self", "partner.update", "host.control"), target=f"partner:{target.id}", server=server)
         raw_src = body.get("avatar_source")
         avatar_src = str(raw_src).strip() if raw_src is not None and str(raw_src).strip() else None
         blob = None
@@ -620,6 +656,7 @@ def presets(server, body):
             parsed = presets_mod.parse_soul(raw_text, current_proactive=proactive, lang=lang)
             return {**parsed, "raw_text": raw_text, "proactive": proactive or "on"}
         target = _identity(body, allow_retired=True)
+        _require_identity_access(server, target.id, write=False)
         soul_path = target.directory / "SOUL.md"
         raw_text = soul_path.read_text(encoding="utf-8") if soul_path.is_file() else ""
         current_proactive = str(target.settings().get("proactive") or "on")
@@ -632,6 +669,7 @@ def presets(server, body):
             "proactive": current_proactive,
         }
     if action == "apply":
+        require_write_method("presets(apply)")
         require_permission("partner.update", target="partner:presets", server=server)
         from harness.sdk import atomic_write
 
@@ -769,6 +807,7 @@ def identity_change(server, body):
     from harness_agent.identity import presets as presets_mod
 
     action, name = body.get("action"), body.get("id")
+    require_write_method(f"identity({action or 'change'})")
     owner_name = str(body.get("owner_name") or "").strip()
     user_body = str(body.get("user") or "").strip()
     lang = str(body.get("lang") or "zh")
@@ -920,6 +959,11 @@ def usage(server, body):
     from harness_agent.places.chats import Chats
 
     identity = _identity(body)
+    if body.get("raise_today") is not None and not isinstance(body.get("raise_today"), list):
+        require_write_method("usage(raise_today)")
+        _require_identity_access(server, identity.id, write=True)
+    else:
+        _require_identity_access(server, identity.id, write=False)
     account = identity.account()
     budget_ok = identity.budget_available()
     if body.get("raise_today") is not None and not isinstance(body.get("raise_today"), list):
@@ -982,6 +1026,7 @@ def _active_lives(server) -> list:
 def life(server, body):
     """The identity's life: alive, paused, busy chats, places."""
     if not _one(body.get("identity")):
+        require_any_permission(("host.control", "partner.read"), target="agent:life", server=server)
         names = state.identities()
         if not names:
             return _idle_life_status()
@@ -993,12 +1038,15 @@ def life(server, body):
                 "paused": bool(active) and all(item.paused for item in active),
                 "busy": sorted({c for item in active for c in item.busy if c != "maintenance"}),
             }
-    return _life(server, body).status()
+    found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
+    return found.status()
 
 
 def agent_state(server, body):
     """GET /api/agent/state: SSOT live resident Life snapshot (including unified `world`)."""
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
     chat_id = str(_one(body.get("chat")) or MAIN).strip() or MAIN
     return found.state_snapshot(chat=chat_id)
 
@@ -1006,6 +1054,7 @@ def agent_state(server, body):
 def world(server, body):
     """GET /api/agent/world: SSOT read-only unified WorldEngine snapshot."""
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
     return found.world.snapshot(agent_id=found.identity.id)
 
 
@@ -1025,12 +1074,16 @@ def chats(server, body):
     action = _one(body.get("action"))
     rewound = None
     if action:
+        require_write_method(f"chats({action})")
+        _require_identity_access(server, found.identity.id, write=True)
         rewound = found.chat_change(_one(body.get("chat")), action, title=body.get("title"), model=body.get("model"),
                                     effort=body.get("effort"), model_options=body.get("model_options"),
                                     place=body.get("place"), isolation=body.get("isolation"),
                                     base_branch=body.get("base_branch"), worktree_path=body.get("worktree_path"),
                                     mode=body.get("mode"), seq=body.get("seq"),
                                     restore_files=bool(body.get("restore_files")))
+    else:
+        _require_identity_access(server, found.identity.id, write=False)
     archived = body.get("archived")
     return {"identity": found.identity.id,
             "chats": found.chats.listing(busy=found.busy, pending_approvals=found.approvals.pending(),
@@ -1172,6 +1225,7 @@ def chat(server, body):
     Returns `has_more` and `oldest_seq` for standard cursor pagination; `complete` is true when
     no older records remain."""
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
     name = _one(body.get("chat")) or "main"
     after = int(_one(body.get("after")) or 0)
     raw_before = _one(body.get("before"))
@@ -1247,6 +1301,7 @@ def stream(server, body):
     import time
 
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
     name = _one(body.get("chat")) or "main"
     cursor = int(_one(body.get("after")) or 0)
     slim = body.get("slim") is True or _flag(body.get("slim"))
@@ -1380,7 +1435,9 @@ def stream(server, body):
 def compact(server, body):
     """POST {chat, instructions, wait}: compact the chat's context now (the summary follows
     `instructions`): {compacted, messages, summary, chat}; `wait` false: {queued, chat}."""
+    require_write_method("compact")
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=True)
     return found.compact(_one(body.get("chat")) or "main", str(body.get("instructions") or ""),
                          wait=body.get("wait", True) is not False)
 
@@ -1393,7 +1450,10 @@ def queue(server, body):
     name = _one(body.get("chat")) or "main"
     action = _one(body.get("action"))
     if action:
+        require_write_method(f"queue({action})")
+        _require_identity_access(server, found.identity.id, write=True)
         return found.queue_change(name, action, id=body.get("id"), text=body.get("text"))
+    _require_identity_access(server, found.identity.id, write=False)
     return found.queue(name)
 
 
@@ -1401,7 +1461,9 @@ def stop(server, body):
     """POST {chat, hold, force}: stop the turn in progress there ({stopped, stopping, forced,
     queued, held}); with `hold` the messages that wait stay until the queue is resumed; with
     `force` escalates to force-stopping a wedged kernel or ACP session."""
+    require_write_method("stop")
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=True)
     return found.stop(
         _one(body.get("chat")) or "main",
         hold=body.get("hold") is True or _flag(body.get("hold")),
@@ -1412,7 +1474,9 @@ def stop(server, body):
 def background_stop(server, body):
     """POST {identity, force?}: stop active/queued background maintenance tasks (quiet review /
     dreaming consolidation) across both ACP maintenance lane and HTTP learning threads."""
+    require_write_method("background/stop")
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=True)
     return found.stop_background(
         force=body.get("force") is True or _flag(body.get("force")),
     )
@@ -1629,6 +1693,7 @@ def say(server, body):
     join the identity's one queue; answered in the record. `files`: ids of attachments of that
     chat (attach), given to the model with the message."""
     chat_id = str(body.get("chat") or "main").strip() or "main"
+    require_write_method("say")
     require_permission("talk.use", target=f"chat:{chat_id}", server=server)
     actor = _caller_actor(server)
     found = _life(server, body)
@@ -1694,6 +1759,7 @@ def steer(server, body):
     mid-turn message directly into the running chat brain without killing active programs;
     falls back to queuing if idle."""
     chat_id = str(body.get("chat") or "main").strip() or "main"
+    require_write_method("steer")
     require_permission("talk.use", target=f"chat:{chat_id}", server=server)
     actor = _caller_actor(server)
     found = _life(server, body)
@@ -1752,10 +1818,13 @@ def steer(server, body):
 def attach(server, body):
     """POST {chat, name, type, data}: keep a file (`data`: its content in base64) for a message
     of the chat: {id, name, size, type}. say's `files` names it."""
+    require_write_method("attach")
+    require_permission("talk.use", target="agent:attach", server=server)
     import base64
     import binascii
 
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
     try:
         content = base64.b64decode(str(body.get("data") or ""), validate=True)
     except (binascii.Error, ValueError):
@@ -1769,7 +1838,10 @@ api_limits = {"attach": 28 * 1024 * 1024, "take": 64 * 1024 * 1024}
 
 
 def opened(server, body):
-    _life(server, body).chats.opened(body.get("chat") or "main", body.get("through"))
+    require_write_method("opened")
+    found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
+    found.chats.opened(body.get("chat") or "main", body.get("through"))
     return {"ok": True}
 
 
@@ -1778,6 +1850,7 @@ def new_chat(server, body):
     a new chat (or nested sub-window when `parent_chat` is set); with `place` it works there from
     the start (Life.work_in: a connected folder, browser or desktop; `isolation` "worktree": in an
     isolated copy of the project); `mode` is auto, plan, ask or full."""
+    require_write_method("new_chat")
     require_permission("talk.use", target="chat:new", server=server)
     actor = _caller_actor(server)
     found = _life(server, body)
@@ -1830,6 +1903,8 @@ def new_chat(server, body):
 
 
 def pause(server, body):
+    require_write_method("pause")
+    require_any_permission(("partner.update", "host.control"), target="agent:pause", server=server)
     if not _one(body.get("identity")):
         names = state.identities()
         if not names:
@@ -1849,6 +1924,8 @@ def pause(server, body):
 
 
 def resume(server, body):
+    require_write_method("resume")
+    require_any_permission(("partner.update", "host.control"), target="agent:resume", server=server)
     if not _one(body.get("identity")):
         names = state.identities()
         if not names:
@@ -1872,6 +1949,12 @@ def places(server, body):
     folder} (the place of that project folder, connected now when it was not: `place` is its
     id); else the places."""
     found = _life(server, body)
+    action = body.get("action")
+    if action in ("project", "ssh", "connect", "disconnect", "reorder"):
+        require_write_method(f"places({action})")
+        _require_identity_access(server, found.identity.id, write=True)
+    else:
+        _require_identity_access(server, found.identity.id, write=False)
     if body.get("action") == "project":
         row = found.project(body.get("folder"))
         return {"places": [place.describe() for place in found.places.values()], "place": row["id"]}
@@ -1953,8 +2036,15 @@ def tree(server, body):
         # The node by its path: the level shown afterwards is its parent's.
         parts = [part for part in str(_one(body.get("path"))).split("/") if part]
         name, body = parts[-1], {**body, "path": "/".join(parts[:-1])}
-    if action in ("add", "edit", "move", "wrap", "enable", "disable", "remove"):
+    if action in (
+        "add", "edit", "move", "wrap", "enable", "disable", "remove",
+        "git_checkout", "git_branch", "git_merge", "git_rebase", "git_revert", "git_cherry_pick",
+        "share_gist", "merge_apply",
+    ):
+        require_write_method(f"tree({action})")
         require_permission("partner.update", target=f"tree:{found.identity.id}", server=server)
+    else:
+        _require_identity_access(server, found.identity.id, write=False)
     actor_auth = _caller_actor(server)
     if action == "add":
         found.tree.add(
@@ -2152,7 +2242,9 @@ def tree(server, body):
 def own(server, body):
     """POST {on: false}: pause what it does on its own (it still answers the owner and
     mentions); {on: true} resumes it."""
+    require_write_method("own")
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=True)
     found.pause_own(not bool(body.get("on", True)))
     return found.status()
 
@@ -2204,6 +2296,7 @@ def pulse(server, body):
     parts whose stamp moved: `chats` per identity, `approvals` (the waiting requests themselves),
     `life` of this identity, `commons`, `moments`, and who is `asleep`."""
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
     seen = str(_one(body.get("seen")) or "")
     deadline = time.monotonic() + PULSE_HOLD_SEC
     while True:
@@ -2220,6 +2313,7 @@ def approvals(server, body):
     found = _life(server, body)
     req_key = body.get("id") if body.get("id") is not None else body.get("code")
     if req_key is not None and not isinstance(req_key, list):
+        require_write_method("approvals(decide)")
         require_permission("approval.decide", target=f"approval:{req_key}", server=server)
         actor = _caller_actor(server)
         accept = bool(body.get("accept"))
@@ -2284,6 +2378,7 @@ def approvals(server, body):
 def notifications(server, body):
     """GET {after}: the system notifications of every identity after that id (approval, limit,
     failed, login only); a desktop shell raises them."""
+    require_any_permission(("host.control", "approval.decide"), target="agent:notifications", server=server)
     service = (getattr(server, "background", None) or {}).get("agent")
     after = int(_one(body.get("after")) or 0)
     rows = []
@@ -2585,6 +2680,7 @@ def settings(server, body):
     is_write = bool(_one(body.get("key")))
     if not is_write:
         peek = _identity(body, allow_retired=True)
+        _require_identity_access(server, peek.id, write=False)
         if (peek.directory / state.RETIRED).exists():
             values = peek.effective()
             learning_sec = peek.settings_section("learning")
@@ -2597,6 +2693,7 @@ def settings(server, body):
     found = _life(server, body)
     identity = found.identity
     if is_write:
+        require_write_method("settings(write)")
         principal = current_principal()
         if principal is not None and principal.participant_id != identity.id:
             require_permission("partner.update", target=f"partner:{identity.id}", server=server)
@@ -2807,6 +2904,7 @@ def optimize(server, body):
     lang = _one(body.get("lang"))
     data_dir = getattr(getattr(server, "app", None), "directory", None)
     peek = _identity(body, allow_retired=True)
+    _require_identity_access(server, peek.id, write=False)
     if (peek.directory / state.RETIRED).exists():
         return optimize_mod.evaluate_retired(peek, lang=lang, data_dir=data_dir)
     found = _life(server, body)
@@ -2818,6 +2916,11 @@ def learned(server, body):
     libraries; POST {action: undo | approve | restore | install | review, name | path}."""
     found = _life(server, body)
     action = _one(body.get("action"))
+    if action in ("undo", "approve", "restore", "install", "delete", "forget"):
+        require_write_method(f"learned({action})")
+        _require_identity_access(server, found.identity.id, write=True)
+    else:
+        _require_identity_access(server, found.identity.id, write=False)
     result = None
     if action == "undo":
         result = found.learning.undo(body["name"])
@@ -2862,6 +2965,14 @@ def take(server, body):
     from harness_agent.identity import take as taking
 
     action = _one(body.get("action"))
+    if action == "share" and body.get("preview"):
+        require_any_permission(("host.control", "partner.update"), target="agent:take:share_preview", server=server)
+    elif action in ("share", "card"):
+        require_write_method(f"take({action})")
+        require_any_permission(("host.control", "partner.update"), target=f"agent:take:{action}", server=server)
+    else:
+        require_write_method(f"take({action or 'unknown'})")
+        require_permission("host.control", target=f"agent:take:{action or 'unknown'}", server=server)
     if action == "adopt":
         return taking.adopt(body["source"], id=body.get("id"), log=lambda *a, **k: None)
     if action == "restore":
@@ -2954,6 +3065,7 @@ def _restore(server, body, taking):
 def context(server, body):
     """GET {identity, chat}: full context window usage and per-category breakdown."""
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
     name = _one(body.get("chat")) or "main"
     return found.context(name)
 
@@ -2961,6 +3073,7 @@ def context(server, body):
 def commands(server, body):
     """GET {identity, chat}: unified slash commands (workflows, actions, skills, custom, ACP)."""
     found = _life(server, body)
+    _require_identity_access(server, found.identity.id, write=False)
     name = _one(body.get("chat")) or "main"
     return found.commands(name)
 
@@ -2972,6 +3085,11 @@ def worktree(server, body):
     found = _life(server, body)
     name = _one(body.get("chat")) or "main"
     action = str(_one(body.get("action")) or "status")
+    if action in ("merge", "discard"):
+        require_write_method(f"worktree({action})")
+        _require_identity_access(server, found.identity.id, write=True)
+    else:
+        _require_identity_access(server, found.identity.id, write=False)
     meta = found.chats.meta(name)
     if action == "status":
         return {**places_module.worktree_status(meta), "workspace_locked": found.chats.has_started(name)}
@@ -3571,7 +3689,11 @@ def access(server, body):
 
     result = None
     if action:
+        require_write_method(f"access({action})")
         require_permission("partner.update", target=f"partner:{raw_id or 'all'}", server=server)
+    else:
+        require_any_permission(("partner.read", "host.control"), target=f"partner:{raw_id or 'all'}", server=server)
+    if action:
         try:
             if action == "set_mode":
                 if not raw_id:
@@ -3835,6 +3957,7 @@ def react(server, body):
     """POST {chat, seq, reaction, active}: attach a participant's reaction on one message of a chat;
     `active` false takes it back. It starts no turn."""
     chat_id = str(body.get("chat") or MAIN)
+    require_write_method("react")
     require_permission("talk.use", target=f"chat:{chat_id}", server=server)
     actor = _caller_actor(server)
     found = _life(server, body)
@@ -3859,8 +3982,16 @@ def find(server, body):
         return {"messages": [], "events": [], "chats": []}
     service = server.background["agent"]
     messages, events, chats = [], [], []
+    principal = current_principal()
+    can_search_all = (
+        principal is None
+        or principal.has_permission("search.all")
+        or principal.has_permission("host.control")
+    )
     for life in service.active() if hasattr(service, "active") else list(service.lives.values()):
         name = life.identity.id
+        if not can_search_all and principal.participant_id != name:
+            continue
         messages += [{"identity": name, **hit} for hit in life.chats.find_words(wanted, FIND_LIMIT)]
         chats += [{"identity": name, **hit} for hit in life.chats.find_titles(wanted)]
         events += [{"identity": name, **row} for row in life.calendar.week(None, None, q=wanted)["entries"][:FIND_LIMIT]]

@@ -197,6 +197,16 @@ def serve_attachment(server, body):
     except ValueError:
         return _send_json_error(HTTPStatus.NOT_FOUND, "identity not found")
 
+    if principal is not None:
+        target_id = str(identity_row.get("id") or "")
+        is_privileged = (
+            principal.has_permission("host.control")
+            or principal.has_permission("partner.update")
+            or principal.participant_id == target_id
+        )
+        if not is_privileged:
+            return _send_json_error(HTTPStatus.FORBIDDEN, f"not authorized to access attachments of identity {target_id!r}")
+
     identity_dir = Path(identity_row["folder"])
     try:
         located = _locate_attachment(identity_dir, chat_id, raw_id)
