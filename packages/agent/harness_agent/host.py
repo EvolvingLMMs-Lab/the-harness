@@ -2072,12 +2072,20 @@ def _principal_for_platform(server):
 
 
 def _legacy_cal_entry(ev: dict) -> dict:
+    rrule = str(ev.get("rrule") or "").strip().lower()
+    repeat = "daily" if rrule in ("daily", "freq=daily") else ("weekly" if rrule in ("weekly", "freq=weekly") else None)
+    start = ev.get("start")
+    end = ev.get("end")
     return {
         **ev,
-        "at": ev.get("start"),
-        "until": ev.get("end"),
+        "at": start,
+        "until": end,
         "by": ev.get("created_by"),
         "note": ev.get("notes", ""),
+        "kind": ev.get("kind") or "task",
+        "repeat": repeat,
+        "planned": True,
+        "has_end": end is not None,
     }
 
 
