@@ -36,9 +36,11 @@ export function pickerRows(identities, calendar, labels) {
         if (!identity.id || identity.moved) continue
         const { name, id, model, role, persona, status } = identity
         const label = name || id
+        const rawStatus = String(status || '').trim()
+        const visibleStatus = rawStatus && !/^(active|online|idle|ready)$/i.test(rawStatus) ? rawStatus : ''
         nameCounts.set(label, (nameCounts.get(label) || 0) + 1)
         rows.push({ kind: 'partner', identity, id, label,
-            sub: status || role || labels.subOf?.(identity) || '',
+            sub: visibleStatus || role || labels.subOf?.(identity) || '',
             keywords: [id, model, role, persona, status] })
     }
     // An id tells two partners of one name apart, and is not shown for any other.

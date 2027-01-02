@@ -398,6 +398,13 @@ export function wireDialogs() {
     layer.addEventListener('keydown', (e) => {
         const d = layer.firstElementChild
         if (!d || isImeComposing(e)) return
+        if (e.key === 'Escape') {
+            if (menuOpen() || document.querySelector('.mcb-menu')) return
+            e.preventDefault()
+            e.stopPropagation()
+            closeDialog()
+            return
+        }
         if (e.key === 'Tab') {
             const all = reachable(d)
             if (!all.length) { e.preventDefault(); return }
