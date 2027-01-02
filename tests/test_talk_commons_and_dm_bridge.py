@@ -476,7 +476,7 @@ class TestCommonsLiveSyncAndDmBridgeIntegration(unittest.TestCase):
         self.assertEqual(st, 200, nudge_res)
         got_nudge = self._wait_until(lambda: recorded_calls[before_n] if len(recorded_calls) > before_n else None)
         self.assertIsNotNone(got_nudge)
-        self.assertIn("拍醒", got_nudge["text"])
+        self.assertIn("nudged you", got_nudge["text"])
 
         before_pat = len(recorded_calls)
         st, pat_res = _req(
@@ -489,7 +489,7 @@ class TestCommonsLiveSyncAndDmBridgeIntegration(unittest.TestCase):
         self.assertEqual(st, 200, pat_res)
         got_pat = self._wait_until(lambda: recorded_calls[before_pat] if len(recorded_calls) > before_pat else None)
         self.assertIsNotNone(got_pat)
-        self.assertIn("拍了拍", got_pat["text"])
+        self.assertIn("patted you", got_pat["text"])
 
         # 4. Verify `Life._resolve_say_files` accepts resolved paths when `allow_internal=True`
         #    and rejects arbitrary paths when `allow_internal=False`.
@@ -522,6 +522,39 @@ class TestCommonsLiveSyncAndDmBridgeIntegration(unittest.TestCase):
         self.assertIsNotNone(got_grp)
         grp_meta = life.chats.meta(talk_chat_id(grp_tid))
         self.assertIsNone(grp_meta.get("place"), grp_meta)
+
+    def test_talk_bridge_prompt_tags_are_neutral_english(self):
+        from harness_agent.runtime.talk_bridge import TalkReplyBridge
+
+        prompt = TalkReplyBridge._build_prompt({
+            "thread_id": "th_grp_1",
+            "thread_type": "group",
+            "title": "Design",
+            "sender_name": "Alice",
+            "text": "",
+            "kind": "sticker",
+            "sticker_id": "",
+            "attachments": [],
+            "recent_context": ["Bob: hi"],
+            "reply_snippet": "",
+        })
+        self.assertIn('[Group "Design" recent messages]', prompt)
+        self.assertIn('[Group "Design" · Alice]', prompt)
+        self.assertIn("[Sent a sticker]", prompt)
+
+        att_prompt = TalkReplyBridge._build_prompt({
+            "thread_id": "th_dm_1",
+            "thread_type": "dm",
+            "title": "",
+            "sender_name": "Alice",
+            "text": "",
+            "kind": "text",
+            "sticker_id": "",
+            "attachments": [{"filename": "report.pdf"}],
+            "recent_context": [],
+            "reply_snippet": "",
+        })
+        self.assertEqual(att_prompt, "[Sent attachment: report.pdf]")
 
 
 if __name__ == "__main__":

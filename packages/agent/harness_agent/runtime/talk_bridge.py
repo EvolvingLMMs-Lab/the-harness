@@ -563,15 +563,15 @@ class TalkReplyBridge:
         body = str(ctx.get("text") or "").strip()
         if not body:
             if ctx.get("kind") == "sticker":
-                body = "[表情贴纸]"
+                body = "[Sticker]"
             elif ctx.get("attachments"):
                 names = ", ".join(str(a.get("filename") or a.get("name") or "attachment") for a in ctx["attachments"][:5])
-                body = f"[附件: {names}]"
+                body = f"[Attachment: {names}]"
             else:
                 return
         elif ctx.get("attachments"):
             names = ", ".join(str(a.get("filename") or a.get("name") or "attachment") for a in ctx["attachments"][:5])
-            body = f"{body}\n[附件: {names}]"
+            body = f"{body}\n[Attachment: {names}]"
 
         actor_id = str(ctx["actor_id"])
         admin = self._bootstrap_admin_id()
@@ -1068,8 +1068,8 @@ class TalkReplyBridge:
         if ctx["thread_type"] == "group":
             title = ctx["title"] or ctx["thread_id"]
             if ctx["recent_context"]:
-                parts.append(f"[群聊「{title}」最近消息]\n" + "\n".join(ctx["recent_context"]))
-            header = f"[群聊「{title}」 · {ctx['sender_name']}]"
+                parts.append(f"[Group \"{title}\" recent messages]\n" + "\n".join(ctx["recent_context"]))
+            header = f"[Group \"{title}\" · {ctx['sender_name']}]"
         else:
             header = ""
 
@@ -1084,15 +1084,15 @@ class TalkReplyBridge:
                         label = describe_sticker(sid)
                     except Exception:
                         label = ""
-                body = f"[发送了一个表情包：{label}]" if label else "[发送了一个表情贴纸]"
+                body = f"[Sent a sticker: {label}]" if label else "[Sent a sticker]"
             elif ctx["attachments"]:
                 names = ", ".join(str(a.get("filename") or a.get("name") or "attachment") for a in ctx["attachments"][:5])
-                body = f"[发送了附件: {names}]"
+                body = f"[Sent attachment: {names}]"
             else:
                 return ""
         elif ctx["attachments"]:
             names = ", ".join(str(a.get("filename") or a.get("name") or "attachment") for a in ctx["attachments"][:5])
-            body = f"{body}\n[附件: {names}]"
+            body = f"{body}\n[Attachment: {names}]"
 
         if ctx["reply_snippet"]:
             body = f"> {ctx['reply_snippet']}\n\n{body}"
@@ -1234,12 +1234,12 @@ class TalkReplyBridge:
         poke_kind = str(ctx.get("poke_kind") or "")
         sender_name = str(ctx.get("sender_name") or ctx.get("actor_id") or "")
         if poke_kind == "talk.peer.nudged":
-            prompt = f"[{sender_name} 拍醒了你，希望你回复一下]"
+            prompt = f"[{sender_name} nudged you, expecting a reply]"
         else:
-            prompt = f"[{sender_name} 拍了拍你]"
+            prompt = f"[{sender_name} patted you]"
         if ctx["thread_type"] == "group":
             title = ctx["title"] or ctx["thread_id"]
-            prompt = f"[群聊「{title}」]\n{prompt}"
+            prompt = f"[Group \"{title}\"]\n{prompt}"
         self._run_partner_turn(
             partner_id,
             thread_id=ctx["thread_id"],
