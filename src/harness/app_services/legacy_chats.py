@@ -142,7 +142,7 @@ class LegacyChatsDbAdapter:
                 return
             chat_rows = conn.execute(
                 "SELECT chat, MIN(COALESCE(time, 0)) AS first_ts, MAX(COALESCE(time, 0)) AS last_ts "
-                "FROM records GROUP BY chat"
+                "FROM records WHERE event IN ('user', 'reply') GROUP BY chat"
             ).fetchall()
         except sqlite3.Error:
             return
@@ -183,17 +183,29 @@ class LegacyChatsDbAdapter:
                         (pair_key,),
                     ).fetchone()
                     if existing is not None:
+                        tid = str(existing["thread_id"])
+                        msg_max_row = pconn.execute(
+                            "SELECT MAX(created_at) AS ts FROM talk_messages WHERE thread_id = ?",
+                            (tid,),
+                        ).fetchone()
+                        effective_ts = max(last_ts, float((msg_max_row["ts"] if msg_max_row else 0.0) or 0.0))
                         pconn.execute(
                             "UPDATE talk_threads SET legacy_partner_id = ?, legacy_chat_id = ?, "
-                            "updated_ts = MAX(updated_ts, ?) WHERE thread_id = ?",
-                            (partner_id, chat_id, last_ts, str(existing["thread_id"])),
+                            "updated_ts = ? WHERE thread_id = ?",
+                            (partner_id, chat_id, effective_ts, tid),
                         )
                         continue
                 if existing is not None:
-                    if last_ts > float(existing["updated_ts"] or 0.0):
+                    tid = str(existing["thread_id"])
+                    msg_max_row = pconn.execute(
+                        "SELECT MAX(created_at) AS ts FROM talk_messages WHERE thread_id = ?",
+                        (tid,),
+                    ).fetchone()
+                    effective_ts = max(last_ts, float((msg_max_row["ts"] if msg_max_row else 0.0) or 0.0))
+                    if abs(effective_ts - float(existing["updated_ts"] or 0.0)) > 1e-6:
                         pconn.execute(
                             "UPDATE talk_threads SET updated_ts = ? WHERE thread_id = ?",
-                            (last_ts, str(existing["thread_id"])),
+                            (effective_ts, tid),
                         )
                     continue
 

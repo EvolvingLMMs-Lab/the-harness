@@ -73,6 +73,11 @@ function reconcile(parent, rows, html, { animateNew = false } = {}) {
                 next.classList.add('tk-enter')
             }
             if (el) {
+                const oldPic = el.querySelector?.('.tk-pic')
+                const newPic = next.querySelector?.('.tk-pic')
+                if (oldPic && newPic && oldPic.innerHTML === newPic.innerHTML) {
+                    newPic.replaceWith(oldPic)
+                }
                 if (here === el) here = next
                 el.replaceWith(next)
             }
@@ -796,7 +801,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const everything = { chats: null, rooms: true }
     async function sync({ chats, rooms: moved, eventThreads } = everything) {
         updateCreateButton()
-    drawList()
         const roster = activeAgents()
         const res = await talkApi.threads({ type: 'all', include_hidden: true, limit: 200 })
         const seenKeys = new Set()
@@ -2086,8 +2090,14 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const label = owner()
         const initial = [...(label || tt('我', 'Me'))][0]
         for (const el of host.querySelectorAll('.tk-owner')) {
-            if (url) el.innerHTML = `<img src="${esc(url)}" alt="${esc(label)}">`
-            else el.textContent = initial
+            const curImg = el.querySelector('img')
+            if (url) {
+                if (curImg && curImg.getAttribute('src') === url && curImg.getAttribute('alt') === label) continue
+                el.innerHTML = `<img src="${esc(url)}" alt="${esc(label)}">`
+            } else {
+                if (!curImg && el.textContent === initial) continue
+                el.textContent = initial
+            }
         }
     }
 
