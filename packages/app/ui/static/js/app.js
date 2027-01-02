@@ -1867,6 +1867,7 @@ const PLATFORM_EVENT_TYPES = [
     'talk.message.recalled',
     'talk.message.deleted',
     'talk.message.reacted',
+    'talk.typing',
     'talk.thread.updated',
     'talk.peer.patted',
     'talk.peer.nudged',

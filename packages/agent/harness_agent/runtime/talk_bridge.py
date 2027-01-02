@@ -350,11 +350,44 @@ class TalkReplyBridge:
             status="active",
         )
 
-    def _emit_typing(self, partner_id: str, thread_id: str, members: list[str], *, typing: bool) -> None:
+    @staticmethod
+    def _detect_typing_phase(life, chat_id: str) -> str:
+        """Classify current partner turn into a calm, human-readable chat phase without leaking tool logs."""
+        try:
+            live_map = getattr(life, "live", None) or {}
+            live_rec = live_map.get(chat_id)
+            if isinstance(live_rec, dict):
+                if str(live_rec.get("text") or "").strip():
+                    return "typing"
+                if live_rec.get("step"):
+                    return "working"
+            current_map = getattr(life, "current", None) or {}
+            if chat_id in current_map:
+                return "working"
+        except Exception:
+            pass
+        return "thinking"
+
+    def _emit_typing(
+        self,
+        partner_id: str,
+        thread_id: str,
+        members: list[str],
+        *,
+        typing: bool,
+        phase: str | None = None,
+    ) -> None:
         platform = getattr(self.server, "platform", None)
         events = getattr(platform, "events", None)
         if events is None:
             return
+        payload: dict[str, Any] = {
+            "thread_id": thread_id,
+            "participant_id": partner_id,
+            "typing": bool(typing),
+        }
+        if typing and phase in ("thinking", "working", "typing"):
+            payload["phase"] = phase
         try:
             events.emit(
                 "talk",
@@ -362,7 +395,7 @@ class TalkReplyBridge:
                 partner_id,
                 "thread",
                 thread_id,
-                {"thread_id": thread_id, "participant_id": partner_id, "typing": bool(typing)},
+                payload,
                 audience=members,
             )
         except Exception:
@@ -453,13 +486,25 @@ class TalkReplyBridge:
             )
 
             stop_typing = threading.Event()
-            self._emit_typing(partner_id, thread_id, ctx["members"], typing=True)
+            self._emit_typing(
+                partner_id,
+                thread_id,
+                ctx["members"],
+                typing=True,
+                phase=self._detect_typing_phase(life, cid),
+            )
 
             def _typing_heartbeat() -> None:
                 while not stop_typing.wait(2.5):
                     if self._closed:
                         break
-                    self._emit_typing(partner_id, thread_id, ctx["members"], typing=True)
+                    self._emit_typing(
+                        partner_id,
+                        thread_id,
+                        ctx["members"],
+                        typing=True,
+                        phase=self._detect_typing_phase(life, cid),
+                    )
 
             hb_thread = threading.Thread(
                 target=_typing_heartbeat,

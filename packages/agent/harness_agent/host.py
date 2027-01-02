@@ -2065,6 +2065,11 @@ def _pulse(server, found) -> dict:
         + ":" + ",".join(sorted(f"{row['id']}={int(bool(row.get('online')))}" for row in list(space._members.values()))),
         "moments": _stamp(_moments_store(server).store_path),
         "asleep": sorted(life.identity.id for life in lives if life.asleep_since),
+        "busy": {
+            life.identity.id: sorted(c for c in life.busy if c != "maintenance")
+            for life in lives
+        },
+        "paused": sorted(life.identity.id for life in lives if life.paused),
     }
     token = hashlib.sha256(json.dumps(now, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"token": token, **now}

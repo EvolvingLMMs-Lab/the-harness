@@ -17,7 +17,7 @@ import { newTalkGroupDialog, addTalkMembersDialog } from './room_access.js'
 import { historyDialog } from './talk_history.js'
 import {
     plain, visibleThreads, unread, unreadTotal, mentionAtEnd, directRoute, threadKey,
-    formatLastMessagePreview, formatThreadSummary, groupAvatarMembers, canCreateGroup, buildThreadMenuSpec,
+    formatLastMessagePreview, formatThreadSummary, formatTypingLabel, groupAvatarMembers, canCreateGroup, buildThreadMenuSpec,
     projectServerThread, projectTalkMessages, normalizeTalkAttachment, normalizeTalkReactions,
     groupTalkReactions, talkMentionCandidates, extractMentions, resolveUnreadDivider,
     formatSystemMessage, collectThreadImages, resolveTaskRefTarget,
@@ -108,7 +108,114 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const nameOf = m => displayNameOf(m?.sender_id ?? m?.sender, m)
     const visible = () => host.getClientRects().length && !document.hidden
     let picked = null, sleeping = new Set()
+    let pausedPeers = new Set(), approvalCounts = new Map(), busyChatsByPeer = new Map()
+    let typingPhaseTicker = null
     let current, refreshing, poll = 0, previousUnread, mention, ctrlSend = prefs.get('talk.ctrl', false)
+
+    const peerIdOf = t => (t && !t.group ? (t.peerId || t.id || '') : '')
+    const talkChatKeyOf = t => {
+        const tid = String(t?.threadId || '')
+        return tid ? `talk_${tid}` : ''
+    }
+    const isPeerPaused = t => {
+        const pid = peerIdOf(t)
+        return Boolean(pid && pausedPeers.has(pid))
+    }
+    const peerHasApproval = t => {
+        const pid = peerIdOf(t)
+        return Boolean(pid && (approvalCounts.get(pid) || 0) > 0)
+    }
+    const isPeerBusyInThisThread = t => {
+        const pid = peerIdOf(t)
+        const cid = talkChatKeyOf(t)
+        if (!pid || !cid) return false
+        return Boolean(busyChatsByPeer.get(pid)?.has(cid))
+    }
+    const isPeerBusyElsewhere = t => {
+        const pid = peerIdOf(t)
+        if (!pid) return false
+        const set = busyChatsByPeer.get(pid)
+        if (!set || !set.size) return false
+        const cid = talkChatKeyOf(t)
+        for (const c of set) if (c !== cid) return true
+        return false
+    }
+    const activeTypingEntries = t => {
+        if (!t) return []
+        const now = Date.now()
+        const out = []
+        const seen = new Set()
+        if (t.typingActors instanceof Map) {
+            for (const [actorId, info] of t.typingActors.entries()) {
+                if (!info || (info.expiresAt && info.expiresAt <= now)) {
+                    t.typingActors.delete(actorId)
+                    continue
+                }
+                seen.add(actorId)
+                out.push({ actorId, since: info.since || now, phase: info.phase || '' })
+            }
+        }
+        // Pulse fallback: if SSE missed talk.typing, keep indicator honest while talk_<tid> is busy.
+        if (!t.group && !out.length && isPeerBusyInThisThread(t)) {
+            const pid = peerIdOf(t)
+            if (pid && !seen.has(pid)) {
+                if (!t._busySince) t._busySince = now
+                out.push({ actorId: pid, since: t._busySince, phase: 'working' })
+            }
+        } else if (!isPeerBusyInThisThread(t)) {
+            t._busySince = 0
+        }
+        return out
+    }
+    const threadTypingSummary = (t, { bubble = false } = {}) => {
+        const entries = activeTypingEntries(t)
+        if (!entries.length) return { active: false, actors: [], text: '', kind: '', elapsedMs: 0, phase: '' }
+        const now = Date.now()
+        const earliest = entries.reduce((min, item) => Math.min(min, item.since || now), now)
+        const elapsedMs = Math.max(0, now - earliest)
+        const phases = entries.map(e => e.phase).filter(Boolean)
+        const phase = phases.includes('working') ? 'working' : phases.includes('thinking') ? 'thinking' : (phases[0] || '')
+        const actors = entries.map(e => e.actorId)
+        const text = formatTypingLabel(actors, {
+            isGroup: Boolean(t.group),
+            nameOf: displayNameOf,
+            elapsedMs,
+            phase,
+            bubble,
+            tt,
+        })
+        const kind = (phase === 'working' || elapsedMs >= 4000) ? 'working' : 'typing'
+        return { active: true, actors, text, kind, elapsedMs, phase }
+    }
+    const syncTypingTicker = () => {
+        let anyActive = false
+        for (const t of threads.values()) {
+            if (activeTypingEntries(t).length) { anyActive = true; break }
+        }
+        if (anyActive && !typingPhaseTicker) {
+            typingPhaseTicker = setInterval(() => {
+                let stillActive = false
+                for (const t of threads.values()) {
+                    if (activeTypingEntries(t).length) {
+                        stillActive = true
+                        updateThreadRow(t)
+                    }
+                }
+                if (current) {
+                    renderHeader(current)
+                    renderTypingBubble(current)
+                    updateEnd()
+                }
+                if (!stillActive) {
+                    clearInterval(typingPhaseTicker)
+                    typingPhaseTicker = null
+                }
+            }, 1000)
+        } else if (!anyActive && typingPhaseTicker) {
+            clearInterval(typingPhaseTicker)
+            typingPhaseTicker = null
+        }
+    }
 
     const snippet = (m, t = current) => {
         if (!m) return ''
@@ -302,10 +409,11 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             <button type="button" class="btn" data-tk="new-partner">${icon('plus', 14)}<span>${tt('新建伙伴', 'New partner')}</span></button>
           </div>
           <div class="tk-column">
-            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏', 'Show sidebar')}" data-tip="${tt('展开侧栏', 'Show sidebar')}">${icon('sidebar', 16)}</button><strong></strong><small></small>${btn('detail', 'more', tt('详情', 'Details'))}</header>
-            <div class="tk-flow"><div class="tk-feed" tabindex="0" role="log"><button class="tk-older" hidden data-tk="older">${tt('更早消息', 'Older messages')}</button><div class="tk-rows"></div></div>
+            <header class="tk-head"><button class="msg-head-toggle" type="button" data-act="side-toggle" aria-label="${tt('展开侧栏', 'Show sidebar')}" data-tip="${tt('展开侧栏', 'Show sidebar')}">${icon('sidebar', 16)}</button><div class="tk-head-id"><span class="tk-head-pic"></span><div class="tk-head-meta"><strong></strong><small></small></div></div>${btn('detail', 'more', tt('详情', 'Details'))}</header>
+            <div class="tk-flow"><div class="tk-feed" tabindex="0" role="log"><button class="tk-older" hidden data-tk="older">${tt('更早消息', 'Older messages')}</button><div class="tk-rows"></div><div class="tk-typing-slot" role="status" aria-live="polite" aria-atomic="true"></div></div>
               <button data-tk="first" class="tk-first" hidden></button><button data-tk="end" class="tk-end" hidden></button>
             </div>
+            <div class="tk-status-bar" hidden></div>
             <div class="tk-sleep-bar" hidden>
               <span>${esc(tt('对方正在休息 · 默认静默送达', 'Partner is resting · Silent delivery by default'))}</span>
               <button type="button" data-tk="wake">${esc(tt('拍醒', 'Wake'))}</button>
@@ -340,9 +448,9 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const stageWrap = find('.msg-main-wrap')
     const input = find('.msg-textarea'), search = find('.msg-search-input'), list = find('.tk-list')
     const searchClear = find('.tk-search-clear')
-    const feed = find('.tk-feed'), rows = find('.tk-rows'), drawer = find('.tk-drawer')
+    const feed = find('.tk-feed'), rows = find('.tk-rows'), typingSlot = find('.tk-typing-slot'), drawer = find('.tk-drawer')
     const mentions = find('.tk-mentions'), files = find('[type=file]'), compose = find('.tk-compose')
-    const sleepBar = find('.tk-sleep-bar'), modelBar = find('.tk-model-bar'), dropOverlay = find('.tk-drop-overlay')
+    const statusBar = find('.tk-status-bar'), sleepBar = find('.tk-sleep-bar'), modelBar = find('.tk-model-bar'), dropOverlay = find('.tk-drop-overlay')
     const first = find('.tk-first'), end = find('.tk-end'), strip = find('.tk-strip'), detail = find('[data-tk=detail]')
     const sendBtn = find('.tk-send'), sendHint = find('.tk-send-hint')
     const createBtn = find('[data-tk=create]')
@@ -396,15 +504,28 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     function threadRow(t) {
         const n = unread(t)
-        const summary = formatThreadSummary(t, { tt })
+        const typing = threadTypingSummary(t)
+        const hasApproval = peerHasApproval(t)
+        const summary = formatThreadSummary(t, {
+            tt,
+            typingText: typing.active ? typing.text : '',
+            hasPendingApproval: hasApproval,
+        })
+        const stKind = !t.group ? headerPresenceState(t) : ''
+        const avatarDot = !t.group && stKind
+            ? `<span class="tk-avatar-dot" data-status="${esc(stKind)}" aria-hidden="true"></span>`
+            : ''
         const prefix = summary.badgeText
-            ? `<em>${esc(summary.badgeText)} </em>`
+            ? `<em${summary.badgeWarn ? ' class="tk-badge-warn"' : ''}>${esc(summary.badgeText)} </em>`
             : (summary.countPrefix ? `${esc(summary.countPrefix)} ` : '')
+        const smallHtml = summary.activeText
+            ? `<small class="is-active"><span class="tk-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(summary.activeText)}</span></small>`
+            : `<small>${prefix}${esc(summary.bodyText)}</small>`
         return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${current === t}">
-            <span class="tk-pic">${thumb(t)}${n && t.muted ? '<i></i>' : ''}</span>
+            <span class="tk-pic">${thumb(t)}${avatarDot}${n && t.muted ? '<i></i>' : ''}</span>
             <span class="tk-summary">
               <span><b>${esc(t.name)}</b><time>${esc(when(t.updated_ts ?? t.time, { age: true, brief: true }))}</time></span>
-              <span><small>${prefix}${esc(summary.bodyText)}</small>
+              <span>${smallHtml}
               ${t.muted ? `<span class="tk-muted" role="img" aria-label="${tt('已静音', 'Muted')}">${icon('mute', 13)}</span>` : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
             </span></button>`
     }
@@ -522,10 +643,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     function headerPresenceState(t) {
         if (!t || t.error) return ''
-        if (t.typingBy) return 'typing'
+        const typing = threadTypingSummary(t)
+        if (typing.active) return typing.kind
         if (t.group) return ''
-        if (t.busy) return 'focus'
+        if (peerHasApproval(t)) return 'waiting_approval'
+        if (isPeerPaused(t)) return 'paused'
         if (isPeerSleeping(t)) return 'resting'
+        if (t.busy || isPeerBusyElsewhere(t)) return 'focus'
         const raw = String(t.peerPresence?.effective_status || t.peerPresence?.status || '').toLowerCase()
         if (['online', 'focus', 'resting', 'away', 'offline'].includes(raw)) return raw
         if (t.status === tt('在线', 'Online') || t.status === '在线' || t.status === 'Online') return 'online'
@@ -538,15 +662,115 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
 
     function headerStatus(t) {
         if (t.error) return tt('加载失败 · 点击重试', 'Unable to load · Retry')
-        if (t.typingBy) {
-            return t.group
-                ? tt(`${displayNameOf(t.typingBy)} 正在输入…`, `${displayNameOf(t.typingBy)} is typing…`)
-                : tt('正在输入…', 'Typing…')
-        }
+        const typing = threadTypingSummary(t)
+        if (typing.active) return typing.text
         if (t.group) return t.members.length ? tt(`${t.members.length} 人`, `${t.members.length} members`) : ''
-        if (t.busy) return tt('专注中', 'Focus')
+        if (peerHasApproval(t)) return tt('等待你的批准', 'Needs approval')
+        if (isPeerPaused(t)) return tt('已暂停', 'Paused')
         if (isPeerSleeping(t)) return tt('睡眠中', 'Asleep')
+        if (isPeerBusyElsewhere(t)) return tt('忙碌中', 'Busy')
+        if (t.busy) return tt('专注中', 'Focus')
         return t.status || ''
+    }
+
+    function renderHeader(t) {
+        if (!t) return
+        const headPic = find('.tk-head-pic')
+        const headName = find('.tk-head strong')
+        const headSmall = find('.tk-head small')
+        headName.textContent = t.name
+        const stText = headerStatus(t)
+        const stKind = headerPresenceState(t)
+        if (headPic) {
+            const picHtml = t.group
+                ? thumb(t)
+                : `${tile(byId(t.peerId || t.id) || t, 28)}${stKind ? `<span class="tk-avatar-dot" data-status="${esc(stKind)}" aria-hidden="true"></span>` : ''}`
+            if (headPic._tkPic !== picHtml) {
+                headPic.innerHTML = picHtml
+                headPic._tkPic = picHtml
+            }
+        }
+        if (stKind) headSmall.dataset.status = stKind
+        else delete headSmall.dataset.status
+        const nextSmall = (stKind === 'typing' || stKind === 'working')
+            ? `<span class="tk-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(stText)}</span>`
+            : stKind
+                ? `<i class="tk-pdot" aria-hidden="true"></i><span>${esc(stText)}</span>`
+                : esc(stText)
+        if (headSmall._tkSmall !== nextSmall) {
+            headSmall.innerHTML = nextSmall
+            headSmall._tkSmall = nextSmall
+        }
+    }
+
+    function renderTypingBubble(t) {
+        if (!typingSlot) return
+        if (!t || peerHasApproval(t) || isPeerPaused(t)) {
+            if (typingSlot._tkHtml) { typingSlot.innerHTML = ''; typingSlot._tkHtml = '' }
+            return
+        }
+        const typing = threadTypingSummary(t, { bubble: true })
+        if (!typing.active) {
+            if (typingSlot._tkHtml) { typingSlot.innerHTML = ''; typingSlot._tkHtml = '' }
+            return
+        }
+        const wasNear = nearEnd(feed)
+        const lastMsg = last(t.messages)
+        const joined = Boolean(!t.group && lastMsg && !lastMsg.mine && lastMsg.sender === typing.actors[0])
+        const avHtml = t.group
+            ? (typing.actors.length === 1
+                ? tile(byId(typing.actors[0]) || { id: typing.actors[0] }, 34)
+                : `<span class="tk-typing-stack">${typing.actors.slice(0, 3).map(id => tile(byId(id) || { id }, 24)).join('')}</span>`)
+            : (joined ? '' : tile(byId(typing.actors[0]) || t, 34))
+        const groupLabel = t.group ? `<small>${esc(typing.text)}</small>` : ''
+        const phaseText = !t.group && typing.text
+            ? `<span class="tk-typing-phase">${esc(typing.text)}</span>`
+            : ''
+        const html = `<div class="tk-typing-row${joined ? ' tk-joined' : ''}"><div class="tk-turn">`
+            + `<div class="tk-author">${avHtml}</div>`
+            + `<div class="tk-content">${groupLabel}<div class="tk-typing-bubble">`
+            + `<span class="tk-typing-dots is-bubble" aria-hidden="true"><i></i><i></i><i></i></span>${phaseText}`
+            + `</div></div></div></div>`
+        if (typingSlot._tkHtml !== html) {
+            typingSlot.innerHTML = html
+            typingSlot._tkHtml = html
+            if (wasNear) feed.scrollTop = feed.scrollHeight
+        }
+    }
+
+    function syncStatusBanners(t) {
+        const hideAll = !t || !!picked
+        const noModel = !hideAll && typeof app.hasUsableModel === 'function' && app.hasUsableModel() === false
+        if (modelBar) modelBar.hidden = !noModel
+        if (hideAll || noModel) {
+            if (statusBar) statusBar.hidden = true
+            if (sleepBar) sleepBar.hidden = true
+            return
+        }
+        if (peerHasApproval(t)) {
+            if (sleepBar) sleepBar.hidden = true
+            if (statusBar) {
+                statusBar.dataset.kind = 'waiting_approval'
+                const html = `<span><i class="tk-pdot" aria-hidden="true"></i><span>${esc(tt('对方正在等待你的批准后继续', 'Waiting for your approval to continue'))}</span></span>`
+                    + `<button type="button" data-tk="open-inbox">${esc(tt('查看待批准', 'Review'))}</button>`
+                if (statusBar._tkHtml !== html) { statusBar.innerHTML = html; statusBar._tkHtml = html }
+                statusBar.hidden = false
+            }
+            return
+        }
+        if (isPeerPaused(t)) {
+            if (sleepBar) sleepBar.hidden = true
+            if (statusBar) {
+                statusBar.dataset.kind = 'paused'
+                const html = `<span><i class="tk-pdot" aria-hidden="true"></i><span>${esc(tt('伙伴已暂停 · 当前不会自动回复', 'Partner is paused · Auto-reply is off'))}</span></span>`
+                    + `<button type="button" data-tk="open-work-paused">${esc(tt('前往工作区', 'Workspace'))}</button>`
+                if (statusBar._tkHtml !== html) { statusBar.innerHTML = html; statusBar._tkHtml = html }
+                statusBar.hidden = false
+            }
+            return
+        }
+        if (statusBar) statusBar.hidden = true
+        if (sleepBar) sleepBar.hidden = !isPeerSleeping(t)
     }
 
     let skeletonTimer = null
@@ -572,9 +796,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     function syncModelState() {
-        if (!modelBar) return
-        const noModel = typeof app.hasUsableModel === 'function' && app.hasUsableModel() === false
-        modelBar.hidden = !current || !!picked || !noModel
+        syncStatusBanners(current)
+        if (current) renderTypingBubble(current)
     }
 
     function drawFlow({ reset = false, older = false } = {}) {
@@ -582,27 +805,15 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         find('.tk-column').hidden = !t
         if (!t) {
             cancelSkeleton()
+            if (statusBar) statusBar.hidden = true
             sleepBar.hidden = true
             if (modelBar) modelBar.hidden = true
+            if (typingSlot) { typingSlot.innerHTML = ''; typingSlot._tkHtml = '' }
             rows.replaceChildren()
             return
         }
-        const headName = find('.tk-head strong')
-        headName.textContent = t.name
-        const headSmall = find('.tk-head small')
-        const stText = headerStatus(t)
-        const stKind = headerPresenceState(t)
-        if (stKind) headSmall.dataset.status = stKind
-        else delete headSmall.dataset.status
-        if (stKind === 'typing') {
-            headSmall.innerHTML = `<span class="tk-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(stText)}</span>`
-        } else if (stKind) {
-            headSmall.innerHTML = `<i class="tk-pdot" aria-hidden="true"></i><span>${esc(stText)}</span>`
-        } else {
-            headSmall.textContent = stText
-        }
-        sleepBar.hidden = !isPeerSleeping(t) || !!picked
-        syncModelState()
+        renderHeader(t)
+        syncStatusBanners(t)
 
         const follow = nearEnd(feed)
         const anchor = !reset && !follow && [...rows.children].find(e => e.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)
@@ -647,6 +858,9 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         else if (reset || (!older && follow)) feed.scrollTop = feed.scrollHeight
         else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - offset
 
+        renderTypingBubble(t)
+        if (reset || (!older && follow)) feed.scrollTop = feed.scrollHeight
+
         if (reset || t._dividerUpdated) {
             t._dividerUpdated = false
             first.hidden = !t.divider
@@ -688,11 +902,16 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (atBottom && current) current.awayUnread = 0
         end.hidden = atBottom
         const n = Math.max(Number(current?.awayUnread || 0), Number(current?.unread || 0))
-        const labelText = n ? tt(`${n} 条新消息`, `${n} new`) : ''
-        if (end._tkLabel === labelText) return
-        end._tkLabel = labelText
-        end.innerHTML = icon('latest', 16) + labelText
-        end.classList.toggle('tk-new', !!n)
+        const typing = current ? threadTypingSummary(current) : { active: false, text: '' }
+        const labelText = n
+            ? tt(`${n} 条新消息`, `${n} new`)
+            : (typing.active ? tt('正在输入…', 'Typing…') : '')
+        const key = `${n}|${typing.active ? 1 : 0}|${labelText}`
+        if (end._tkLabel === key) return
+        end._tkLabel = key
+        const dots = typing.active ? `<span class="tk-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>` : ''
+        end.innerHTML = icon('latest', 16) + (n ? `${esc(labelText)}${dots}` : (typing.active ? `${dots}<span>${esc(labelText)}</span>` : ''))
+        end.classList.toggle('tk-new', !!n || typing.active)
         end.setAttribute('aria-label', labelText || tt('回到底部', 'Latest'))
     }
 
@@ -1923,6 +2142,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             }
             case 'wake': return wakePeer(t)
             case 'setup-model': return app.openModelSetup?.()
+            case 'open-inbox': return app.shell?.inbox?.()
+            case 'open-work-paused': return openWork(peerIdOf(t) || t.id, t.chat || 'main')
             case 'pin': return actPin(t)
             case 'mute': return actMute(t)
             case 'send': return send()
@@ -2079,6 +2300,10 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
         for (const tm of typingTimers.values()) clearTimeout(tm)
         typingTimers.clear()
+        if (typingPhaseTicker) {
+            clearInterval(typingPhaseTicker)
+            typingPhaseTicker = null
+        }
     }
 
     function syncOwnerAvatars() {
@@ -2101,18 +2326,22 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
         if (type === 'presence.updated') {
             const pid = String(evt.target?.id || evt.actor_id || '')
-            const status = String(evt.payload?.effective_status || evt.payload?.status || '').toLowerCase()
+            const rawPres = (evt.payload?.presence && typeof evt.payload.presence === 'object')
+                ? evt.payload.presence
+                : (evt.payload || {})
+            const status = String(rawPres.effective_status || rawPres.status || '').toLowerCase()
             if (pid) {
                 if (status === 'resting') sleeping.add(pid)
                 else sleeping.delete(pid)
                 const dm = findThreadByPeer(pid, 'main')
                 if (dm) {
-                    dm.peerPresence = { ...(dm.peerPresence || {}), ...(evt.payload || {}) }
+                    dm.peerPresence = { ...(dm.peerPresence || {}), ...rawPres }
                     dm.status = status === 'online' ? tt('在线', 'Online')
                         : status === 'focus' ? tt('专注中', 'Focus')
                             : status === 'resting' ? tt('睡眠中', 'Asleep')
                                 : status === 'away' ? tt('离开', 'Away')
                                     : status === 'offline' ? tt('离线', 'Offline') : dm.status
+                    updateThreadRow(dm)
                     if (current === dm) drawFlow()
                 }
             }
@@ -2124,18 +2353,42 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             const t = tid ? threads.get(tid) : null
             if (t && actor && !isMe(actor)) {
                 const isTyping = evt.payload?.typing !== false
-                if (typingTimers.has(tid)) clearTimeout(typingTimers.get(tid))
-                t.typingBy = isTyping ? actor : null
-                if (isTyping) {
-                    typingTimers.set(tid, setTimeout(() => {
-                        typingTimers.delete(tid)
-                        if (t.typingBy === actor) {
-                            t.typingBy = null
-                            if (current === t) drawFlow()
-                        }
-                    }, 4000))
+                const phase = String(evt.payload?.phase || '').trim().toLowerCase()
+                if (!(t.typingActors instanceof Map)) t.typingActors = new Map()
+                const timerKey = `${tid}:${actor}`
+                if (typingTimers.has(timerKey)) {
+                    clearTimeout(typingTimers.get(timerKey))
+                    typingTimers.delete(timerKey)
                 }
-                if (current === t) drawFlow()
+                if (isTyping) {
+                    const prev = t.typingActors.get(actor)
+                    const now = Date.now()
+                    t.typingActors.set(actor, {
+                        since: prev?.since || now,
+                        expiresAt: now + 6000,
+                        phase: ['thinking', 'working', 'typing'].includes(phase) ? phase : (prev?.phase || ''),
+                    })
+                    typingTimers.set(timerKey, setTimeout(() => {
+                        typingTimers.delete(timerKey)
+                        t.typingActors?.delete(actor)
+                        updateThreadRow(t)
+                        if (current === t) {
+                            renderHeader(t)
+                            renderTypingBubble(t)
+                            updateEnd()
+                        }
+                        syncTypingTicker()
+                    }, 6000))
+                } else {
+                    t.typingActors.delete(actor)
+                }
+                updateThreadRow(t)
+                if (current === t) {
+                    renderHeader(t)
+                    renderTypingBubble(t)
+                    updateEnd()
+                }
+                syncTypingTicker()
             }
             return
         }
@@ -2151,8 +2404,20 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                         existing.hidden = false
                         drawList()
                     }
-                    if (existing.typingBy && existing.typingBy === evt.actor_id) {
-                        existing.typingBy = null
+                    if (evt.actor_id && existing.typingActors instanceof Map && existing.typingActors.has(evt.actor_id)) {
+                        const timerKey = `${tid}:${evt.actor_id}`
+                        if (typingTimers.has(timerKey)) {
+                            clearTimeout(typingTimers.get(timerKey))
+                            typingTimers.delete(timerKey)
+                        }
+                        existing.typingActors.delete(evt.actor_id)
+                        updateThreadRow(existing)
+                        if (existing === current) {
+                            renderHeader(existing)
+                            renderTypingBubble(existing)
+                            updateEnd()
+                        }
+                        syncTypingTicker()
                     }
                     // Skip redundant 100-message reload when this SSE event echoes a message already applied by deliver().
                     if (evtMsgId && existing.messages.some(m => m.id === evtMsgId)) {
@@ -2173,7 +2438,40 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         screenshot: () => app.shell?.screenshot?.(),
         asleep(ids) {
             sleeping = new Set(ids)
-            if (current && !current.group) drawFlow()
+            for (const t of threads.values()) if (!t.group) updateThreadRow(t)
+            if (current && !current.group) {
+                renderHeader(current)
+                syncStatusBanners(current)
+                renderTypingBubble(current)
+            }
+        },
+        syncRuntime({ asleep = [], approvals = {}, busy = {}, paused = [] } = {}) {
+            sleeping = new Set(asleep || [])
+            pausedPeers = new Set(paused || [])
+            const nextApprovals = new Map()
+            for (const [pid, listRows] of Object.entries(approvals || {})) {
+                const cnt = Array.isArray(listRows) ? listRows.length : Number(listRows || 0)
+                if (cnt > 0) nextApprovals.set(pid, cnt)
+            }
+            approvalCounts = nextApprovals
+            const nextBusy = new Map()
+            for (const [pid, chats] of Object.entries(busy || {})) {
+                if (Array.isArray(chats) && chats.length) nextBusy.set(pid, new Set(chats))
+            }
+            busyChatsByPeer = nextBusy
+            for (const t of threads.values()) {
+                if (!t.group) {
+                    t.busy = isPeerBusyElsewhere(t)
+                    updateThreadRow(t)
+                }
+            }
+            if (current) {
+                renderHeader(current)
+                syncStatusBanners(current)
+                renderTypingBubble(current)
+                updateEnd()
+            }
+            syncTypingTicker()
         },
         async reveal(hit) {
             const tid = hit?.thread_id || hit?.threadId
