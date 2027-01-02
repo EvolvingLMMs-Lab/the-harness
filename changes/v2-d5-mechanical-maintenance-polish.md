@@ -1,5 +1,0 @@
----
----
-Fix three live-acceptance issues surfaced during Phase D4 real-owner runs: pass `stdin=subprocess.DEVNULL` in `tree_git._run_git` to prevent Windows inherited-stdin-pipe deadlocks during interactive control, exclude Gate-0 read-only observation calls (such as internal `unread=False` sync during `读消息`) from counting as `substantive_world_change` so read-then-silence wakes accurately settle as `y=0` and trigger zero-model `absorb_noise`, and treat persistent group/thread channel IDs (`th_grp_*`, `th_*`) and stable channel selector keys (`participant_id`, `group_id`) as generalizable in `tree_maintenance.py` while continuing to block one-off instance IDs.
-<!-- zh -->
-修复 D4 真实主人长程终验中暴露的 3 个真实现场缺陷：在 `tree_git._run_git` 显式传入 `stdin=subprocess.DEVNULL` 避免 Windows 交互模式下后台 `git` 继承父进程同步 stdin 管道导致挂起；在 `/Agent:唤醒模型` 的 9.3 实质世界改动判定中排除 Gate-0 纯只读观测程序内部附带的缓存/已读元数据同步（如 `读消息` 置 `unread=false`），使“读完选择沉默”如实判为 `y=0` 并能触发 0 模型机械降噪（`absorb_noise`）；在 `tree_maintenance.py` 中区分长期持久频道 ID（`th_grp_*`、`th_*`）与稳定频道选择参数（`participant_id`、`group_id`），同时继续严格拦截一次性实例 ID（`mom_*`、`msg_*`、`pg_*` 等）。

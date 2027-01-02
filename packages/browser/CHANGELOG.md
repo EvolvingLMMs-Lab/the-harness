@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- Add the browser world object: resident tabs, bookmarks, history and feeds behind one `self_browse` action, feed arrivals as exogenous world events, authorized local pages through `SharedSubstrate.resolve_uri()`, and a read-only owner preview of shared artifacts. `BrowserShield` accepts an optional local resolver; without one it stays http(s)-only.
+- On Windows, the session host and every Python process The Harness starts open Python's own files in their real folder. In an environment made by uv they went through a directory link, which on some versions of Windows used up the computer's memory over days.
+
 ## 0.6.1
 
 - The browser package installs beside the current computer package again, and the suggested upgrade command names that version.

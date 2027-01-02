@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.4
+
+- ### Consolidate remaining managed subprocess call sites onto `ProcessTree` (#829 Phase 2) - Attach `ProcessTree` with POSIX `start_new_session=True` to `harness.host.login.run()` (`src/harness/host/login.py`) and `SpaceEnvironment.for_worker()` (`src/harness/space/environment.py`) so host-login and translation-layer child process trees are reaped cleanly on shutdown, timeout, or parent crash. - Replace ad-hoc `taskkill /F /T` and `os.killpg` teardown in `StdioServer` (`src/harness/services/mcp_stdio.py`), ACP `Peer` (`packages/external-agents/harness_external_agents/acp.py`), and workspace `Process` (`packages/workspace/harness_workspace/worker.py`) with shared `ProcessTree` lifecycle management.
+- Fix the built-in `workspace` skill validation error ("its mixin must be in its own package (skills.workspace)") that caused it to appear as globally disabled in Customize, and deduplicate built-in locked skills from duplicate package rows in `TaskHost.skills()`.
+- Reading the state and changes of a folder, or restoring a file in it, no longer runs the hooks, file system monitor or external diff programs its Git repository names.
+
 ## 0.4.3
 
 - Desktop and terminal settings show short hints for ambiguous settings and format examples in empty fields. You can still search the full configuration reference.

@@ -1,8 +1,8 @@
 [package]
 name = "agent"
-version = "0.7.0"
+version = "0.8.0"
 summary = "Ghost Bot: persistent identity, multi-turn dialogue and private memory over the Harness task engine"
-harness = ">=0.93.0,<2"
+harness = ">=0.94.0,<2"
 depends = { avatar = "^0.1" }
 
 [provides]
