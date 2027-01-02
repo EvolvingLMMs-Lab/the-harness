@@ -69,6 +69,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import mimetypes
 from pathlib import Path
 import re
 import sys
@@ -236,6 +237,44 @@ def lanes_of(directory: Path) -> dict:
 
 
 _CLIENT_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
+_ATT_FORCE_TEXT_TYPES = frozenset({
+    "text/html",
+    "application/xhtml+xml",
+    "application/javascript",
+    "text/javascript",
+})
+_ATT_FORCE_ATTACHMENT_TYPES = frozenset({"image/svg+xml"})
+_ATT_PDF_MIME = "application/pdf"
+_ATT_PDF_CSP = "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'"
+_ATT_SANDBOX_CSP = "default-src 'none'; sandbox"
+
+
+def _safe_attachment_response(mime: str, filename: str) -> tuple[str, list[tuple[str, str]]]:
+    """Downgrade active HTML/JS to text/plain and force attachment download on HTML/JS/SVG."""
+    base_mime = str(mime or "").split(";", 1)[0].strip().lower() or "application/octet-stream"
+    guessed, _ = mimetypes.guess_type(str(filename or ""))
+    guessed_mime = (guessed or "").lower()
+    if (
+        guessed_mime in _ATT_FORCE_TEXT_TYPES
+        or guessed_mime in _ATT_FORCE_ATTACHMENT_TYPES
+        or guessed_mime == _ATT_PDF_MIME
+    ):
+        eff_mime = guessed_mime
+    else:
+        eff_mime = base_mime
+    download = eff_mime in _ATT_FORCE_TEXT_TYPES or eff_mime in _ATT_FORCE_ATTACHMENT_TYPES
+    serve_mime = "text/plain; charset=utf-8" if eff_mime in _ATT_FORCE_TEXT_TYPES else eff_mime
+    headers = [
+        ("X-Content-Type-Options", "nosniff"),
+        ("Content-Security-Policy", _ATT_PDF_CSP if serve_mime == _ATT_PDF_MIME and not download else _ATT_SANDBOX_CSP),
+        ("Referrer-Policy", "no-referrer"),
+    ]
+    if download:
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", str(filename or ""))[:80] or "attachment"
+        headers.append(("Content-Disposition", f'attachment; filename="{safe_name}"'))
+    return serve_mime, headers
 
 
 class Server(OwnPort, ThreadingHTTPServer):
@@ -2098,12 +2137,9 @@ class Handler(BaseHTTPRequestHandler):
                         if getattr(self.server, "platform", None) is not None:
                             found_att = self.server.platform.read_attachment(self.principal, raw_att_id)
                             if found_att is not None:
-                                blob, mime, _fname = found_att
-                                return self._send_bytes(
-                                    blob,
-                                    mime,
-                                    [("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "default-src 'none'; sandbox")],
-                                )
+                                blob, mime, fname = found_att
+                                serve_mime, att_headers = _safe_attachment_response(mime, fname)
+                                return self._send_bytes(blob, serve_mime, att_headers)
                     handler = package_api(url.path)
                     extra = {}
                     if handler is None and url.path.startswith("/api/app/attachments/"):

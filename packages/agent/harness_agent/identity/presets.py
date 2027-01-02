@@ -200,8 +200,11 @@ def save_owner_profile(
     *,
     bio: str | None = None,
     root: Path | None = None,
+    auth_store: Any = None,
+    participant_id: str | None = None,
 ) -> dict[str, Any]:
-    """Persist global owner nickname and bio (`agents/.owner.json`) shared across all partners."""
+    """Persist global owner nickname and bio (`agents/.owner.json`) shared across all partners,
+    and sync them back to `auth.sqlite3` so `/api/me` stays consistent."""
     from harness_agent.memory import state
 
     clean = str(owner_name or "").strip()[:80]
@@ -216,7 +219,60 @@ def save_owner_profile(
     if changed:
         state.agents_root(root).mkdir(parents=True, exist_ok=True)
         state.save(state.agents_root(root) / ".owner.json", current)
+        _sync_owner_profile_to_auth(
+            display_name=clean or None,
+            bio=current.get("bio") if bio is not None else None,
+            root=root,
+            auth_store=auth_store,
+            participant_id=participant_id,
+        )
     return current
+
+
+def _sync_owner_profile_to_auth(
+    *,
+    display_name: str | None = None,
+    bio: str | None = None,
+    root: Path | None = None,
+    auth_store: Any = None,
+    participant_id: str | None = None,
+) -> None:
+    if display_name is None and bio is None:
+        return
+    try:
+        from harness.host.auth import AuthStore, DEFAULT_BOOTSTRAP_ADMIN_ID
+        from harness.paths import data as configured_data
+    except Exception:
+        return
+    pid = str(participant_id or DEFAULT_BOOTSTRAP_ADMIN_ID).strip() or DEFAULT_BOOTSTRAP_ADMIN_ID
+    if auth_store is not None:
+        try:
+            if auth_store.get_participant(pid, include_permissions=False) is None:
+                auth_store.ensure_bootstrap_admin()
+            auth_store.update_profile(pid, display_name=display_name, bio=bio)
+        except Exception:
+            pass
+        return
+    if root is not None:
+        auth_db = Path(root).parent / "app" / "auth.sqlite3"
+        if not auth_db.is_file():
+            return
+    else:
+        auth_db = configured_data() / "app" / "auth.sqlite3"
+    store = None
+    try:
+        store = AuthStore(auth_db)
+        if store.get_participant(pid, include_permissions=False) is None:
+            store.ensure_bootstrap_admin()
+        store.update_profile(pid, display_name=display_name, bio=bio)
+    except Exception:
+        pass
+    finally:
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
 
 
 def format_user_md(owner_name: str = "", about: str = "", *, lang: str = "zh") -> str:

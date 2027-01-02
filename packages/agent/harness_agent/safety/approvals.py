@@ -306,12 +306,152 @@ class Approvals:
                 row["id"] = str(row["code"])
             if row["state"] == "waiting":
                 row.update(state="cancelled", reason=restart_reason, answered=self.life.clock())
+                if row.get("id"):
+                    self._sync_resolution_to_host(str(row["id"]), "cancelled", restart_reason)
             if (row["state"] == "cancelled" and row.get("reason") == restart_reason
                     and row.get("id") and not row.get("restart_card_synced")):
                 for chat in dict.fromkeys((MAIN, row.get("chat") or MAIN)):
                     self.life.chats.cancel_waiting_approval(chat, row["id"], row.get("what") or "", restart_reason)
                 row["restart_card_synced"] = True
         self._save()
+
+    def _host_server(self):
+        return getattr(self.life, "server", None)
+
+    def _mirror_pending_to_host(self, row: dict, summary: str, dur: float) -> None:
+        """Mirror a waiting `Life.approvals` request into `server.approvals` (`auth.sqlite3`)
+        and emit `approval.requested` on the unified `EventBus`."""
+        server = self._host_server()
+        host_store = getattr(server, "approvals", None) if server is not None else None
+        if host_store is None:
+            return
+        identity = getattr(self.life, "identity", None)
+        identity_id = str(getattr(identity, "id", "") or "").strip()
+        identity_name = str(getattr(identity, "name", "") or identity_id).strip()
+        req_id = str(row.get("id") or "").strip()
+        if not identity_id or not req_id:
+            return
+        try:
+            auth_store = getattr(server, "auth", None)
+            if auth_store is not None and hasattr(auth_store, "ensure_participant"):
+                auth_store.ensure_participant(identity_id, display_name=identity_name or identity_id)
+            chat = str(row.get("chat") or MAIN)
+            place = str(row.get("place") or "").strip()
+            obj_kind = "place" if place else "agent"
+            obj_id = (place if place else f"{identity_id}:{chat}")[:160]
+            action = str(row.get("verb") or row.get("effect") or "action").strip()[:160] or "action"
+            ttl_sec = float(dur) if dur and float(dur) > 0 else 86400.0 * 30.0
+            payload = {
+                "source": "life",
+                "identity": identity_id,
+                "partner_id": identity_id,
+                "chat": chat,
+                "what": str(row.get("what") or ""),
+                "verb": str(row.get("verb") or ""),
+                "effect": str(row.get("effect") or ""),
+                **({"place": place} if place else {}),
+                **({"target": row["target"]} if row.get("target") else {}),
+                **({"title": row["title"]} if row.get("title") else {}),
+            }
+            created = host_store.create(
+                requester_id=identity_id,
+                object_kind=obj_kind,
+                object_id=obj_id,
+                action=action,
+                scope_summary=summary or str(row.get("what") or ""),
+                request_payload=payload,
+                ttl_sec=ttl_sec,
+                now=float(row.get("created") or self.life.clock()),
+                approval_id=req_id,
+            )
+            platform = getattr(server, "platform", None)
+            events = getattr(platform, "events", None) if platform is not None else None
+            if events is not None:
+                events.emit(
+                    "approval",
+                    "approval.requested",
+                    identity_id,
+                    "approval",
+                    req_id,
+                    {
+                        "approval_id": req_id,
+                        "object_kind": obj_kind,
+                        "object_id": obj_id,
+                        "action": action,
+                        "identity": identity_id,
+                        "chat": chat,
+                        "scope_summary": created.get("scope_summary", ""),
+                    },
+                    audience={"participants": [identity_id], "perm": "approval.decide"},
+                )
+        except Exception:
+            pass
+
+    def _sync_resolution_to_host(
+        self,
+        req_id: str,
+        state: str,
+        reason: str,
+        *,
+        by: str | None = None,
+        scope: str | None = None,
+    ) -> None:
+        """Resolve the counterpart in `server.approvals` and emit `approval.decided`/`approval.expired`
+        when this transition originated outside `POST /api/approvals/{id}/decide`."""
+        server = self._host_server()
+        host_store = getattr(server, "approvals", None) if server is not None else None
+        if host_store is None or not hasattr(host_store, "resolve_external"):
+            return
+        mapped_status = {
+            "approved": "approved",
+            "rejected": "denied",
+            "cancelled": "expired",
+        }.get(str(state or "").strip().lower())
+        if mapped_status is None:
+            return
+        mapped_scope = {
+            "once": "once",
+            "session": "session",
+            "place": "always",
+        }.get(str(scope or "").strip().lower()) if scope else None
+        try:
+            resolved = host_store.resolve_external(
+                str(req_id),
+                mapped_status,
+                decision_by=by,
+                decision_reason=str(reason or ""),
+                remember_scope=mapped_scope,
+                now=self.life.clock(),
+            )
+            if resolved is None:
+                return
+            platform = getattr(server, "platform", None)
+            events = getattr(platform, "events", None) if platform is not None else None
+            if events is not None:
+                identity = getattr(self.life, "identity", None)
+                identity_id = str(getattr(identity, "id", "") or "").strip()
+                event_type = "approval.expired" if mapped_status == "expired" else "approval.decided"
+                actor_id = str(by or identity_id or "system")
+                participants = [p for p in dict.fromkeys((resolved.get("requester_id"), by)) if p]
+                events.emit(
+                    "approval",
+                    event_type,
+                    actor_id,
+                    "approval",
+                    str(req_id),
+                    {
+                        "approval_id": str(req_id),
+                        "status": resolved.get("status"),
+                        "decision": "approve" if mapped_status == "approved" else ("deny" if mapped_status == "denied" else "expired"),
+                        "object_kind": resolved.get("object_kind"),
+                        "object_id": resolved.get("object_id"),
+                        "action": resolved.get("action"),
+                        "remember_scope": resolved.get("remember_scope"),
+                    },
+                    audience={"participants": participants, "perm": "approval.decide"},
+                )
+        except Exception:
+            pass
 
     def _save(self) -> None:
         with self._lock:
@@ -457,6 +597,7 @@ class Approvals:
         summary = f"{structured_title.get('en') or clean_what}" + (
             f": {structured_target}" if structured_target and structured_target.lower() != str(structured_title.get("en") or "").lower() else ""
         )
+        self._mirror_pending_to_host(row, summary, dur)
         self.notify("approval", f"{self.life.identity.name} needs approval", summary, chat=chat)
         self._to_channel(row, summary)
         # The tree hears it too: the built-in node reminds the owner (notified=True avoids duplicate notification).
@@ -618,9 +759,15 @@ class Approvals:
                 default_reason = "approved"
         else:
             default_reason = "rejected"
-        self._end(req_id, "approved" if accept else "rejected", reason or default_reason, by=decider)
+        self._end(
+            req_id,
+            "approved" if accept else "rejected",
+            reason or default_reason,
+            by=decider,
+            scope=effective_scope,
+        )
         for other_id in sibling_ids:
-            self._end(other_id, "approved", reason or default_reason, by=decider)
+            self._end(other_id, "approved", reason or default_reason, by=decider, scope=effective_scope)
         result = {
             "id": req_id,
             "state": row["state"],
@@ -632,7 +779,7 @@ class Approvals:
             result["norm_id"] = norm_id
         return result
 
-    def _end(self, req_id, state, reason, by=None) -> None:
+    def _end(self, req_id, state, reason, by=None, *, scope: str | None = None) -> None:
         with self._lock:
             row = self._find_row(req_id)
             if row is None or row["state"] != "waiting":
@@ -641,7 +788,7 @@ class Approvals:
             # A session or place grant can also resolve sibling requests.
             stopped = self._request_stopped(canonical_id)
             if stopped:
-                state, reason, by = "cancelled", stopped, None
+                state, reason, by, scope = "cancelled", stopped, None, None
             row.update(state=state, reason=reason, answered=self.life.clock(), **({"by": by} if by else {}))
             self._save()
             waited, _ = self._waits.pop(canonical_id, (None, None))
@@ -655,6 +802,7 @@ class Approvals:
                 sync_cb(chat=row["chat"], req_id=canonical_id, state=state, label="")
             except Exception:
                 pass
+        self._sync_resolution_to_host(canonical_id, state, reason, by=by, scope=scope)
         if waited is not None:
             waited.set()
 

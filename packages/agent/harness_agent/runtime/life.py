@@ -278,8 +278,9 @@ class Life(
                  runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
                  model_ready=None, model_entry_ready=None,
                  commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None,
-                 preview_handler=None):
+                 preview_handler=None, server=None):
         self.identity = identity
+        self.server = server
         self.connection = connection          # the host (harness.sdk.Host)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
         self.model_factory = model            # () -> ChatModel of this identity
@@ -5737,6 +5738,7 @@ class Service:
         self._lock = threading.Lock()
         self._name_locks: dict[str, threading.RLock] = {}
         self._commons: CommonsSpace | None = None
+        self._cleanup_callbacks: list = []
 
     def get_commons(self) -> CommonsSpace:
         """Lazily start and return the host-wide zero-config local multi-agent Commons space."""
@@ -5888,7 +5890,8 @@ class Service:
                     model_entry_ready=lambda name=None: model_ready(name or identity.model_entry()),
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler,
-                    preview_handler=preview_handler)
+                    preview_handler=preview_handler,
+                    server=self.server)
 
     def start(self) -> None:
         from harness_agent.memory import sources as sources_mod
@@ -5979,6 +5982,13 @@ class Service:
             self._commons = None
             bridge = getattr(self, "_talk_bridge", None)
             self._talk_bridge = None
+            cleanups = list(self._cleanup_callbacks)
+            self._cleanup_callbacks.clear()
+        for cb in cleanups:
+            try:
+                cb()
+            except Exception:
+                pass
         if bridge is not None:
             try:
                 bridge.close()
