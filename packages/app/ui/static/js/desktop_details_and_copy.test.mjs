@@ -17,7 +17,7 @@ test('Moments comment delete icon aligns flush right matching post actions', () 
 })
 
 test('Approval inbox popover sits clear above bottom composer', () => {
-    assert.match(shellCss, /\.rail-requests\s*\{[^}]*bottom:\s*148px;/)
+    assert.match(shellCss, /\.rail-requests\s*\{[^}]*bottom:\s*176px;/)
 })
 
 test('Agent CLI subscription labels localize Google AI and Grok plans cleanly', () => {
