@@ -115,18 +115,16 @@ test('customizations.js exports Behavior Tree TABS and Workspace sidebar removes
     }
 })
 
-test('Calendar has one sidebar toggle in the shared title bar above the whole stage', async (t) => {
+test('Calendar renders sidebar toggle directly in .pc-head without a hidden .cu-head wrapper', async (t) => {
     const { frameHtml } = await import('./calendar.js')
     const { setLanguage } = await import('./i18n.js')
     t.after(() => setLanguage('en'))
-    for (const [locale, title] of [['en', 'Calendar'], ['zh', '日历']]) {
+    for (const locale of ['en', 'zh']) {
         setLanguage(locale)
-        const [head, stage] = frameHtml().split('</header>')
-        assert.match(head, /<header class="cu-head">/)
-        assert.match(head, /data-act="side-toggle"/)
-        assert.ok(head.includes(`<h2>${title}</h2>`))
-        assert.match(stage, /class="pc-main"[\s\S]*data-act="cal-create"[\s\S]*class="pc-head"/)
-        assert.doesNotMatch(stage, /data-act="side-toggle"/)
+        const html = frameHtml()
+        assert.doesNotMatch(html, /<header class="cu-head"/)
+        assert.match(html, /class="pc-main"[\s\S]*data-act="cal-create"[\s\S]*class="pc-head"[\s\S]*data-act="side-toggle"/)
+        assert.equal((html.match(/data-act="side-toggle"/g) || []).length, 1)
     }
 })
 

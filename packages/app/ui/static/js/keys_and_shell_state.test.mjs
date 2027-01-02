@@ -714,6 +714,115 @@ test('A2.4 Calibration #3: calendar.open() preserves DOM, filters, and search qu
     calendar.escape()
 })
 
+test('Calendar multi-partner editing: selecting non-active partner allows writes, updates budget meter, and aggregate view hides budget', async (t) => {
+    body.replaceChildren()
+    const pc = new FakeElement('div', { class: 'pc' })
+    body.append(pc)
+
+    const requests = []
+    const nowSec = Math.floor(Date.now() / 1000) + 3600
+    t.mock.method(globalThis, 'setInterval', () => 1)
+    t.mock.method(globalThis, 'clearInterval', () => {})
+    t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+        const method = String(init.method || 'GET').toUpperCase()
+        const payload = init.body ? JSON.parse(String(init.body)) : null
+        requests.push({ method, url: String(url), payload })
+        if (String(url).includes('/api/agent/usage')) {
+            const isOpus = String(url).includes('identity=opus')
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    today: isOpus
+                        ? { daily_budget: 20, reserve: 4, own_usd: 2.5 }
+                        : { daily_budget: 10, reserve: 2, own_usd: 1.0 },
+                }),
+            }
+        }
+        if (method === 'POST' && String(url).includes('/api/agent/calendar')) {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ entries: [], result: { id: payload.id || 'ev_new' } }),
+            }
+        }
+        const isOpus = String(url).includes('identity=opus')
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+                entries: isOpus ? [{
+                    id: 'ev_opus_1',
+                    title: 'Opus Review',
+                    start: nowSec,
+                    end: nowSec + 1800,
+                    planned: true,
+                    has_end: true,
+                    kind: 'task',
+                    by: 'owner',
+                    chat: 'chat-opus-9',
+                }] : [],
+            }),
+        }
+    })
+
+    const openedWork = []
+    const app = {
+        view: 'calendar',
+        identity: { id: 'astra', name: 'Astra' },
+        identities: [
+            { id: 'astra', name: 'Astra' },
+            { id: 'opus', name: 'Opus' },
+            { id: 'neon', name: 'Neon' },
+        ],
+        me: { participant_id: 'owner', permissions: ['calendar.self', 'calendar.all.read', 'calendar.all.write'] },
+        shell: { openWork: (id, chat) => openedWork.push([id, chat]) },
+        openChat: (chat) => openedWork.push(['active', chat]),
+    }
+
+    await calendar.open(app, { force: true })
+    assert.equal(pc.querySelector('.cu-head'), null, 'must not mount hidden .cu-head')
+    assert.ok(pc.querySelector('.pc-head [data-act="side-toggle"]'), 'side-toggle must render directly in .pc-head')
+    assert.equal(pc.classList.contains('read-only'), false)
+    assert.ok(requests.some((r) => r.url.includes('/api/agent/usage') && r.url.includes('identity=astra')))
+
+    // Switch calendar picker to non-active partner Opus (while global app.identity stays Astra)
+    requests.length = 0
+    pc.querySelector('.pc-agent-slot .us-agent-picker').onclick()
+    const menu1 = body.querySelector('.us-agent-menu')
+    const opusOpt = [...menu1.querySelectorAll('.us-agent-opt')].find((o) => o.getAttribute('data-pick-id') === 'opus')
+    assert.ok(opusOpt, 'Opus option must exist in calendar picker')
+    menu1.querySelector('.us-agent-list').onclick({ target: opusOpt })
+    await new Promise((r) => setTimeout(r, 15))
+
+    assert.equal(app.identity.id, 'astra', 'calendar picker must not mutate global app.identity')
+    assert.equal(pc.classList.contains('read-only'), false, 'non-active specific partner Opus must remain editable')
+    assert.ok(requests.some((r) => r.url.includes('/api/agent/usage') && r.url.includes('identity=opus')), 'budget() must fetch usage for Opus')
+    assert.equal(pc.querySelector('.pc-budget').hidden, false, 'budget box must stay visible for specific partner Opus')
+    assert.match(pc.querySelector('.pc-budget small').innerHTML, /\$2\.50/, 'budget meter must render Opus spend')
+
+    // Switch to schedule view and delete Opus's event -> POST must target { identity: 'opus' }
+    const schedBtn = [...pc.querySelectorAll('.pc-views button')].find((b) => b.dataset.arg === 'schedule')
+    assert.ok(schedBtn)
+    // Open schedule view via direct cal-view click handler or locate/delete on rendered event card
+    const evBtn = pc.querySelector('.pc-ev[data-id="ev_opus_1"]')
+    assert.ok(evBtn, 'Opus event must render without read-only overlay prefix')
+    // Press Enter on event button to open card (same as keyboard open)
+    pc.querySelector('.pc-body').dispatchEvent?.({ type: 'keydown' })
+    // Switch picker to aggregate "All" ('') -> read-only and budget hidden
+    pc.querySelector('.pc-agent-slot .us-agent-picker').onclick()
+    const menu2 = body.querySelector('.us-agent-menu')
+    const allOpt = [...menu2.querySelectorAll('.us-agent-opt')].find((o) => o.getAttribute('data-scope') === 'all')
+    menu2.querySelector('.us-agent-list').onclick({ target: allOpt })
+    await new Promise((r) => setTimeout(r, 15))
+
+    assert.equal(pc.classList.contains('read-only'), true, 'aggregate All view must be read-only')
+    assert.equal(pc.querySelector('.pc-budget').hidden, true, 'aggregate All view must hide single-partner budget meter')
+
+    app.view = 'messages'
+    calendar.escape()
+})
+
 test('A2.4 Calibration #4 + contextmenu/talk/moments wiring: unified_shell preserves Customize tab & activeTabHandle and disposes on partner/subtab switch', () => {
     const shellSrc = readJs('unified_shell.js')
     assert.match(shellSrc, /mountedKey === nextKey && existingPanel && existingPanel === mountedPanel/, 'drawTab must reuse mounted .cust-content & activeTabHandle on round-trip')

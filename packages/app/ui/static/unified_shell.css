@@ -480,7 +480,6 @@
     flex-direction: column;
     gap: 12px;
 }
-.app[data-unified-page] .pc > .cu-head,
 .app.side-hidden .pc-main > .sash[data-sash="side"],
 .app .us-page .cust-stage:not([data-tab="tree"]) .pg-custom,
 .cust-stage[data-tab="tree"] .cust-content, .cust-restore { display: none; }

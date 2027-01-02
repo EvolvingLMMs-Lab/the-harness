@@ -386,6 +386,14 @@ test('A2.2: Calendar mode prepends All & Me, hides "+ New partner", and calendar
     assert.equal(opts[1].getAttribute('data-pick-id'), '_owner')
     assert.equal(opts[2].getAttribute('data-scope'), 'partner')
     assert.equal(opts[2].getAttribute('data-pick-id'), 'all')
+    assert.equal(opts[3].getAttribute('data-scope'), 'partner')
+    assert.equal(opts[3].getAttribute('data-pick-id'), 'p2')
+
+    // Specific partners and aggregate scopes must NOT carry "只读" / "Read only" labels.
+    for (const opt of opts) {
+        const sub = opt.querySelector('.us-ap-sub')?.textContent || ''
+        assert.doesNotMatch(sub, /只读|Read only/i, `unexpected read-only label in option subtitle: ${sub}`)
+    }
 
     // Click "All" -> ''
     pop.querySelector('.us-agent-list').onclick({ target: opts[0] })

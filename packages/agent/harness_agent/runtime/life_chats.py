@@ -3460,14 +3460,20 @@ class _LifeChatsMixin:
                 return {"error": "only your owner may change or remove an owner-created calendar entry"}
             try:
                 if op == "remove":
-                    return {"removed": self.calendar.remove(entry_id, by="owner" if level == "owner" else "agent")}
+                    removed = self.calendar.remove(entry_id, by="owner" if level == "owner" else "agent")
+                    if hasattr(self, "_rearm_loop"):
+                        self._rearm_loop()
+                    return {"removed": removed}
                 changes = {k: request[k] for k in ("title", "at", "until", "kind", "repeat", "note", "outcome", "place") if k in request}
                 if "place" in changes and changes["place"]:
                     changes["place"] = self._resolve_place_id(changes["place"])
                 job = self.current.get(chat)
                 due_at = job.calendar_due.get(entry_id) if job and job.kind == "wake" else None
-                return {"updated": self.calendar.update(entry_id, by="owner" if level == "owner" else "agent",
-                                                        due_at=due_at, **changes)}
+                updated = self.calendar.update(entry_id, by="owner" if level == "owner" else "agent",
+                                               due_at=due_at, **changes)
+                if hasattr(self, "_rearm_loop"):
+                    self._rearm_loop()
+                return {"updated": updated}
             except (ValueError, TypeError, Problem) as error:
                 return {"error": str(error)}
         mine = bool(request.get("mine")) or level != "owner"
@@ -3479,6 +3485,8 @@ class _LifeChatsMixin:
                                     place=req_place, note=request.get("note") or "")
         except (ValueError, TypeError) as error:
             return {"error": str(error)}
+        if hasattr(self, "_rearm_loop"):
+            self._rearm_loop()
         self._record_turn_followup_scheduled(chat)
         return {"added": row}
 
