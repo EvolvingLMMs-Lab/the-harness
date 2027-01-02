@@ -20,8 +20,7 @@ import { get, post, failed } from './api.js'
 import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect, dismissWithExit, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
-import { pageHeader } from './page-header.js'
-import { meant } from './keys.js'
+import { keysOf, meant } from './keys.js'
 import { laneCapacity, layoutTimed } from './calendar-layout.js'
 import { calendarSources, readCalendars } from './calendar-sources.js'
 
@@ -126,10 +125,11 @@ function range() {
 }
 const stretch = () => { const [from, to] = range(); return { from: from.toISOString(), to: to.toISOString() } }
 
-// The picker changes what is displayed, never the active identity. Only the active
-// identity's own calendar accepts changes. The empty selection overlays all calendars.
-let source, calendarFor, roster = []
-const readOnly = () => source !== app.identity.id
+// The picker selects which partner's calendar is displayed and edited, without forcing
+// a global workspace identity switch. Specific partners are fully editable; aggregate
+// views ('' for All, null for Me) overlay multiple calendars in read-only mode.
+let source, calendarFor, roster = [], budgetVersion = 0
+const readOnly = () => !source
 const sources = () => calendarSources(app.identities || [app.identity])
 
 function selectSource(id, list = sources()) {
@@ -140,7 +140,8 @@ function selectSource(id, list = sources()) {
     entries = []; loaded = false; broken = null; found = null
     chosen = null; dragging = null
     closePop()
-    $('.pc').classList.toggle('read-only', readOnly())
+    $('.pc')?.classList.toggle('read-only', readOnly())
+    budget()
 }
 
 function updatePicker() {
@@ -163,8 +164,8 @@ function updatePicker() {
 
 async function readRange(params) {
     const read = identity => get('/api/agent/calendar', { identity, ...params })
-    if (!readOnly()) return read(app.identity.id)
-    const list = sources().filter(s => !source || s.id === source)
+    if (!readOnly()) return read(source)
+    const list = sources()
     const result = await readCalendars(list, read)
     if (result.unavailable) {
         const names = result.unavailable.join(tt('、', ', '))
@@ -189,15 +190,17 @@ export async function open(given, { force = false } = {}) {
     const host = $('.pc')
     const alreadyMounted = !force && host && host.dataset?.mounted === '1' && host.querySelector('.pc-body')
     if (alreadyMounted) {
+        let switched = false
         if (calendarFor !== app.identity.id) {
             selectSource(app.identity.id)
             calendarFor = app.identity.id
+            switched = true
         }
         armTimers()
         updatePicker()
         if (query) await search()
         else await load(true)
-        budget()
+        if (!switched) budget()
         return
     }
     ++loadVersion; query = ''; found = null
@@ -205,12 +208,10 @@ export async function open(given, { force = false } = {}) {
     host.dataset.mounted = '1'
     wireFrame(host)
     await load()
-    budget()
 }
 
 export function frameHtml() {
-    return `${pageHeader(tt('日历', 'Calendar'))}
-<div class="pc-main">
+    return `<div class="pc-main">
   <div class="pc-left">
     <div class="pc-left-scroll">
       <button type="button" class="pc-create" data-act="cal-create" data-tip="${tt('新建', 'Create')}" data-keys="C">${icon('plus', 14)}<span>${tt('创建', 'Create')}</span></button>
@@ -225,7 +226,7 @@ export function frameHtml() {
   ${sashHtml('side')}
   <div class="pc-content">
     <div class="pc-head">
-      <button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
+      ${ic('sidebar', tt('切换左栏', 'Toggle sidebar'), { act: 'side-toggle', keys: keysOf('sidebar') })}<button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
       <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">
 
       <span class="pc-views seg" role="radiogroup" aria-label="${tt('视图', 'View')}">${VIEWS.map(([k, z, e, key]) => `<button type="button" role="radio" aria-checked="${k === view}" data-act="cal-view" data-arg="${k}" data-tip="${tt(z + '视图', e + ' view')}" data-keys="${key.toUpperCase()}">${tt(z, e)}</button>`).join('')}</span>
@@ -236,12 +237,6 @@ export function frameHtml() {
 }
 
 function wireFrame(host) {
-    // Reuse the shared header control inside the calendar toolbar.
-    const toggle = host.querySelector('.cu-head [data-act="side-toggle"]')
-    toggle.classList.remove('show-side')
-    toggle.dataset.tip = tt('切换左栏', 'Toggle sidebar')
-    toggle.setAttribute('aria-label', toggle.dataset.tip)
-    host.querySelector('.pc-head').prepend(toggle)
     $$('[data-cal]', host).forEach((box) => { box.onchange = () => { SHOW[box.dataset.cal] = box.checked; draw() } })
     selectSource(calendarFor === app.identity.id ? source : app.identity.id)
     calendarFor = app.identity.id
@@ -271,10 +266,10 @@ function wireFrame(host) {
 export async function load(quiet = false) {
     updatePicker()
     const version = ++loadVersion
-    const identity = app.identity.id
+    const targetSource = source
     const asked = `${view}/${anchor.getTime()}`
     const got = await readRange(stretch())
-    if (version !== loadVersion || identity !== app.identity.id || asked !== `${view}/${anchor.getTime()}` || app.view !== 'calendar') return
+    if (version !== loadVersion || targetSource !== source || asked !== `${view}/${anchor.getTime()}` || app.view !== 'calendar') return
     if (got?.error) { broken = got; draw(); return }
     if (!got) { if (!loaded || !quiet) { broken = failed.get('/api/agent/calendar'); draw() } return }
     broken = null; loaded = true
@@ -289,9 +284,9 @@ export const refresh = () => load()
 // the entry. `back`: how to take it back (said with "Undo", and done by z).
 async function change(body, saidText, back) {
     if (readOnly()) return null
-    const identity = app.identity.id
+    const identity = source
     const r = await post('/api/agent/calendar', { identity, ...body, ...stretch() })
-    if (app.identity.id !== identity || readOnly()) return null
+    if (source !== identity || readOnly()) return null
     if (!r.ok) { said(r, tt('修改失败', 'Failed to update')); draw(); return null }
     entries = r.data.entries || entries
     found = null
@@ -616,11 +611,22 @@ function card(e, target, container = null) {
         + (oc ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(statusText(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}${oc === 'missed' ? ' ' + esc(tt('已过期，未执行', 'Expired (not run)')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('尚未到期', 'Not due yet')}</dd>` : '')
         + (e.place ? `<dt>${tt('在哪里', 'Where')}</dt><dd>${esc(e.place)}</dd>` : '')
         + (e.note ? `<dt>${tt('备注', 'Note')}</dt><dd>${esc(e.note)}</dd>` : '') + `</dl>`
-        + (e.chat && !readOnly() ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : '')
+        + (e.chat && (!readOnly() || e.source) ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : '')
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', e.title)
     box._back = target
     if (container) positionPop(box, target.getBoundingClientRect()); else place(box, target.getBoundingClientRect())
-    const open = box.querySelector('[data-chat]'); if (open) open.onclick = () => { closePop(); app.openChat(e.chat) }
+    const open = box.querySelector('[data-chat]')
+    if (open) open.onclick = () => {
+        closePop()
+        const targetIdentity = e.source || source || app.identity.id
+        if (targetIdentity && targetIdentity !== app.identity.id) {
+            if (typeof app.shell?.openWork === 'function') return app.shell.openWork(targetIdentity, e.chat)
+            if (typeof app.switchIdentity === 'function') {
+                return Promise.resolve(app.switchIdentity(targetIdentity)).then(() => app.openChat?.(e.chat))
+            }
+        }
+        app.openChat?.(e.chat)
+    }
     const edit = box.querySelector('[data-edit]'); if (edit) edit.onclick = () => { closePop(); form({ ...e, edit: e }) }
     const del = box.querySelector('[data-delete]'); if (del) del.onclick = () => { closePop(); chosen = null; remove(e) }
     box.querySelector('[data-close]').onclick = () => closePop(true)
@@ -685,7 +691,7 @@ function showGroup(target, selected = null) {
 // The whole form ("More options", Edit, and Create from the keyboard).
 function form({ title: name = '', start, end, kind = 'task', repeat = null, note = '', has_end = true, edit = null }) {
     if (readOnly()) return
-    const identity = app.identity.id
+    const identity = source
     const a = date(start), b = date(end)
     const allDay = end - start >= DAY && a.getHours() === 0 && a.getMinutes() === 0
     const kindOpts = KINDS.map(([k, z, e]) => ({ value: k, label: tt(z, e) }))
@@ -729,9 +735,9 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
             for (const k of Object.keys(fields)) if (fields[k] === was[k]) delete fields[k]
             if (!Object.keys(fields).length) return closeDialog()
         }
-        if (readOnly() || identity !== app.identity.id) return
+        if (readOnly() || identity !== source) return
         const r = await post('/api/agent/calendar', { identity, action: edit ? 'update' : 'add', ...(edit ? { id: edit.id } : {}), ...fields, ...stretch() })
-        if (readOnly() || identity !== app.identity.id) return
+        if (readOnly() || identity !== source) return
         if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
         closeDialog()
         entries = r.data.entries || entries; found = null
@@ -864,9 +870,17 @@ function wirePointer(body) {
 }
 
 async function budget() {
-    const u = (await get('/api/agent/usage', { identity: app.identity.id })) || {}
     const box = $('.pc-budget')
     if (!box) return
+    if (readOnly()) {
+        ++budgetVersion
+        box.hidden = true
+        return
+    }
+    const target = source
+    const version = ++budgetVersion
+    const u = (await get('/api/agent/usage', { identity: target })) || {}
+    if (version !== budgetVersion || source !== target) return
     const d = u.today || {}
     if (u.budget_available === false || d.budget_available === false) {
         box.hidden = true

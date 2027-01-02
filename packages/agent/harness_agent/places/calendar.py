@@ -182,7 +182,7 @@ class Calendar:
         self.path = self.identity.directory / "calendar.json"
         self.log_path = self.identity.directory / "calendar-log.jsonl"
         self.removed_path = self.identity.directory / "calendar-removed.json"
-        self.entries = read(self.path, [])
+        self._entries = read(self.path, [])
         self._lock = threading.RLock()
         self.state = read(self.identity.directory / "calendar-state.json", {})
         if "morning" not in self.state:
@@ -191,8 +191,108 @@ class Calendar:
             self.state.update(morning=datetime.fromtimestamp(now).date().isoformat(), summarized=now)
             self._save_state()
 
+    def _platform_calendar(self):
+        return getattr(getattr(self.life, "platform", None), "calendar", None)
+
+    def _platform_principal(self, by: str | None = None):
+        from harness.sdk import Principal
+
+        if by in ("agent", self.identity.id):
+            return Principal(
+                participant_id=self.identity.id,
+                display_name=getattr(self.identity, "name", self.identity.id),
+                permissions=frozenset({"calendar.self", "calendar.all.read"}),
+                token_id="life-calendar",
+            )
+        actor = str(by or "").strip()
+        if not actor or actor == "local":
+            actor = str(getattr(getattr(self.life, "platform", None), "bootstrap_admin_id", None) or "owner")
+        return Principal(
+            participant_id=actor,
+            display_name=actor,
+            permissions=frozenset({"calendar.self", "calendar.all.read", "calendar.all.write"}),
+            token_id="life-calendar",
+        )
+
+    def _from_platform_event(self, ev: dict) -> dict:
+        meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+        rrule = str(ev.get("rrule") or "").strip().lower()
+        repeat = "daily" if rrule in ("daily", "freq=daily") else ("weekly" if rrule in ("weekly", "freq=weekly") else None)
+        start = float(ev["start_ts"])
+        end_raw = float(ev["end_ts"]) if ev.get("end_ts") is not None else None
+        has_end = meta.get("has_end")
+        if has_end is None:
+            has_end = end_raw is not None and end_raw > start
+        until = end_raw if (has_end and end_raw is not None and end_raw > start) else None
+        owner_id = str(ev.get("owner_id") or self.identity.id)
+        created_by = str(ev.get("created_by") or "")
+        if meta.get("by") in ("owner", "agent"):
+            by = str(meta["by"])
+        elif created_by == "agent" or (created_by == owner_id and owner_id != "owner"):
+            by = "agent"
+        else:
+            by = "owner"
+        kind = str(meta.get("kind") or ev.get("kind") or ("plan" if by == "agent" else "task"))
+        if kind not in KINDS:
+            kind = "plan" if by == "agent" else "task"
+        row = {
+            "id": str(ev["event_id"]),
+            "title": str(ev.get("title") or ""),
+            "at": start,
+            "until": until,
+            "kind": kind,
+            "repeat": repeat,
+            "by": by,
+            "chat": str(meta.get("chat") or MAIN),
+            "note": str(ev.get("notes") or ""),
+            "created": float(ev.get("created_at") or start),
+            "done": meta.get("done"),
+        }
+        if meta.get("place"):
+            row["place"] = str(meta["place"])
+        if meta.get("missed") is not None:
+            row["missed"] = float(meta["missed"])
+        if meta.get("done_through") is not None:
+            row["done_through"] = float(meta["done_through"])
+        if meta.get("outcome") is not None:
+            row["outcome"] = str(meta["outcome"])
+        if meta.get("completed_at") is not None:
+            row["completed_at"] = float(meta["completed_at"])
+        if isinstance(meta.get("occurrence_results"), dict):
+            row["occurrence_results"] = dict(meta["occurrence_results"])
+        return row
+
+    @staticmethod
+    def _meta_from_row(row: dict, existing: dict | None = None) -> dict:
+        meta = dict(existing or {})
+        meta["kind"] = row.get("kind") or "task"
+        meta["chat"] = row.get("chat") or MAIN
+        meta["has_end"] = row.get("until") is not None
+        meta["by"] = "agent" if row.get("by") == "agent" else "owner"
+        if row.get("place"):
+            meta["place"] = str(row["place"])
+        else:
+            meta.pop("place", None)
+        for key in ("missed", "done", "done_through", "outcome", "completed_at", "occurrence_results"):
+            if row.get(key) is not None:
+                meta[key] = row[key]
+            else:
+                meta.pop(key, None)
+        return meta
+
+    @property
+    def entries(self) -> list:
+        plat = self._platform_calendar()
+        if plat is None:
+            return self._entries
+        return [self._from_platform_event(ev) for ev in plat.list_owner_events(self.identity.id)]
+
+    @entries.setter
+    def entries(self, value) -> None:
+        self._entries = list(value)
+
     def _save(self) -> None:
-        save(self.path, self.entries)
+        save(self.path, self._entries)
 
     def _save_state(self) -> None:
         save(self.identity.directory / "calendar-state.json", self.state)
@@ -219,9 +319,28 @@ class Calendar:
                "chat": chat or MAIN, **({"place": target_place} if target_place else {}),
                "note": str(note or "")[:500], "created": now, "done": None}
         self._placed(row)
-        with self._lock:
-            self.entries.append(row)
-            self._save()
+        plat = self._platform_calendar()
+        if plat is not None:
+            meta = self._meta_from_row(row)
+            created = plat.create_event(self._platform_principal(by), {
+                "owner_id": self.identity.id,
+                "title": row["title"],
+                "start": row["at"],
+                "end": row["until"] if row["until"] is not None else row["at"] + 3600.0,
+                "has_end": row["until"] is not None,
+                "rrule": row["repeat"],
+                "notes": row["note"],
+                "kind": row["kind"],
+                "chat": row["chat"],
+                "place": target_place,
+                "metadata": meta,
+                "placed_at": now,
+            })["event"]
+            row = self._from_platform_event(created)
+        else:
+            with self._lock:
+                self._entries.append(row)
+                self._save()
         self.life.chats.record(chat or MAIN, "calendar", action="added", entry=row)
         return row
 
@@ -243,9 +362,17 @@ class Calendar:
         if unknown:
             raise Problem(f"an entry has no {sorted(unknown)[0]}", "what can change is title, at, until, kind, repeat, "
                           "note, outcome and place", code="calendar_field")
+        plat = self._platform_calendar()
         with self._lock:
-            kept = self._find(entry)
+            existing_ev = plat.get_owner_event(self.identity.id, entry) if plat is not None else None
+            if plat is not None:
+                if existing_ev is None:
+                    raise ValueError(f"no calendar entry {entry!r}")
+                kept = self._from_platform_event(existing_ev)
+            else:
+                kept = self._find(entry)
             before = kept["at"]
+            before_by = kept.get("by")
             row = dict(kept)   # nothing changes unless all of it checks
             if "title" in changes:
                 if not str(changes["title"] or "").strip():
@@ -299,11 +426,28 @@ class Calendar:
                 if _occurrence_at(row, at) != at:
                     raise ValueError("the calendar occurrence was rescheduled")
                 _set_result(row, at, result)
-            kept.clear()
-            kept.update(row)
-            row = kept
-            self._save()
-        if by and row.get("by") == "agent" and by != "agent" and row["at"] != before:
+            if plat is not None:
+                meta = self._meta_from_row(row, existing_ev.get("metadata"))
+                updated = plat.update_event(self._platform_principal(by or before_by), entry, {
+                    "title": row["title"],
+                    "start": row["at"],
+                    "end": row["until"] if row.get("until") is not None else row["at"] + 3600.0,
+                    "has_end": row.get("until") is not None,
+                    "rrule": row.get("repeat"),
+                    "notes": row.get("note") or "",
+                    "kind": row["kind"],
+                    "chat": row.get("chat") or MAIN,
+                    "place": row.get("place"),
+                    "metadata": meta,
+                    "placed_at": now,
+                })["event"]
+                row = self._from_platform_event(updated)
+            else:
+                kept.clear()
+                kept.update(row)
+                row = kept
+                self._save()
+        if by and before_by == "agent" and by != "agent" and row["at"] != before:
             self._remember(f"calendar: {row['title']}", f"{by} moved \"{row['title']}\", which I had planned for "
                            f"{iso(before)}, to {iso(row['at'])}. Plan such things for times like that.")
         self.life.chats.record(row.get("chat") or MAIN, "calendar", action="changed", entry=row)
@@ -317,10 +461,17 @@ class Calendar:
         if not out_text:
             return None
         ts = self.life.clock() if completed_at is None else float(completed_at)
+        plat = self._platform_calendar()
         with self._lock:
-            row = next((r for r in self.entries if r["id"] == entry_id), None)
-            if row is None:
-                return None
+            existing_ev = plat.get_owner_event(self.identity.id, entry_id) if plat is not None else None
+            if plat is not None:
+                if existing_ev is None:
+                    return None
+                row = self._from_platform_event(existing_ev)
+            else:
+                row = next((r for r in self._entries if r["id"] == entry_id), None)
+                if row is None:
+                    return None
             # Pending events from older versions only have the dispatch watermark.
             if due_at is not None:
                 at = _canonical_at(row, due_at)
@@ -332,9 +483,15 @@ class Calendar:
             if existing.get("completed_at") is not None:
                 return dict(row)
             _set_result(row, at, {"outcome": out_text, "completed_at": ts})
+            new_note = None
             if note is not None and not (row.get("note") or "").strip():
                 row["note"] = str(note).strip()[:500]
-            self._save()
+                new_note = row["note"]
+            if plat is not None:
+                meta = self._meta_from_row(row, existing_ev.get("metadata"))
+                plat.update_owner_metadata(self.identity.id, entry_id, meta, note=new_note, emit=True)
+            else:
+                self._save()
             if hasattr(self.life, "_mark_active"):
                 self.life._mark_active(ts)
             return dict(row)
@@ -412,12 +569,24 @@ class Calendar:
 
     def remove(self, entry, *, by=None) -> dict:
         """Take a planned entry off the calendar. It can be put back (restore)."""
+        plat = self._platform_calendar()
         with self._lock:
-            row = self._find(entry)
-            self.entries.remove(row)
-            self._save()
-            removed = [*read(self.removed_path, []), {**row, "removed": self.life.clock(), "removed_by": by}]
-            save(self.removed_path, removed[-REMOVED_KEPT:])
+            if plat is not None:
+                existing_ev = plat.get_owner_event(self.identity.id, entry)
+                if existing_ev is None:
+                    raise ValueError(f"no calendar entry {entry!r}")
+                row = self._from_platform_event(existing_ev)
+                meta = dict(existing_ev.get("metadata") or {})
+                if by:
+                    meta["removed_by"] = by
+                    plat.update_owner_metadata(self.identity.id, entry, meta)
+                plat.delete_event(self._platform_principal(by or row.get("by")), entry)
+            else:
+                row = self._find(entry)
+                self._entries.remove(row)
+                self._save()
+                removed = [*read(self.removed_path, []), {**row, "removed": self.life.clock(), "removed_by": by}]
+                save(self.removed_path, removed[-REMOVED_KEPT:])
         if by and row.get("by") == "agent" and by != "agent":
             self._remember(f"calendar: {row['title']}", f"{by} removed \"{row['title']}\", which I had put on my "
                            f"calendar for {iso(row['at'])}. Do not plan this kind of thing on my own again unless asked.")
@@ -427,21 +596,71 @@ class Calendar:
     def restore(self, entry=None) -> dict:
         """Put back an entry that was removed (`entry`: its id; None: the one removed last),
         as it was; what was remembered of its removal is forgotten."""
+        plat = self._platform_calendar()
         with self._lock:
-            removed = read(self.removed_path, [])
-            row = next((r for r in reversed(removed) if entry in (None, r["id"])), None)
-            if row is None:
-                raise Problem("nothing was removed that can be put back" if entry is None else
-                              f"no removed entry {entry!r}", "only the entries removed lately are kept", code="calendar_gone")
-            save(self.removed_path, [r for r in removed if r is not row])
-            by = row.pop("removed_by", None)
-            row.pop("removed", None)
-            self.entries.append(row)
-            self._save()
+            if plat is not None:
+                if entry is None:
+                    deleted = [
+                        ev for ev in plat.list_owner_events(self.identity.id, include_deleted=True)
+                        if ev.get("deleted")
+                    ]
+                    if not deleted:
+                        raise Problem("nothing was removed that can be put back",
+                                      "only the entries removed lately are kept", code="calendar_gone")
+                    deleted.sort(key=lambda ev: float(ev.get("deleted_at") or 0.0))
+                    target_ev = deleted[-1]
+                else:
+                    target_ev = plat.get_owner_event(self.identity.id, entry, include_deleted=True)
+                    if target_ev is None or not target_ev.get("deleted"):
+                        raise Problem(f"no removed entry {entry!r}",
+                                      "only the entries removed lately are kept", code="calendar_gone")
+                meta = dict(target_ev.get("metadata") or {})
+                by = meta.pop("removed_by", None)
+                restored = plat.restore_event(self._platform_principal("owner"), target_ev["event_id"])["event"]
+                if by is not None:
+                    plat.update_owner_metadata(self.identity.id, target_ev["event_id"], meta)
+                row = self._from_platform_event(restored)
+            else:
+                removed = read(self.removed_path, [])
+                row = next((r for r in reversed(removed) if entry in (None, r["id"])), None)
+                if row is None:
+                    raise Problem("nothing was removed that can be put back" if entry is None else
+                                  f"no removed entry {entry!r}", "only the entries removed lately are kept", code="calendar_gone")
+                save(self.removed_path, [r for r in removed if r is not row])
+                by = row.pop("removed_by", None)
+                row.pop("removed", None)
+                self._entries.append(row)
+                self._save()
         if by and row.get("by") == "agent" and by != "agent":
             self._forget(f"calendar: {row['title']}")
         self.life.chats.record(row.get("chat") or MAIN, "calendar", action="restored", entry=row)
         return row
+
+    def remember_external_change(
+        self,
+        *,
+        action: str,
+        before: dict,
+        after: dict | None = None,
+        by: str | None = None,
+    ) -> None:
+        """Mirror private memory learning when the owner modifies/removes an agent-planned event via UI."""
+        if not by or by == "agent" or before.get("by") != "agent":
+            return
+        if action in ("update", "move") and after is not None and after.get("at") != before.get("at"):
+            self._remember(
+                f"calendar: {after['title']}",
+                f"{by} moved \"{after['title']}\", which I had planned for "
+                f"{iso(before['at'])}, to {iso(after['at'])}. Plan such things for times like that.",
+            )
+        elif action == "remove":
+            self._remember(
+                f"calendar: {before['title']}",
+                f"{by} removed \"{before['title']}\", which I had put on my "
+                f"calendar for {iso(before['at'])}. Do not plan this kind of thing on my own again unless asked.",
+            )
+        elif action == "restore":
+            self._forget(f"calendar: {before['title']}")
 
     def _find(self, entry) -> dict:
         row = next((r for r in self.entries if r["id"] == entry), None)
@@ -484,8 +703,17 @@ class Calendar:
 
     def mark_due(self, entry_id, now) -> None:
         """Mark planned entry `entry_id` as handled at `now`."""
+        plat = self._platform_calendar()
         with self._lock:
-            row = next((r for r in self.entries if r["id"] == entry_id), None)
+            if plat is not None:
+                ev = plat.get_owner_event(self.identity.id, entry_id)
+                if ev is not None:
+                    row = self._from_platform_event(ev)
+                    _mark_done(row, now)
+                    meta = self._meta_from_row(row, ev.get("metadata"))
+                    plat.update_owner_metadata(self.identity.id, entry_id, meta)
+                return
+            row = next((r for r in self._entries if r["id"] == entry_id), None)
             if row is not None:
                 _mark_done(row, now)
                 self._save()
@@ -494,12 +722,8 @@ class Calendar:
         """The planned entries due now: each once; a repeating one at its latest time."""
         found = self.peek_due(now)
         if found:
-            with self._lock:
-                for item in found:
-                    row = next((r for r in self.entries if r["id"] == item["id"]), None)
-                    if row is not None:
-                        _mark_done(row, now)
-                self._save()
+            for item in found:
+                self.mark_due(item["id"], now)
         return found
 
     # What happened.

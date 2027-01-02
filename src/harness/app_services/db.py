@@ -165,6 +165,7 @@ CREATE TABLE IF NOT EXISTS calendar_events (
     participants_json TEXT NOT NULL DEFAULT '[]',
     notes             TEXT NOT NULL DEFAULT '',
     status            TEXT NOT NULL DEFAULT 'active',
+    metadata_json     TEXT NOT NULL DEFAULT '{}',
     deleted_at        REAL,
     created_at        REAL NOT NULL,
     updated_at        REAL NOT NULL
@@ -374,6 +375,9 @@ def open_platform_db(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(PLATFORM_SCHEMA_SQL)
+    cal_cols = {row["name"] for row in conn.execute("PRAGMA table_info(calendar_events)").fetchall()}
+    if "metadata_json" not in cal_cols:
+        conn.execute("ALTER TABLE calendar_events ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
     conn.commit()
     return conn
 

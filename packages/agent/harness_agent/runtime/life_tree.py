@@ -235,11 +235,34 @@ class _LifeTreeMixin:
         self._tick()
 
     def _watch_external_writes(self) -> None:
-        """Hear this identity's settings writes and spending charges made elsewhere in the
-        process (a settings page, a turn's model call): each one queues a single look."""
+        """Hear this identity's settings writes, spending charges, and platform calendar changes
+        made elsewhere in the process: each one queues a single coalesced look."""
+        import weakref
+
+        if getattr(self, "_platform_event_unsub", None) is None:
+            events_bus = getattr(getattr(self, "platform", None), "events", None)
+            if events_bus is not None and callable(getattr(events_bus, "subscribe", None)):
+                me_plat = weakref.ref(self)
+                holder: list = []
+
+                def on_platform_event(event: dict) -> None:
+                    life = me_plat()
+                    if life is None or life.closing.is_set():
+                        if holder and callable(holder[0]):
+                            holder[0]()
+                        return
+                    if not isinstance(event, dict) or event.get("capability") != "calendar":
+                        return
+                    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+                    if str(payload.get("owner_id") or "") == life.identity.id:
+                        life._external_look()
+
+                unsub = events_bus.subscribe(on_platform_event)
+                holder.append(unsub)
+                self._platform_event_unsub = unsub
+
         if getattr(self, "_external_watchers", None):
             return
-        import weakref
 
         from harness.sdk import spending
         from harness_agent.memory import state as state_module

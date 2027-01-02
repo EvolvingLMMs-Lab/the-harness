@@ -2308,21 +2308,61 @@ def _principal_for_platform(server):
 
 
 def _legacy_cal_entry(ev: dict) -> dict:
+    from harness_agent.places import calendar as cal_mod
+
+    meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
     rrule = str(ev.get("rrule") or "").strip().lower()
     repeat = "daily" if rrule in ("daily", "freq=daily") else ("weekly" if rrule in ("weekly", "freq=weekly") else None)
-    start = ev.get("start")
-    end = ev.get("end")
-    return {
+    start = float(ev.get("start") if ev.get("start") is not None else ev.get("start_ts") or 0.0)
+    end = ev.get("end") if ev.get("end") is not None else ev.get("end_ts")
+    has_end = bool(meta["has_end"]) if "has_end" in meta else (end is not None)
+    owner_id = str(ev.get("owner_id") or "")
+    created_by = str(ev.get("created_by") or "")
+    if meta.get("by") == "agent" or created_by == "agent" or (owner_id and created_by == owner_id and owner_id != "owner"):
+        by = "agent"
+    else:
+        by = created_by or "owner"
+    kind = str(meta.get("kind") or ev.get("kind") or ("plan" if by == "agent" else "task"))
+    missed_ts = meta.get("missed")
+    missed = bool(missed_ts is not None and start <= float(missed_ts))
+    row_for_calc = {
+        "at": float(ev.get("start_ts") if ev.get("start_ts") is not None else start),
+        "repeat": repeat,
+        "done": meta.get("done"),
+        "done_through": meta.get("done_through"),
+        "outcome": meta.get("outcome"),
+        "completed_at": meta.get("completed_at"),
+        **({"occurrence_results": meta["occurrence_results"]} if isinstance(meta.get("occurrence_results"), dict) else {}),
+    }
+    last_due = cal_mod._handled_through(row_for_calc)
+    handled = last_due == start
+    if repeat:
+        occ_res = cal_mod._result_of(row_for_calc, cal_mod._occurrence_results(row_for_calc), start)
+    else:
+        occ_res = row_for_calc
+    raw_outcome = occ_res.get("outcome") if (occ_res.get("completed_at") is not None or handled) else None
+    outcome = "missed" if missed else (raw_outcome or ("done" if handled else None))
+    out = {
         **ev,
         "at": start,
-        "until": end,
-        "by": ev.get("created_by"),
+        "until": end if has_end else None,
+        "by": by,
+        "who": by,
         "note": ev.get("notes", ""),
-        "kind": ev.get("kind") or "task",
+        "kind": kind,
         "repeat": repeat,
         "planned": True,
-        "has_end": end is not None,
+        "has_end": has_end,
+        "missed": missed,
+        "outcome": outcome,
     }
+    if occ_res.get("completed_at") is not None:
+        out["completed_at"] = occ_res["completed_at"]
+    if meta.get("chat"):
+        out["chat"] = str(meta["chat"])
+    if meta.get("place"):
+        out["place"] = str(meta["place"])
+    return out
 
 
 def calendar(server, body):
@@ -2334,29 +2374,68 @@ def calendar(server, body):
         principal = _principal_for_platform(server)
         ident_raw = _one(body.get("identity"))
         owner_id = str(ident_raw).strip() if ident_raw else principal.participant_id
+        service = (getattr(server, "background", None) or {}).get("agent")
+        found_life = None
+        if service is not None and owner_id in state.identities():
+            try:
+                found_life = service.life(owner_id)
+            except Exception:
+                found_life = None
         result = None
         if action == "add":
+            has_end = ("until" in body and body.get("until") not in (None, "")) or (
+                "end" in body and body.get("end") not in (None, "")
+            )
             created = plat.calendar.create_event(principal, {
                 "owner_id": owner_id,
                 "title": body.get("title"),
                 "start": body.get("at") if "at" in body else body.get("start"),
                 "end": body.get("until") if "until" in body else body.get("end"),
+                "has_end": has_end,
+                "kind": body.get("kind") or "task",
                 "rrule": body.get("repeat") if "repeat" in body else body.get("rrule"),
                 "notes": body.get("note") if "note" in body else (body.get("notes") or ""),
+                **({"place": body["place"]} if body.get("place") else {}),
+                **({"chat": body["chat"]} if body.get("chat") else {}),
             })["event"]
             result = _legacy_cal_entry(created)
         elif action in ("update", "move"):
-            updated = plat.calendar.update_event(principal, str(body.get("id") or ""), {
-                key: body[key] for key in ("title", "at", "until", "start", "end", "repeat", "rrule", "note", "notes")
+            eid = str(body.get("id") or "")
+            before_ev = plat.calendar.get_owner_event(owner_id, eid) if found_life is not None else None
+            before_row = _legacy_cal_entry(before_ev) if before_ev is not None else None
+            payload = {
+                key: body[key]
+                for key in ("title", "at", "until", "start", "end", "kind", "repeat", "rrule", "note", "notes", "place", "chat")
                 if key in body
-            })["event"]
+            }
+            if "until" in body and body["until"] in (None, ""):
+                payload["has_end"] = False
+            elif "end" in body and body["end"] in (None, ""):
+                payload["has_end"] = False
+            updated = plat.calendar.update_event(principal, eid, payload)["event"]
             result = _legacy_cal_entry(updated)
+            if found_life is not None and before_row is not None:
+                found_life.calendar.remember_external_change(
+                    action=action, before=before_row, after=result, by=principal.participant_id
+                )
         elif action == "remove":
-            deleted = plat.calendar.delete_event(principal, str(body.get("id") or ""))["event"]
+            eid = str(body.get("id") or "")
+            before_ev = plat.calendar.get_owner_event(owner_id, eid) if found_life is not None else None
+            before_row = _legacy_cal_entry(before_ev) if before_ev is not None else None
+            deleted = plat.calendar.delete_event(principal, eid)["event"]
             result = _legacy_cal_entry(deleted)
+            if found_life is not None and before_row is not None:
+                found_life.calendar.remember_external_change(
+                    action="remove", before=before_row, by=principal.participant_id
+                )
         elif action == "restore":
-            restored = plat.calendar.restore_event(principal, str(body.get("id") or ""))["event"]
+            eid = str(body.get("id") or "")
+            restored = plat.calendar.restore_event(principal, eid)["event"]
             result = _legacy_cal_entry(restored)
+            if found_life is not None:
+                found_life.calendar.remember_external_change(
+                    action="restore", before=result, by=principal.participant_id
+                )
         elif action:
             raise Problem(f"no calendar action {action!r}", "the actions are add, update, move, remove, restore, "
                           "pause_own and resume_own", code="no_action")
@@ -2375,10 +2454,8 @@ def calendar(server, body):
         done_and_live = []
         extra_state = {}
         try:
-            service = (getattr(server, "background", None) or {}).get("agent")
-            if service is not None and owner_id in state.identities():
-                found = service.life(owner_id)
-                week = found.calendar.week(from_raw, to_raw, q=q_raw)
+            if found_life is not None:
+                week = found_life.calendar.week(from_raw, to_raw, q=q_raw)
                 done_and_live = [
                     row for row in (week.get("entries") or ())
                     if not row.get("planned")
