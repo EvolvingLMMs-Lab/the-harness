@@ -1320,29 +1320,50 @@ def _safe_partner_id(partner_id: str) -> str:
 
 
 class IdentitySettings:
-    """Standard-library per-partner settings store backed by `<data>/agents/<partner_id>/settings.toml`.
+    """Standard-library per-partner settings store backed by `<agents_root>/<partner_id>/settings.toml`.
 
-    Zero dependency on `packages/agent`. Enforces `scope == "identity"` on every write via
-    `validate_scope_entries`, uses `file_lock` + `atomic_write`, and removes overrides on `None`
-    so the partner inherits the global value again.
+    Zero dependency on `packages/agent`. Resolves `<agents_root>` with the same SSOT rule as
+    `HostServer` and `harness_agent.memory.state.agents_root`: `HARNESS_HOME/agents` when
+    `data_dir` is the configured `HARNESS_DATA`, else `<data_dir>/agents`. Enforces
+    `scope == "identity"` on every write via `validate_scope_entries`, uses `file_lock` +
+    `atomic_write`, and removes overrides on `None` so the partner inherits the global value again.
     """
 
-    def __init__(self, data_dir: Path, partner_id: str):
+    def __init__(self, data_dir: Path, partner_id: str, *, agents_root: Path | None = None):
         self.data_dir = Path(data_dir)
         self.partner_id = _safe_partner_id(partner_id)
-        self.directory = self.data_dir / "agents" / self.partner_id
+        if agents_root is not None:
+            resolved_agents = Path(agents_root)
+        else:
+            from .paths import data as configured_data, home as configured_home
+
+            resolved_agents = (
+                configured_home() / "agents"
+                if self.data_dir.resolve() == configured_data().resolve()
+                else self.data_dir / "agents"
+            )
+        self.agents_root = resolved_agents
+        self.directory = self.agents_root / self.partner_id
         self.file = self.directory / "settings.toml"
         self._lock_file = self.directory / ".settings.lock"
+        self._legacy_file = self.data_dir / "agents" / self.partner_id / "settings.toml"
 
     def _read_raw(self) -> dict:
+        target = self.file
+        if not target.exists():
+            try:
+                if self._legacy_file.resolve() != target.resolve() and self._legacy_file.is_file():
+                    target = self._legacy_file
+            except OSError:
+                pass
         try:
-            return tomllib.loads(atomic_read_bytes(self.file).decode("utf-8"))
+            return tomllib.loads(atomic_read_bytes(target).decode("utf-8"))
         except FileNotFoundError:
             return {}
         except UnicodeError:
-            raise ValueError(f"{self.file}: invalid UTF-8; correct the configuration before saving changes") from None
+            raise ValueError(f"{target}: invalid UTF-8; correct the configuration before saving changes") from None
         except (OSError, tomllib.TOMLDecodeError) as error:
-            raise ValueError(f"{self.file}: {error}; correct the configuration before saving changes") from None
+            raise ValueError(f"{target}: {error}; correct the configuration before saving changes") from None
 
     def own(self) -> dict[str, object]:
         """Explicit identity-scoped overrides kept in this partner's settings.toml (`{"section.key": val}`)."""

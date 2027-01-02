@@ -1597,7 +1597,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             doc = settings_mod.schema_document(surface=surface)
             id_schema = settings_mod.identity_schema(surface=surface)
-            id_store = IdentitySettings(self._settings_data_dir(), partner_id)
+            id_store = IdentitySettings(
+                self._settings_data_dir(),
+                partner_id,
+                agents_root=getattr(self.server, "agents_root", None),
+            )
             snap = id_store.get(global_values=self._settings_store().get())
         except ValueError as exc:
             return self._error_envelope(
@@ -1635,7 +1639,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             entries = body
         try:
-            id_store = IdentitySettings(self._settings_data_dir(), partner_id)
+            id_store = IdentitySettings(
+                self._settings_data_dir(),
+                partner_id,
+                agents_root=getattr(self.server, "agents_root", None),
+            )
             checked = settings_mod.validate_scope_entries("identity", entries, allow_none=True)
             snap = id_store.update(entries, global_values=self._settings_store().get())
         except ValueError as exc:

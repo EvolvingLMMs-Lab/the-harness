@@ -159,13 +159,77 @@ class TestAgentsDirSSOT(unittest.TestCase):
         self.assertEqual(got["partner"]["display_name"], "林风")
         self.assertIn("冷静细致的代码伙伴", got["partner"]["persona_summary"])
 
+    def test_identity_settings_writes_to_harness_home_and_agent_runtime_reads_it(self) -> None:
+        from harness.settings import IdentitySettings
+        from harness_agent.memory import state
+
+        code, created = _http_json(
+            self.base,
+            self.tok,
+            "POST",
+            "/api/partners",
+            {"partner_id": "partner-kairo", "display_name": "陆明川"},
+        )
+        self.assertEqual(code, 201, created)
+
+        model_id = "a" * 64
+        st, patched = _http_json(
+            self.base,
+            self.tok,
+            "PATCH",
+            "/api/settings/identity/partner-kairo",
+            {"agent.model": model_id},
+        )
+        self.assertEqual(st, 200, patched)
+        self.assertEqual(patched["values"]["agent.model"], model_id)
+        self.assertEqual(patched["own"]["agent.model"], model_id)
+
+        canonical_file = self.home_dir / "agents" / "partner-kairo" / "settings.toml"
+        legacy_file = self.data_dir / "agents" / "partner-kairo" / "settings.toml"
+        self.assertTrue(canonical_file.is_file())
+        self.assertFalse(legacy_file.exists())
+
+        ident = state.Identity("partner-kairo", create=False)
+        self.assertEqual(ident.effective().get("agent.model"), model_id)
+
+        direct = IdentitySettings(self.data_dir, "partner-kairo")
+        self.assertEqual(direct.file.resolve(), canonical_file.resolve())
+        self.assertEqual(direct.get()["values"]["agent.model"], model_id)
+
+    def test_identity_settings_falls_back_to_legacy_data_dir_and_migrates_on_write(self) -> None:
+        legacy_dir = self.data_dir / "agents" / "partner-legacy"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        model_id = "b" * 64
+        (legacy_dir / "settings.toml").write_text(f'[agent]\nmodel = "{model_id}"\n', encoding="utf-8")
+
+        st, got = _http_json(self.base, self.tok, "GET", "/api/settings/identity/partner-legacy")
+        self.assertEqual(st, 200, got)
+        self.assertEqual(got["values"]["agent.model"], model_id)
+        self.assertEqual(got["own"]["agent.model"], model_id)
+
+        st2, patched = _http_json(
+            self.base,
+            self.tok,
+            "PATCH",
+            "/api/settings/identity/partner-legacy",
+            {"agent.reasoning_effort": "medium"},
+        )
+        self.assertEqual(st2, 200, patched)
+        self.assertEqual(patched["own"]["agent.model"], model_id)
+        self.assertEqual(patched["own"]["agent.reasoning_effort"], "medium")
+        self.assertTrue((self.home_dir / "agents" / "partner-legacy" / "settings.toml").is_file())
+
     def test_explicit_isolated_root_does_not_leak_into_harness_home(self) -> None:
+        from harness.settings import IdentitySettings
+
         with tempfile.TemporaryDirectory(prefix="isolated_root_") as iso_tmp:
             iso_root = Path(iso_tmp).resolve()
             iso_host = TaskHost(iso_root)
             iso_srv = HostServer(("127.0.0.1", 0), iso_host)
             try:
                 self.assertEqual(iso_srv.platform.partners.agents_dir().resolve(), (iso_root / "agents").resolve())
+                iso_settings = IdentitySettings(iso_root, "partner-iso")
+                self.assertEqual(iso_settings.agents_root.resolve(), (iso_root / "agents").resolve())
             finally:
                 iso_srv.server_close()
 
