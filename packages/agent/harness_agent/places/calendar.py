@@ -953,6 +953,8 @@ class Calendar:
         self.state.update(morning=today, summarized=now)
         self._save_state()
         self.life.chats.record(MAIN, "summary", text=summary["text"], since=summary["since"])
+        if callable(getattr(self.life, "mirror_proactive_dm", None)):
+            self.life.mirror_proactive_dm(summary["text"], source="morning_summary", chat=MAIN)
         dreams = self.identity.directory / "DREAMS.md"
         old = dreams.read_text(encoding="utf-8") if dreams.exists() else "# Dreams\n\n<!-- What it did and learned, " \
             "day by day, written for people to read. -->\n"

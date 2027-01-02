@@ -334,8 +334,9 @@ def background(server):
         unsub = host_approvals.add_decision_listener(_make_approval_decision_listener(service))
         service._cleanup_callbacks.append(unsub)
     bridge = TalkReplyBridge(server, service)
-    if bridge.start():
-        service.attach_talk_bridge(bridge)
+    service.attach_talk_bridge(bridge)
+    if not bridge.start():
+        service.attach_talk_bridge(None)
     return service
 
 

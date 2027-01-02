@@ -4,7 +4,7 @@ import { esc, tt, when } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
 import { previewQuery, sourceLabel } from './shared_preview_logic.js'
-import { ask, confirm, menu, menuOpen, dialogOpen, copy, copyImage, toast, isImeComposing, dismissWithExit, cancelExit, prefersReducedMotion } from './ui.js'
+import { ask, confirm, dialog, closeDialog, menu, menuOpen, dialogOpen, copy, copyImage, toast, isImeComposing, dismissWithExit, cancelExit, prefersReducedMotion } from './ui.js'
 import { sashHtml } from './sash.js'
 import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
@@ -20,7 +20,7 @@ import {
     formatLastMessagePreview, formatThreadSummary, formatTypingLabel, groupAvatarMembers, canCreateGroup, buildThreadMenuSpec,
     projectServerThread, projectTalkMessages, normalizeTalkAttachment, normalizeTalkReactions,
     groupTalkReactions, talkMentionCandidates, extractMentions, resolveUnreadDivider,
-    formatSystemMessage, collectThreadImages, resolveTaskRefTarget,
+    formatSystemMessage, collectThreadImages, resolveTaskRefTarget, isCommonsThread,
 } from './talk_logic.js'
 
 const btn = (command, glyph, title, keys = '') => `<button type="button" class="tk-icon" data-tk="${command}" data-tip="${esc(title)}"${keys ? ` data-keys="${esc(keys)}"` : ''} aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
@@ -1779,6 +1779,66 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         deliver(t, m)
     }
 
+    async function loadSharedFiles(t) {
+        if (!t?.threadId || !isCommonsThread(t)) return
+        t.sharedFilesLoading = true
+        if (current === t && !drawer.hidden) details()
+        const res = await talkApi.files(t.threadId)
+        t.sharedFilesLoading = false
+        if (res.ok && Array.isArray(res.data?.files)) {
+            t.sharedFiles = res.data.files
+            t.sharedFilesLoaded = true
+        } else if (!t.sharedFilesLoaded) {
+            t.sharedFiles = []
+            t.sharedFilesLoaded = true
+        }
+        if (current === t && !drawer.hidden) details()
+    }
+
+    async function previewCommonsFile(t, filePath) {
+        if (!t?.threadId || !filePath) return
+        const abort = new AbortController()
+        const d = dialog(
+            `<h5>${esc(filePath)}</h5>
+             <div class="tk-shared-view" role="status">${esc(tt('正在加载…', 'Loading…'))}</div>
+             <div class="row"><span class="res">${esc(tt('共享文件', 'Shared file'))}</span>
+               <button type="button" class="btn quiet" data-tk-copy-file hidden>${esc(tt('复制', 'Copy'))}</button>
+               <button type="button" class="btn quiet" data-default data-dismiss>${esc(tt('关闭', 'Close'))}</button>
+             </div>`,
+            { onClose: () => abort.abort(), cls: 'tk-file-dialog' },
+        )
+        d.querySelector('[data-dismiss]').onclick = closeDialog
+        const body = d.querySelector('.tk-shared-view')
+        const copyBtn = d.querySelector('[data-tk-copy-file]')
+        const metaSpan = d.querySelector('.res')
+        const res = await talkApi.files(t.threadId, { path: filePath }, { signal: abort.signal })
+        if (!d.isConnected || abort.signal.aborted) return
+        const file = res.ok ? res.data?.file : null
+        if (!file) {
+            body.textContent = res?.error || tt('无法读取此共享文件', 'Unable to read shared file')
+            return
+        }
+        const author = file.author_name || file.author
+        const sizeLabel = file.size >= 1024 ? `${(file.size / 1024).toFixed(1)} KB` : `${file.size || 0} B`
+        metaSpan.textContent = [author, sizeLabel].filter(Boolean).join(' · ')
+        if (file.content_b64) {
+            const mime = file.mime || 'image/png'
+            body.innerHTML = `<img class="tk-shared-img" src="data:${esc(mime)};base64,${esc(file.content_b64)}" alt="${esc(file.name || filePath)}">`
+            return
+        }
+        const text = String(file.content ?? '')
+        if (file.kind === 'markdown') {
+            body.classList.add('md')
+            body.innerHTML = renderMarkdown(text)
+        } else {
+            body.innerHTML = `<pre class="tk-shared-pre">${esc(text)}</pre>`
+        }
+        if (copyBtn && text) {
+            copyBtn.hidden = false
+            copyBtn.onclick = () => copy(text)
+        }
+    }
+
     function details() {
         const t = current, bot = byId(t.peerId || t.id)
         const go = (command, glyph, name, value = '', attrs = '') =>
@@ -1800,6 +1860,23 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             return `<li><button type="button"${me ? ' disabled' : ` data-person="${esc(p.id)}"`}>${me ? ownerAvatarHtml('tk-owner', name) : tile(row, 28)}<span title="${esc(name)}">${esc(name)}</span></button>
                 ${canExpel ? `<button type="button" class="tk-icon" data-expel="${esc(p.id)}" aria-label="${tt('移出', 'Remove')} ${esc(name)}">${icon('close', 11)}</button>` : ''}</li>`
         }
+        const commonsFilesSection = (() => {
+            if (!isCommonsThread(t)) return ''
+            const items = Array.isArray(t.sharedFiles) ? t.sharedFiles : []
+            const countLabel = t.sharedFilesLoaded ? ` (${items.length})` : ''
+            const header = `<header><span>${esc(tt('共享文件', 'Shared files') + countLabel)}</span></header>`
+            if (t.sharedFilesLoading && !t.sharedFilesLoaded) {
+                return `${header}<p class="tk-shared-empty">${esc(tt('正在加载…', 'Loading…'))}</p>`
+            }
+            if (!items.length) {
+                return `${header}<p class="tk-shared-empty">${esc(tt('暂无共享文件', 'No shared files yet'))}</p>`
+            }
+            const fileRows = items.slice(0, 30).map(f => {
+                const sub = f.author_name || f.author || (f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${f.size || 0} B`)
+                return `<li><button type="button" class="tk-go tk-shared-row" data-commons-file="${esc(f.path)}" title="${esc(f.path)}">${icon('file', 14)}<span>${esc(f.path)}</span><em>${esc(sub)}</em></button></li>`
+            }).join('')
+            return `${header}<ul class="tk-shared-files">${fileRows}</ul>`
+        })()
         const about = t.group ? tt(`${inside.length} 人`, `${inside.length} members`) : (headerStatus(t) || '')
         const parts = [
             `<div class="tk-card">${t.group ? `<span class="tk-pic">${thumb(t)}</span>` : tile(bot || t, 56)}
@@ -1807,6 +1884,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
               ${canManage ? btn('rename', 'edit', tt('重命名', 'Rename')) : ''}</div>
              <div class="tk-keys">${key('history', 'search', tt('搜索', 'Search'))}${key('mute', 'mute', tt('静音', 'Mute'), t.muted)}${key('pin', 'pin', tt('置顶', 'Pin'), t.pinned)}${t.group ? '' : key('workspace', 'folder', tt('工作区', 'Workspace'))}</div>`,
             kinds + (t.group ? '' : go('profile', 'user', tt('档案', 'Profile')) + (canCreateGroup(app) ? go('invite', 'userPlus', tt('发起群聊', 'New group')) : '')),
+            commonsFilesSection,
             t.group ? `<header><span>${tt('成员', 'Members')}</span>${canManage ? btn('invite', 'plus', tt('添加成员', 'Add members')) : ''}</header><ul>${inside.map(member).join('')}</ul>` : '',
             go('clear', 'trash', tt('清空聊天记录', 'Clear history'), '', t.messages.length ? '' : 'disabled')
                 + (t.group ? go('leave-group', 'external', tt('退出群聊', 'Leave group')) : ''),
@@ -1831,6 +1909,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         cancelExit(drawer)
         drawer.hidden = false
         details()
+        if (current && isCommonsThread(current)) loadSharedFiles(current)
         drawer.scrollTop = 0
         drawer.focus({ preventScroll: true })
         watching = new AbortController()
@@ -2075,6 +2154,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const t = current, id = b.closest('[data-message]')?.dataset.message
         if (b.dataset.drop) { t.files.splice(+b.dataset.drop, 1); composeUI(); return }
         if (b.dataset.reaction) { react(t, t.messages.find(m => m.id === id), b.dataset.reaction); return }
+        if (b.dataset.commonsFile) { previewCommonsFile(t, b.dataset.commonsFile); return }
         if (b.dataset.expel) return expel(t, b.dataset.expel)
         if (b.dataset.person) {
             const items = personActions(b.dataset.person)
@@ -2404,6 +2484,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
         if (cap === 'talk' || cap === 'group' || type.startsWith('talk.') || type.startsWith('group.')) {
             const tid = String(evt.target?.id || evt.payload?.thread_id || '')
+            if (type === 'group.updated' && evt.payload?.action === 'files_updated') {
+                if (current && isCommonsThread(current) && (!tid || current.threadId === tid)) {
+                    if (!drawer.hidden) loadSharedFiles(current)
+                    else current.sharedFilesLoaded = false
+                }
+                return
+            }
             const evtMsgId = type === 'talk.message.created'
                 ? String(evt.payload?.msg_id || evt.payload?.id || evt.payload?.message?.msg_id || evt.payload?.message?.id || '')
                 : ''

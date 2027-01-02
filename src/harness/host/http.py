@@ -1203,6 +1203,18 @@ class Handler(BaseHTTPRequestHandler):
         )
         self._json(res)
 
+    def get_talk_thread_files(self, thread_id: str, query: dict):
+        path_arg = str(self._q1(query, "path", "") or "").strip()
+        if path_arg:
+            res = self.server.platform.talk.read_thread_file(self.principal, thread_id, path_arg)
+        else:
+            res = self.server.platform.talk.list_thread_files(
+                self.principal,
+                thread_id,
+                prefix=str(self._q1(query, "prefix", "") or ""),
+            )
+        self._json(res)
+
     def get_talk_search(self, query):
         tid = str(self._q1(query, "thread_id", "") or "").strip()
         if not tid:
@@ -1925,6 +1937,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             tid = unquote(m.group(1))
             return lambda query: self.get_talk_thread_messages(tid, query)
+        m = re.fullmatch(r"/api/talk/threads/([^/]+)/files", path)
+        if m:
+            tid = unquote(m.group(1))
+            return lambda query: self.get_talk_thread_files(tid, query)
         m = re.fullmatch(r"/api/moments/media/([^/]+)", path)
         if m:
             mid = unquote(m.group(1))

@@ -1599,7 +1599,18 @@ class _LifeChatsMixin:
         meta = self.chats.meta(chat)
         origin = meta.get("title") or src.place or chat
         formatted = f"[{origin}] {text[:1200]}"
-        self.chats.record(parent, "reply", text=formatted, from_chat=chat, from_place=src.place, from_scope=src.label)
+        talk_msg_id = None
+        if parent == MAIN and hasattr(self, "mirror_proactive_dm"):
+            talk_msg_id = self.mirror_proactive_dm(formatted, source="note_parent", chat=parent)
+        self.chats.record(
+            parent,
+            "reply",
+            text=formatted,
+            from_chat=chat,
+            from_place=src.place,
+            from_scope=src.label,
+            **({"talk_msg_id": talk_msg_id} if talk_msg_id else {}),
+        )
         return {"posted": True, "parent": parent, "from_scope": src.label}
 
     def _is_chat_active(self, cid: str) -> bool:

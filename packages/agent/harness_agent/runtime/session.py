@@ -4324,7 +4324,8 @@ class Session:
         paths, notes = [], []
         reads_images = getattr(self.chat, "images", True) is not False
         for row in files or ():
-            path = self.directory / "files" / str(row.get("file") or "")
+            raw_path = row.get("path")
+            path = Path(str(raw_path)) if raw_path else (self.directory / "files" / str(row.get("file") or ""))
             mime = str(row.get("type") or row.get("mime") or "")
             if not path.is_file():
                 continue

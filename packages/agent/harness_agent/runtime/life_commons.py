@@ -1671,7 +1671,17 @@ class _LifeCommonsMixin:
                 "time": _format_clock(row.get("time")),
                 **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
             }
-        row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True)
+        talk_msg_id = None
+        if chat == MAIN and hasattr(self, "mirror_proactive_dm"):
+            talk_msg_id = self.mirror_proactive_dm(text, source="send", chat=chat)
+        row = self.chats.record(
+            chat,
+            "reply",
+            text=text,
+            sender=self.identity.name,
+            explicit=True,
+            **({"talk_msg_id": talk_msg_id} if talk_msg_id else {}),
+        )
         try:
             exp_place, exp_trust = self._experience_place_and_trust(chat)
             self.experience.append(

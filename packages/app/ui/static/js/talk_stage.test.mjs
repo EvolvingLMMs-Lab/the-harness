@@ -8,6 +8,7 @@ import {
     extractMentions,
     formatSystemMessage,
     groupTalkReactions,
+    isCommonsThread,
     mentionAtEnd,
     normalizeTalkAttachment,
     projectServerThread,
@@ -214,10 +215,12 @@ describe('A3.2 Talk stage: reactions, mentions, unread divider, system msgs, lig
             assert.equal(talkSrc.includes(forbidden), false, `talk.js must not contain ${forbidden}`)
         }
 
-        // api.js exposes all A3.2 Talk + attachment endpoints
-        for (const ep of ['/api/talk/send', '/api/talk/msg_act', '/api/talk/search', '/api/app/attachments']) {
+        // api.js exposes all A3.2 Talk + attachment + Commons files endpoints
+        for (const ep of ['/api/talk/send', '/api/talk/msg_act', '/api/talk/search', '/api/app/attachments', '/files']) {
             assert.ok(apiSrc.includes(ep), `api.js must wrap ${ep}`)
         }
+        assert.ok(talkSrc.includes('talkApi.files('), 'talk.js must load Commons shared files via talkApi.files')
+        assert.ok(talkSrc.includes('data-commons-file'), 'talk.js must render clickable Commons shared file rows in group drawer')
 
         // CSS compliance: 120px sticker, 268px drawer, sleep bar, zero hex colors
         assert.match(talkCss, /\.tk-sticker\s*\{[^}]*max-width:\s*120px[^}]*max-height:\s*120px/)
@@ -225,5 +228,34 @@ describe('A3.2 Talk stage: reactions, mentions, unread divider, system msgs, lig
         assert.match(talkCss, /\.tk-sleep-bar\s*\{/)
         const hexMatches = talkCss.match(/#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/g) || []
         assert.deepEqual(hexMatches, [])
+    })
+
+    it('isCommonsThread identifies th_commons_* group threads and excludes DMs and normal groups', () => {
+        const lounge = projectServerThread({
+            thread_id: 'th_commons_lounge',
+            thread_type: 'group',
+            title: 'Lounge',
+            members: ['owner', 'xiaoman'],
+            updated_ts: 100,
+        }, { myId: 'owner', tt: zh })
+        assert.equal(lounge.legacyRoomId, 'lounge')
+        assert.equal(isCommonsThread(lounge), true)
+
+        const regularGroup = projectServerThread({
+            thread_id: 'th_grp_abc123',
+            thread_type: 'group',
+            title: 'Project',
+            members: ['owner', 'xiaoman'],
+            updated_ts: 100,
+        }, { myId: 'owner', tt: zh })
+        assert.equal(isCommonsThread(regularGroup), false)
+
+        const dm = projectServerThread({
+            thread_id: 'th_dm_1',
+            thread_type: 'dm',
+            members: ['owner', 'xiaoman'],
+            updated_ts: 100,
+        }, { myId: 'owner', tt: zh })
+        assert.equal(isCommonsThread(dm), false)
     })
 })

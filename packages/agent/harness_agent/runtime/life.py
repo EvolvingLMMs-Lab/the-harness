@@ -1381,9 +1381,66 @@ class Life(
             "tasks": total,
         }
 
+    def _resolve_say_files(self, chat: str, files, *, allow_internal: bool = False) -> list[dict]:
+        """Resolve `files` passed to `say()`. External callers (`allow_internal=False`) may
+        only reference attachment IDs already registered in `chat`; internal host bridges
+        (`allow_internal=True`, e.g. `TalkReplyBridge`) may also pass resolved file paths."""
+        if not files:
+            return []
+        if not allow_internal:
+            return self.chats.attachments(chat, list(files))
+        import mimetypes as _mimetypes
+
+        resolved: list[dict] = []
+        id_batch: list[str] = []
+
+        def _flush_ids() -> None:
+            if id_batch:
+                resolved.extend(self.chats.attachments(chat, list(id_batch)))
+                id_batch.clear()
+
+        for item in files:
+            if isinstance(item, dict) and item.get("path"):
+                _flush_ids()
+                p = Path(str(item["path"]))
+                if p.is_file() and not p.is_symlink():
+                    mime = str(item.get("mime") or item.get("type") or _mimetypes.guess_type(p.name)[0] or "application/octet-stream")
+                    resolved.append({
+                        "id": str(item.get("id") or p.stem),
+                        "name": str(item.get("name") or item.get("filename") or p.name),
+                        "mime": mime,
+                        "type": mime,
+                        "size": int(item.get("size") or p.stat().st_size),
+                        "path": str(p.resolve()),
+                        "url": str(item.get("url") or ""),
+                    })
+                continue
+            if isinstance(item, (str, Path)):
+                raw = str(item).strip()
+                if not raw:
+                    continue
+                p = Path(raw)
+                if p.is_file() and not p.is_symlink():
+                    _flush_ids()
+                    mime = _mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+                    resolved.append({
+                        "id": p.stem,
+                        "name": p.name,
+                        "mime": mime,
+                        "type": mime,
+                        "size": int(p.stat().st_size),
+                        "path": str(p.resolve()),
+                        "url": "",
+                    })
+                else:
+                    id_batch.append(raw)
+        _flush_ids()
+        return resolved
+
     def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None, allow_internal=False):
         """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
-        with `files`: ids of attachments of that chat (chats.attach)."""
+        with `files`: ids of attachments of that chat (chats.attach), or resolved file paths when
+        `allow_internal=True`."""
         from harness_agent.identity import commands as slash_commands
 
         if not isinstance(text, str) or (not text.strip() and not files):
@@ -1391,7 +1448,7 @@ class Life(
         if chat not in self.chats.ids(include_internal=bool(allow_internal)):
             raise ValueError(f"no chat {chat!r}")
         self._purge_queued_reviews_for(chat)
-        attached = self.chats.attachments(chat, list(files)) if files else []
+        attached = self._resolve_say_files(chat, files, allow_internal=bool(allow_internal)) if files else []
         expanded = slash_commands.expand(
             text,
             identity=self.identity,
@@ -2947,9 +3004,34 @@ class Life(
             self._handle_soft_leaf_execution(chat, taken, event, True)
             return True
 
+    def mirror_proactive_dm(self, text: str, *, source: str = "proactive", chat: str = MAIN) -> str | None:
+        """Mirror a proactive partner DM / morning summary / reminder into `platform.talk`
+        (`talk_messages`) via the registered host hook so ordering, unread counts, and SSE work."""
+        body = str(text or "").strip()
+        if not body:
+            return None
+        hook = self.hooks.get("talk_dm_mirror")
+        if not callable(hook):
+            return None
+        try:
+            res = hook(self, body, source=source, chat=chat)
+            return str(res).strip() or None if res else None
+        except Exception:
+            return None
+
     def remind(self, text, *, chat=None, node=None, kind="reminder") -> None:
         """Remind the owner: in the main conversation (the list marks it)."""
-        self.chats.record(MAIN, kind, text=text, **({"in_chat": chat} if chat else {}), **({"node": node} if node else {}))
+        talk_msg_id = None
+        if kind == "reminder" and str(text or "").strip():
+            talk_msg_id = self.mirror_proactive_dm(str(text).strip(), source="reminder", chat=MAIN)
+        self.chats.record(
+            MAIN,
+            kind,
+            text=text,
+            **({"in_chat": chat} if chat else {}),
+            **({"node": node} if node else {}),
+            **({"talk_msg_id": talk_msg_id} if talk_msg_id else {}),
+        )
 
     def _route_waiting(self, chat) -> None:
         if self._is_departed(chat):
@@ -5563,9 +5645,33 @@ class Service:
         self._name_locks: dict[str, threading.RLock] = {}
         self._commons: CommonsSpace | None = None
         self._cleanup_callbacks: list = []
+        self._commons_listeners: list = []
+        self._talk_bridge = None
+
+    def register_commons_listener(self, callback) -> None:
+        """Register an event listener on the host-wide CommonsSpace (attached immediately or lazily)."""
+        if not callable(callback):
+            return
+        with self._lock:
+            if callback not in self._commons_listeners:
+                self._commons_listeners.append(callback)
+            space = self._commons
+        if space is not None:
+            space.add_event_listener(callback)
+
+    def unregister_commons_listener(self, callback) -> None:
+        with self._lock:
+            try:
+                self._commons_listeners.remove(callback)
+            except ValueError:
+                pass
+            space = self._commons
+        if space is not None:
+            space.remove_event_listener(callback)
 
     def get_commons(self) -> CommonsSpace:
         """Lazily start and return the host-wide zero-config local multi-agent Commons space."""
+        created_space = None
         with self._lock:
             if self._commons is None:
                 root = agents_root().parent / "commons"
@@ -5573,12 +5679,36 @@ class Service:
                 plat = getattr(self.server, "platform", None)
                 if plat is not None and hasattr(space.feeds, "attach_platform"):
                     space.feeds.attach_platform(plat, owner_id="commons")
+                for cb in list(self._commons_listeners):
+                    space.add_event_listener(cb)
                 try:
                     space.start()
                 except Exception:
                     pass
                 self._commons = space
-            return self._commons
+                created_space = space
+            space = self._commons
+        if created_space is not None:
+            platform = getattr(self.server, "platform", None)
+            legacy = getattr(platform, "legacy_chats", None)
+            if legacy is not None and hasattr(legacy, "sync_legacy_threads"):
+                try:
+                    legacy.sync_legacy_threads()
+                except Exception:
+                    pass
+        return space
+
+    def _mirror_proactive_dm(self, life_obj, text: str, *, source: str = "proactive", chat: str = MAIN) -> str | None:
+        bridge = self._talk_bridge
+        if bridge is not None and hasattr(bridge, "mirror_proactive_dm"):
+            return bridge.mirror_proactive_dm(
+                life_obj.identity.id,
+                getattr(life_obj.identity, "name", life_obj.identity.id),
+                text,
+                source=source,
+                chat=chat,
+            )
+        return None
 
     def _lock_for(self, name: str) -> threading.RLock:
         with self._lock:
@@ -5708,7 +5838,7 @@ class Service:
                 return {"error": "desktop app package is not installed in this host"}
             return agent_preview(self.server, op=op, identity=identity, chat=chat, **kwargs)
 
-        return Life(identity, connection=connection, model=chat_model,
+        life = Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
@@ -5720,6 +5850,8 @@ class Service:
                     preview_handler=preview_handler,
                     server=self.server,
                     platform=getattr(self.server, "platform", None))
+        life.hooks["talk_dm_mirror"] = self._mirror_proactive_dm
+        return life
 
     def start(self) -> None:
         from harness_agent.memory import sources as sources_mod

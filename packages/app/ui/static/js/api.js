@@ -306,6 +306,11 @@ export const talk = {
             ...(after ? { after } : {}),
             limit,
         }, opts),
+    files: (thread_id, { path = '', prefix = '' } = {}, opts = {}) =>
+        get(`/api/talk/threads/${encodeURIComponent(thread_id)}/files`, {
+            ...(path ? { path } : {}),
+            ...(prefix ? { prefix } : {}),
+        }, opts),
     dm: (peer_id, opts = {}) => post('/api/talk/dm', { peer_id }, opts),
     createGroup: (title, members = [], opts = {}) => post('/api/talk/create_group', { title, members }, opts),
     threadAct: (thread_id, action, extra = {}, opts = {}) => post('/api/talk/thread_act', { thread_id, action, ...extra }, opts),
