@@ -502,8 +502,11 @@ export function mountNewPartner(app, d, {
         if (app.shell?.page === 'messages' && createdId) {
             await app.reloadIdentities?.()
             app.shell.openDirect(createdId)
-        } else if (createdId && app.switchIdentity) await app.switchIdentity(createdId)
-        else await app.reloadIdentities?.()
+        } else if (app.shell?.page === 'customize' && createdId && app.switchIdentity) {
+            await app.switchIdentity(createdId, { destination: () => 'customize', tab: app.shell.tab || 'appearance' })
+        } else if (createdId && app.switchIdentity) {
+            await app.switchIdentity(createdId)
+        } else await app.reloadIdentities?.()
     }
     const makeKey = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()

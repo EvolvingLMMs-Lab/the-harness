@@ -225,7 +225,7 @@ async function connect({ kind = null, account = null, from = null, who = null, r
     if (!k) {
         if (!availKinds.length) return
         const d = dialog(`${steps(['kind', 'policies'].map((s) => tt(STEP[s][0], STEP[s][1])).concat('…'), 0)}<h5>${tt('选择渠道', 'Select channel')}</h5>
-<div role="radiogroup" aria-label="${tt('渠道', 'Channel')}">${availKinds.map((x, i) => `<button type="button" class="opt${i === 0 ? ' on' : ''}" role="radio" aria-checked="${i === 0}"${i === 0 ? ' autofocus' : ''} data-kind="${esc(x.kind)}"><b>${esc(words(x.name) || x.kind)}</b><small>${esc(words(x.about))} · ${tt('来自扩展包', 'from the package')} ${esc(x.package)}</small></button>`).join('')}</div>` + foot(tt('下一步', 'Next')))
+<div class="picks ch-picks" role="radiogroup" aria-label="${tt('渠道', 'Channel')}">${availKinds.map((x, i) => `<button type="button" class="opt${i === 0 ? ' on' : ''}" role="radio" aria-checked="${i === 0}"${i === 0 ? ' autofocus' : ''} data-kind="${esc(x.kind)}"><b>${esc(words(x.name) || x.kind)}</b><small>${esc(words(x.about))} · ${tt('来自扩展包', 'from the package')} ${esc(x.package)}</small></button>`).join('')}</div>` + foot(tt('下一步', 'Next')))
         let chosen = availKinds[0].kind
         radios(d.querySelector('[role="radiogroup"]'), (b) => { chosen = b.dataset.kind }, { enter: true })
         $$('[data-kind]', d).forEach((b) => { b.ondblclick = () => connect({ kind: b.dataset.kind, who: partnerId, reqCtx: boundCtx }) })
