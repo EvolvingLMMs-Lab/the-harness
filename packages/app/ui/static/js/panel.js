@@ -269,7 +269,7 @@ async function refreshWorkspaceStats(app, { force = false } = {}) {
 
 export function open(app, id = 'home') {
     if (id === 'terminal') {
-        openTerminal(app)
+        openTerminal(app, { mode: 'shell', dismissSidePanel: true })
         return
     }
     const key = panelKey(app)
@@ -414,7 +414,14 @@ export function overviewMenu(app, anchor) {
 // ── Bottom Full-Width Resizable Terminal Drawer ──
 let pendingSshAuth = null
 
-export function openTerminal(app) {
+export function openTerminal(app, { mode = null, dismissSidePanel = false } = {}) {
+    if (sidePanelOpen && (!isWideViewport() || (dismissSidePanel && activeKind(app) === 'home'))) {
+        closePanel(app)
+    }
+    if (mode) {
+        const s = terms.get(panelKey(app))
+        if (s) s.mode = mode
+    }
     terminalOpen = true
     syncTerminal(app)
 }
@@ -450,6 +457,11 @@ export async function syncTerminal(app) {
     drawer.classList.toggle('open', terminalOpen)
     drawer.classList.toggle('maximized', terminalOpen && terminalMaximized)
     if (center) center.classList.toggle('has-term', terminalOpen)
+    const maxBtn = drawer.querySelector('[data-tact="max"]')
+    if (maxBtn) {
+        maxBtn.innerHTML = icon(terminalMaximized ? 'minimize' : 'maximize')
+        maxBtn.dataset.tip = terminalMaximized ? tt('还原终端高度', 'Restore terminal height') : tt('最大化终端', 'Maximize terminal')
+    }
     if (!terminalOpen) {
         detachLiveTerminal(drawer)
         pauseOtherTermStreams(null)
@@ -1135,13 +1147,46 @@ function b64ToText(b64) {
 function termTheme() {
     const cs = getComputedStyle(document.documentElement)
     const v = (name, fb) => (cs.getPropertyValue(name) || '').trim() || fb
-    const bg = v('--ar-bg', '#0e1726'), fg = v('--ar-fg', '#e6edf3'), acc = v('--ar-accent', '#4da6ff')
+    const isLight = document.documentElement.dataset.theme === 'light'
+    const bg = v('--ar-bg', isLight ? '#f4f7f9' : '#0e1726')
+    const fg = v('--ar-fg', isLight ? '#16202a' : '#e6edf3')
+    const acc = v('--ar-accent', isLight ? '#0f6a77' : '#4da6ff')
+    const red = v('--ar-outcome-failed', isLight ? '#c4314b' : '#ff5c7a')
+    const green = v('--ar-outcome-done', isLight ? '#127a4d' : '#3ddc97')
+    const yellow = isLight ? '#9a5b00' : v('--ar-outcome-refused', '#f5b14c')
+    const magenta = isLight ? '#7c3aed' : v('--ar-outcome-unknown', '#b79cff')
+    const cyan = isLight ? '#0d7490' : v('--ar-chart-1', '#25a5b6')
     return {
-        background: bg, foreground: fg, cursor: acc, cursorAccent: bg,
-        selectionBackground: v('--ar-raise', '#1f3652'),
-        black: '#1f2937', red: v('--ar-outcome-failed', '#ff5c7a'), green: v('--ar-outcome-done', '#3ddc97'),
-        yellow: v('--ar-outcome-refused', '#f5b14c'), blue: acc, magenta: v('--ar-outcome-unknown', '#b79cff'),
-        cyan: v('--ar-chart-1', '#25a5b6'), white: fg,
+        background: bg,
+        foreground: fg,
+        cursor: acc,
+        cursorAccent: bg,
+        selectionBackground: v('--ar-raise', isLight ? '#dbe5ec' : '#1f3652'),
+        black: isLight ? '#1f2937' : '#2b3445',
+        red,
+        green,
+        yellow,
+        blue: acc,
+        magenta,
+        cyan,
+        white: isLight ? '#4b5563' : fg,
+        brightBlack: isLight ? '#64748b' : '#7b8798',
+        brightRed: isLight ? '#b91c1c' : '#ff7b93',
+        brightGreen: isLight ? '#0f6b43' : '#63e6ad',
+        brightYellow: isLight ? '#854d0e' : '#ffd166',
+        brightBlue: isLight ? '#0c5c68' : '#7cc0ff',
+        brightMagenta: isLight ? '#6d28d9' : '#c8b6ff',
+        brightCyan: isLight ? '#0e7490' : '#56d1e3',
+        brightWhite: fg,
+    }
+}
+
+export function syncTerminalTheme() {
+    const next = termTheme()
+    for (const s of terms.values()) {
+        if (s && s.term && s.term.options) {
+            s.term.options.theme = next
+        }
     }
 }
 
@@ -1184,6 +1229,9 @@ async function renderTerminal(app, container) {
         <div class="term-host" data-host></div>
         <div class="term-log" data-log hidden></div>`
         s.host = s.wrap.querySelector('[data-host]')
+        s.host.addEventListener('pointerdown', () => {
+            if (s.term && s.mode === 'shell') s.term.focus()
+        })
         s.wrap.addEventListener('click', async (e) => {
             const mb = e.target.closest('[data-tmode]')
             if (mb) {
@@ -1525,7 +1573,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
         files: isFull ? tt('打开文件', 'Open File') : tt('文件', 'Files'),
         terminal: tt('终端', 'Terminal'),
         browser: tt('浏览器', 'Browser'),
-        plugins: tt('插件', 'Plugins'),
+        plugins: tt('MCP 服务', 'MCP'),
     }[t.id] || t.label || t.id)
     const unavailableReason = (t) => (t.id === 'changes'
         ? tt('需要本地 Git 工作区', 'Requires a local Git workspace')
@@ -1537,11 +1585,12 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
                 return `<button type="button" class="ov-tool is-unavailable" disabled aria-disabled="true" data-tip="${esc(unavailableReason(t))}">`
                     + `${icon(t.id, 14)}<span>${esc(toolLabel(t))}</span></button>`
             }
-            const act = t.id === 'plugins' ? 'settings' : t.id === 'terminal' ? 'terminal-toggle' : 'tool'
-            const arg = t.id === 'plugins' ? 'mcp' : t.id === 'terminal' ? '' : t.id
+            const act = t.id === 'plugins' ? 'settings' : 'tool'
+            const arg = t.id === 'plugins' ? 'mcp' : t.id
             const badge = t.badge > 0 ? `<span class="ov-badge">${t.badge}</span>` : ''
             const chev = t.id === 'plugins' ? icon('right', 12) : ''
-            return `<button type="button" class="ov-tool" data-act="${act}"${arg ? ` data-arg="${esc(arg)}"` : ''}>`
+            const tip = t.id === 'plugins' ? ` data-tip="${esc(tt('前往设置 · MCP 服务', 'Open Settings · MCP'))}"` : ''
+            return `<button type="button" class="ov-tool" data-act="${act}"${arg ? ` data-arg="${esc(arg)}"` : ''}${tip}>`
                 + `${icon(t.id, 14)}<span>${esc(toolLabel(t))}</span>${badge}${chev}</button>`
         }).join('')
         + `</div>`
@@ -1592,7 +1641,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
                     + `<button type="button" class="ov-prev-main" data-prev-open="${esc(p.url || '')}" title="${esc(p.url || '')}">`
                     + `<span class="ov-dot ${alive ? 'done' : 'cancelled'}"></span>`
                     + `<span class="ov-txt">${esc(p.title || p.url || p.id)}</span>${portTag}</button>`
-                    + `<button type="button" class="ov-prev-stop" data-prev-stop="${esc(p.id)}" aria-label="${esc(stopTip)}" title="${esc(stopTip)}">${icon('close', 12)}</button>`
+                    + `<button type="button" class="ov-prev-stop" data-prev-stop="${esc(p.id)}" aria-label="${esc(stopTip)}" data-tip="${esc(stopTip)}">${icon('close', 12)}</button>`
                     + `</div>`
             }).join('')
             + `</div></details>`

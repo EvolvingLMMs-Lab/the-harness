@@ -9,7 +9,7 @@ import re
 import secrets
 import threading
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem, authority as safety
 from harness_agent.memory.state import save
@@ -22,7 +22,7 @@ from harness_agent.memory.task_board import (
 )
 from harness_agent.places import places as places_module
 from harness_agent.places.calendar import iso as calendar_iso
-from harness_agent.places.chats import MAIN, MAINTENANCE
+from harness_agent.places.chats import MAIN, MAINTENANCE, outcome_fields
 from harness_agent.places.commons import slugify_room
 from harness_agent.runtime.scope import can_read_scope, nesting_depth, parent_scope_chat
 from harness_agent.runtime.session import is_self_update_restart_event
@@ -1599,7 +1599,18 @@ class _LifeChatsMixin:
         meta = self.chats.meta(chat)
         origin = meta.get("title") or src.place or chat
         formatted = f"[{origin}] {text[:1200]}"
-        self.chats.record(parent, "reply", text=formatted, from_chat=chat, from_place=src.place, from_scope=src.label)
+        talk_msg_id = None
+        if parent == MAIN and hasattr(self, "mirror_proactive_dm"):
+            talk_msg_id = self.mirror_proactive_dm(formatted, source="note_parent", chat=parent)
+        self.chats.record(
+            parent,
+            "reply",
+            text=formatted,
+            from_chat=chat,
+            from_place=src.place,
+            from_scope=src.label,
+            **({"talk_msg_id": talk_msg_id} if talk_msg_id else {}),
+        )
         return {"posted": True, "parent": parent, "from_scope": src.label}
 
     def _is_chat_active(self, cid: str) -> bool:
@@ -2837,8 +2848,98 @@ class _LifeChatsMixin:
             raise ValueError(f"{verb}: file exceeds maximum size of {max_bytes} bytes")
         return resolved
 
+    def _platform_tasks_service(self):
+        plat = getattr(self, "platform", None)
+        if plat is None:
+            return None
+        return getattr(plat, "tasks", None)
+
+    def _platform_principal(self):
+        from harness.sdk import DEFAULT_PARTICIPANT_PERMISSIONS, Principal
+
+        pid = str(getattr(self.identity, "id", "") or "agent").strip() or "agent"
+        display_name = str(getattr(self.identity, "name", "") or pid).strip() or pid
+        plat = getattr(self, "platform", None)
+        auth = getattr(plat, "auth", None) if plat is not None else None
+        if auth is not None:
+            try:
+                row = auth.get_participant(pid)
+                if row is not None and isinstance(row.get("permissions"), (list, tuple, set, frozenset)):
+                    return Principal(
+                        participant_id=pid,
+                        display_name=str(row.get("display_name") or display_name),
+                        permissions=frozenset(row["permissions"]),
+                        token_id="agent-runtime",
+                    )
+            except Exception:
+                pass
+        return Principal(
+            participant_id=pid,
+            display_name=display_name,
+            permissions=frozenset(DEFAULT_PARTICIPANT_PERMISSIONS),
+            token_id="agent-runtime",
+        )
+
+    @staticmethod
+    def _map_state_to_board_status(raw_status: Any = None, raw_state: Any = None) -> str | None:
+        if raw_status is not None and str(raw_status).strip():
+            return str(raw_status).strip().lower()
+        if raw_state is not None and str(raw_state).strip():
+            st = str(raw_state).strip().lower()
+            return {
+                "queued": "open",
+                "open": "open",
+                "running": "claimed",
+                "blocked": "claimed",
+                "claimed": "claimed",
+                "completed": "completed",
+                "cancelled": "cancelled",
+                "failed": "cancelled",
+            }.get(st, st)
+        return None
+
+    def _build_platform_task_patch(self, req: dict) -> dict:
+        patch: dict = {}
+        mapped_status = self._map_state_to_board_status(req.get("status"), req.get("state"))
+        if mapped_status is not None:
+            patch["status"] = mapped_status
+        if req.get("title") is not None:
+            patch["title"] = req["title"]
+        elif req.get("task_name") is not None:
+            patch["title"] = req["task_name"]
+        if req.get("description") is not None:
+            patch["description"] = req["description"]
+        elif req.get("outline") is not None:
+            patch["description"] = req["outline"]
+        if "assignee_id" in req:
+            patch["assignee_id"] = req.get("assignee_id")
+        if "target_ref" in req:
+            patch["target_ref"] = req.get("target_ref")
+        if "condition" in req:
+            patch["condition"] = req.get("condition")
+        if "prerequisites" in req:
+            patch["prerequisites"] = req.get("prerequisites")
+        if "reward_spec" in req:
+            patch["reward_spec"] = req.get("reward_spec")
+        if "result" in req:
+            patch["result"] = req.get("result")
+        elif req.get("result_summary") is not None:
+            patch["result"] = {"summary": str(req.get("result_summary") or "")}
+        if isinstance(req.get("metadata"), dict):
+            patch["metadata"] = dict(req["metadata"])
+        meta_patch: dict = {}
+        if req.get("last_progress") is not None:
+            meta_patch["last_progress"] = str(req.get("last_progress") or "")
+        if req.get("exit_code") is not None:
+            meta_patch["exit_code"] = req.get("exit_code")
+        if meta_patch:
+            patch["metadata_patch"] = meta_patch
+        return patch
+
     def task_board_action(self, chat: str, request: dict | None) -> dict:
-        """Manage the identity's unified Live Task Board (`tasks.json`) & Outbox with L4 gating."""
+        """Manage the identity's unified Live Task Board (`tasks.json` + mounted `platform.tasks`) & Outbox with L4 gating."""
+        from harness.sdk import ConflictError, NotFoundError, PermissionDeniedError
+
         req = dict(request) if isinstance(request, dict) else {}
         op = str(req.get("op") or "list").strip().lower()
         denied_maint = self._deny_if_maintenance(chat, "task", op=op)
@@ -2850,12 +2951,45 @@ class _LifeChatsMixin:
         )
         _, trust = self._experience_place_and_trust(chat)
         room = self._commons_room_of(chat)
+        ptasks = self._platform_tasks_service()
+
         if op == "list":
             tasks = self.task_board.project(
                 trust="private_owner" if is_verified_private else trust,
                 room=room,
             )
+            status_filter = str(req.get("status") or "").strip().lower()
+            assignee_filter = str(req.get("assignee_id") or "").strip()
+            creator_filter = str(req.get("creator_id") or "").strip()
+            if status_filter:
+                tasks = [
+                    t for t in tasks
+                    if str(t.get("status") or t.get("state") or "").strip().lower() == status_filter
+                ]
+            if assignee_filter:
+                tasks = [t for t in tasks if str(t.get("assignee_id") or "").strip() == assignee_filter]
+            if creator_filter:
+                tasks = [t for t in tasks if str(t.get("creator_id") or "").strip() == creator_filter]
             return {"ok": True, "tasks": tasks}
+
+        if op == "get":
+            tid = str(req.get("task_id") or "").strip()
+            if not tid:
+                return {"error": "task_id is required for get"}
+            local_items = self.task_board.project(
+                trust="private_owner" if is_verified_private else trust,
+                room=room,
+            )
+            found = next((t for t in local_items if str(t.get("task_id") or "") == tid), None)
+            if found is not None:
+                return {"ok": True, "task": found}
+            if ptasks is not None and is_verified_private:
+                try:
+                    return ptasks.get_task(self._platform_principal(), tid)
+                except (NotFoundError, PermissionDeniedError, ValueError) as exc:
+                    return {"error": str(exc)}
+            return {"error": f"task not found: {tid!r}"}
+
         if not is_verified_private:
             denied = self._deny_if_worker(chat, "task")
             if denied is not None:
@@ -2863,6 +2997,41 @@ class _LifeChatsMixin:
             return {"error": "task board mutations are denied outside authorized private owner contexts"}
         if op == "outbox":
             return {"ok": True, "steps": self.task_board.outbox.list_steps(req.get("task_id"))}
+        if op == "claim":
+            tid = str(req.get("task_id") or "").strip()
+            if not tid:
+                return {"error": "task_id is required for claim"}
+            if ptasks is None:
+                return {"error": "platform tasks board is not mounted"}
+            try:
+                return ptasks.claim(self._platform_principal(), tid)
+            except ConflictError as exc:
+                return {"ok": False, "error": str(exc), "conflict": True}
+            except (NotFoundError, PermissionDeniedError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
+        if op == "create":
+            if ptasks is not None:
+                create_body = {
+                    "title": req.get("title") if req.get("title") is not None else req.get("task_name"),
+                    "description": req.get("description") if req.get("description") is not None else req.get("outline", ""),
+                    "assignee_id": req.get("assignee_id"),
+                    "target_ref": req.get("target_ref"),
+                    "condition": req.get("condition"),
+                    "prerequisites": req.get("prerequisites"),
+                    "reward_spec": req.get("reward_spec"),
+                    "metadata": req.get("metadata") if isinstance(req.get("metadata"), dict) else {},
+                }
+                try:
+                    return ptasks.create(self._platform_principal(), create_body)
+                except (PermissionDeniedError, ValueError) as exc:
+                    return {"ok": False, "error": str(exc)}
+            # Fallback to local task_board when platform is unmounted.
+            req = {
+                **req,
+                "task_name": req.get("task_name") if req.get("task_name") is not None else req.get("title"),
+                "outline": req.get("outline") if req.get("outline") is not None else req.get("description"),
+            }
+            op = "upsert"
         if op == "revoke":
             tid = str(req.get("task_id") or "").strip()
             if not tid:
@@ -2916,20 +3085,42 @@ class _LifeChatsMixin:
                 return err.to_dict()
             except ValueError as exc:
                 return {"error": str(exc)}
+            if not removed and ptasks is not None:
+                try:
+                    res = ptasks.delete(self._platform_principal(), tid)
+                    return {"ok": True, "removed": True, "task_id": tid, **res}
+                except NotFoundError:
+                    return {"ok": True, "removed": False, "task_id": tid}
+                except (PermissionDeniedError, ValueError) as exc:
+                    return {"error": str(exc)}
             return {"ok": True, "removed": removed, "task_id": tid}
         if op == "update":
             tid = str(req.get("task_id") or "").strip()
             if not tid:
                 return {"error": "task_id is required for update"}
             if self.task_board.get(tid) is None:
+                if ptasks is not None and ptasks.get_raw(tid) is not None:
+                    patch = self._build_platform_task_patch(req)
+                    try:
+                        return ptasks.update(self._platform_principal(), tid, patch)
+                    except (NotFoundError, PermissionDeniedError, ConflictError, ValueError) as exc:
+                        return {"ok": False, "error": str(exc)}
                 return {"error": f"task not found: {tid!r}"}
         elif op not in ("upsert", "add"):
             return {
                 "error": (
-                    f"unknown task op {op!r}; expected list, upsert, update, "
+                    f"unknown task op {op!r}; expected list, get, claim, create, upsert, update, "
                     "revoke, bump_auth, remove, resolve_unverified, or outbox"
                 )
             }
+        if op in ("upsert", "add"):
+            tid_opt = str(req.get("task_id") or "").strip()
+            if tid_opt and self.task_board.get(tid_opt) is None and ptasks is not None and ptasks.get_raw(tid_opt) is not None:
+                patch = self._build_platform_task_patch(req)
+                try:
+                    return ptasks.update(self._platform_principal(), tid_opt, patch)
+                except (NotFoundError, PermissionDeniedError, ConflictError, ValueError) as exc:
+                    return {"ok": False, "error": str(exc)}
         if "auth_rev" in req and req.get("auth_rev") is not None:
             return {"error": "auth_rev cannot be set directly; use op='revoke' or op='bump_auth'"}
         meta = self.chats.meta(chat)
@@ -3460,14 +3651,20 @@ class _LifeChatsMixin:
                 return {"error": "only your owner may change or remove an owner-created calendar entry"}
             try:
                 if op == "remove":
-                    return {"removed": self.calendar.remove(entry_id, by="owner" if level == "owner" else "agent")}
+                    removed = self.calendar.remove(entry_id, by="owner" if level == "owner" else "agent")
+                    if hasattr(self, "_rearm_loop"):
+                        self._rearm_loop()
+                    return {"removed": removed}
                 changes = {k: request[k] for k in ("title", "at", "until", "kind", "repeat", "note", "outcome", "place") if k in request}
                 if "place" in changes and changes["place"]:
                     changes["place"] = self._resolve_place_id(changes["place"])
                 job = self.current.get(chat)
                 due_at = job.calendar_due.get(entry_id) if job and job.kind == "wake" else None
-                return {"updated": self.calendar.update(entry_id, by="owner" if level == "owner" else "agent",
-                                                        due_at=due_at, **changes)}
+                updated = self.calendar.update(entry_id, by="owner" if level == "owner" else "agent",
+                                               due_at=due_at, **changes)
+                if hasattr(self, "_rearm_loop"):
+                    self._rearm_loop()
+                return {"updated": updated}
             except (ValueError, TypeError, Problem) as error:
                 return {"error": str(error)}
         mine = bool(request.get("mine")) or level != "owner"
@@ -3479,6 +3676,8 @@ class _LifeChatsMixin:
                                     place=req_place, note=request.get("note") or "")
         except (ValueError, TypeError) as error:
             return {"error": str(error)}
+        if hasattr(self, "_rearm_loop"):
+            self._rearm_loop()
         self._record_turn_followup_scheduled(chat)
         return {"added": row}
 
@@ -4223,3 +4422,187 @@ class _LifeChatsMixin:
                 change_scope="identity",
             )
         return f"Effort set to {checked_eff}."
+
+    def approve_send(self, chat, request) -> tuple:
+        """A command that sends (a push): the safety layer's rule for sending, then the owner."""
+        from harness.sdk import approval as approval_ssot
+
+        place = self.places.get(self.chats.meta(chat).get("place"))
+        verdict, reason = self.check(chat, "task", place=place, effect="send")
+        if verdict == "refuse":
+            return "refused", reason
+        if verdict == "allow":
+            return "approved", "full access"
+        presented = approval_ssot.present({
+            "kind": "send",
+            "command": request.get("send"),
+            "description": str(request.get("goal") or "")[:200],
+        })
+        return self.approvals.ask(
+            chat,
+            presented["what"],
+            verb="send",
+            place=getattr(place, "id", None),
+            effect="send",
+            title=presented["title"],
+            target=presented["target"],
+            effect_label=presented["effect_label"],
+            detail=presented.get("detail"),
+            policy_reason=reason,
+        )
+
+    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None, target_chat=None):
+        """A reply goes back where it was asked: the place's chat (a reply to the message that
+        woke it), or the owner's channel chat."""
+        if not answer:
+            return
+        meta = self.chats.meta(chat)
+        if chat == MAIN and channel and (reply_to or chat in self.reply_to):
+            place, message = reply_to if reply_to else self.reply_to.pop(chat)
+            found = self.places.get(place)
+            names = (self.channel_kinds.get(place) or {}).get("messages") or {}
+            if found is not None and hasattr(found, "act"):
+                if message and names.get("reply"):
+                    verb, obj, label = names["reply"], message, "reply"
+                elif target_chat and names.get("send"):
+                    verb, obj, label = names["send"], target_chat, "send"
+                else:
+                    verb, obj, label = None, None, None
+                if verb:
+                    outcome = found.act(verb, {"text": answer}, obj)
+                    self.chats.record(chat, "outcome", verb=label, channel=channel, **outcome_fields(outcome))
+            return
+        if meta.get("kind") == "place":
+            found = self.places.get(meta.get("place"))
+            # How a reply is said there is what the place's channel declares; a place that
+            # declares none keeps the reply in its record.
+            names = (self.channel_kinds.get(meta.get("place")) or {}).get("messages") or {}
+            if found is None or not hasattr(found, "act") or not (names.get("reply") or names.get("send")):
+                return
+            message = next((e["data"].get("message") for e in reversed(list(events))
+                            if (e.get("data") or {}).get("message") and e.get("addressed")), None)
+            if message is None:
+                message = next((e["data"].get("message") for e in reversed(list(events))
+                                if (e.get("data") or {}).get("message")), None)
+            verb, obj = (names["reply"], message) if message and names.get("reply") else (names.get("send"),
+                                                                                              meta.get("thing"))
+            if not verb:
+                return
+            self.chats.record(chat, "action", verb=verb, object=obj, args={"text": answer})
+            outcome = self.act(chat, verb, obj, {"text": answer})
+            self.chats.record(chat, "outcome", verb=verb, **outcome_fields(outcome))
+
+    @staticmethod
+    def _is_readonly_quiet_action(row: dict, *, ended_silently: bool = False) -> bool:
+        """True when an `action` record is purely read-only inspection or passive status
+        (or a silent shell/python execution whose side effects are judged objectively by
+        `_workspace_snapshot`), so checking around during an idle wake and ending silently
+        does not fabricate action-ledger rows or block `_idle_settled` (H3 / 6a / 6b)."""
+        verb = str(row.get("verb") or "").strip().lower()
+        always_quiet = {
+            "end_turn_silent", "state", "recall", "history", "set_presence",
+            "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+            "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
+            "search_web", "stat", "ls", "cat", "head", "tail",
+            "browser__read", "browser__look", "browser__elements",
+        }
+        if ended_silently:
+            always_quiet.update({"python", "shell", "run", "bash", "run_command", "exec", "terminal"})
+        if verb in always_quiet:
+            return True
+        args = row.get("args") if isinstance(row.get("args"), dict) else {}
+        op = str(args.get("op") or "").strip().lower()
+        if verb == "calendar":
+            return op == "list"
+        if verb == "commons":
+            return op in ("read", "rooms", "files", "read_file", "feeds", "feed_items", "feed_article")
+        if verb == "feeds":
+            return op in ("read", "list", "read_article")
+        if verb == "showcase":
+            return op in ("list", "read")
+        if verb == "app_update":
+            return op in ("", "status")
+        if verb == "contribute":
+            return op in ("", "status", "search_issues")
+        if verb == "norm":
+            return op == "list"
+        if verb == "chat":
+            return op in ("list", "read")
+        if verb == "task":
+            return op in ("list", "get")
+        if verb == "inspect_evidence":
+            return True
+        return False
+
+    @staticmethod
+    def _is_readonly_quiet_task_step(row: dict, *, ended_silently: bool = False) -> bool:
+        """True when a `task_step(kind='skill')` record is purely read-only inspection (e.g.
+        `read`, `read_file`, `grep`, `list_dir`, `search`) or a silent shell/python execution
+        whose workspace side effects are judged objectively by `_workspace_snapshot` (6a/6b/H3)."""
+        skill = str(row.get("skill") or "").strip().lower()
+        if not skill:
+            return False
+        if row.get("ok") is False or str(row.get("status") or "").strip().lower() in ("error", "failed", "refused"):
+            return False
+        readonly_skills = {
+            "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+            "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
+            "search_web", "stat", "ls", "cat", "head", "tail",
+            "end_turn_silent", "state", "recall", "history", "set_presence", "inspect_evidence",
+            "life__state", "life__recall", "life__history", "life__set_presence", "life__inspect_evidence",
+            "browser__read", "browser__look", "browser__elements",
+        }
+        if skill in readonly_skills:
+            return True
+        if ended_silently and skill in ("run", "run_command", "shell", "bash", "exec", "terminal", "python", "cell"):
+            return True
+        return False
+
+    @staticmethod
+    def _is_nothing_answer(taken) -> bool:
+        """True when a Behavior Tree `_route()` decision absorbed an event with `nothing`."""
+        return bool(
+            isinstance(taken, dict)
+            and isinstance(taken.get("answer"), dict)
+            and "nothing" in taken["answer"]
+        )
+
+    @staticmethod
+    def _is_host_bridge_task_step_skill(skill: str) -> bool:
+        """True when a `task_step(kind='skill')` name refers to Harness's own host-bridge
+        MCP tool (`harness-host`, `end_turn_silent`, or bare `life__*`/`browser__*` with no
+        external MCP server). Host-bridge calls are judged via their structured `action` rows."""
+        text = str(skill or "").strip()
+        if not text:
+            return False
+        from harness.sdk import approval as approval_ssot
+
+        if approval_ssot.is_host_bridge_tool(text):
+            return True
+        return (
+            approval_ssot.explicit_mcp_server(text) is None
+            and text.lower().startswith(("life__", "browser__"))
+        )
+
+    @classmethod
+    def _is_non_bridge_substantive_task_step(cls, row: dict, *, ended_silently: bool = False) -> bool:
+        """True when a `task_step(kind='skill')` represents substantive non-host-bridge work."""
+        if not isinstance(row, dict) or row.get("event") != "task_step" or row.get("kind") != "skill":
+            return False
+        if cls._is_host_bridge_task_step_skill(str(row.get("skill") or "")):
+            return False
+        return not cls._is_readonly_quiet_task_step(row, ended_silently=ended_silently)
+
+    @classmethod
+    def _is_substantive_dialogue_turn(cls, user_text: str, answer_text: str, turn_rows: list[dict]) -> bool:
+        """True when a dialogue turn involved real tool/state work or substantive conversation
+        (excludes tiny 1-word acks like 'ok' / 'thanks' / '好' with zero tool work)."""
+        for r in turn_rows:
+            ev = r.get("event")
+            if ev in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase"):
+                return True
+            if ev == "task_step" and r.get("kind") in ("skill", "cell"):
+                return True
+            if ev == "action" and not cls._is_readonly_quiet_action(r):
+                return True
+        return len(str(user_text or "").strip()) >= 20 or len(str(answer_text or "").strip()) >= 60

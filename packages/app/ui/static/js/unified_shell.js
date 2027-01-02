@@ -1,8 +1,11 @@
 import { tt, language, sectionName } from './i18n.js'
-import { menu, ic } from './ui.js'
+import { menu, ic, toast } from './ui.js'
 import { icon } from './icons.js'
 import { sashHtml } from './sash.js'
-import { keysOf } from './keys.js'
+import { drop, keysOf } from './keys.js'
+import { prefs } from './prefs.js'
+import { capture, connect, resolveCaptureTarget } from './capture.js'
+import * as composer from './composer.js'
 import { mountPicker, closeAgentPicker } from './agent_picker.js'
 import { mountTalk } from './talk.js'
 import { mountMoments } from './moments.js'
@@ -37,20 +40,37 @@ export function mountUnifiedShell(app, first = 'messages') {
     const stage = customize.querySelector('.cust-stage')
     const tree = body.querySelector('.pg-custom')
     stage.append(tree)
-    let tab = 'appearance', navigation = 0, switching = false
+    let tab = 'appearance', navigation = 0, switching = false, activeTabHandle = null, mountedKey = null, mountedPanel = null
     root.dataset.unifiedPage = first
     const current = () => root.dataset.unifiedPage
-    function show(next, sub = tab) {
-        closeAgentPicker()
-        rail.close()
-        root.dataset.unifiedPage = next
+    function disposeActiveTab() {
+        activeTabHandle?.dispose?.()
+        activeTabHandle = null
+        mountedKey = null
+        mountedPanel = null
+    }
+    function syncRailActive(page = current()) {
         for (const button of root.querySelectorAll('[data-rail-page]')) {
-            const selected = button.dataset.railPage === next
+            const selected = button.dataset.railPage === page
             button.classList.toggle('active', selected)
             if (selected) button.setAttribute('aria-current', 'page')
             else button.removeAttribute('aria-current')
         }
+    }
+    const railObserver = typeof MutationObserver === 'function'
+        ? new MutationObserver(() => syncRailActive(current()))
+        : null
+    railObserver?.observe?.(root, { attributes: true, attributeFilter: ['data-unified-page'] })
+
+    function show(next, sub = tab) {
+        closeAgentPicker()
+        rail.close()
+        root.dataset.unifiedPage = next
+        syncRailActive(next)
         if (next === 'customize') {
+            if (sub !== 'appearance' && sub !== 'modules' && activeTabHandle) {
+                disposeActiveTab()
+            }
             tab = sub
             stage.dataset.tab = tab
             for (const btn of customize.querySelectorAll('[data-cust-tab]')) {
@@ -60,21 +80,43 @@ export function mountUnifiedShell(app, first = 'messages') {
                 else btn.removeAttribute('aria-current')
             }
         }
-        if (!app.identity.id) return
         if (next === 'messages') talk.refresh({ chats:[], rooms:false })
         else talk.pause()
         if (next === 'moments') feed.refresh()
         else feed.pause()
     }
-    function drawTab() {
+    function drawTab({ force = false } = {}) {
+        const nextKey = tab === 'modules'
+            ? 'global:modules'
+            : tab === 'appearance'
+                ? `${app.identity?.id || ''}:appearance`
+                : null
+        const existingPanel = stage.querySelector('.cust-content')
+        if (!force && nextKey && mountedKey === nextKey && existingPanel && existingPanel === mountedPanel && existingPanel.isConnected !== false) {
+            return activeTabHandle
+        }
+        disposeActiveTab()
         const panel = document.createElement('div')
         panel.className = 'cust-content'
-        stage.querySelector('.cust-content').replaceWith(panel)
-        if (tab === 'appearance') return mountAppearance(app, panel)
-        if (tab === 'modules') return mountModules(app, panel)
+        if (existingPanel) existingPanel.replaceWith(panel)
+        else stage.append(panel)
+        if (tab === 'appearance') {
+            activeTabHandle = mountAppearance(app, panel) || null
+            mountedKey = nextKey
+            mountedPanel = panel
+        } else if (tab === 'modules') {
+            activeTabHandle = mountModules(app, panel) || null
+            mountedKey = nextKey
+            mountedPanel = panel
+        }
+        return activeTabHandle
     }
     function go(next) {
         navigation++
+        if ((next === 'work' || next === 'customize') && !app.identity?.id) {
+            app.newIdentity?.()
+            return
+        }
         if (next === 'messages' && next === current() && !app.section) return talk.nextUnread()
         if (next === 'work') return app.openChat(app.chat || 'main')
         if (next === 'calendar') return app.openCalendar()
@@ -94,6 +136,9 @@ export function mountUnifiedShell(app, first = 'messages') {
         } finally { switching = false }
     }
     function sync() {
+        if (mountedKey && mountedKey !== 'global:modules' && !mountedKey.startsWith(`${app.identity?.id || ''}:`)) {
+            disposeActiveTab()
+        }
         mountPicker(work, app, { onSelect: id => switchTo(id, 'work') })
         mountPicker(customize.querySelector('.cust-agent-slot'), app, { onSelect: id => switchTo(id, 'customize') })
     }
@@ -123,18 +168,83 @@ export function mountUnifiedShell(app, first = 'messages') {
         root.classList.remove('side-open')
         app.openCustomizations(next)
     }
+    const CAPTURE_HIDE_MAIN_KEY = 'capture.hideMain'
+    let shortcutRefusedNotified = false
+    function screenshot() {
+        const target = resolveCaptureTarget({
+            page: current(),
+            focused: typeof document.hasFocus === 'function' ? document.hasFocus() : true,
+            hidden: !!document.hidden,
+            hasTalkThread: Boolean(talk.hasThread?.()),
+            canWorkAttach: composer.canAttach(app),
+        })
+        const insert = target === 'talk'
+            ? (file => talk.attachScreenshot(file))
+            : target === 'work'
+                ? (file => composer.attachFiles(app, [file]))
+                : undefined
+        return capture({ insert, hideMain: Boolean(prefs.get(CAPTURE_HIDE_MAIN_KEY, false)) })
+    }
+    function captureMenu(anchor, point = null) {
+        const hideMain = Boolean(prefs.get(CAPTURE_HIDE_MAIN_KEY, false))
+        menu(anchor, [
+            {
+                label: tt('截图', 'Screenshot'),
+                icon: 'cut',
+                keys: keysOf('capture'),
+                run: () => screenshot(),
+            },
+            '-',
+            {
+                label: tt('截图时隐藏主窗口', 'Hide main window when capturing'),
+                checked: hideMain,
+                run: () => {
+                    prefs.set(CAPTURE_HIDE_MAIN_KEY, !hideMain)
+                },
+            },
+        ], { point, side: 'top', label: tt('截图选项', 'Screenshot options') })
+    }
+    connect(screenshot, () => {
+        drop('capture')
+        talk.setCaptureShortcutAvailable?.(false)
+        composer.setCaptureShortcutAvailable?.(false)
+        if (!shortcutRefusedNotified) {
+            shortcutRefusedNotified = true
+            toast(tt('全局截图快捷键已被占用，仍可点击工具栏截图按钮', 'Global screenshot shortcut is in use; use the toolbar button instead'))
+        }
+    })
     app.refreshShell = sync
     app.shell = {
         show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, inbox: rail.inbox,
         syncApprovals: rail.sync,
+        onEvent(evt) {
+            rail.onEvent?.(evt)
+            activeTabHandle?.onEvent?.(evt)
+            talk.onEvent?.(evt)
+            feed.onEvent?.(evt)
+        },
+        refreshMe: rail.refreshMe,
+        syncModelState: talk.syncModelState,
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
+        openMomentAuthor: id => { app.openSocial('moments'); feed.openAuthor(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
-        openWork, screenshot: talk.screenshot,
+        stepThread: talk.stepThread,
+        findInMessages: talk.openFind,
+        escapeMessages: talk.escape,
+        escapeMoments: feed.escape,
+        closeFloat: () => Boolean(closeAgentPicker(true) || rail.close(true)),
+        openWork, screenshot, captureMenu,
         openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },
         // Two answers of the host's pulse. No `before`: the first one, or (`all`) the first after a gap.
         changed(now, before, all = false) {
             rail.take(now.approvals)
-            talk.asleep(now.asleep || [])
+            talk.syncRuntime?.({
+                asleep: now.asleep || [],
+                approvals: now.approvals || {},
+                busy: now.busy || {},
+                paused: now.paused || [],
+            })
+            if (!talk.syncRuntime) talk.asleep(now.asleep || [])
             const chats = before ? Object.keys(now.chats).filter(id => now.chats[id] !== before.chats[id]) : []
             const rooms = !!before && now.commons !== before.commons
             if (all) talk.refresh()
@@ -142,10 +252,12 @@ export function mountUnifiedShell(app, first = 'messages') {
             if (!before || now.moments !== before.moments || now.life[0] !== before.life[0]) feed.refresh()
         },
         dispose() {
+            railObserver?.disconnect?.()
+            disposeActiveTab()
             feed.dispose()
             talk.pause()
             closeAgentPicker()
-            rail.close()
+            rail.dispose()
         },
     }
     sync()

@@ -224,27 +224,32 @@ globalThis.localStorage = {
 }
 
 globalThis.fetch = async (url, init = {}) => {
-    const body = init.body ? JSON.parse(init.body) : null
-    requests.push({ url: String(url), method: init.method || 'GET', body })
+    const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : null
+    requests.push({ url: String(url), method: init.method || 'GET', headers: init.headers || {}, body })
     const u = String(url)
     let payload = { ok: true }
+    let status = 200
     if (u.startsWith('/api/agent/presets')) {
         payload = presetsMockHandler ? presetsMockHandler(body, init.method || 'GET') : {}
     } else if (u.startsWith('/api/app/models')) payload = { models: [{ id: 'anthropic/claude', provider: 'anthropic', model: 'claude-sonnet', enabled: true }] }
     else if (u.startsWith('/api/app/elsewhere')) payload = { found: [] }
     else if (u.startsWith('/api/app/github_star')) payload = { available: true, starred: false }
     else if (u.startsWith('/api/app')) payload = { llm: globalModel }
-    else if (u.startsWith('/api/agent/identity')) payload = { ok: true, id: (body && body.id) || 'cloned-bot' }
+    else if (u === '/api/partners' && (init.method || 'GET') === 'POST') {
+        status = 201
+        const pid = (body && (body.partner_id || body.id)) || 'cloned-bot'
+        payload = { ok: true, partner: { id: pid, partner_id: pid, display_name: (body && body.display_name) || pid } }
+    } else if (u.startsWith('/api/agent/identity')) payload = { ok: true, id: (body && body.id) || 'cloned-bot' }
     return {
         ok: true,
-        status: 200,
-        statusText: 'OK',
+        status,
+        statusText: status === 201 ? 'Created' : 'OK',
         json: async () => payload,
         text: async () => JSON.stringify(payload),
     }
 }
 
-const { openBotWizard, openPersonalityEditor } = await import('./bot_wizard.js')
+const { openPersonalityEditor } = await import('./bot_wizard.js')
 const { setLanguage } = await import('./i18n.js')
 const { findDialogDismiss } = await import('./ui.js')
 
@@ -262,180 +267,12 @@ function makeApp() {
     }
 }
 
-test('bot_wizard.js uses zero raw <select>/<datalist> and preserves Improvement Program copy verbatim', () => {
+test('bot_wizard.js uses zero raw <select>/<datalist> and removes dead openBotWizard', () => {
     const src = fs.readFileSync(wizardSrcPath, 'utf8')
     const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
-    assert.doesNotMatch(codeOnly, /<select\b/, 'bot_wizard.js must use themed selectTriggerHtml/wireSelect instead of raw <select>')
+    assert.doesNotMatch(codeOnly, /<select\b/, 'bot_wizard.js must not use raw <select>')
     assert.doesNotMatch(codeOnly, /<datalist\b/, 'bot_wizard.js must not use raw <datalist>')
-    assert.match(src, /selectTriggerHtml\(/, 'bot_wizard.js must use selectTriggerHtml for clone source selection')
-    assert.match(src, /wireSelect\(/, 'bot_wizard.js must wire themed clone source selector with wireSelect')
-
-    // Preserve exact Improvement Program copy without altering wording.
-    assert.ok(src.includes('Agent 体验提升计划'))
-    assert.ok(src.includes('Agent Experience Improvement Program'))
-    assert.ok(src.includes('让它帮你以 GitHub 身份向此项目贡献脱敏 Issue 或 Draft PR'))
-    assert.ok(src.includes('Let it contribute sanitized issues or Draft PRs to this project under your GitHub account'))
-})
-
-test('onboarding mode keeps budget & workspace primary, folds secondary limits, hides duplicate model picker, and keeps onboarding options', async () => {
-    requests.length = 0
-    const dlg = new MiniEl('div')
-    doc.body.append(dlg)
-
-    await openBotWizard(makeApp(), { mode: 'onboarding', existingDialog: dlg })
-
-    assert.equal(dlg.querySelector('[data-model]'), null, 'onboarding Basics step must omit duplicate Model selector')
-    const wsPath = dlg.querySelector('[data-ws-path]')
-    const budget = dlg.querySelector('[data-budget]')
-    const adv = dlg.querySelector('[data-bw-advanced]')
-    assert.ok(wsPath, 'onboarding must keep personal space folder visible on Page 1')
-    assert.ok(budget, 'onboarding must keep daily budget visible on Page 1')
-    assert.ok(adv && adv.tagName === 'DETAILS', 'secondary limits must live inside collapsible <details data-bw-advanced>')
-    assert.equal(adv.open, false, 'Advanced limits must be collapsed by default when empty')
-    assert.equal(adv.contains(wsPath), false, 'personal space folder must stay outside Advanced limits')
-    assert.equal(adv.contains(budget), false, 'daily budget must stay outside Advanced limits')
-    assert.ok(adv.querySelector('[data-calls]'), 'Unpriced calls must live inside Advanced limits')
-    assert.ok(adv.querySelector('[data-reserve]'), 'Reserved budget must live inside Advanced limits')
-    assert.ok(adv.querySelector('[data-ws-quota]'), 'Space limit (MB) must live inside Advanced limits')
-
-    assert.ok(dlg.querySelector('[data-improvement-program]'), 'onboarding must show Improvement Program opt-in')
-    assert.ok(dlg.querySelector('[data-autostart]'), 'onboarding must show Keep working after restart opt-in')
-    dlg.remove()
-})
-
-test('new bot mode shows model picker, hides onboarding-only checkboxes, auto-opens populated Advanced limits, and themes clone selector', async () => {
-    requests.length = 0
-    const dlg = new MiniEl('div')
-    doc.body.append(dlg)
-
-    await openBotWizard(makeApp(), {
-        mode: 'new',
-        existingDialog: dlg,
-        initial: {
-            startFrom: 'clone',
-            name: 'Clone Bot',
-            id: 'clone-bot',
-            budget: '15',
-            calls: '200',
-            reserve: '2',
-            workspacePath: '/tmp/ws',
-            workspaceQuotaMb: '2048',
-        },
-    })
-
-    assert.ok(dlg.querySelector('[data-model]'), '+ New Ghost Bot must keep Model selector')
-    assert.equal(dlg.querySelector('[data-improvement-program]'), null, '+ New Ghost Bot must omit Improvement Program checkbox')
-    assert.equal(dlg.querySelector('[data-autostart]'), null, '+ New Ghost Bot must omit Keep working after restart checkbox')
-
-    const adv = dlg.querySelector('[data-bw-advanced]')
-    assert.ok(adv && adv.open === true, 'Advanced limits must auto-open when secondary limits are pre-populated')
-
-    const cloneBtn = dlg.querySelector('[data-clone-src]')
-    assert.ok(cloneBtn && cloneBtn.tagName === 'BUTTON', 'clone source must render as themed button trigger')
-    assert.ok(cloneBtn.classList.contains('select-btn'), 'clone source button must carry .select-btn class')
-    assert.equal(dlg.querySelector('select'), null, 'wizard dialog must render zero raw <select> elements')
-
-    // Simulate selecting second identity via wireSelect controller / dataset update and submitting Clone.
-    cloneBtn.dataset.value = 'helper'
-    const primaryBtn = dlg.querySelector('[data-primary]')
-    await primaryBtn.click()
-    await new Promise((ok) => setTimeout(ok, 0))
-
-    const postReq = requests.find((r) => r.url === '/api/agent/identity' && r.method === 'POST')
-    assert.ok(postReq, 'expected POST /api/agent/identity on clone submit')
-    assert.equal(postReq.body.action, 'new')
-    assert.equal(postReq.body.from, 'helper')
-    assert.equal(postReq.body.daily_budget, 15)
-    assert.equal(postReq.body.daily_calls, 200)
-    assert.equal(postReq.body.reserve, 2)
-    assert.equal(postReq.body.workspace_path, '/tmp/ws')
-    assert.equal(postReq.body.workspace_quota_mb, 2048)
-    assert.equal(postReq.body.improvement_program, false)
-    assert.equal('autostart' in postReq.body, false)
-    dlg.remove()
-})
-
-test('bot_wizard renders [data-cancel] on Pages 1, 2, and 3, resolves via findDialogDismiss, and cancels cleanly from Page 2/3', async () => {
-    // 1. Onboarding mode: every page renders [data-cancel] ("Later"), Pages 2/3 group navigation right with .bw-push[data-back],
-    //    and clicking [data-cancel] on Page 3 posts /api/app/onboarded + calls modelHint() without creating an identity.
-    requests.length = 0
-    let hintCalls = 0
-    const appOnboard = makeApp()
-    appOnboard.modelHint = () => { hintCalls += 1 }
-    const dlg1 = new MiniEl('div')
-    doc.body.append(dlg1)
-
-    await openBotWizard(appOnboard, { mode: 'onboarding', existingDialog: dlg1 })
-    const p1Cancel = dlg1.querySelector('[data-cancel]')
-    assert.ok(p1Cancel, 'Page 1 must render [data-cancel]')
-    assert.equal(findDialogDismiss(dlg1), p1Cancel, 'findDialogDismiss must resolve to Page 1 [data-cancel]')
-
-    // Advance to Page 2
-    await dlg1.querySelector('[data-primary]').click()
-    await new Promise((ok) => setTimeout(ok, 0))
-    const p2Cancel = dlg1.querySelector('[data-cancel]')
-    const p2Back = dlg1.querySelector('[data-back]')
-    assert.ok(p2Cancel, 'Page 2 must render [data-cancel]')
-    assert.ok(p2Back && p2Back.classList.contains('bw-push'), 'Page 2 [data-back] must carry .bw-push to right-align navigation')
-    assert.equal(findDialogDismiss(dlg1), p2Cancel, 'findDialogDismiss must resolve to Page 2 [data-cancel]')
-
-    // Advance to Page 3 via Skip to SOUL.md
-    await dlg1.querySelector('[data-skip]').click()
-    await new Promise((ok) => setTimeout(ok, 0))
-    const p3Cancel = dlg1.querySelector('[data-cancel]')
-    const p3Back = dlg1.querySelector('[data-back]')
-    assert.ok(p3Cancel, 'Page 3 must render [data-cancel]')
-    assert.ok(p3Back && p3Back.classList.contains('bw-push'), 'Page 3 [data-back] must carry .bw-push to right-align navigation')
-    assert.equal(findDialogDismiss(dlg1), p3Cancel, 'findDialogDismiss must resolve to Page 3 [data-cancel]')
-
-    // Cancel from Page 3 in onboarding mode
-    requests.length = 0
-    await p3Cancel.click()
-    await new Promise((ok) => setTimeout(ok, 0))
-    assert.ok(requests.some((r) => r.url === '/api/app/onboarded' && r.method === 'POST'), 'onboarding Page 3 cancel must post /api/app/onboarded')
-    assert.equal(requests.some((r) => r.url === '/api/agent/identity'), false, 'onboarding cancel must not post /api/agent/identity')
-    assert.equal(hintCalls, 1, 'onboarding Page 3 cancel must call app.modelHint()')
-    dlg1.remove()
-
-    // 2. New bot mode: cancel from Page 2 posts neither /api/app/onboarded nor /api/agent/identity.
-    requests.length = 0
-    const dlg2 = new MiniEl('div')
-    doc.body.append(dlg2)
-    await openBotWizard(makeApp(), {
-        mode: 'new',
-        existingDialog: dlg2,
-        initial: { name: 'Scout', id: 'scout' },
-    })
-    await dlg2.querySelector('[data-primary]').click()
-    await new Promise((ok) => setTimeout(ok, 0))
-    const newP2Cancel = dlg2.querySelector('[data-cancel]')
-    assert.ok(newP2Cancel, 'new-bot Page 2 must render [data-cancel]')
-    assert.equal(findDialogDismiss(dlg2), newP2Cancel)
-
-    requests.length = 0
-    await newP2Cancel.click()
-    await new Promise((ok) => setTimeout(ok, 0))
-    assert.equal(requests.some((r) => r.url === '/api/app/onboarded'), false, 'new-bot cancel must not post /api/app/onboarded')
-    assert.equal(requests.some((r) => r.url === '/api/agent/identity'), false, 'new-bot cancel must not post /api/agent/identity')
-    dlg2.remove()
-})
-
-test('new bot wizard labels an unavailable global fallback Not set', async () => {
-    const before = globalModel
-    const dlg = new MiniEl('div')
-    doc.body.append(dlg)
-    setLanguage('en')
-    try {
-        globalModel = { provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', ready: false }
-        await openBotWizard(makeApp(), { mode: 'new', existingDialog: dlg })
-        const picker = dlg.querySelector('[data-model]')
-        assert.ok(picker)
-        assert.match(dlg.innerHTML, /Follow global default \(Not set\)/)
-        assert.doesNotMatch(dlg.innerHTML, /DeepSeek/)
-    } finally {
-        globalModel = before
-        dlg.remove()
-    }
+    assert.doesNotMatch(src, /export\s+async\s+function\s+openBotWizard/, 'dead openBotWizard must be removed')
 })
 
 test('openPersonalityEditor edits detected standard/mixed SOUL.md directly and preserves custom lines', async () => {

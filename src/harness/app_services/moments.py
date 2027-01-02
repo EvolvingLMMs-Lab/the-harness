@@ -1,7 +1,7 @@
 """Capability 3: Moments Service (`/api/moments/*`).
 
 Implements v2 Contract §3.2(3) and Product Handbook 1.3 §5:
-- Posts with optional `location` and at most 1 validated image (PNG/JPEG/WebP/GIF <= 4 MB).
+- Posts with text and at most 1 validated image (PNG/JPEG/WebP/GIF <= 4 MB).
 - Author-scoped read watermarks (`read_watermark_by_author`) and interaction reminder
   watermarks persisted in SQLite WAL.
 - One-time lossless import from legacy `<data>/moments/moments.json` + `media/`.
@@ -87,86 +87,94 @@ class MomentsService:
         *,
         acl: AclStore,
         talk=None,
+        agents_root: Path | None = None,
     ) -> None:
         self.root = Path(root)
+        self._agents_root = Path(agents_root).resolve() if agents_root is not None else (self.root / "agents")
         self.db = db
         self.events = events
         self.acl = acl
         self.talk = talk
         self.media_dir = self.root / "app" / "media" / "moments"
+        self.legacy_moments_dirs: list[Path] = []
+        for cand in (self._agents_root.parent / "moments", self.root / "moments"):
+            resolved = cand.resolve()
+            if resolved not in self.legacy_moments_dirs:
+                self.legacy_moments_dirs.append(resolved)
         self.legacy_media_dir = self.root / "moments" / "media"
+        self.legacy_media_dirs = [d / "media" for d in self.legacy_moments_dirs]
         self._import_legacy_once()
 
     def _import_legacy_once(self) -> None:
-        if self.db.meta_get("migrated_moments") == "1":
+        if self.db.meta_get("migrated_moments_v2") == "1":
             return
-        legacy_json = self.root / "moments" / "moments.json"
-        if not legacy_json.is_file():
+        legacy_files = [d / "moments.json" for d in self.legacy_moments_dirs if (d / "moments.json").is_file()]
+        if not legacy_files:
             self.db.meta_set("migrated_moments", "1")
-            return
-        try:
-            raw = json.loads(legacy_json.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self.db.meta_set("migrated_moments", "1")
-            return
-        if not isinstance(raw, dict):
-            self.db.meta_set("migrated_moments", "1")
+            self.db.meta_set("migrated_moments_v2", "1")
             return
 
         now = self.db.now()
-        posts = raw.get("posts") if isinstance(raw.get("posts"), list) else []
         with self.db.transaction() as conn:
-            for p in posts:
-                if not isinstance(p, dict):
+            for legacy_json in legacy_files:
+                try:
+                    raw = json.loads(legacy_json.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
                     continue
-                mid = str(p.get("id") or "").strip()
-                author = str(p.get("author_id") or "").strip()
-                if not mid or not author:
+                if not isinstance(raw, dict):
                     continue
-                text = str(p.get("text") or "")
-                location = str(p.get("location") or "").strip() or None
-                created_at = float(p.get("created_at") or p.get("ts") or now)
-                image_url = None
-                image_kind = None
-                media_id = None
-                media_list = p.get("media") if isinstance(p.get("media"), list) else []
-                if media_list and isinstance(media_list[0], dict):
-                    m0 = media_list[0]
-                    mf = str(m0.get("media_file") or "").strip()
-                    if mf:
-                        media_id = mf
-                        image_url = f"/api/moments/media/{mf}"
-                    elif m0.get("uri"):
-                        image_url = str(m0["uri"])
-                    image_kind = str(m0.get("kind") or "image")
-
-                conn.execute(
-                    "INSERT OR IGNORE INTO moments "
-                    "(moment_id, author_id, text, location, image_url, image_kind, media_id, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (mid, author, text, location, image_url, image_kind, media_id, created_at),
-                )
-                for liker in (p.get("likes") or []):
-                    lid = str(liker.get("actor_id") if isinstance(liker, dict) else liker or "").strip()
-                    if lid:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO moment_likes (moment_id, participant_id, created_at) VALUES (?, ?, ?)",
-                            (mid, lid, created_at),
-                        )
-                for c in (p.get("comments") or []):
-                    if not isinstance(c, dict):
+                posts = raw.get("posts") if isinstance(raw.get("posts"), list) else []
+                for p in posts:
+                    if not isinstance(p, dict):
                         continue
-                    cid = str(c.get("id") or f"mc_{secrets.token_hex(6)}")
-                    cauthor = str(c.get("author_id") or c.get("actor_id") or "").strip()
-                    ctext = str(c.get("text") or "").strip()
-                    if cauthor and ctext:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO moment_comments "
-                            "(comment_id, moment_id, author_id, text, reply_to_id, created_at) "
-                            "VALUES (?, ?, ?, ?, ?, ?)",
-                            (cid, mid, cauthor, ctext, c.get("reply_to"), float(c.get("created_at") or created_at)),
-                        )
+                    mid = str(p.get("id") or "").strip()
+                    author = str(p.get("author_id") or "").strip()
+                    if not mid or not author:
+                        continue
+                    text = str(p.get("text") or "")
+                    created_at = float(p.get("created_at") or p.get("ts") or now)
+                    image_url = None
+                    image_kind = None
+                    media_id = None
+                    media_list = p.get("media") if isinstance(p.get("media"), list) else []
+                    if media_list and isinstance(media_list[0], dict):
+                        m0 = media_list[0]
+                        mf = str(m0.get("media_file") or "").strip()
+                        if mf:
+                            media_id = mf
+                            image_url = f"/api/moments/media/{mf}"
+                        elif m0.get("uri"):
+                            image_url = str(m0["uri"])
+                        image_kind = str(m0.get("kind") or "image")
+
+                    conn.execute(
+                        "INSERT OR IGNORE INTO moments "
+                        "(moment_id, author_id, text, image_url, image_kind, media_id, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (mid, author, text, image_url, image_kind, media_id, created_at),
+                    )
+                    for liker in (p.get("likes") or []):
+                        lid = str(liker.get("actor_id") if isinstance(liker, dict) else liker or "").strip()
+                        if lid:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO moment_likes (moment_id, participant_id, created_at) VALUES (?, ?, ?)",
+                                (mid, lid, created_at),
+                            )
+                    for c in (p.get("comments") or []):
+                        if not isinstance(c, dict):
+                            continue
+                        cid = str(c.get("id") or f"mc_{secrets.token_hex(6)}")
+                        cauthor = str(c.get("author_id") or c.get("actor_id") or "").strip()
+                        ctext = str(c.get("text") or "").strip()
+                        if cauthor and ctext:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO moment_comments "
+                                "(comment_id, moment_id, author_id, text, reply_to_id, created_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?)",
+                                (cid, mid, cauthor, ctext, c.get("reply_to"), float(c.get("created_at") or created_at)),
+                            )
         self.db.meta_set("migrated_moments", "1")
+        self.db.meta_set("migrated_moments_v2", "1")
 
     def upload_media(self, principal: Principal, data: bytes, filename: str = "") -> dict[str, Any]:
         _require_cap(principal, "moments.use", "moments:media")
@@ -196,7 +204,11 @@ class MomentsService:
         clean = str(media_id or "").strip()
         if not clean or "/" in clean or "\\" in clean or ".." in clean or not _SAFE_MEDIA_ID_RE.fullmatch(clean):
             return None
-        for folder in (self.media_dir, self.legacy_media_dir):
+        folders: list[Path] = []
+        for folder in (self.media_dir, *self.legacy_media_dirs, self.legacy_media_dir):
+            if folder not in folders:
+                folders.append(folder)
+        for folder in folders:
             cand = folder / clean
             if cand.is_file() and not cand.is_symlink():
                 try:
@@ -247,7 +259,6 @@ class MomentsService:
             "moment_id": mid,
             "author_id": str(row["author_id"]),
             "text": str(row["text"] or ""),
-            "location": str(row["location"]) if row["location"] else None,
             "image_url": image_url,
             "image_kind": str(row["image_kind"]) if row["image_kind"] else None,
             "media_id": str(row["media_id"]) if row["media_id"] else None,
@@ -283,10 +294,13 @@ class MomentsService:
         comment_rows = conn.execute(
             "SELECT c.comment_id, c.moment_id, c.author_id, c.text, c.created_at "
             "FROM moment_comments c JOIN moments m ON m.moment_id = c.moment_id "
-            "WHERE m.author_id = ? AND m.deleted_at IS NULL AND c.deleted_at IS NULL "
+            "WHERE (m.author_id = ? OR EXISTS ("
+            "SELECT 1 FROM moment_comments parent "
+            "WHERE parent.comment_id = c.reply_to_id AND parent.author_id = ? AND parent.deleted_at IS NULL"
+            ")) AND m.deleted_at IS NULL AND c.deleted_at IS NULL "
             "AND c.author_id != ? AND c.created_at > ? "
             "ORDER BY c.created_at DESC LIMIT 50",
-            (viewer_id, viewer_id, since),
+            (viewer_id, viewer_id, viewer_id, since),
         ).fetchall()
         for r in comment_rows:
             out.append({
@@ -351,8 +365,6 @@ class MomentsService:
         text = str(body.get("text") or "").strip()
         if len(text) > MAX_MOMENT_TEXT_CHARS:
             raise ValueError(f"moment text exceeds {MAX_MOMENT_TEXT_CHARS} characters")
-        location_raw = body.get("location")
-        location = str(location_raw).strip()[:200] if location_raw is not None and str(location_raw).strip() else None
         image_url = _clean_optional_url(body.get("image_url"))
         image_kind = str(body.get("image_kind") or "").strip() or None
         media_id = str(body.get("media_id") or "").strip() or None
@@ -389,9 +401,9 @@ class MomentsService:
         with self.db.transaction() as conn:
             conn.execute(
                 "INSERT INTO moments "
-                "(moment_id, author_id, text, location, image_url, image_kind, media_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (moment_id, principal.participant_id, text, location, image_url, image_kind, media_id, now),
+                "(moment_id, author_id, text, image_url, image_kind, media_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (moment_id, principal.participant_id, text, image_url, image_kind, media_id, now),
             )
             row = conn.execute("SELECT * FROM moments WHERE moment_id = ?", (moment_id,)).fetchone()
             moment = self._format_moment(conn, row, principal.participant_id)
@@ -402,7 +414,7 @@ class MomentsService:
             principal.participant_id,
             "moment",
             moment_id,
-            {"author_id": principal.participant_id, "text": text[:200], "location": location},
+            {"author_id": principal.participant_id, "text": text[:200]},
             audience=None,
         )
         return {"ok": True, "moment": moment}

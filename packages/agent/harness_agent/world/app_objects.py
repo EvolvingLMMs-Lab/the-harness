@@ -42,6 +42,17 @@ CAPABILITY_TO_PATH: dict[str, str] = {
     "tasks": "/App/任务",
 }
 
+_APPROVAL_OBJECT_KIND_TO_PATH: dict[str, str] = {
+    "terminal": "/App/Terminal",
+    "showcase": "/App/展示",
+    "group": "/App/群聊",
+    "talk": "/App/聊天",
+    "calendar": "/App/日历",
+    "moments": "/App/朋友圈",
+    "browser": "/App/浏览器",
+    "tasks": "/App/任务",
+}
+
 
 def _safe_child_name(raw: Any, fallback_prefix: str = "item") -> str:
     text = str(raw or "").strip()
@@ -62,25 +73,62 @@ def _child_exists(ctx: ExecutionContext, path: str) -> bool:
         return False
 
 
-def _resolve_target_ref_path(ctx: ExecutionContext, target_ref: Any) -> str | None:
+def _resolve_target_ref(ctx: ExecutionContext, target_ref: Any) -> tuple[str | None, str]:
+    """Two-level safe resolution for protocol-neutral target_ref descriptors.
+
+    Returns ``(resolved_path, binding_mode)`` where ``binding_mode`` is one of
+    ``"exact"``, ``"fallback"``, or ``"unresolved"``. Never raises on malformed input.
+    """
     if not isinstance(target_ref, Mapping):
-        return None
+        return None, "unresolved"
+    if "scheme" in target_ref and target_ref.get("scheme") is not None:
+        scheme = str(target_ref.get("scheme") or "").strip()
+        if scheme and scheme != "app":
+            return None, "unresolved"
+
     direct_path = target_ref.get("path")
     if isinstance(direct_path, str) and direct_path.startswith("/"):
         if _child_exists(ctx, direct_path):
-            return direct_path
+            return direct_path, "exact"
+
     capability = str(target_ref.get("capability") or "").strip()
     base = CAPABILITY_TO_PATH.get(capability)
-    if base is None:
-        return None
-    target_id = target_ref.get("target_id")
-    if target_id:
-        candidate = f"{base}/{_safe_child_name(target_id, 'target')}"
+    resource_id = target_ref.get("resource_id") or target_ref.get("target_id")
+    if base is not None and resource_id:
+        candidate = f"{base}/{_safe_child_name(resource_id, 'target')}"
         if _child_exists(ctx, candidate):
-            return candidate
-    if _child_exists(ctx, base):
-        return base
-    return None
+            return candidate, "exact"
+
+    fallback_cap = str(target_ref.get("fallback_capability") or capability).strip()
+    fallback_base = CAPABILITY_TO_PATH.get(fallback_cap)
+    if fallback_base is not None and _child_exists(ctx, fallback_base):
+        if resource_id:
+            return fallback_base, "fallback"
+        return fallback_base, "exact"
+    return None, "unresolved"
+
+
+def _resolve_target_ref_path(ctx: ExecutionContext, target_ref: Any) -> str | None:
+    path, _ = _resolve_target_ref(ctx, target_ref)
+    return path
+
+
+def _iter_extra_target_refs(task_data: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
+    meta = task_data.get("metadata")
+    if not isinstance(meta, Mapping):
+        return []
+    extra = meta.get("target_refs")
+    pairs: list[tuple[str, Mapping[str, Any]]] = []
+    if isinstance(extra, Mapping):
+        for role, ref in extra.items():
+            if isinstance(ref, Mapping):
+                pairs.append((str(role), ref))
+    elif isinstance(extra, list):
+        for idx, item in enumerate(extra):
+            if isinstance(item, Mapping):
+                role = str(item.get("role") or f"ref_{idx}")
+                pairs.append((role, item))
+    return pairs
 
 
 def _conversation_programs() -> dict[str, ProgramSpec]:
@@ -312,7 +360,10 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             res = ctx.call("/Agent", "戴上配饰", copy.deepcopy(dict(inner)))
             return {"routed": True, "target": "/Agent", "result": res}
 
-        if capability == "talk" and inner.get("thread_type") == "group":
+        if capability == "approval":
+            obj_kind = str(inner.get("object_kind") or "").strip().lower()
+            target_path = _APPROVAL_OBJECT_KIND_TO_PATH.get(obj_kind)
+        elif capability == "talk" and inner.get("thread_type") == "group":
             target_path = "/App/群聊"
         else:
             target_path = CAPABILITY_TO_PATH.get(capability)
@@ -321,6 +372,8 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             return {"routed": False, "capability": capability, "type": event_type}
 
         result = _call_locked(ctx, target_path, "sync_event", {"event": copy.deepcopy(dict(envelope))})
+        if target_path != "/App/任务" and isinstance(result, Mapping) and result.get("synced"):
+            _rebind_fallback_task_links(ctx)
         return {"routed": True, "target": target_path, "result": result}
 
     # ------------------------------------------------------------------
@@ -346,13 +399,17 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if not _child_exists(ctx, msg_path):
             ctx.create_child(msg_name, data=msg_dict)
             ctx.write_data("message_count", count + 1)
+            ctx.write_data("last_message_id", str(raw_id))
+            if args.get("mark_unread") is True:
+                ctx.write_data("unread", True)
             created = True
-        ctx.write_data("last_message_id", str(raw_id))
         return {"message_path": msg_path, "created": created, "message": msg_dict}
 
     def conv_update_meta(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         for key, value in args.items():
-            ctx.write_data(str(key), value)
+            k = str(key)
+            if ctx.read_data(k) != value:
+                ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def moment_add_comment(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -390,28 +447,36 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
 
     def moment_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         for key, value in args.items():
-            ctx.write_data(str(key), value)
+            k = str(key)
+            if ctx.read_data(k) != value:
+                ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def calendar_entry_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         event = args.get("event")
         if isinstance(event, Mapping):
             for key, value in event.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def browser_page_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         page = args.get("page")
         if isinstance(page, Mapping):
             for key, value in page.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def browser_sub_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         sub = args.get("subscription")
         if isinstance(sub, Mapping):
             for key, value in sub.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def showcase_catalog_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -426,11 +491,25 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             raise ProgramError("添加评论 requires a 'comment' dict", code="invalid_args")
         comment_dict = copy.deepcopy(dict(comment))
         comments = list(ctx.read_data("comments", []))
-        cid = comment_dict.get("id") or f"sc_{len(comments) + 1}"
-        comment_dict["id"] = str(cid)
-        comments.append(comment_dict)
+        cid = comment_dict.get("id") or comment_dict.get("comment_id") or f"sc_{len(comments) + 1}"
+        cid_str = str(cid)
+        comment_dict["id"] = cid_str
+        updated_existing = False
+        for idx, existing in enumerate(comments):
+            if isinstance(existing, Mapping):
+                existing_id = str(existing.get("id") or existing.get("comment_id") or "")
+                if existing_id == cid_str:
+                    merged = copy.deepcopy(dict(existing))
+                    merged.update(comment_dict)
+                    merged["id"] = cid_str
+                    comments[idx] = merged
+                    comment_dict = merged
+                    updated_existing = True
+                    break
+        if not updated_existing:
+            comments.append(comment_dict)
         ctx.write_data("comments", comments)
-        child_name = _safe_child_name(f"评论_{cid}", "评论")
+        child_name = _safe_child_name(f"评论_{cid_str}", "评论")
         child_path = f"{ctx.self_path}/{child_name}"
         if not _child_exists(ctx, child_path):
             ctx.create_child(child_name, data=comment_dict)
@@ -440,32 +519,122 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         item = args.get("item")
         if isinstance(item, Mapping):
             for key, value in item.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def task_entry_update(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         task = args.get("task")
         if isinstance(task, Mapping):
             for key, value in task.items():
-                ctx.write_data(str(key), value)
+                k = str(key)
+                if ctx.read_data(k) != value:
+                    ctx.write_data(k, value)
         return {"path": ctx.self_path}
 
     def task_entry_set_target_link(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         target_path = str(args.get("target_path") or "").strip()
+        binding_mode = str(args.get("binding_mode") or "exact").strip() or "exact"
+        raw_link_name = str(args.get("link_name") or "").strip()
+        link_name = _safe_child_name(raw_link_name, TASK_LINK_CHILD_NAME) if raw_link_name else TASK_LINK_CHILD_NAME
+        is_primary = link_name == TASK_LINK_CHILD_NAME
+
         if not target_path:
-            return {"linked": False}
+            if is_primary:
+                ctx.write_data("link_binding", "unresolved")
+            return {"linked": False, "binding_mode": "unresolved"}
         target_id = ctx.resolve_path(target_path)
         if target_id is None:
-            return {"linked": False}
-        link_path = f"{ctx.self_path}/{TASK_LINK_CHILD_NAME}"
+            if is_primary:
+                ctx.write_data("link_binding", "unresolved")
+            return {"linked": False, "binding_mode": "unresolved"}
+        link_path = f"{ctx.self_path}/{link_name}"
         if _child_exists(ctx, link_path):
-            ctx.remove_child(TASK_LINK_CHILD_NAME)
+            ctx.remove_child(link_name)
         link_id = ctx.create_child(
-            TASK_LINK_CHILD_NAME,
-            data={"target_path": target_path},
+            link_name,
+            data={"target_path": target_path, "binding_mode": binding_mode},
             link_target=target_id,
         )
-        return {"linked": True, "link_id": link_id, "link_path": link_path, "target_id": target_id}
+        if is_primary:
+            ctx.write_data("link_binding", binding_mode)
+            ctx.write_data("target_path", target_path)
+        return {
+            "linked": True,
+            "link_id": link_id,
+            "link_path": link_path,
+            "target_id": target_id,
+            "binding_mode": binding_mode,
+        }
+
+    def _apply_task_links(ctx: ExecutionContext, task_path: str, task_dict: Mapping[str, Any]) -> None:
+        if "target_ref" in task_dict and task_dict.get("target_ref") is not None:
+            target_path, binding_mode = _resolve_target_ref(ctx, task_dict.get("target_ref"))
+            _call_locked(
+                ctx,
+                task_path,
+                "设置目标链接",
+                {"target_path": target_path or "", "binding_mode": binding_mode},
+            )
+        for role, ref in _iter_extra_target_refs(task_dict):
+            link_name = f"{TASK_LINK_CHILD_NAME}_{_safe_child_name(role, 'ref')}"
+            r_path, r_mode = _resolve_target_ref(ctx, ref)
+            if r_path is not None:
+                _call_locked(
+                    ctx,
+                    task_path,
+                    "设置目标链接",
+                    {"target_path": r_path, "binding_mode": r_mode, "link_name": link_name},
+                )
+
+    def _rebind_fallback_task_links(ctx: ExecutionContext) -> int:
+        try:
+            tasks_view = ctx.read_object("/App/任务")
+        except PathError:
+            return 0
+        raw_names = tasks_view.data.get("task_names")
+        if not isinstance(raw_names, (list, tuple)) or not raw_names:
+            return 0
+        rebound = 0
+        for t_name in raw_names:
+            t_path = f"/App/任务/{t_name}"
+            if not _child_exists(ctx, t_path):
+                continue
+            try:
+                t_view = ctx.read_object(t_path)
+            except PathError:
+                continue
+            if t_view.data.get("link_binding") in ("fallback", "unresolved") and t_view.data.get("target_ref") is not None:
+                resolved_path, resolved_mode = _resolve_target_ref(ctx, t_view.data.get("target_ref"))
+                if resolved_path is not None and resolved_mode == "exact":
+                    _call_locked(
+                        ctx,
+                        t_path,
+                        "设置目标链接",
+                        {"target_path": resolved_path, "binding_mode": "exact"},
+                    )
+                    rebound += 1
+            for role, ref in _iter_extra_target_refs(t_view.data):
+                link_name = f"{TASK_LINK_CHILD_NAME}_{_safe_child_name(role, 'ref')}"
+                link_path = f"{t_path}/{link_name}"
+                cur_mode = None
+                if _child_exists(ctx, link_path):
+                    try:
+                        cur_mode = ctx.read_object(link_path).data.get("binding_mode")
+                    except PathError:
+                        cur_mode = None
+                if cur_mode != "exact":
+                    r_path, r_mode = _resolve_target_ref(ctx, ref)
+                    if r_path is not None and r_mode == "exact":
+                        _call_locked(
+                            ctx,
+                            t_path,
+                            "设置目标链接",
+                            {"target_path": r_path, "binding_mode": "exact", "link_name": link_name},
+                        )
+                        rebound += 1
+        return rebound
 
     # ------------------------------------------------------------------
     # 1. /App/聊天
@@ -500,6 +669,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             dm_resp = client.ensure_dm(peer_id)
             thread = dm_resp.get("thread") if isinstance(dm_resp.get("thread"), Mapping) else dm_resp
             thread_id = str(thread.get("id") or thread.get("thread_id") or "")
+        if not peer_id and thread_id:
+            thread_peers = ctx.read_data("thread_peers") or {}
+            if isinstance(thread_peers, Mapping):
+                mapped_peer = str(thread_peers.get(thread_id) or "").strip()
+                if mapped_peer:
+                    peer_id = mapped_peer
         if not peer_id:
             peer_id = thread_id
 
@@ -523,6 +698,11 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             msg_dict.setdefault("text", args["text"])
 
         conv_path = _ensure_dm_conversation(ctx, peer_id, thread_id)
+        if thread_id and peer_id:
+            thread_peers = dict(ctx.read_data("thread_peers") or {})
+            if thread_peers.get(thread_id) != peer_id:
+                thread_peers[thread_id] = peer_id
+                ctx.write_data("thread_peers", thread_peers)
         raw_mid = msg_dict.get("id") or msg_dict.get("msg_id")
         exp_msg_path = f"{conv_path}/{_safe_child_name(raw_mid, 'msg')}" if raw_mid else None
         appended = _call_locked(
@@ -551,6 +731,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             dm_resp = client.ensure_dm(peer_id)
             thread = dm_resp.get("thread") if isinstance(dm_resp.get("thread"), Mapping) else dm_resp
             thread_id = str(thread.get("id") or thread.get("thread_id") or "")
+        if not peer_id and thread_id:
+            thread_peers = ctx.read_data("thread_peers") or {}
+            if isinstance(thread_peers, Mapping):
+                mapped_peer = str(thread_peers.get(thread_id) or "").strip()
+                if mapped_peer:
+                    peer_id = mapped_peer
         if not peer_id:
             peer_id = thread_id
 
@@ -575,6 +761,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                     {"message": copy.deepcopy(dict(msg)), "thread_id": thread_id},
                     expected_child_path=exp_msg_path,
                 )
+        try:
+            conv_view = ctx.read_object(conv_path)
+            if conv_view.data.get("unread") is True:
+                _call_locked(ctx, conv_path, "更新元数据", {"unread": False})
+        except PathError:
+            pass
         return {
             "thread_id": thread_id,
             "participant_id": peer_id,
@@ -597,6 +789,11 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             thread_id = inner.get("thread_id") or target.get("id")
             if not peer_id:
                 return {"synced": False}
+            if thread_id:
+                thread_peers = dict(ctx.read_data("thread_peers") or {})
+                if thread_peers.get(str(thread_id)) != peer_id:
+                    thread_peers[str(thread_id)] = peer_id
+                    ctx.write_data("thread_peers", thread_peers)
             peer_name = _safe_child_name(peer_id, "peer")
             conv_path = f"/App/聊天/{peer_name}"
             if not _child_exists(ctx, conv_path):
@@ -608,13 +805,25 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             return {"synced": True, "conversation_path": conv_path}
 
         if event_type == "talk.message.created":
+            thread_id = str(inner.get("thread_id") or target.get("id") or "")
+            thread_peers = ctx.read_data("thread_peers") or {}
             if actor_id and actor_id != self_pid:
                 peer_id = actor_id
             else:
-                peer_id = str(inner.get("peer_id") or inner.get("recipient_id") or actor_id or target.get("id") or "").strip()
-            thread_id = str(inner.get("thread_id") or target.get("id") or "")
+                peer_id = str(
+                    inner.get("peer_id")
+                    or inner.get("recipient_id")
+                    or (thread_peers.get(thread_id) if isinstance(thread_peers, Mapping) and thread_id else "")
+                    or actor_id
+                    or target.get("id")
+                    or ""
+                ).strip()
             if not peer_id:
                 return {"synced": False}
+            if thread_id and (not isinstance(thread_peers, Mapping) or thread_peers.get(thread_id) != peer_id):
+                updated_peers = dict(thread_peers) if isinstance(thread_peers, Mapping) else {}
+                updated_peers[thread_id] = peer_id
+                ctx.write_data("thread_peers", updated_peers)
             conv_path = _ensure_dm_conversation(ctx, peer_id, thread_id or None)
             msg_dict = copy.deepcopy(dict(inner))
             if "id" not in msg_dict and msg_dict.get("msg_id"):
@@ -629,7 +838,11 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 ctx,
                 conv_path,
                 "追加消息",
-                {"message": msg_dict, "thread_id": thread_id or None},
+                {
+                    "message": msg_dict,
+                    "thread_id": thread_id or None,
+                    "mark_unread": bool(actor_id and actor_id != self_pid),
+                },
                 expected_child_path=exp_msg_path,
             )
             return {"synced": True, "conversation_path": conv_path, "message_path": res.get("message_path") or exp_msg_path}
@@ -725,6 +938,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                     {"message": copy.deepcopy(dict(msg)), "thread_id": group_id},
                     expected_child_path=exp_msg_path,
                 )
+        try:
+            group_view = ctx.read_object(group_path)
+            if group_view.data.get("unread") is True:
+                _call_locked(ctx, group_path, "更新元数据", {"unread": False})
+        except PathError:
+            pass
         return {"group_id": group_id, "group_path": group_path, "messages": messages}
 
     def group_join(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -786,6 +1005,9 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             return {"synced": True, "group_path": group_path}
 
         if event_type == "talk.message.created":
+            client = get_client()
+            self_pid = client.participant_id if client is not None else ""
+            actor_id = str(event.get("actor_id") or inner.get("sender_id") or "").strip()
             group_path = _ensure_group(ctx, group_id)
             msg_dict = copy.deepcopy(dict(inner))
             if "id" not in msg_dict and msg_dict.get("msg_id"):
@@ -798,7 +1020,11 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 ctx,
                 group_path,
                 "追加消息",
-                {"message": msg_dict, "thread_id": group_id},
+                {
+                    "message": msg_dict,
+                    "thread_id": group_id,
+                    "mark_unread": bool(actor_id and actor_id != self_pid),
+                },
                 expected_child_path=exp_msg_path,
             )
             return {"synced": True, "group_path": group_path, "message_path": res.get("message_path") or exp_msg_path}
@@ -914,6 +1140,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 pid = liker.get("participant_id") if isinstance(liker, Mapping) else str(liker)
                 if pid:
                     _call_locked(ctx, m_path, "切换点赞", {"participant_id": str(pid), "liked": True})
+            try:
+                m_view = ctx.read_object(m_path)
+                if m_view.data.get("unread") is True:
+                    _call_locked(ctx, m_path, "更新条目", {"unread": False})
+            except PathError:
+                pass
         return {"items": items}
 
     def moments_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -922,6 +1154,8 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         inner = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
         target = event.get("target") if isinstance(event.get("target"), Mapping) else {}
         actor_id = str(event.get("actor_id") or inner.get("author_id") or "").strip()
+        client = get_client()
+        self_pid = client.participant_id if client is not None else ""
 
         if event_type == "moments.post.created":
             moment_id = str(inner.get("id") or inner.get("moment_id") or target.get("id") or "").strip()
@@ -938,6 +1172,8 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             data.pop("comments", None)
             data.pop("likes", None)
             if not _child_exists(ctx, m_path):
+                if actor_id and actor_id != self_pid:
+                    data["unread"] = True
                 ctx.create_child(m_name, data=data, programs=_moment_entry_programs())
             else:
                 _call_locked(ctx, m_path, "更新条目", data)
@@ -1098,6 +1334,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         if not pid:
             raise ProgramError("Browser server did not return a page_id", code="invalid_response")
         page_dict["id"] = pid
+        page_dict["page_id"] = pid
         page_dict["kind"] = "page"
         p_name = _safe_child_name(pid, "page")
         p_path = f"/App/浏览器/{p_name}"
@@ -1149,9 +1386,20 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
 
     def browser_read_page(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
         client = _require_client()
-        page_id = str(args.get("page_id") or args.get("id") or "").strip()
-        if not page_id:
+        raw_ref = str(args.get("page_id") or args.get("id") or args.get("path") or "").strip()
+        if not raw_ref:
             raise ProgramError("读页面 requires 'page_id'", code="invalid_args")
+        page_id = raw_ref
+        if raw_ref.startswith("obj_") or raw_ref.startswith("/App/浏览器/"):
+            try:
+                obj_path = raw_ref if raw_ref.startswith("/") else ctx.canonical_path(raw_ref)
+                if obj_path.startswith("/App/浏览器/"):
+                    view = ctx.read_object(obj_path)
+                    resolved = str(view.data.get("page_id") or view.data.get("id") or "").strip()
+                    if resolved:
+                        page_id = resolved
+            except Exception:
+                pass
         resp = client.browser_read_page(
             page_id,
             offset=args.get("offset"),
@@ -1161,6 +1409,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         page = resp.get("page") if isinstance(resp.get("page"), Mapping) else resp
         page_dict = copy.deepcopy(dict(page))
         page_dict["id"] = page_id
+        page_dict["page_id"] = page_id
         p_path = _sync_browser_page(ctx, page_dict)
         return {"page_path": p_path, "page": page_dict}
 
@@ -1202,6 +1451,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             p_path = f"/App/浏览器/{p_name}"
             data = copy.deepcopy(dict(inner))
             data["id"] = pid
+            data["page_id"] = pid
             data["kind"] = "page"
             if not _child_exists(ctx, p_path):
                 ctx.create_child(p_name, data=data, programs=_browser_page_programs())
@@ -1249,7 +1499,18 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             timeout_sec=args.get("timeout_sec"),
             workspace_id=args.get("workspace_id"),
         )
-        ctx.write_data("last_exec_id", resp.get("exec_id"))
+        exec_id = resp.get("exec_id")
+        ctx.write_data("last_exec_id", exec_id)
+        pending = str(resp.get("status") or "").strip().lower() in ("pending", "pending_approval")
+        if exec_id and not pending:
+            seen = list(ctx.read_data("seen_exec_ids") or [])
+            exec_key = str(exec_id)
+            if exec_key not in seen:
+                seen.append(exec_key)
+                if len(seen) > 64:
+                    seen = seen[-64:]
+                ctx.write_data("seen_exec_ids", seen)
+        ctx.write_data("status", "pending" if pending else "idle")
         return resp
 
     def terminal_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1260,8 +1521,27 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             ctx.set_permissions(inner["permissions"])
             return {"synced": True, "permissions_updated": True}
         if event_type == "terminal.exec.finished":
+            exec_id = str(inner.get("exec_id") or inner.get("id") or "").strip()
+            seen = ctx.read_data("seen_exec_ids") or []
+            if (
+                exec_id
+                and isinstance(seen, list)
+                and exec_id in seen
+                and ctx.read_data("status") == "idle"
+            ):
+                return {"synced": True, "deduped": True}
             ctx.write_data("last_finished", copy.deepcopy(dict(inner)))
+            ctx.write_data("status", "idle")
             return {"synced": True}
+        if event_type == "approval.requested":
+            ctx.write_data("last_approval", copy.deepcopy(dict(inner)))
+            ctx.write_data("status", "pending")
+            return {"synced": True, "approval_event": event_type}
+        if event_type == "approval.decided":
+            ctx.write_data("last_approval", copy.deepcopy(dict(inner)))
+            decision_val = str(inner.get("decision") or inner.get("status") or "").strip().lower()
+            ctx.write_data("status", "active" if decision_val in ("approve", "approved") else "alert")
+            return {"synced": True, "approval_event": event_type}
         return {"synced": False, "type": event_type}
 
     # ------------------------------------------------------------------
@@ -1358,7 +1638,9 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         comment_dict.setdefault("author_id", client.participant_id)
         comment_dict.setdefault("text", text)
         i_path = _ensure_showcase_item(ctx, {"id": item_id})
-        cid = comment_dict.get("id")
+        cid = comment_dict.get("id") or comment_dict.get("comment_id")
+        if cid:
+            comment_dict["id"] = str(cid)
         exp_c_path = f"{i_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
         added = _call_locked(
             ctx,
@@ -1417,16 +1699,32 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 return {"synced": False}
             i_path = _ensure_showcase_item(ctx, {"id": item_id})
             comment = inner.get("comment") if isinstance(inner.get("comment"), Mapping) else inner
-            cid = comment.get("id") if isinstance(comment, Mapping) else None
+            comment_payload = copy.deepcopy(dict(comment)) if isinstance(comment, Mapping) else {}
+            cid = comment_payload.get("id") or comment_payload.get("comment_id")
+            if cid:
+                comment_payload["id"] = str(cid)
+            if event.get("actor_id") and not comment_payload.get("author_id"):
+                comment_payload["author_id"] = event["actor_id"]
             exp_c_path = f"{i_path}/{_safe_child_name(f'评论_{cid}', '评论')}" if cid else None
             res = _call_locked(
                 ctx,
                 i_path,
                 "添加评论",
-                {"comment": copy.deepcopy(dict(comment))},
+                {"comment": comment_payload},
                 expected_child_path=exp_c_path,
             )
             return {"synced": True, "item_path": i_path, "comment_path": res.get("comment_path") or exp_c_path}
+
+        if event_type == "approval.requested":
+            ctx.write_data("last_approval", copy.deepcopy(dict(inner)))
+            ctx.write_data("status", "pending")
+            return {"synced": True, "approval_event": event_type}
+
+        if event_type == "approval.decided":
+            ctx.write_data("last_approval", copy.deepcopy(dict(inner)))
+            decision_val = str(inner.get("decision") or inner.get("status") or "").strip().lower()
+            ctx.write_data("status", "active" if decision_val in ("approve", "approved") else "alert")
+            return {"synced": True, "approval_event": event_type}
 
         return {"synced": False, "type": event_type}
 
@@ -1446,6 +1744,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             if not _child_exists(ctx, t_path):
                 seed_payload = copy.deepcopy(task_dict)
                 seed_payload["_skip_link"] = True
+                seed_payload["_authoritative"] = True
                 _call_locked(
                     ctx,
                     "/App/任务",
@@ -1456,9 +1755,7 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
             else:
                 _call_locked(ctx, t_path, "更新任务", {"task": task_dict})
 
-            target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
-            if target_path is not None:
-                _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
+            _apply_task_links(ctx, t_path, task_dict)
         return t_path
 
     def tasks_create(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1516,9 +1813,29 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         items = resp.get("items", resp.get("tasks", []))
         if not isinstance(items, list):
             items = []
+        live_names: set[str] = set()
         for task in items:
             if isinstance(task, Mapping):
+                tid = str(task.get("id") or task.get("task_id") or "").strip()
+                if tid:
+                    live_names.add(_safe_child_name(tid, "task"))
                 _sync_task_object(ctx, task)
+        if bool(args.get("prune", False)):
+            pruned: list[str] = []
+            try:
+                tracked = list(ctx.read_object("/App/任务").data.get("task_names", ()))
+            except PathError:
+                tracked = []
+            for name in tracked:
+                if name not in live_names:
+                    _call_locked(
+                        ctx,
+                        "/App/任务",
+                        "sync_event",
+                        {"event": {"type": "tasks.task.deleted", "payload": {"id": name}}},
+                    )
+                    pruned.append(name)
+            return {"items": items, "pruned": pruned}
         return {"items": items}
 
     def tasks_sync_event(ctx: ExecutionContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -1532,17 +1849,60 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
         t_name = _safe_child_name(task_id, "task")
         t_path = f"/App/任务/{t_name}"
 
+        def _record_task_name(name: str) -> None:
+            raw = ctx.read_data("task_names", [])
+            names = list(raw) if isinstance(raw, list) else []
+            if name not in names:
+                names.append(name)
+                names.sort()
+                ctx.write_data("task_names", names)
+
+        def _forget_task_name(name: str) -> None:
+            raw = ctx.read_data("task_names", [])
+            names = list(raw) if isinstance(raw, list) else []
+            if name in names:
+                names = [n for n in names if n != name]
+                ctx.write_data("task_names", names)
+
+        def _record_deleted_task_name(name: str) -> None:
+            raw = ctx.read_data("deleted_task_names", [])
+            names = list(raw) if isinstance(raw, list) else []
+            if name not in names:
+                names.append(name)
+                if len(names) > 512:
+                    names = names[-512:]
+                ctx.write_data("deleted_task_names", names)
+
+        def _clear_deleted_task_name(name: str) -> None:
+            raw = ctx.read_data("deleted_task_names", [])
+            names = list(raw) if isinstance(raw, list) else []
+            if name in names:
+                ctx.write_data("deleted_task_names", [n for n in names if n != name])
+
+        def _is_deleted_task_name(name: str) -> bool:
+            raw = ctx.read_data("deleted_task_names", [])
+            return isinstance(raw, list) and name in raw
+
         if event_type == "tasks.task.deleted":
             if _child_exists(ctx, t_path):
                 ctx.remove_child(t_name)
+            _forget_task_name(t_name)
+            _record_deleted_task_name(t_name)
             return {"synced": True, "removed": t_name}
 
         task_dict = copy.deepcopy(dict(inner))
         skip_link = bool(task_dict.pop("_skip_link", False))
+        authoritative = bool(task_dict.pop("_authoritative", False))
+        if authoritative:
+            _clear_deleted_task_name(t_name)
+        elif _is_deleted_task_name(t_name):
+            return {"synced": False, "stale_deleted": t_name}
         task_dict["id"] = task_id
+        has_links = (task_dict.get("target_ref") is not None) or bool(_iter_extra_target_refs(task_dict))
         if not _child_exists(ctx, t_path):
-            if skip_link or not task_dict.get("target_ref"):
+            if skip_link or not has_links:
                 ctx.create_child(t_name, data=task_dict, programs=_task_entry_programs())
+                _record_task_name(t_name)
                 return {"synced": True, "task_path": t_path}
             seed_payload = copy.deepcopy(task_dict)
             seed_payload["_skip_link"] = True
@@ -1553,15 +1913,12 @@ def build_app_handlers(get_client: Callable[[], AppClient | None]) -> dict[str, 
                 {"event": {"type": "tasks.task.created", "payload": seed_payload}},
                 expected_child_path=t_path,
             )
-            target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
-            if target_path is not None:
-                _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
+            _apply_task_links(ctx, t_path, task_dict)
             return {"synced": True, "task_path": t_path}
 
         _call_locked(ctx, t_path, "更新任务", {"task": task_dict})
-        target_path = _resolve_target_ref_path(ctx, task_dict.get("target_ref"))
-        if target_path is not None:
-            _call_locked(ctx, t_path, "设置目标链接", {"target_path": target_path})
+        if has_links:
+            _apply_task_links(ctx, t_path, task_dict)
         return {"synced": True, "task_path": t_path}
 
     return {

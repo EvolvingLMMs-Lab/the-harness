@@ -128,7 +128,7 @@ test('every openSettings call names a valid canonical or aliased page, and drawA
 
     const chHtml = await connectors.drawChannelsPage(ctx)
     assert.doesNotMatch(chHtml, /explanation|说明/, 'Channels empty state carries no explanatory prose')
-    assert.match(chHtml, /data-act="settings-jump" data-arg="packages"/, 'Channels empty state links directly to Settings › Packages')
+    assert.match(chHtml, /data-act="customizations" data-arg="modules"/, 'Channels empty state links directly to unified Modules & Extensions')
 
     const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'app.css')
     const css = fs.readFileSync(cssPath, 'utf8')

@@ -32,12 +32,13 @@ from dataclasses import dataclass, field
 import fnmatch
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from harness.sdk import Reflexes, atomic_write
 from harness_agent.memory.state import read
@@ -54,10 +55,12 @@ from harness_agent.tree.tree_git import (
     SEED_NODE_NAMES,
     SELECTOR_SELECTIONS,
     T_MIN_HARD_NODES,
+    V2_T_MIN_NODES,
     TreeGitRepo,
     _canonical_node_payload,
     _node_filename,
     init_tree_repo,
+    init_v2_tree_repo,
     load_nodes_from_dir,
     node_display_label,
     remove_node_file,
@@ -75,6 +78,8 @@ NODE_KINDS = ("selector", "sequence", "parallel", "leaf")
 PARALLEL_POLICIES = ("collect", "all", "any")
 INVARIANTS = ("hard", "soft")
 ANSWERS = ("skill", "inject", "wake", "stop", "block_stop", "remind", "body", "nothing")
+V2_ANSWERS = ("wake", "inject", "skill", "stop", "remind", "nothing")
+TREE_PROFILES = ("legacy", "v2")
 DEFAULT_BEFORE_STOP_MAX_BLOCKS = 2
 MAX_BEFORE_STOP_BLOCKS = 5
 BODY_FRAME_FIELDS = frozenset({"mood", "activity", "gesture", "note"})
@@ -387,8 +392,182 @@ def check_condition(condition, depth=0) -> dict:
     raise ValueError("a condition is always, event, outcome, action, fact, all, any or not")
 
 
-def check_answer(answer):
+def _check_v2_answer(answer):
+    """Validate a v2 leaf action strictly against the 6 minimal orthogonal actions (clause 8.3):
+    wake, inject, skill, stop (+ optional remind), remind, nothing."""
+    if answer is None:
+        return None
+    if not isinstance(answer, dict) or not answer:
+        raise ValueError("v2 action leaf must be one of: wake, inject, skill, stop, remind, nothing")
+    kinds = set(answer) - {"args"}
+    valid = ({"skill"}, {"inject"}, {"wake"}, {"stop"}, {"stop", "remind"}, {"remind"}, {"nothing"})
+    if kinds not in valid or ("args" in answer and kinds != {"skill"}):
+        raise ValueError(
+            "v2 action leaf must be one of: wake, inject, skill, stop, remind, nothing "
+            "(stop may optionally pair with remind; legacy block_stop/body actions are disallowed)"
+        )
+    out: dict[str, Any] = {}
+    if "args" in answer:
+        if not isinstance(answer["args"], dict):
+            raise ValueError("skill.args must be a mapping")
+        out["args"] = deepcopy(answer["args"])
+
+    if "skill" in answer:
+        sk = answer["skill"]
+        if isinstance(sk, str):
+            raw = sk.strip()
+            path_part, sep, prog_part = raw.partition(":")
+            if not sep or not path_part.strip() or not prog_part.strip():
+                raise ValueError("v2 skill string must have format '<path>:<program>'")
+            out["skill"] = f"{path_part.strip()}:{prog_part.strip()}"
+        elif isinstance(sk, dict):
+            allowed_sk = {"path", "program", "args"}
+            unknown_sk = set(sk) - allowed_sk
+            if unknown_sk:
+                raise ValueError(f"unknown v2 skill key(s): {', '.join(sorted(unknown_sk))}")
+            path_part = str(sk.get("path") or "").strip()
+            prog_part = str(sk.get("program") or "").strip()
+            if not path_part or not prog_part:
+                raise ValueError("v2 skill dict requires non-empty 'path' and 'program'")
+            cleaned_sk: dict[str, Any] = {"path": path_part, "program": prog_part}
+            if "args" in sk and sk["args"] is not None:
+                if not isinstance(sk["args"], dict):
+                    raise ValueError("v2 skill.args must be a mapping")
+                cleaned_sk["args"] = deepcopy(sk["args"])
+            out["skill"] = cleaned_sk
+        else:
+            raise ValueError("v2 skill must be '<path>:<program>' or {'path': ..., 'program': ...}")
+
+    if "inject" in answer:
+        inj = answer["inject"]
+        if isinstance(inj, str):
+            text = inj.strip()
+            if not text:
+                raise ValueError("v2 inject text must be non-empty")
+            out["inject"] = {"text": text}
+        elif isinstance(inj, dict):
+            allowed_inj = {"key", "bb_keys", "memory_keys", "object_paths", "text"}
+            unknown_inj = set(inj) - allowed_inj
+            if unknown_inj:
+                raise ValueError(f"unknown v2 inject key(s): {', '.join(sorted(unknown_inj))}")
+            cleaned_inj: dict[str, Any] = {}
+            if "key" in inj and inj["key"] is not None:
+                k = str(inj["key"]).strip()
+                if not k:
+                    raise ValueError("v2 inject.key must be a non-empty string")
+                cleaned_inj["key"] = k
+            if "text" in inj and inj["text"] is not None:
+                if not isinstance(inj["text"], str):
+                    raise ValueError("v2 inject.text must be a string")
+                t = inj["text"].strip()
+                if t:
+                    cleaned_inj["text"] = t
+            for list_field in ("bb_keys", "memory_keys", "object_paths"):
+                if list_field in inj and inj[list_field] is not None:
+                    raw_items = inj[list_field]
+                    if not isinstance(raw_items, list):
+                        raise ValueError(f"v2 inject.{list_field} must be a list of strings")
+                    cleaned_items = [str(item).strip() for item in raw_items if isinstance(item, str) and item.strip()]
+                    if len(cleaned_items) != len(raw_items):
+                        raise ValueError(f"v2 inject.{list_field} entries must be non-empty strings")
+                    if cleaned_items:
+                        cleaned_inj[list_field] = cleaned_items
+            if not any(cleaned_inj.get(f) for f in ("text", "bb_keys", "memory_keys", "object_paths")):
+                raise ValueError("v2 inject must specify text, bb_keys, memory_keys, or object_paths")
+            out["inject"] = cleaned_inj
+        else:
+            raise ValueError("v2 inject must be a non-empty string or dict")
+
+    if "wake" in answer:
+        wake = answer["wake"]
+        if wake is True:
+            out["wake"] = True
+        elif isinstance(wake, dict):
+            allowed_wake = {"estimated_cost"}
+            unknown_wake = set(wake) - allowed_wake
+            if unknown_wake:
+                raise ValueError(f"unknown v2 wake key(s): {', '.join(sorted(unknown_wake))}")
+            cleaned_wake: dict[str, Any] = {}
+            if "estimated_cost" in wake:
+                cost = wake["estimated_cost"]
+                if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(float(cost)) or float(cost) < 0.0:
+                    raise ValueError("v2 wake.estimated_cost must be a finite number >= 0")
+                cleaned_wake["estimated_cost"] = float(cost)
+            out["wake"] = cleaned_wake if cleaned_wake else True
+        else:
+            raise ValueError("v2 wake must be true or {'estimated_cost': >=0}")
+
+    if "stop" in answer:
+        stop = answer["stop"]
+        if stop is True:
+            out["stop"] = True
+        elif isinstance(stop, dict):
+            if set(stop) == {"target"}:
+                tgt = str(stop["target"] or "").strip()
+                if not tgt:
+                    raise ValueError("v2 stop.target must be a non-empty string")
+                out["stop"] = {"target": tgt}
+            elif {"path", "program"}.issubset(set(stop)) and set(stop).issubset({"path", "program", "args"}):
+                path_part = str(stop["path"] or "").strip()
+                prog_part = str(stop["program"] or "").strip()
+                if not path_part or not prog_part:
+                    raise ValueError("v2 stop dict requires non-empty 'path' and 'program'")
+                cleaned_stop: dict[str, Any] = {"path": path_part, "program": prog_part}
+                if "args" in stop and stop["args"] is not None:
+                    if not isinstance(stop["args"], dict):
+                        raise ValueError("v2 stop.args must be a mapping")
+                    cleaned_stop["args"] = deepcopy(stop["args"])
+                out["stop"] = cleaned_stop
+            else:
+                raise ValueError("v2 stop must be true, {'target': ...}, or {'path': ..., 'program': ..., 'args'?: ...}")
+        else:
+            raise ValueError("v2 stop must be true, {'target': ...}, or {'path': ..., 'program': ..., 'args'?: ...}")
+
+    if "remind" in answer:
+        rem = answer["remind"]
+        if isinstance(rem, str):
+            text = rem.strip()
+            if not text:
+                raise ValueError("v2 remind text must be non-empty")
+            out["remind"] = text
+        elif isinstance(rem, dict):
+            allowed_rem = {"path", "program", "args", "text"}
+            unknown_rem = set(rem) - allowed_rem
+            if unknown_rem:
+                raise ValueError(f"unknown v2 remind key(s): {', '.join(sorted(unknown_rem))}")
+            path_part = str(rem.get("path") or "").strip()
+            prog_part = str(rem.get("program") or "").strip()
+            if not path_part or not prog_part:
+                raise ValueError("v2 remind dict requires non-empty 'path' and 'program'")
+            if not (path_part == "/App" or path_part.startswith("/App/")):
+                raise ValueError("v2 remind path must route through '/App' or '/App/...'")
+            cleaned_rem: dict[str, Any] = {"path": path_part, "program": prog_part}
+            if "args" in rem and rem["args"] is not None:
+                if not isinstance(rem["args"], dict):
+                    raise ValueError("v2 remind.args must be a mapping")
+                cleaned_rem["args"] = deepcopy(rem["args"])
+            if "text" in rem and rem["text"] is not None:
+                if not isinstance(rem["text"], str) or not rem["text"].strip():
+                    raise ValueError("v2 remind.text must be a non-empty string")
+                cleaned_rem["text"] = rem["text"].strip()
+            out["remind"] = cleaned_rem
+        else:
+            raise ValueError("v2 remind must be a non-empty string or {'path': '/App/...', 'program': ..., 'args'?: ...}")
+
+    if "nothing" in answer:
+        if answer["nothing"] is not True:
+            raise ValueError("v2 nothing must be true")
+        out["nothing"] = True
+
+    return out
+
+
+def check_answer(answer, *, profile: str = "legacy"):
     """Validate an action leaf answer: skill, inject, wake, stop(+remind), block_stop, remind, body, or nothing."""
+    if profile not in TREE_PROFILES:
+        raise ValueError(f"unknown tree profile {profile!r}; expected one of {', '.join(TREE_PROFILES)}")
+    if profile == "v2":
+        return _check_v2_answer(answer)
     if answer is None:
         return None
     if not isinstance(answer, dict) or not answer:
@@ -2290,6 +2469,7 @@ def validate_tree_invariants(
     nodes: dict[str, dict[str, Any]],
     *,
     authority: str = "git",
+    profile: str = "legacy",
 ) -> None:
     """Formal Invariant Gate verified before every commit, checkout, merge, rebase, cherry-pick,
     revert, reset, or pull (Theorems 1, 3, 4, 5).
@@ -2300,7 +2480,13 @@ def validate_tree_invariants(
       - `"own"`: same strict safety gate for agent self-evolution.
       - `"owner"`: owner-initiated edits (owner may disable non-root nodes or add custom owner rules,
                    but still cannot delete/corrupt hard kernel nodes or break single-root well-formedness).
+    `profile`:
+      - `"legacy"`: full legacy hard-node and prefix-dominance gate.
+      - `"v2"`: symmetric v2 gate (single-root acyclicity, valid control nodes, 6 minimal orthogonal
+                leaf actions; access control delegated to world object permissions).
     """
+    if profile not in TREE_PROFILES:
+        raise ValueError(f"unknown tree profile {profile!r}; expected one of {', '.join(TREE_PROFILES)}")
     if not isinstance(nodes, dict) or "root" not in nodes:
         raise ValueError("behavior tree must contain a single 'root' node")
     root = nodes["root"]
@@ -2337,7 +2523,7 @@ def validate_tree_invariants(
                     f"hard invariant selector {name!r} cannot use selection='modulated'"
                 )
         check_condition(node.get("when"))
-        check_answer(node.get("do"))
+        check_answer(node.get("do"), profile=profile)
         if node.get("decorator") is not None:
             check_decorator(node.get("decorator"))
         raw_stage = node.get("stage")
@@ -2355,10 +2541,13 @@ def validate_tree_invariants(
         path = _ancestors_in_map(nodes, name)
         if path[0] != "root":
             raise ValueError(f"node {name!r} is disconnected from 'root'")
-        if isinstance(node.get("do"), dict) and "block_stop" in node["do"]:
+        if profile == "legacy" and isinstance(node.get("do"), dict) and "block_stop" in node["do"]:
             if "before_stop" not in path:
                 raise ValueError(f"block_stop leaf {name!r} must be attached inside the 'before_stop' subtree")
         children_map.setdefault(parent, []).append(node)
+
+    if profile == "v2":
+        return
 
     # 2. Required T_min hard kernel intact (Anti-Lobotomy)
     for hard_name, expected in T_MIN_HARD_NODES.items():
@@ -2535,6 +2724,49 @@ def _refractory_of(node: dict[str, Any]) -> float | None:
     dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
     rf = dec.get("refractory")
     return float(rf) if isinstance(rf, (int, float)) and not isinstance(rf, bool) and rf > 0 else None
+
+
+def _names_v2_trigger_kind(cond: Any, kind: str) -> bool:
+    """True when `cond` explicitly names event or v2 `trigger.kind` matching `kind`."""
+    if not kind or not isinstance(cond, Mapping) or not cond:
+        return False
+    if _names_event(dict(cond), kind):
+        return True
+    if cond.get("fact") == "trigger.kind":
+        if cond.get("is") == kind:
+            return True
+        in_vals = cond.get("in")
+        if isinstance(in_vals, (list, tuple)) and kind in in_vals:
+            return True
+    for key in ("all", "any"):
+        sub = cond.get(key)
+        if isinstance(sub, (list, tuple)):
+            if any(_names_v2_trigger_kind(item, kind) for item in sub):
+                return True
+    return False
+
+
+def _extract_bb_dynamics_nodes(view: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    facts = view.get("facts")
+    if not isinstance(facts, Mapping):
+        return None
+    dyn = facts.get("dynamics")
+    if not isinstance(dyn, Mapping):
+        return None
+    nodes = dyn.get("nodes")
+    return nodes if isinstance(nodes, Mapping) else None
+
+
+def _extract_v2_event_kind(view: Mapping[str, Any]) -> str:
+    ev = view.get("event") if isinstance(view.get("event"), Mapping) else None
+    if ev and ev.get("kind"):
+        return str(ev.get("kind") or "")
+    facts = view.get("facts") if isinstance(view.get("facts"), Mapping) else None
+    if facts:
+        trig = facts.get("trigger")
+        if isinstance(trig, Mapping) and trig.get("kind"):
+            return str(trig.get("kind") or "")
+    return ""
 
 
 def _is_silence_absorber(answer: Any) -> bool:
@@ -3668,12 +3900,36 @@ class Tree:
     """One identity's single-root Standard Behavior Tree backed by a real native Git repo
     (`<identity>/tree/.git/`) with externalized runtime telemetry (`<identity>/tree-stats.json`)."""
 
-    def __init__(self, identity, *, initial_branch: str = "main"):
+    def __init__(
+        self,
+        identity=None,
+        *,
+        initial_branch: str = "main",
+        profile: str = "legacy",
+        seed_nodes: Sequence[Mapping[str, Any]] | None = None,
+        repo_dir: str | Path | None = None,
+        stats_path: str | Path | None = None,
+        use_dynamics: bool | None = None,
+    ):
+        if profile not in TREE_PROFILES:
+            raise ValueError(f"unknown tree profile {profile!r}; expected one of {', '.join(TREE_PROFILES)}")
+        if identity is None and repo_dir is None:
+            raise ValueError("Tree requires either 'identity' or 'repo_dir'")
         self.identity = identity
-        self.repo_dir: Path = identity.directory / "tree"
-        self.stats_path: Path = identity.directory / "tree-stats.json"
-        self.dynamics_path: Path = identity.directory / DYNAMICS_FILENAME
-        self.legacy_path: Path = identity.directory / "reactions.json"
+        self.profile: str = profile
+        self.use_dynamics: bool = (profile != "v2") if use_dynamics is None else bool(use_dynamics)
+        if identity is not None:
+            self._base_dir: Path = Path(identity.directory)
+            self.repo_dir: Path = Path(repo_dir) if repo_dir is not None else (self._base_dir / "tree")
+            self.stats_path: Path = Path(stats_path) if stats_path is not None else (self._base_dir / "tree-stats.json")
+        else:
+            self.repo_dir = Path(repo_dir).resolve()  # type: ignore[arg-type]
+            self._base_dir = self.repo_dir.parent
+            self.stats_path = (
+                Path(stats_path).resolve() if stats_path is not None else (self._base_dir / "tree-stats.json")
+            )
+        self.dynamics_path: Path = self._base_dir / DYNAMICS_FILENAME
+        self.legacy_path: Path = self._base_dir / "reactions.json"
         self.path: Path = self.repo_dir / "manifest.json"
         self._lock = threading.RLock()
         self._running: set[str] = set()
@@ -3687,26 +3943,36 @@ class Tree:
         self._disk_tree_sig: tuple[str, int, int, int] | None = None
         self.lit: list[str] = []
         self.git = TreeGitRepo(self.repo_dir)
-        self.dynamics = CognitiveDynamics(path=self.dynamics_path)
+        self.dynamics = CognitiveDynamics(path=self.dynamics_path) if self.use_dynamics else None
 
-        with tree_migration_lock(identity.directory):
+        with tree_migration_lock(self._base_dir):
             with self._lock:
-                if (identity.directory / ".upgrade-pending.json").is_file():
+                if self.profile == "legacy" and (self._base_dir / ".upgrade-pending.json").is_file():
                     from harness_agent.tree.migration import _recover_pending_upgrade_locked
 
-                    _recover_pending_upgrade_locked(identity.directory)
+                    _recover_pending_upgrade_locked(self._base_dir)
                 fresh = not (self.repo_dir / "manifest.json").exists()
                 if fresh:
-                    init_tree_repo(self.repo_dir, initial_branch=initial_branch)
+                    if self.profile == "v2":
+                        init_v2_tree_repo(
+                            self.repo_dir,
+                            seed_nodes=seed_nodes,
+                            initial_branch=initial_branch,
+                        )
+                    else:
+                        init_tree_repo(self.repo_dir, initial_branch=initial_branch)
                 self._stats: dict[str, dict[str, Any]] = self._load_stats()
                 self._reload_from_disk()
-                self._seed_missing_situation_cooldowns()
-                if fresh and self.legacy_path.exists():
-                    legacy = read(self.legacy_path, None)
-                    if isinstance(legacy, dict) and legacy.get("nodes"):
-                        self._migrate_legacy(legacy)
-                elif not fresh:
-                    self._upgrade_legacy_control_nodes()
+                if self.profile == "v2":
+                    validate_tree_invariants(self._raw_nodes_map(), authority="git", profile="v2")
+                else:
+                    self._seed_missing_situation_cooldowns()
+                    if fresh and self.legacy_path.exists():
+                        legacy = read(self.legacy_path, None)
+                        if isinstance(legacy, dict) and legacy.get("nodes"):
+                            self._migrate_legacy(legacy)
+                    elif not fresh:
+                        self._upgrade_legacy_control_nodes()
 
     def clone_memory(self) -> "Tree":
         """Return a pure in-memory clone of this Behavior Tree for zero-side-effect
@@ -3714,6 +3980,9 @@ class Tree:
         with self._lock:
             clone = object.__new__(Tree)
             clone.identity = self.identity
+            clone.profile = self.profile
+            clone.use_dynamics = self.use_dynamics
+            clone._base_dir = self._base_dir
             clone.repo_dir = self.repo_dir
             clone.stats_path = self.stats_path
             clone.dynamics_path = self.dynamics_path
@@ -3731,7 +4000,7 @@ class Tree:
             clone._disk_tree_sig = None
             clone.lit = []
             clone.git = None
-            clone.dynamics = self.dynamics.clone_memory()
+            clone.dynamics = self.dynamics.clone_memory() if self.dynamics is not None else None
             clone._in_memory = True
             clone._manifest = deepcopy(self._manifest)
             clone._stats = deepcopy(self._stats)
@@ -3885,11 +4154,14 @@ class Tree:
         else:
             row["evidence"] = "proposed"
         raw_stage_val = raw_node.get("stage")
+        is_hard_node = row.get("invariant") == "hard" or (
+            getattr(self, "profile", "legacy") == "legacy" and row.get("name") in T_MIN_HARD_NODES
+        )
         if raw_stage_val is not None:
             clean_stage = str(raw_stage_val).strip().lower()
             if clean_stage not in HABIT_STAGES:
                 raise ValueError(f"node {row['name']!r} has invalid stage {raw_stage_val!r}")
-            if (row.get("invariant") == "hard" or row.get("name") in T_MIN_HARD_NODES) and clean_stage != "active":
+            if is_hard_node and clean_stage != "active":
                 raise ValueError(
                     f"hard invariant node {row['name']!r} cannot have non-active stage {raw_stage_val!r}"
                 )
@@ -3903,7 +4175,7 @@ class Tree:
                 raise ValueError(f"node {row['name']!r} has invalid selection {raw_sel_val!r}")
             if clean_sel != "ordered" and row.get("kind") != "selector":
                 raise ValueError(f"non-selector node {row['name']!r} cannot have selection={raw_sel_val!r}")
-            if (row.get("invariant") == "hard" or row.get("name") in T_MIN_HARD_NODES) and clean_sel == "modulated":
+            if is_hard_node and clean_sel == "modulated":
                 raise ValueError(
                     f"hard invariant selector {row['name']!r} cannot use selection='modulated'"
                 )
@@ -4053,12 +4325,12 @@ class Tree:
                 }
                 self._build()
             return
-        with tree_migration_lock(self.identity.directory):
+        with tree_migration_lock(self._base_dir):
             with self._lock:
-                if (self.identity.directory / ".upgrade-pending.json").is_file():
+                if self.profile == "legacy" and (self._base_dir / ".upgrade-pending.json").is_file():
                     from harness_agent.tree.migration import _recover_pending_upgrade_locked
 
-                    _recover_pending_upgrade_locked(self.identity.directory)
+                    _recover_pending_upgrade_locked(self._base_dir)
                 prev_data = getattr(self, "data", None)
                 prev_head = str(prev_data.get("head") or "") if isinstance(prev_data, dict) else ""
                 prev_branch = str(prev_data.get("branch") or "") if isinstance(prev_data, dict) else ""
@@ -4081,13 +4353,16 @@ class Tree:
                     self.dynamics.reload_if_changed()
                 manifest, raw_nodes = load_nodes_from_dir(self.repo_dir)
                 for nname, nraw in raw_nodes.items():
+                    is_hard_disk = nraw.get("invariant") == "hard" or (
+                        self.profile == "legacy" and nname in T_MIN_HARD_NODES
+                    )
                     if nraw.get("stage") is not None:
                         clean_s = str(nraw.get("stage")).strip().lower()
                         if clean_s not in HABIT_STAGES:
                             raise ValueError(
                                 f"node {nname!r} on disk has invalid stage {nraw.get('stage')!r}"
                             )
-                        if (nraw.get("invariant") == "hard" or nname in T_MIN_HARD_NODES) and clean_s != "active":
+                        if is_hard_disk and clean_s != "active":
                             raise ValueError(
                                 f"hard invariant node {nname!r} on disk has forbidden non-active stage "
                                 f"{nraw.get('stage')!r}"
@@ -4102,7 +4377,7 @@ class Tree:
                             raise ValueError(
                                 f"non-selector node {nname!r} on disk cannot set selection={nraw.get('selection')!r}"
                             )
-                        if (nraw.get("invariant") == "hard" or nname in T_MIN_HARD_NODES) and clean_sel == "modulated":
+                        if is_hard_disk and clean_sel == "modulated":
                             raise ValueError(
                                 f"hard invariant selector {nname!r} on disk cannot use selection='modulated'"
                             )
@@ -4191,7 +4466,7 @@ class Tree:
             with self._lock:
                 yield
             return
-        with tree_migration_lock(self.identity.directory):
+        with tree_migration_lock(self._base_dir):
             with self._lock:
                 is_outer = self._mutation_depth == 0
                 self._mutation_depth += 1
@@ -4203,7 +4478,7 @@ class Tree:
                     self._mutation_depth -= 1
 
     def _validate_loaded_nodes(self, nodes: dict[str, dict[str, Any]]) -> None:
-        validate_tree_invariants(nodes, authority="git")
+        validate_tree_invariants(nodes, authority="git", profile=self.profile)
 
     @contextmanager
     def batch(self, message: str | None = None, *, author: str = "owner"):
@@ -4256,10 +4531,10 @@ class Tree:
                         self._mem_nodes.pop(name, None)
                 return self.data.get("head", "")
         with self._mutation_lock(sync_disk=False):
-            if (self.identity.directory / ".upgrade-pending.json").is_file():
+            if self.profile == "legacy" and (self._base_dir / ".upgrade-pending.json").is_file():
                 from harness_agent.tree.migration import _recover_pending_upgrade_locked
 
-                _recover_pending_upgrade_locked(self.identity.directory)
+                _recover_pending_upgrade_locked(self._base_dir)
             if self._batch_depth == 0:
                 disk_head = self.git.head_sha()
                 mem_head = str(self.data.get("head") or "")
@@ -4597,7 +4872,8 @@ class Tree:
         self._by_name = by_name
         self._children = children
         self._signal_index = _SignalIndex(children, by_name)
-        self.dynamics.passive_nodes = self._signal_index.passive_nodes
+        if self.dynamics is not None:
+            self.dynamics.passive_nodes = self._signal_index.passive_nodes
 
         ordered = self._in_order()
         self.data["nodes"] = ordered
@@ -4793,6 +5069,18 @@ class Tree:
                 self._running.add(name)
             else:
                 self._running.discard(name)
+
+    def halt_running(self, target: str | None = None) -> list[str]:
+        """Halt a running target subtree (or all running nodes when target is None)."""
+        with self._lock:
+            if target is None:
+                halted = sorted(self._running)
+                self._running.clear()
+                return halted
+            names = self.subtree_names(target) if target in self._by_name else {target}
+            halted = sorted(names & self._running)
+            self._running -= names
+            return halted
 
     @classmethod
     def _condition_uses_chat_scope(cls, cond: Any) -> bool:
@@ -5527,6 +5815,359 @@ class Tree:
             lit_out.append(path)
         return status
 
+    def _tick_v2(
+        self,
+        view: dict,
+        *,
+        root_name: str | None = None,
+        executor: Callable[[dict, dict], str] | None = None,
+        on_halt: Callable[[str], None] | None = None,
+        accept: Callable[[dict], bool] | None = None,
+        eval_when: Callable[[dict, dict], bool] | None = None,
+        record_use: bool = True,
+    ) -> TickResult:
+        """Lock-free v2 Standard Behavior Tree tick over an immutable structural snapshot.
+
+        Taking a snapshot under `self._lock` and releasing the lock before invoking `executor`
+        guarantees: (1) concurrent ticks on the same Agent run in true parallel without lock
+        contention or deadlocks (clause 7.3), and (2) an Oracle invocation that mutates the
+        tree via `wrap`/`add`/`remove` never corrupts an active traversal (clause 8.2).
+        """
+        with self._lock:
+            res = TickResult()
+            target_name = root_name or self._manifest.get("root", "root")
+            if target_name not in self._by_name:
+                return res
+            by_name: dict[str, dict[str, Any]] = deepcopy(self._by_name)
+            children: dict[str | None, list[dict[str, Any]]] = {}
+            for node in by_name.values():
+                children.setdefault(node.get("parent"), []).append(node)
+            for plist in children.values():
+                plist.sort(key=_sort_key)
+            cooldowns = dict(self._cooldowns)
+            running_snap = set(self._running)
+
+        now = float(view.get("now") if view.get("now") is not None else time.time())
+        bb_dyn_nodes = _extract_bb_dynamics_nodes(view)
+        ev_kind = _extract_v2_event_kind(view)
+        added_running: set[str] = set()
+        removed_running: set[str] = set()
+        new_cooldowns: dict[tuple[str, str], float] = {}
+        used_nodes: list[tuple[str, float]] = []
+        cooldown_blocked: list[float] = []
+
+        def _snap_subtree_gate_drive(
+            cur: dict[str, Any],
+            visited: frozenset[str] = frozenset(),
+        ) -> float:
+            cname = str(cur.get("name") or "")
+            if not cname or cname in visited or bb_dyn_nodes is None:
+                return 0.0
+            next_visited = visited | {cname}
+            enabled_kids = [
+                ch for ch in children.get(cname, ())
+                if ch.get("enabled", True)
+            ]
+            if enabled_kids:
+                return max(
+                    _snap_subtree_gate_drive(ch, next_visited)
+                    for ch in enabled_kids
+                )
+            entry = bb_dyn_nodes.get(cname)
+            if isinstance(entry, Mapping):
+                raw = entry.get("gate_drive", 0.0)
+                if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                    val = float(raw)
+                    if math.isfinite(val):
+                        return val
+            return 0.0
+
+        def _snap_subtree_names_event(
+            cur: dict[str, Any],
+            visited: frozenset[str] = frozenset(),
+        ) -> bool:
+            if not ev_kind:
+                return False
+            cname = str(cur.get("name") or "")
+            if not cname or cname in visited:
+                return False
+            if _names_v2_trigger_kind(cur.get("when"), ev_kind):
+                return True
+            next_visited = visited | {cname}
+            for ch in children.get(cname, ()):
+                if ch.get("enabled", True) and _snap_subtree_names_event(ch, next_visited):
+                    return True
+            return False
+
+        def _snap_subtree(rname: str) -> set[str]:
+            out = {rname}
+            stack = [rname]
+            while stack:
+                cur = stack.pop()
+                for ch in children.get(cur, ()):
+                    cn = ch["name"]
+                    if cn not in out:
+                        out.add(cn)
+                        stack.append(cn)
+            return out
+
+        def _snap_path(nname: str) -> list[str]:
+            parts: list[str] = []
+            seen: set[str] = set()
+            cur = by_name.get(nname)
+            while cur is not None and cur["name"] not in seen:
+                seen.add(cur["name"])
+                parts.append(cur["name"])
+                parent = cur.get("parent")
+                cur = by_name.get(parent) if parent is not None else None
+            parts.reverse()
+            return parts
+
+        def _snap_matched_conditions(path: list[str]) -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            for anc_name in path:
+                anc = by_name.get(anc_name)
+                if anc is None:
+                    continue
+                mc = extract_matched_condition(anc.get("when"), view)
+                if mc is not None:
+                    out.append(mc)
+            return out
+
+        def _snap_halt(rname: str) -> None:
+            for member in _snap_subtree(rname):
+                if member in running_snap:
+                    running_snap.discard(member)
+                    added_running.discard(member)
+                    removed_running.add(member)
+                    res.halted.append(member)
+                    if on_halt is not None:
+                        on_halt(member)
+
+        def _post_dec(nname: str, status: str, dec: dict[str, Any], scope_key: str) -> str:
+            if record_use and status in (SUCCESS, RUNNING) and dec.get("cooldown"):
+                new_cooldowns[(nname, scope_key)] = now
+            if dec.get("inverter"):
+                if status == SUCCESS:
+                    status = FAILURE
+                elif status == FAILURE:
+                    status = SUCCESS
+            if dec.get("force_success") and status == FAILURE:
+                status = SUCCESS
+            return status
+
+        def _exec_leaf_v2(node: dict[str, Any]) -> str:
+            if accept is not None and not accept(node):
+                return FAILURE
+            answer = node.get("do")
+            if answer is None:
+                return FAILURE
+            nname = node["name"]
+            path = _snap_path(nname)
+            if "inject" in answer:
+                status = executor(node, view) if executor is not None else SUCCESS
+                if status not in STATUSES:
+                    status = SUCCESS if status else FAILURE
+                if status in (SUCCESS, RUNNING):
+                    inj = deepcopy(answer["inject"])
+                    entry = inj if isinstance(inj, dict) else {"text": inj}
+                    res.contexts.append({
+                        "node": nname,
+                        "path": path,
+                        "about": node.get("about"),
+                        **entry,
+                    })
+                    res.lit_paths.append(path)
+                    used_nodes.append((nname, now))
+                return status
+
+            status = executor(node, view) if executor is not None else SUCCESS
+            if status not in STATUSES:
+                status = SUCCESS if status else FAILURE
+            if status == RUNNING:
+                running_snap.add(nname)
+                added_running.add(nname)
+                removed_running.discard(nname)
+            else:
+                if nname in running_snap:
+                    running_snap.discard(nname)
+                    removed_running.add(nname)
+                    added_running.discard(nname)
+            if status in (SUCCESS, RUNNING):
+                used_nodes.append((nname, now))
+                res.taken.append({
+                    "node": nname,
+                    "answer": deepcopy(answer),
+                    "path": path,
+                    "matched_conditions": _snap_matched_conditions(path),
+                    "about": node.get("about"),
+                    "status": status,
+                })
+                res.lit_paths.append(path)
+            return status
+
+        def _eval_v2(node: dict[str, Any], call_stack: set[str], *, in_modulated: bool = False) -> str:
+            nname = node["name"]
+            if not node.get("enabled", True):
+                _snap_halt(nname)
+                return FAILURE
+            dec = node.get("decorator") if isinstance(node.get("decorator"), dict) else {}
+            scope_key = self._cooldown_scope(view, node)
+
+            def _check_when() -> bool:
+                if eval_when is not None:
+                    return bool(eval_when(node, view))
+                return holds(node["when"], view)
+
+            if dec.get("cooldown"):
+                last_at = new_cooldowns.get((nname, scope_key), cooldowns.get((nname, scope_key)))
+                if last_at is not None and (now - last_at) < float(dec["cooldown"]):
+                    if _check_when() and (accept is None or node.get("do") is None or accept(node)):
+                        cooldown_blocked.append(last_at + float(dec["cooldown"]))
+                    return FAILURE
+
+            if not _check_when():
+                _snap_halt(nname)
+                if dec.get("inverter") or dec.get("force_success"):
+                    return SUCCESS
+                return FAILURE
+
+            # Transparent blackboard threshold & refractory gate for `wake` leaves inside
+            # `modulated` selectors in v2 profile (zero coupling to internal Tree.dynamics/dispatcher).
+            node_do = node.get("do")
+            if in_modulated and bb_dyn_nodes is not None and isinstance(node_do, dict) and "wake" in node_do:
+                bb_entry = bb_dyn_nodes.get(nname)
+                if isinstance(bb_entry, Mapping):
+                    if bb_entry.get("gate_open") is False or bb_entry.get("refractory_ok") is False:
+                        ready_at = bb_entry.get("ready_at")
+                        if (
+                            (accept is None or accept(node))
+                            and isinstance(ready_at, (int, float))
+                            and not isinstance(ready_at, bool)
+                            and math.isfinite(float(ready_at))
+                        ):
+                            cooldown_blocked.append(float(ready_at))
+                        _snap_halt(nname)
+                        return FAILURE
+
+            if dec.get("subtree"):
+                sub_name = str(dec["subtree"])
+                target = by_name.get(sub_name)
+                if target is None or sub_name in call_stack:
+                    return FAILURE
+                call_stack.add(sub_name)
+                try:
+                    st = _eval_v2(target, call_stack, in_modulated=in_modulated)
+                finally:
+                    call_stack.discard(sub_name)
+                return _post_dec(nname, st, dec, scope_key)
+
+            kids = children.get(nname, ())
+            kind = _infer_kind(node, has_children=bool(kids))
+            max_attempts = int(dec.get("retry") or 1)
+            status = FAILURE
+
+            for _attempt in range(max_attempts):
+                if kind == "parallel" and kids:
+                    policy = str(node.get("policy") or "collect").lower()
+                    child_statuses = [_eval_v2(ch, call_stack, in_modulated=in_modulated) for ch in kids]
+                    if policy == "all":
+                        if FAILURE in child_statuses:
+                            status = FAILURE
+                        elif RUNNING in child_statuses:
+                            status = RUNNING
+                        else:
+                            status = SUCCESS
+                    elif policy == "any":
+                        if SUCCESS in child_statuses:
+                            status = SUCCESS
+                        elif RUNNING in child_statuses:
+                            status = RUNNING
+                        else:
+                            status = FAILURE
+                    else:  # collect
+                        if RUNNING in child_statuses:
+                            status = RUNNING
+                        elif SUCCESS in child_statuses:
+                            status = SUCCESS
+                        else:
+                            status = FAILURE
+                elif kind == "sequence" and kids:
+                    status = SUCCESS
+                    for idx, ch in enumerate(kids):
+                        st = _eval_v2(ch, call_stack, in_modulated=in_modulated)
+                        if st != SUCCESS:
+                            for rest in kids[idx + 1:]:
+                                _snap_halt(rest["name"])
+                            status = st
+                            break
+                elif kind == "selector" and kids:
+                    status = FAILURE
+                    is_modulated = (
+                        node.get("invariant") != "hard"
+                        and str(node.get("selection") or "ordered").strip().lower() == "modulated"
+                    )
+                    child_in_mod = in_modulated or is_modulated
+                    eval_kids = list(kids)
+                    if is_modulated and bb_dyn_nodes is not None and eval_kids:
+                        scores: dict[str, float] = {}
+                        for ch in eval_kids:
+                            scores[ch["name"]] = _snap_subtree_gate_drive(ch)
+                        res.modulated_scores.update(scores)
+                        selector_names_ev = bool(ev_kind) and _names_v2_trigger_kind(node.get("when"), ev_kind)
+                        eval_kids.sort(
+                            key=lambda ch: (
+                                0 if (selector_names_ev or _snap_subtree_names_event(ch)) else 1,
+                                0 if _is_silence_absorber(ch.get("do")) else 1,
+                                -scores[ch["name"]],
+                                _sort_key(ch),
+                            )
+                        )
+                    for idx, ch in enumerate(eval_kids):
+                        st = _eval_v2(ch, call_stack, in_modulated=child_in_mod)
+                        if st in (SUCCESS, RUNNING):
+                            for rest in eval_kids[idx + 1:]:
+                                _snap_halt(rest["name"])
+                            status = st
+                            break
+                    if status == FAILURE and node.get("do") is not None:
+                        status = _exec_leaf_v2(node)
+                else:
+                    if node.get("do") is None:
+                        parent_node = by_name.get(node.get("parent")) if node.get("parent") else None
+                        parent_kind = _infer_kind(parent_node, True) if parent_node else "selector"
+                        status = SUCCESS if (parent_kind == "sequence" and kind == "leaf") else FAILURE
+                    else:
+                        status = _exec_leaf_v2(node)
+
+                if status != FAILURE:
+                    break
+
+            return _post_dec(nname, status, dec, scope_key)
+
+        res.status = _eval_v2(by_name[target_name], set())
+        if cooldown_blocked:
+            res.next_cooldown_at = min(cooldown_blocked)
+
+        if record_use:
+            with self._lock:
+                self._running |= added_running
+                self._running -= removed_running
+                self._cooldowns.update(new_cooldowns)
+                for nname, ts in used_nodes:
+                    st = self._node_stats(nname)
+                    st["uses"] = int(st.get("uses") or 0) + 1
+                    st["last"] = ts
+                    live = self._by_name.get(nname)
+                    if live is not None:
+                        live["uses"] = st["uses"]
+                        live["last"] = ts
+                if res.lit_paths:
+                    self.lit = list(res.lit_paths[-1])
+                if used_nodes or new_cooldowns:
+                    self._save_stats()
+        return res
+
     def tick(
         self,
         view: dict,
@@ -5548,6 +6189,16 @@ class Tree:
         """
         if not _skip_reload:
             self.reload_if_changed()
+        if self.profile == "v2":
+            return self._tick_v2(
+                view,
+                root_name=root_name,
+                executor=executor,
+                on_halt=on_halt,
+                accept=accept,
+                eval_when=eval_when,
+                record_use=record_use,
+            )
         with self._lock:
             res = TickResult()
             target_name = root_name or self._manifest.get("root", "root")
@@ -7010,12 +7661,14 @@ class Tree:
                 raise ValueError("a node's name is 1-80 characters")
             if invariant not in INVARIANTS:
                 raise ValueError(f"invariant must be one of {', '.join(INVARIANTS)}")
-            if authority == "own" and invariant == "hard":
+            if self.profile == "legacy" and authority == "own" and invariant == "hard":
                 raise ValueError("agent cannot create invariant='hard' nodes")
+            if self.profile == "v2" and invariant == "hard":
+                raise ValueError("only structural 'root' may have invariant='hard' in v2 profile")
             if self.node(name) is not None:
                 raise ValueError(f"a node {name!r} is in the tree already")
             when = check_condition(when if when else {"always": True})
-            do = check_answer(do)
+            do = check_answer(do, profile=self.profile)
             dec = check_decorator(decorator)
             eff_kind = str(kind or ("leaf" if do is not None else "selector")).strip().lower()
             if eff_kind not in NODE_KINDS:
@@ -7048,7 +7701,11 @@ class Tree:
                 if invariant == "hard" and s != "active":
                     raise ValueError(f"hard invariant node {name!r} cannot have non-active stage {s!r}")
                 eff_stage = s
-            node_origin = dict(origin) if isinstance(origin, dict) else ({"by": "owner"} if authority == "owner" else None)
+            node_origin = (
+                dict(origin)
+                if isinstance(origin, dict)
+                else ({"by": "owner"} if (self.profile == "legacy" and authority == "owner") else None)
+            )
 
             is_inject = isinstance(do, dict) and "inject" in do
             is_dispatch_leaf = (eff_kind == "leaf") and (do is not None) and (not is_inject)
@@ -7107,7 +7764,7 @@ class Tree:
                     proposed[wrapper_name] = wrapper
                     proposed[name] = candidate
                     proposed[clean_anchor] = updated_anchor
-                    validate_tree_invariants(proposed, authority=authority)
+                    validate_tree_invariants(proposed, authority=authority, profile=self.profile)
 
                     if evidence:
                         self._node_stats(name)["evidence"] = evidence
@@ -7389,11 +8046,12 @@ class Tree:
                 proposed = self._raw_nodes_map()
                 proposed[name] = candidate
                 try:
-                    validate_tree_invariants(proposed, authority=authority)
+                    validate_tree_invariants(proposed, authority=authority, profile=self.profile)
                 except ValueError:
                     anchor_path = self.path_of(clean_anchor)
                     can_walk_to_legal_slot = (
-                        (anchor_is_hard or "safety" in anchor_path)
+                        self.profile == "legacy"
+                        and (anchor_is_hard or "safety" in anchor_path)
                         and not _matches_protected_event(when)
                         and not _contains_unconstrained_wildcard(when)
                     )
@@ -7410,7 +8068,7 @@ class Tree:
                     candidate = _canonical_node_payload({**candidate, "parent": eff_parent, "order": eff_order})
                     proposed = self._raw_nodes_map()
                     proposed[name] = candidate
-                    validate_tree_invariants(proposed, authority=authority)
+                    validate_tree_invariants(proposed, authority=authority, profile=self.profile)
 
                 if evidence:
                     self._node_stats(name)["evidence"] = evidence
@@ -7450,7 +8108,7 @@ class Tree:
             })
             proposed = self._raw_nodes_map()
             proposed[name] = candidate
-            validate_tree_invariants(proposed, authority=authority)
+            validate_tree_invariants(proposed, authority=authority, profile=self.profile)
 
             if evidence:
                 self._node_stats(name)["evidence"] = evidence
@@ -7483,9 +8141,9 @@ class Tree:
                 raise ValueError(f"no node {target!r} to wrap")
             if target == "root":
                 raise ValueError("cannot wrap 'root'")
-            if authority == "own" and tgt.get("invariant") == "hard":
+            if self.profile == "legacy" and authority == "own" and tgt.get("invariant") == "hard":
                 raise ValueError(f"cannot wrap hard invariant node {target!r}")
-            if authority == "own" and (tgt.get("origin") or {}).get("by") == "owner":
+            if self.profile == "legacy" and authority == "own" and (tgt.get("origin") or {}).get("by") == "owner":
                 raise ValueError(f"cannot wrap owner-authored node {target!r}")
             if not isinstance(wrapper_name, str) or not wrapper_name.strip() or len(wrapper_name) > 80:
                 raise ValueError("wrapper name must be 1-80 characters")
@@ -7507,7 +8165,11 @@ class Tree:
                 if eff_selection != "ordered" and eff_kind != "selector":
                     raise ValueError(f"wrap kind {eff_kind!r} cannot set selection={selection!r}")
             checked_when = check_condition(when if when else {"always": True})
-            node_origin = dict(origin) if isinstance(origin, dict) else ({"by": "owner"} if authority == "owner" else None)
+            node_origin = (
+                dict(origin)
+                if isinstance(origin, dict)
+                else ({"by": "owner"} if (self.profile == "legacy" and authority == "owner") else None)
+            )
 
             wrapper = _canonical_node_payload({
                 "name": wrapper_name,
@@ -7530,7 +8192,7 @@ class Tree:
             proposed = self._raw_nodes_map()
             proposed[wrapper_name] = wrapper
             proposed[target] = updated_tgt
-            validate_tree_invariants(proposed, authority=authority)
+            validate_tree_invariants(proposed, authority=authority, profile=self.profile)
 
             self._commit_nodes(
                 f"wrap {target} inside {wrapper_name} ({eff_kind})",
@@ -7573,7 +8235,7 @@ class Tree:
             updated["order"] = eff_order
             proposed = self._raw_nodes_map()
             proposed[name] = updated
-            validate_tree_invariants(proposed, authority=authority)
+            validate_tree_invariants(proposed, authority=authority, profile=self.profile)
 
             self._commit_nodes(f"move {name} under {eff_parent}", author=authority, changed=[updated])
             self._reload_from_disk()
@@ -7674,11 +8336,11 @@ class Tree:
                     raise ValueError(f"{name!r} has children; its condition must stay a situation or composite")
                 updated["when"] = checked
             if do is not None:
-                updated["do"] = check_answer(do)
+                updated["do"] = check_answer(do, profile=self.profile)
 
             proposed = self._raw_nodes_map()
             proposed[name] = updated
-            validate_tree_invariants(proposed, authority=authority)
+            validate_tree_invariants(proposed, authority=authority, profile=self.profile)
 
             self._commit_nodes(f"edit {name}", author=authority, changed=[updated])
             self._reload_from_disk()
@@ -7691,13 +8353,13 @@ class Tree:
                 raise ValueError(f"no node {name!r}")
             if name == "root" and not on:
                 raise ValueError("'root' cannot be disabled")
-            if authority == "own" and node.get("invariant") == "hard":
+            if self.profile == "legacy" and authority == "own" and node.get("invariant") == "hard":
                 raise ValueError(f"cannot {'enable' if on else 'disable'} hard invariant node {name!r}")
             updated = _canonical_node_payload(node)
             updated["enabled"] = bool(on)
             proposed = self._raw_nodes_map()
             proposed[name] = updated
-            validate_tree_invariants(proposed, authority=authority)
+            validate_tree_invariants(proposed, authority=authority, profile=self.profile)
 
             self._commit_nodes(f"{'enable' if on else 'disable'} {name}", author=authority, changed=[updated])
             self._reload_from_disk()
@@ -7714,7 +8376,7 @@ class Tree:
             if any((self.node(g) or {}).get("invariant") == "hard" for g in gone):
                 raise ValueError("cannot remove a subtree containing a hard invariant node")
             proposed = {k: v for k, v in self._raw_nodes_map().items() if k not in gone}
-            validate_tree_invariants(proposed, authority=authority)
+            validate_tree_invariants(proposed, authority=authority, profile=self.profile)
 
             self._commit_nodes(f"remove {name}", author=authority, removed=sorted(gone))
             self._reload_from_disk()

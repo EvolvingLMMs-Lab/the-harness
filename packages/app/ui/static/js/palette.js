@@ -3,7 +3,7 @@
 // page or settings section, a chat by its title, the model, the theme); the panel lists the
 // shortcuts, from the same table the key handler acts on (keys.js).
 import { esc, tt } from './i18n.js'
-import { $, $$, el, dialog, closeDialog } from './ui.js'
+import { $, $$, el, dialog, closeDialog, menuOpen, closeMenu, dismissWithExit, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { SHORTCUTS, GROUPS, label, nameOf, mac } from './keys.js'
 
@@ -17,8 +17,10 @@ let box = null, all = [], shown = [], at = 0, returnTo = null
 export const paletteOpen = () => !!box
 export function closePalette() {
     if (!box) return false
-    box.remove(); box = null
+    const closing = box
+    box = null
     asking?.abort(); clearTimeout(wait)
+    dismissWithExit(closing, () => closing.remove(), 75)
     if (returnTo && document.contains(returnTo)) returnTo.focus()
     returnTo = null
     return true
@@ -35,11 +37,32 @@ function rank(command, words, whole) {
 function draw() {
     const input = box.querySelector('input'), list = box.querySelector('.pal-list')
     const whole = input.value.trim().toLowerCase(), words = whole.split(/\s+/).filter(Boolean)
-    shown = all.map((c, i) => [rank(c, words, whole), i, c]).filter((r) => r[0] >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, ROWS).map((r) => r[2]).concat(whole ? found : [])
+    let matched = all.map((c, i) => [rank(c, words, whole), i, c]).filter((r) => r[0] >= 0).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, ROWS).map((r) => r[2])
+    if (!whole) {
+        const byGroup = new Map()
+        for (const c of matched) {
+            const g = c.group || ''
+            if (!byGroup.has(g)) byGroup.set(g, [])
+            byGroup.get(g).push(c)
+        }
+        matched = [...byGroup.values()].flat()
+    }
+    shown = matched.concat(whole ? found : [])
     at = Math.min(at, Math.max(0, shown.length - 1))
-    list.innerHTML = shown.length ? shown.map((c, i) => `<div class="po${i === at ? ' on' : ''}" role="option" id="pal-${i}" aria-selected="${i === at}" data-i="${i}">`
-        + `<span class="pi">${c.icon ? icon(c.icon, 14) : ''}</span><span class="pt">${esc(c.title)}</span>${c.group ? `<span class="pg">${esc(c.group)}</span>` : ''}${c.keys ? `<kbd>${esc(c.keys)}</kbd>` : ''}</div>`).join('')
-        : `<div class="pal-none">${esc(tt('空', 'Empty'))}</div>`
+    const groupedBrowse = !whole
+    let lastGroup = ''
+    list.innerHTML = shown.length ? shown.map((c, i) => {
+        const grp = c.group || ''
+        let eyebrow = ''
+        if (groupedBrowse && grp && grp !== lastGroup) {
+            lastGroup = grp
+            eyebrow = `<div class="pal-group" role="presentation">${esc(grp)}</div>`
+        }
+        const inlineGroup = !groupedBrowse && grp ? `<span class="pg">${esc(grp)}</span>` : ''
+        return `${eyebrow}<div class="po${i === at ? ' on' : ''}" role="option" id="pal-${i}" aria-selected="${i === at}" data-i="${i}">`
+            + `<span class="pi">${c.icon ? icon(c.icon, 14) : ''}</span><span class="pt">${esc(c.title)}</span>${inlineGroup}${c.keys ? `<kbd>${esc(c.keys)}</kbd>` : ''}</div>`
+    }).join('')
+        : `<div class="pal-none">${esc(tt('无匹配结果', 'No matching results'))}</div>`
     input.setAttribute('aria-activedescendant', shown.length ? `pal-${at}` : '')
     const on = list.querySelector('.po.on')
     if (on) on.scrollIntoView({ block: 'nearest' })
@@ -56,6 +79,7 @@ function choose(i) {
 // `find(words, signal)`: more of the same rows, from the host, for what is typed.
 export function openPalette(commands, { find = null } = {}) {
     if (box) { closePalette(); return }
+    if (menuOpen()) closeMenu(true)
     found = []
     returnTo = document.activeElement
     all = commands; at = 0
@@ -83,7 +107,7 @@ export function openPalette(commands, { find = null } = {}) {
         }, FIND_MS)
     })
     box.addEventListener('keydown', (e) => {
-        if (e.isComposing || e.keyCode === 229) return
+        if (isImeComposing(e)) return
         if (e.key === 'ArrowDown') { e.preventDefault(); at = shown.length ? (at + 1) % shown.length : 0; draw() }
         else if (e.key === 'ArrowUp') { e.preventDefault(); at = shown.length ? (at - 1 + shown.length) % shown.length : 0; draw() }
         else if (e.key === 'Home' && e.ctrlKey) { e.preventDefault(); at = 0; draw() }
@@ -117,31 +141,274 @@ export function openShortcuts() {
     d.querySelector('[data-dismiss]').onclick = closeDialog
 }
 
+const PAGE_META = {
+    messages: { icon: 'chat', also: 'messages talk inbox chat dm 消息 会话 聊天 私聊' },
+    work: { icon: 'folder', also: 'work workspace chat threads 工作区 对话 线程' },
+    calendar: { icon: 'calendar', also: 'calendar schedule events 日历 日程 计划' },
+    customize: { icon: 'sliders', also: 'customize modules appearance partner 自定义 模块 形象 伙伴' },
+    moments: { icon: 'image', also: 'moments feed timeline 动态 朋友圈' },
+}
+
 export function buildViewCommands({
     tt: t = tt,
     go = t('前往', 'Go to'),
-    commonsTabs = [],
+    shellPages = null,
+    openPage = null,
+    pageKeys = null,
     openCalendar,
-    openCommons,
     openTree,
     openCustomizations,
     openSettings,
     settingsKeys = '',
 }) {
     const runTree = () => (openTree ? openTree() : openCustomizations ? openCustomizations('tree') : null)
-    return [
-        { title: t('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() },
-        { title: t('公共空间', 'Commons'), group: go, icon: 'chat', also: 'commons rooms spaces 公共空间 空间 房间', run: () => openCommons('commons') },
-        ...commonsTabs
-            .filter(([id]) => id !== 'commons')
-            .map(([id, zh, en, icName]) => ({
-                title: `${t('公共空间', 'Commons')} › ${t(zh, en)}`,
+    const pages = Array.isArray(shellPages) && typeof openPage === 'function'
+        ? shellPages.map((p) => {
+            const meta = PAGE_META[p.id] || { icon: 'folder', also: p.id }
+            return {
+                title: t(p.zh, p.en),
                 group: go,
-                icon: icName || 'chat',
-                also: `commons ${id} ${zh} ${en} 公共空间`,
-                run: () => openCommons(id),
-            })),
+                icon: meta.icon,
+                keys: typeof pageKeys === 'function' ? pageKeys(p.id) : '',
+                also: `${p.id} ${p.zh} ${p.en} ${meta.also}`,
+                run: () => openPage(p.id),
+            }
+        })
+        : []
+    const hasCalendarPage = pages.some((p) => p.title === t('日历', 'Calendar'))
+    return [
+        ...pages,
+        ...(!hasCalendarPage && openCalendar
+            ? [{ title: t('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() }]
+            : []),
         { title: t('行为树', 'Behavior Tree'), group: go, icon: 'branch', also: 'behavior tree skill tree customizations 行为树 技能树 自定义', run: runTree },
         { title: t('设置', 'Settings'), group: go, icon: 'settings', keys: settingsKeys, run: () => openSettings() },
+    ]
+}
+
+export async function runUnifiedSearch(words, {
+    signal,
+    searchApi,
+    legacyFind,
+    identities = [],
+    currentIdentityId = '',
+    ownChats = [],
+    tt: t = tt,
+    when: fmtWhen = () => '',
+    onOpenDirect,
+    onReveal,
+    onOpenWork,
+    onFocusRecord,
+    onOpenEvent,
+    onOpenMomentAuthor,
+    onGoPage,
+} = {}) {
+    const name = (id) => {
+        const hit = identities.find((x) => x.id === id)
+        return (hit && hit.name) || id || ''
+    }
+    const own = new Set(ownChats.map((c) => c.chat))
+    const timeSuffix = (ts) => {
+        if (!ts) return ''
+        const text = fmtWhen(ts, { brief: true })
+        return text ? ` · ${text}` : ''
+    }
+
+    let issue = null
+    const got = typeof searchApi === 'function'
+        ? await searchApi(words, { limit: 20 }, { signal, onProblem: (p) => { issue = p } })
+        : null
+    if (signal?.aborted) return []
+
+    if (got && typeof got === 'object') {
+        const threads = Array.isArray(got.threads) ? got.threads : []
+        const messages = Array.isArray(got.messages) ? got.messages : []
+        const events = Array.isArray(got.calendar) ? got.calendar : []
+        const moments = Array.isArray(got.moments) ? got.moments : []
+        const partners = Array.isArray(got.partners) ? got.partners : []
+        const tasks = Array.isArray(got.tasks) ? got.tasks : []
+
+        const threadById = new Map()
+        for (const th of threads) {
+            const tid = th.thread_id || th.id
+            if (tid) threadById.set(tid, th)
+        }
+        const roomOf = (tid) => {
+            const raw = String(tid || '')
+            return raw.startsWith('th_commons_') ? raw.slice('th_commons_'.length) : raw
+        }
+
+        const out = []
+
+        for (const th of threads) {
+            const tid = th.thread_id || th.id || ''
+            if (th.legacy_partner_id && th.legacy_chat_id && th.legacy_chat_id !== 'main') {
+                if (th.legacy_partner_id === currentIdentityId && own.has(th.legacy_chat_id)) continue
+                out.push({
+                    title: th.title || th.legacy_chat_id,
+                    icon: 'folder',
+                    group: `${t('工作区', 'Workspace')} · ${name(th.legacy_partner_id)}`,
+                    run: () => onOpenWork?.(th.legacy_partner_id, th.legacy_chat_id),
+                })
+                continue
+            }
+            if (th.thread_type === 'group') {
+                const room = roomOf(tid)
+                const title = '#' + String(th.title || room).replace(/^#/, '')
+                out.push({
+                    title,
+                    icon: 'chat',
+                    group: `${t('消息', 'Messages')}${timeSuffix(th.updated_ts)}`,
+                    run: () => onReveal?.({ room }),
+                })
+                continue
+            }
+            const peer = th.legacy_partner_id || th.peer_id || ''
+            if (peer) {
+                out.push({
+                    title: th.title || name(peer) || peer,
+                    icon: 'chat',
+                    group: `${t('消息', 'Messages')}${timeSuffix(th.updated_ts)}`,
+                    run: () => onOpenDirect?.(peer),
+                })
+            }
+        }
+
+        for (const m of messages) {
+            const text = m.snippet || m.text || ''
+            if (!text) continue
+            const leg = /^legacy:([^:]+):([^:]+):(\d+)$/.exec(String(m.msg_id || ''))
+            if (leg) {
+                const [, partnerId, chatId, seqStr] = leg
+                const seq = Number(seqStr)
+                const isDm = chatId === 'main'
+                const th = threadById.get(m.thread_id)
+                const where = isDm ? name(partnerId) : `${name(partnerId)} · ${th?.title || chatId}`
+                out.push({
+                    title: text,
+                    icon: isDm ? 'chat' : 'folder',
+                    group: `${where}${timeSuffix(m.created_at)}`,
+                    run: async () => {
+                        if (isDm) return onReveal?.({ identity: partnerId, chat: 'main', seq })
+                        await onOpenWork?.(partnerId, chatId)
+                        onFocusRecord?.(seq)
+                    },
+                })
+                continue
+            }
+            const th = threadById.get(m.thread_id)
+            const isGroup = String(m.thread_id || '').startsWith('th_commons_') || th?.thread_type === 'group'
+            if (isGroup) {
+                const room = roomOf(m.thread_id)
+                const roomTitle = '#' + String(th?.title || room).replace(/^#/, '')
+                out.push({
+                    title: text,
+                    icon: 'chat',
+                    group: `${roomTitle}${timeSuffix(m.created_at)}`,
+                    run: () => onReveal?.({ room, id: m.msg_id }),
+                })
+                continue
+            }
+            const peer = th?.legacy_partner_id || th?.peer_id || (identities.some((x) => x.id === m.sender_id) ? m.sender_id : '')
+            const chatId = th?.legacy_chat_id || 'main'
+            out.push({
+                title: text,
+                icon: chatId === 'main' ? 'chat' : 'folder',
+                group: `${peer ? name(peer) : t('消息', 'Messages')}${timeSuffix(m.created_at)}`,
+                run: async () => {
+                    if (peer && chatId !== 'main') return onOpenWork?.(peer, chatId)
+                    if (chatId === 'main' && m.thread_id && m.msg_id && typeof onReveal === 'function') {
+                        return onReveal({ thread_id: m.thread_id, id: m.msg_id, identity: peer || undefined })
+                    }
+                    if (peer) return onOpenDirect?.(peer)
+                    return onGoPage?.('messages')
+                },
+            })
+        }
+
+        for (const e of events) {
+            const ownerId = e.owner_id || e.identity || ''
+            const identity = identities.some((x) => x.id === ownerId) ? ownerId : currentIdentityId
+            const start = e.start ?? e.start_ts
+            const id = e.id || e.event_id
+            out.push({
+                title: e.title || t('日程', 'Event'),
+                icon: 'calendar',
+                group: `${name(ownerId) || t('日历', 'Calendar')}${timeSuffix(start)}`,
+                run: () => onOpenEvent?.({ ...e, id, identity, start }),
+            })
+        }
+
+        for (const m of moments) {
+            const authorId = m.author_id || ''
+            out.push({
+                title: m.text || m.location || t('动态', 'Moment'),
+                icon: 'image',
+                group: `${t('动态', 'Moments')}${authorId ? ' · ' + name(authorId) : ''}${timeSuffix(m.created_at)}`,
+                run: () => (authorId && onOpenMomentAuthor ? onOpenMomentAuthor(authorId) : onGoPage?.('moments')),
+            })
+        }
+
+        const lowWords = String(words || '').trim().toLowerCase()
+        for (const p of partners) {
+            const pid = p.partner_id || p.id || ''
+            if (!pid) continue
+            const pName = p.display_name || p.name || pid
+            const localKnown = identities.some((x) => x.id === pid && `${x.name || ''} ${x.id}`.toLowerCase().includes(lowWords))
+            if (localKnown) continue
+            out.push({
+                title: pName,
+                icon: 'user',
+                group: p.persona_summary ? `${t('伙伴', 'Partner')} · ${p.persona_summary.slice(0, 48)}` : t('伙伴', 'Partner'),
+                run: () => onOpenDirect?.(pid),
+            })
+        }
+
+        for (const tk of tasks) {
+            out.push({
+                title: tk.title || tk.description || tk.id || t('任务', 'Task'),
+                icon: 'folder',
+                group: `${t('任务', 'Tasks')}${tk.status ? ' · ' + tk.status : ''}`,
+                run: () => onGoPage?.('work'),
+            })
+        }
+
+        return out
+    }
+
+    // Strict permission boundary: never fall back to legacy agent.find on 403 permission_denied.
+    if (issue && (issue.status === 403 || issue.code === 'permission_denied')) {
+        return []
+    }
+    const canFallback = !searchApi || (issue && (issue.status === 404 || issue.code === 'no-route'))
+    if (!canFallback || typeof legacyFind !== 'function') return []
+
+    const legacy = await legacyFind(words, { signal })
+    if (!legacy || signal?.aborted) return []
+    return [
+        ...(legacy.chats || [])
+            .filter((c) => c.identity !== currentIdentityId || !own.has(c.chat))
+            .map((c) => ({
+                title: c.title,
+                icon: 'folder',
+                group: name(c.identity),
+                run: () => onOpenWork?.(c.identity, c.chat),
+            })),
+        ...(legacy.messages || []).map((m) => ({
+            title: m.text,
+            icon: m.room ? 'chat' : m.chat === 'main' ? 'chat' : 'folder',
+            group: `${m.room ? '#' + m.title : m.chat === 'main' ? name(m.identity) : `${name(m.identity)} · ${m.title}`}${timeSuffix(m.time)}`,
+            run: async () => {
+                if (m.room || m.chat === 'main') return onReveal?.(m)
+                await onOpenWork?.(m.identity, m.chat)
+                onFocusRecord?.(m.seq)
+            },
+        })),
+        ...(legacy.events || []).map((e) => ({
+            title: e.title,
+            icon: 'calendar',
+            group: `${name(e.identity)}${timeSuffix(e.start)}`,
+            run: () => onOpenEvent?.(e),
+        })),
     ]
 }

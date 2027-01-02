@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import math
+from pathlib import Path
 import re
 import secrets
 import threading
@@ -41,6 +42,91 @@ WORLD_CONSEQUENCE_CURSOR_FILENAME = "world-consequence-cursor.json"
 
 class _LifeCommonsMixin:
     """Commons actions, room messaging/handoffs, departure suspension, feeds, and showcase."""
+
+    def _resolve_say_files(self, chat: str, files, *, allow_internal: bool = False) -> list[dict]:
+        """Resolve `files` passed to `say()`. External callers (`allow_internal=False`) may
+        only reference attachment IDs already registered in `chat`; internal host bridges
+        (`allow_internal=True`, e.g. `TalkReplyBridge`) may also pass resolved file paths."""
+        if not files:
+            return []
+        if not allow_internal:
+            return self.chats.attachments(chat, list(files))
+        import mimetypes as _mimetypes
+
+        resolved: list[dict] = []
+        id_batch: list[str] = []
+
+        def _flush_ids() -> None:
+            if id_batch:
+                resolved.extend(self.chats.attachments(chat, list(id_batch)))
+                id_batch.clear()
+
+        for item in files:
+            if isinstance(item, dict) and item.get("path"):
+                _flush_ids()
+                p = Path(str(item["path"]))
+                if p.is_file() and not p.is_symlink():
+                    mime = str(item.get("mime") or item.get("type") or _mimetypes.guess_type(p.name)[0] or "application/octet-stream")
+                    resolved.append({
+                        "id": str(item.get("id") or p.stem),
+                        "name": str(item.get("name") or item.get("filename") or p.name),
+                        "mime": mime,
+                        "type": mime,
+                        "size": int(item.get("size") or p.stat().st_size),
+                        "path": str(p.resolve()),
+                        "url": str(item.get("url") or ""),
+                    })
+                continue
+            if isinstance(item, (str, Path)):
+                raw = str(item).strip()
+                if not raw:
+                    continue
+                p = Path(raw)
+                if p.is_file() and not p.is_symlink():
+                    _flush_ids()
+                    mime = _mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+                    resolved.append({
+                        "id": p.stem,
+                        "name": p.name,
+                        "mime": mime,
+                        "type": mime,
+                        "size": int(p.stat().st_size),
+                        "path": str(p.resolve()),
+                        "url": "",
+                    })
+                else:
+                    id_batch.append(raw)
+        _flush_ids()
+        return resolved
+
+    def mirror_proactive_dm(self, text: str, *, source: str = "proactive", chat: str = MAIN) -> str | None:
+        """Mirror a proactive partner DM / morning summary / reminder into `platform.talk`
+        (`talk_messages`) via the registered host hook so ordering, unread counts, and SSE work."""
+        body = str(text or "").strip()
+        if not body:
+            return None
+        hook = self.hooks.get("talk_dm_mirror")
+        if not callable(hook):
+            return None
+        try:
+            res = hook(self, body, source=source, chat=chat)
+            return str(res).strip() or None if res else None
+        except Exception:
+            return None
+
+    def remind(self, text, *, chat=None, node=None, kind="reminder") -> None:
+        """Remind the owner: in the main conversation (the list marks it)."""
+        talk_msg_id = None
+        if kind == "reminder" and str(text or "").strip():
+            talk_msg_id = self.mirror_proactive_dm(str(text).strip(), source="reminder", chat=MAIN)
+        self.chats.record(
+            MAIN,
+            kind,
+            text=text,
+            **({"in_chat": chat} if chat else {}),
+            **({"node": node} if node else {}),
+            **({"talk_msg_id": talk_msg_id} if talk_msg_id else {}),
+        )
 
     def _apply_body_frame(self, chat, body_frame: dict, event=None, taken=None) -> dict:
         """Apply a 0-LLM Behavior Tree `body` frame to resident state, optional `body` hook,
@@ -1671,7 +1757,17 @@ class _LifeCommonsMixin:
                 "time": _format_clock(row.get("time")),
                 **({"completed_handoffs": completed_handoffs} if completed_handoffs else {}),
             }
-        row = self.chats.record(chat, "reply", text=text, sender=self.identity.name, explicit=True)
+        talk_msg_id = None
+        if chat == MAIN and hasattr(self, "mirror_proactive_dm"):
+            talk_msg_id = self.mirror_proactive_dm(text, source="send", chat=chat)
+        row = self.chats.record(
+            chat,
+            "reply",
+            text=text,
+            sender=self.identity.name,
+            explicit=True,
+            **({"talk_msg_id": talk_msg_id} if talk_msg_id else {}),
+        )
         try:
             exp_place, exp_trust = self._experience_place_and_trust(chat)
             self.experience.append(
@@ -2967,8 +3063,8 @@ class _LifeCommonsMixin:
         return {"error": f"unknown feeds op {op!r} (expected list, subscribe, unsubscribe, read, read_article, poll)"}
 
     def showcase_action(self, chat, request) -> dict:
-        """Manage passive private-space Showcase works (never spams chat):
-        op='list' | 'publish' | 'read' | 'remove'."""
+        """Manage passive Showcase works (bridged to `platform.showcase` when mounted):
+        op='list' | 'publish' | 'read' | 'remove' | 'comment'."""
         denied = self._deny_if_worker(chat, "showcase")
         if denied is not None:
             return denied
@@ -2978,7 +3074,13 @@ class _LifeCommonsMixin:
         if denied_maint is not None:
             return denied_maint
         if op == "list":
-            return {"items": self.showcase_store.list()}
+            author_id = str(req.get("author_id") or "").strip() or None
+            kind = str(req.get("kind") or "all").strip().lower() or "all"
+            tag = str(req.get("tag") or "").strip() or None
+            try:
+                return {"items": self.showcase_store.list(author_id=author_id, kind=kind, tag=tag)}
+            except ValueError as err:
+                return {"error": str(err)}
         if op == "read":
             try:
                 return {"item": self.showcase_store.read_item(str(req.get("id") or ""))}
@@ -2986,6 +3088,17 @@ class _LifeCommonsMixin:
                 return {"error": str(err)}
         if self.levels.get(chat) == "other":
             return {"error": "other participants cannot publish to or modify your showcase"}
+        if op == "comment":
+            try:
+                res = self.showcase_store.add_comment(
+                    str(req.get("id") or ""),
+                    str(req.get("text") or ""),
+                    reply_to=req.get("reply_to"),
+                )
+            except ValueError as err:
+                return {"error": str(err)}
+            self.chats.record(chat, "showcase", quiet=True, op="comment", id=str(req.get("id") or ""))
+            return res
         if op == "publish":
             try:
                 item = self.showcase_store.publish(
@@ -3008,7 +3121,7 @@ class _LifeCommonsMixin:
                 return {"error": str(err)}
             self.chats.record(chat, "showcase", quiet=True, op="remove", id=res["removed"])
             return {"ok": True, **res}
-        return {"error": f"unknown showcase op {op!r} (expected list, publish, read, remove)"}
+        return {"error": f"unknown showcase op {op!r} (expected list, publish, read, remove, comment)"}
 
     _DEPARTURE_AWAY_PRESENCE = "外出中"
 

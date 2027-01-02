@@ -20,7 +20,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .auth import (
     ApprovalRequiredError,
@@ -290,6 +290,30 @@ class ApprovalStore:
         self._clock = clock or time.time
         self._lock = threading.RLock()
         self._conn = open_auth_db(self.db_path)
+        self._decision_listeners: list[Callable[[dict[str, Any]], None]] = []
+
+    def add_decision_listener(self, callback: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+        """Register a listener notified with the updated approval row after `decide()` commits."""
+        with self._lock:
+            self._decision_listeners.append(callback)
+
+        def _unsubscribe() -> None:
+            self.remove_decision_listener(callback)
+
+        return _unsubscribe
+
+    def remove_decision_listener(self, callback: Callable[[dict[str, Any]], None]) -> None:
+        with self._lock:
+            self._decision_listeners = [cb for cb in self._decision_listeners if cb is not callback]
+
+    def _notify_decision_listeners(self, row: dict[str, Any]) -> None:
+        with self._lock:
+            listeners = list(self._decision_listeners)
+        for cb in listeners:
+            try:
+                cb(dict(row))
+            except Exception:
+                pass
 
     def close(self) -> None:
         with self._lock:
@@ -342,6 +366,7 @@ class ApprovalStore:
         approvers: Iterable[str] | None = None,
         ttl_sec: float = 1800.0,
         now: float | None = None,
+        approval_id: str | None = None,
     ) -> dict[str, Any]:
         req_id = _clean_token(requester_id, "requester_id")
         kind = _clean_token(object_kind, "object_kind")
@@ -354,7 +379,7 @@ class ApprovalStore:
         approvers_list: list[str] | None = None
         if approvers is not None:
             approvers_list = sorted({_clean_token(a, "approver") for a in approvers})
-        approval_id = f"apr_{secrets.token_hex(6)}"
+        resolved_id = _clean_token(approval_id, "approval_id") if approval_id is not None else f"apr_{secrets.token_hex(6)}"
         payload_json = json.dumps(request_payload if isinstance(request_payload, dict) else {}, ensure_ascii=False)
         summary = _scrub_summary(scope_summary)
         with self._lock:
@@ -364,7 +389,7 @@ class ApprovalStore:
                 " approvers_json, status, decision_by, decision_reason, remember_scope, created_at, expires_at, decided_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL)",
                 (
-                    approval_id,
+                    resolved_id,
                     req_id,
                     kind,
                     oid,
@@ -378,9 +403,57 @@ class ApprovalStore:
             )
             self._conn.commit()
             row = self._conn.execute(
-                "SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)
+                "SELECT * FROM approvals WHERE approval_id = ?", (resolved_id,)
             ).fetchone()
             return self._format_row(row)
+
+    def resolve_external(
+        self,
+        approval_id: str,
+        status: str,
+        *,
+        decision_by: str | None = None,
+        decision_reason: str = "",
+        remember_scope: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically resolve a still-pending approval decided or cancelled in an external store
+        (such as legacy `Life.approvals` or an IM channel reply). Returns the updated row only if
+        this call transitioned it from `pending`, else `None`."""
+        raw_status = str(status or "").strip().lower()
+        mapped = {
+            "approved": "approved",
+            "approve": "approved",
+            "denied": "denied",
+            "deny": "denied",
+            "rejected": "denied",
+            "reject": "denied",
+            "expired": "expired",
+            "cancelled": "expired",
+            "canceled": "expired",
+        }.get(raw_status)
+        if mapped is None:
+            raise ValueError(f"unsupported approval status {status!r}")
+        scope_val = str(remember_scope).strip().lower() if remember_scope is not None else None
+        if scope_val == "" or scope_val not in REMEMBER_SCOPES:
+            scope_val = None
+        ts = self._now(now)
+        clean_reason = str(decision_reason or "").strip()[:300]
+        clean_by = str(decision_by).strip()[:160] if decision_by else None
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE approvals SET status = ?, decision_by = ?, decision_reason = ?, "
+                "remember_scope = ?, decided_at = ? "
+                "WHERE approval_id = ? AND status = 'pending'",
+                (mapped, clean_by, clean_reason, scope_val, ts, str(approval_id)),
+            )
+            self._conn.commit()
+            if cur.rowcount != 1:
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM approvals WHERE approval_id = ?", (str(approval_id),)
+            ).fetchone()
+            return self._format_row(row) if row is not None else None
 
     def get(self, approval_id: str, *, now: float | None = None) -> dict[str, Any] | None:
         ts = self._now(now)
@@ -546,6 +619,7 @@ class ApprovalStore:
                 "allow",
                 updated_by=decider.participant_id,
             )
+        self._notify_decision_listeners(updated)
         return updated
 
 

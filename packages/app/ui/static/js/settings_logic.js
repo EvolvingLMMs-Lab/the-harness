@@ -3,6 +3,8 @@
 // before GET /api/settings/schema populates the runtime catalog via applyCatalog().
 
 export const PAGE_ALIASES = {
+    me: 'account',
+    owner: 'account',
     models: 'model',
     permissions: 'safety',
     computer: 'safety',
@@ -17,13 +19,13 @@ export const PAGE_ALIASES = {
 }
 
 const DEFAULT_CATALOG_PAGES = [
+    { id: 'account', scope: 'global', title: { en: 'My Profile', zh: '个人资料' }, aliases: ['me', 'owner', 'my profile'] },
     { id: 'general', scope: 'global', title: { en: 'General', zh: '通用' }, aliases: [] },
     { id: 'model', scope: 'global', title: { en: 'Models & Agents', zh: '模型与代理' }, aliases: ['models', 'models & providers'] },
     { id: 'safety', scope: 'global', title: { en: 'Safety & Defaults', zh: '权限与安全' }, aliases: ['permissions', 'computer'] },
     { id: 'rules', scope: 'global', title: { en: 'Rules', zh: '规则' }, aliases: ['instructions'] },
     { id: 'skills', scope: 'global', title: { en: 'Skills', zh: '技能' }, aliases: [] },
     { id: 'mcp', scope: 'global', title: { en: 'MCP', zh: 'MCP 服务' }, aliases: ['connectors', 'integrations'] },
-    { id: 'packages', scope: 'global', title: { en: 'Packages', zh: '扩展包' }, aliases: [] },
     { id: 'about', scope: 'global', title: { en: 'Data & About', zh: '数据与关于' }, aliases: [] },
     { id: 'profile', scope: 'identity', title: { en: 'Profile & Persona', zh: '概览与人设' }, aliases: ['personalization', 'data'] },
     { id: 'access', scope: 'identity', title: { en: 'Tools & Access', zh: '工具与权限' }, aliases: ['capabilities', 'tools'] },
@@ -135,7 +137,8 @@ export function catalogPageTitle(id, lang = 'en') {
 export function resolveSection(id) {
     const raw = String(id || '').trim().toLowerCase()
     const mapped = runtimeAliases[raw] || raw
-    return runtimeAllIds.includes(mapped) ? mapped : (runtimeGlobalIds[0] || 'general')
+    if (runtimeAllIds.includes(mapped)) return mapped
+    return runtimeAllIds.includes('general') ? 'general' : (runtimeGlobalIds[0] || 'general')
 }
 
 export function isIdentityPage(id) {
@@ -165,6 +168,102 @@ export function scopeOfSetting(name, schema = null, ownSchema = null) {
         : null
     if (coreSpec && (coreSpec.scope === 'identity' || coreSpec.scope === 'global')) return coreSpec.scope
     return 'global'
+}
+
+// Per-partner isolated UI state store (search queries, filters, selection, unsaved drafts, snapshots).
+export function createPartnerPageStore(defaultFactory = () => ({})) {
+    const makeDefault = typeof defaultFactory === 'function' ? defaultFactory : () => ({})
+    const keyOf = (id) => {
+        const clean = String(id || '').trim()
+        return clean || '__default__'
+    }
+    const store = new Map()
+    return {
+        get(id) {
+            const key = keyOf(id)
+            if (!store.has(key)) store.set(key, makeDefault(key))
+            return store.get(key)
+        },
+        set(id, patch) {
+            const key = keyOf(id)
+            const cur = store.has(key) ? store.get(key) : makeDefault(key)
+            const nextPatch = typeof patch === 'function' ? patch(cur) : patch
+            const next = (cur && typeof cur === 'object' && !Array.isArray(cur) && nextPatch && typeof nextPatch === 'object' && !Array.isArray(nextPatch))
+                ? { ...cur, ...nextPatch }
+                : nextPatch
+            store.set(key, next)
+            return next
+        },
+        reset(id) {
+            const key = keyOf(id)
+            store.delete(key)
+            return makeDefault(key)
+        },
+        has(id) {
+            return store.has(keyOf(id))
+        },
+        clear() {
+            store.clear()
+        },
+    }
+}
+
+// Returns true when an async request started under `requestPartnerId` completes after switching to a different partner.
+export function isStalePartnerContext(requestPartnerId, currentPartnerId) {
+    const req = String(requestPartnerId || '').trim()
+    const cur = String(currentPartnerId || '').trim()
+    if (!req && !cur) return false
+    return req !== cur
+}
+
+// Unified write permission predicate shared by Global Settings, Partner Customize pages, and Settings Search.
+// Backward-compatible with legacy hosts / unit test mocks that omit explicit permission sources.
+export function canWriteSetting(app, scope = 'global', partnerId = '') {
+    if (!app || typeof app !== 'object') return true
+    const hasFn = typeof app.hasPermission === 'function'
+    const permsList = Array.isArray(app.me?.permissions) ? app.me.permissions : null
+    if (!hasFn && !permsList) return true
+    if (hasFn && app.me === null) return true
+    const check = (perm) => (hasFn ? Boolean(app.hasPermission(perm)) : permsList.includes(perm))
+    if (scope === 'identity') {
+        const pid = String(partnerId || app.identity?.id || '').trim()
+        const meId = String(app.me?.participant_id || '').trim()
+        const isSelf = Boolean(pid && meId && pid === meId)
+        return Boolean(check('partner.update') || (isSelf && check('profile.self')))
+    }
+    return Boolean(check('settings.global.write'))
+}
+
+// Tri-state usage cost formatter (Handbook 1.6 §4):
+// strictly separates `no_data` ("No data"), `unpriced` ("Unpriced" / "In plan" / "Local"), and `priced` (including real `$0.00`).
+export function formatUsageCostState(usage, { tt = null, lang = 'en' } = {}) {
+    const t = typeof tt === 'function' ? tt : (zh, en) => (lang === 'zh' ? zh : en)
+    const row = usage && typeof usage === 'object' ? usage : {}
+    const callsObj = row.calls && typeof row.calls === 'object' ? row.calls : null
+    const totalCalls = callsObj ? (Number(callsObj.total) || 0) : (Number(row.calls) || 0)
+    const pricedCalls = callsObj
+        ? (Number(callsObj.priced) || 0)
+        : (row.priced_calls != null ? (Number(row.priced_calls) || 0) : (row.basis === 'priced' ? totalCalls : 0))
+    const planCalls = callsObj
+        ? (Number(callsObj.plan) || 0)
+        : (row.plan_calls != null ? (Number(row.plan_calls) || 0) : (row.basis === 'plan' ? totalCalls : 0))
+    const costUsd = Number(row.cost_usd) || 0
+    const planUsd = Number(row.plan_usd) || 0
+    const budgetAvailable = row.budget_available !== false && (!row.today || row.today.budget_available !== false)
+
+    if (totalCalls <= 0 && costUsd <= 0 && planUsd <= 0) {
+        return { state: 'no_data', kind: 'no_data', text: t('暂无数据', 'No data'), amount: 0 }
+    }
+    if (costUsd > 0 || (pricedCalls > 0 && budgetAvailable)) {
+        return { state: 'priced', kind: 'priced', text: formatUsd(costUsd), amount: costUsd }
+    }
+    if (row.basis === 'plan' || planCalls > 0 || planUsd > 0) {
+        return { state: 'unpriced', kind: 'plan', text: t('订阅内', 'In plan'), amount: 0, planUsd }
+    }
+    if (row.basis === 'local') {
+        return { state: 'unpriced', kind: 'local', text: t('本地', 'Local'), amount: 0 }
+    }
+    return { state: 'unpriced', kind: 'unpriced', text: t('未计价', 'Unpriced'), amount: 0 }
 }
 
 // Sort identities: active/current first, then non-retired before retired, then most recently active, then display name / id.
@@ -314,157 +413,4 @@ export function filterUsageRows(rows, { query = '', sortBy = 'calls', hideDelete
     const total = filtered.length
     const shown = limit > 0 ? filtered.slice(0, limit) : filtered
     return { rows: shown, total, more: Math.max(0, total - shown.length) }
-}
-
-// ── Ghost Bot Optimize Modal State Helpers (pure, zero DOM) ──
-// Recommendation rules live in Python SSOT: packages/agent/harness_agent/identity/optimize.py
-// served via GET /api/agent/optimize.
-
-function settingTitle(schema, key, lang, fallback) {
-    const spec = (schema && schema[key]) || {}
-    const t = spec.title || {}
-    return (lang === 'zh' ? t.zh || t.en : t.en || t.zh) || fallback || key
-}
-
-function valuesEqual(a, b) {
-    if (a === b) return true
-    if (a == null || b == null) return false
-    if (typeof a === 'number' || typeof b === 'number') {
-        const na = Number(a), nb = Number(b)
-        if (Number.isFinite(na) && Number.isFinite(nb)) return Math.abs(na - nb) < 1e-9
-    }
-    return String(a) === String(b)
-}
-
-export function shortenHomePath(fullPath, homeDir = '') {
-    const raw = String(fullPath || '').trim()
-    const home = String(homeDir || '').trim().replace(/[\\/]+$/, '')
-    if (!raw || !home) return raw
-    if (raw === home) return '~'
-    if (raw.startsWith(`${home}/`) || raw.startsWith(`${home}\\`)) {
-        return `~${raw.slice(home.length)}`
-    }
-    return raw
-}
-
-export function normalizeOptimizeRecommendation(rec) {
-    if (!rec || !rec.key) return null
-    return {
-        key: rec.key,
-        actionKind: rec.action_kind ?? rec.actionKind ?? 'accept',
-        icon: rec.icon || 'sliders',
-        title: rec.title || rec.key,
-        currentValue: rec.current_value !== undefined ? rec.current_value : rec.currentValue,
-        recommendedValue: rec.recommended_value !== undefined ? rec.recommended_value : rec.recommendedValue,
-        fromLabel: rec.from_label !== undefined ? rec.from_label : (rec.fromLabel || ''),
-        toLabel: rec.to_label !== undefined ? rec.to_label : (rec.toLabel || ''),
-    }
-}
-
-export function mergeOptimizeModalItems({
-    recommendations = [],
-    dismissed = {},
-    applied = {},
-    values = {},
-    schema = {},
-    lang = 'en',
-} = {}) {
-    const dismissedMap = dismissed && typeof dismissed === 'object' ? dismissed : {}
-    const appliedMap = applied && typeof applied === 'object' ? applied : {}
-    const cleanedApplied = {}
-    for (const [key, entry] of Object.entries(appliedMap)) {
-        if (!entry || typeof entry !== 'object') continue
-        if (valuesEqual(values[key], entry.appliedValue)) {
-            cleanedApplied[key] = entry
-        }
-    }
-
-    const items = []
-    const seen = new Set()
-    let pendingCount = 0
-    let dismissedCount = 0
-
-    for (const rawRec of (Array.isArray(recommendations) ? recommendations : [])) {
-        const rec = normalizeOptimizeRecommendation(rawRec)
-        if (!rec) continue
-        if (Object.prototype.hasOwnProperty.call(cleanedApplied, rec.key)) {
-            const entry = cleanedApplied[rec.key]
-            if (rec.actionKind === 'pick_project' || valuesEqual(rec.recommendedValue, entry.appliedValue)) {
-                seen.add(rec.key)
-                items.push({
-                    ...rec,
-                    actionKind: rec.actionKind || entry.actionKind || 'accept',
-                    title: settingTitle(schema, rec.key, lang, rec.title || entry.title || rec.key),
-                    fromLabel: entry.fromLabel || rec.fromLabel,
-                    toLabel: entry.toLabel || rec.toLabel,
-                    recommendedValue: entry.appliedValue,
-                    hadOwn: !!entry.hadOwn,
-                    prevOwn: entry.prevOwn ?? null,
-                    state: 'accepted',
-                })
-                continue
-            }
-        }
-        if (Object.prototype.hasOwnProperty.call(dismissedMap, rec.key)
-            && valuesEqual(dismissedMap[rec.key], rec.recommendedValue)) {
-            dismissedCount += 1
-            seen.add(rec.key)
-            continue
-        }
-        seen.add(rec.key)
-        pendingCount += 1
-        items.push({ ...rec, state: 'pending' })
-    }
-
-    for (const [key, entry] of Object.entries(cleanedApplied)) {
-        if (seen.has(key)) continue
-        seen.add(key)
-        items.push({
-            key,
-            actionKind: entry.actionKind || 'accept',
-            icon: entry.icon || 'sliders',
-            title: settingTitle(schema, key, lang, entry.title || key),
-            currentValue: entry.prevOwn ?? null,
-            recommendedValue: entry.appliedValue,
-            fromLabel: entry.fromLabel || '',
-            toLabel: entry.toLabel || String(entry.appliedValue ?? ''),
-            hadOwn: !!entry.hadOwn,
-            prevOwn: entry.prevOwn ?? null,
-            state: 'accepted',
-        })
-    }
-
-    return { items, pendingCount, dismissedCount, cleanedApplied }
-}
-
-export function reconcileOptimizeSessionItems(sessionItems, freshItems) {
-    const freshByKey = new Map((Array.isArray(freshItems) ? freshItems : []).filter((it) => it && it.key).map((it) => [it.key, it]))
-    const out = []
-    for (const item of (Array.isArray(sessionItems) ? sessionItems : [])) {
-        if (!item || !item.key) continue
-        const fresh = freshByKey.get(item.key)
-        if (item.state === 'accepted') {
-            out.push(fresh && fresh.state === 'accepted'
-                ? {
-                    ...item,
-                    actionKind: fresh.actionKind || item.actionKind || 'accept',
-                    hadOwn: !!fresh.hadOwn,
-                    prevOwn: fresh.prevOwn ?? null,
-                    fromLabel: fresh.fromLabel || item.fromLabel,
-                    toLabel: fresh.toLabel || item.toLabel,
-                }
-                : item)
-            continue
-        }
-        if (fresh && fresh.state === 'pending') {
-            out.push({
-                ...item,
-                actionKind: fresh.actionKind || item.actionKind || 'accept',
-                recommendedValue: fresh.recommendedValue,
-                fromLabel: fresh.fromLabel,
-                toLabel: fresh.toLabel,
-            })
-        }
-    }
-    return out
 }

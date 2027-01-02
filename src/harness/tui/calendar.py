@@ -14,14 +14,15 @@ import asyncio
 import time
 
 from ..core import format as formats
+from ..host.app_client import AppClient
 from . import views
 from .agent import MARKS
 
 DAY = 86400
 KINDS = ("task", "goal", "reminder", "plan")
 REPEATS = ("", "daily", "weekly")
-KEYS = ["d", "w", "m", "t", "n", "j", "p", "k", "left", "right", "c", "a", "e", "x", "delete", "z", "o", "/"]
-HINT = "d w m view · t today · n p next/before · c create · Enter open · e edit · x remove · z undo · / search · o its own work · esc"
+KEYS = ["d", "w", "m", "t", "n", "j", "p", "k", "left", "right", "c", "a", "e", "x", "delete", "z", "o", "s", "/"]
+HINT = "d w m view · t today · n p next/before · s scope · c create · Enter open · e edit · x remove · z undo · / search · esc"
 MISSED = "◌"
 
 
@@ -62,9 +63,48 @@ def day_name(seconds: float, now=None) -> str:
     return name + (" · today" if midnight(seconds) == midnight(time.time() if now is None else now) else "")
 
 
-def entry_row(entry: dict) -> str:
+def _from_unified_event(ev: dict, viewer_id: str) -> dict:
+    """Adapt a unified `/api/calendar/events` record to the TUI calendar entry structure."""
+    start_ts = float(ev.get("occurrence_start") or ev.get("start_ts") or ev.get("start") or 0.0)
+    end_ts = float(ev.get("occurrence_end") or ev.get("end_ts") or ev.get("end") or (start_ts + 3600.0))
+    owner_id = str(ev.get("owner_id") or "")
+    return {
+        "id": str(ev.get("event_id") or ev.get("id") or ""),
+        "title": str(ev.get("title") or ""),
+        "start": start_ts,
+        "end": end_ts,
+        "has_end": end_ts > start_ts,
+        "planned": True,
+        "owner_id": owner_id,
+        "by": owner_id,
+        "who": owner_id,
+        "is_mine": bool(viewer_id and owner_id == viewer_id),
+        "repeat": str(ev.get("rrule") or ""),
+        "note": str(ev.get("notes") or ""),
+        "status": str(ev.get("status") or "active"),
+        "all_day": bool(ev.get("all_day")),
+    }
+
+
+def _who_label(entry: dict, *, viewer_id: str | None = None) -> str:
+    if entry.get("planned"):
+        actor = str(entry.get("owner_id") or entry.get("by") or entry.get("who") or "")
+    else:
+        actor = str(entry.get("owner_id") or entry.get("who") or entry.get("by") or "")
+    if viewer_id:
+        return "yours" if actor == viewer_id else (actor or "other")
+    if "is_mine" in entry:
+        return "yours" if entry.get("is_mine") else (actor or "other")
+    if entry.get("planned"):
+        return "yours" if actor and actor not in ("own", "agent", "tree") else "its own"
+    return "learning" if entry.get("learning") else (
+        "its own" if actor == "own" else ("yours" if actor and actor not in ("own", "agent", "tree") else actor)
+    )
+
+
+def entry_row(entry: dict, *, viewer_id: str | None = None) -> str:
     """One entry: when, how it ended, who put or did it, what, and what else to know."""
-    kind, who = entry.get("kind"), entry.get("who")
+    kind = entry.get("kind")
     if kind in ("asleep", "paused"):
         mark = "⏸" if kind == "paused" else "☾"
         label = "paused" if kind == "paused" else "asleep"
@@ -72,12 +112,12 @@ def entry_row(entry: dict) -> str:
     elif entry.get("planned"):
         missed = entry.get("missed") or entry.get("outcome") == "missed"
         mark = MISSED if missed else "✓" if entry.get("outcome") == "done" else "·"
-        label = "yours" if entry.get("by") == "owner" else "its own"
+        label = _who_label(entry, viewer_id=viewer_id)
         tail = " · ".join(part for part in ("missed: put at a time already past" if missed else "",
                                            kind if kind not in ("task", None) else "", entry.get("repeat") or "") if part)
     else:
         mark = MARKS["refused"][0] if entry.get("refused") else MARKS.get(entry.get("outcome") or "", ("·",))[0]
-        label = "learning" if entry.get("learning") else {"owner": "yours", "own": "its own"}.get(who, who or "")
+        label = _who_label(entry, viewer_id=viewer_id)
         outcome = "in progress" if entry.get("live") or entry.get("outcome") == "pending" else entry.get("outcome")
         tail = " · ".join(part for part in (outcome if outcome not in (None, "done", "refused") else "",
                                            "safety refused" if entry.get("refused") else "", entry.get("note") or "") if part)
@@ -91,7 +131,7 @@ def _visible_entry(entry: dict) -> bool:
     return kind != "reaction" and not (who == "tree" and kind not in ("asleep", "paused"))
 
 
-def rows(entries, mode: str, start: float, end: float, now=None):
+def rows(entries, mode: str, start: float, end: float, now=None, *, viewer_id: str | None = None):
     """(rows, headers, items) of a stretch: for a day or a week each day's name over its
     entries in the order of their time; for a month a row for every day with what is on it
     (items: the entry of a row, or ("day", its midnight))."""
@@ -127,12 +167,12 @@ def rows(entries, mode: str, start: float, end: float, now=None):
         out.append(day_name(day, now))
         items.append(None)
         for entry in by_day[day]:
-            out.append(entry_row(entry))
+            out.append(entry_row(entry, viewer_id=viewer_id))
             items.append(entry)
     return out, headers, items
 
 
-def details(entry: dict) -> str:
+def details(entry: dict, *, viewer_id: str | None = None) -> str:
     end_text = "now" if entry.get("live") else clock(entry["end"])
     outcome_text = (
         "missed: it was put at a time already past, so it was never due"
@@ -141,35 +181,223 @@ def details(entry: dict) -> str:
         if entry.get("live") or entry.get("outcome") == "pending"
         else entry.get("outcome") or "—"
     )
+    who_raw = entry.get("owner_id") or entry.get("who") or entry.get("by")
+    if viewer_id:
+        who_text = f"{who_raw} (you)" if who_raw == viewer_id else (who_raw or "—")
+    elif who_raw == "tree":
+        who_text = "its tree of reactions"
+    elif who_raw == "own":
+        who_text = "it, on its own"
+    elif who_raw and who_raw not in ("agent",):
+        who_text = "you"
+    else:
+        who_text = who_raw
     return "\n".join(f"{name:<9} {value}" for name, value in (
         ("when", f"{formats.timestamp(entry['start'])} – {end_text}"), ("kind", entry.get("kind")),
-        ("who", {"owner": "you", "tree": "its tree of reactions", "own": "it, on its own"}.get(
-            entry.get("who") or entry.get("by"), entry.get("who") or entry.get("by"))),
+        ("who", who_text),
         ("outcome", outcome_text),
         ("refused", "by the safety layer" if entry.get("refused") else "no"),
         ("repeats", entry.get("repeat") or "no"), ("chat", entry.get("chat") or "—"), ("place", entry.get("place") or "—"),
         ("note", entry.get("note") or "—"), ("id", entry.get("id"))) if value is not None)
 
 
-async def _search(client):
-    """/ in the calendar: entries whose title or note has the text (the host looks a year
-    each way); the entry picked, to show its day, or None."""
+async def _search(client, *, app_client: AppClient | None = None, scope: str = "self", viewer_id: str | None = None):
+    """/ in the calendar: entries whose title or note has the text; the entry picked, to show its day, or None."""
     text = await views.ask("Search the calendar", hint="Enter search · Esc cancel")
     if not text or not text.strip():
         return None
     try:
-        found = await asyncio.to_thread(client.get, "calendar", q=text.strip())
+        if app_client is not None:
+            found = await asyncio.to_thread(app_client.calendar_events, scope=scope, q=text.strip())
+            entries = sorted(
+                (_from_unified_event(ev, viewer_id or "") for ev in (found.get("events") or found.get("items") or ())),
+                key=lambda entry: entry["start"],
+            )
+        else:
+            found = await asyncio.to_thread(client.get, "calendar", q=text.strip())
+            entries = sorted(found.get("entries") or (), key=lambda entry: entry["start"])
     except Exception as error:  # noqa: BLE001
         await views.failed("The calendar could not be searched", error)
         return None
-    entries = sorted(found.get("entries") or (), key=lambda entry: entry["start"])
-    listed = [f"{time.strftime('%Y-%m-%d', time.localtime(entry['start']))}  {entry_row(entry)}" for entry in entries]
+    listed = [
+        f"{time.strftime('%Y-%m-%d', time.localtime(entry['start']))}  {entry_row(entry, viewer_id=viewer_id)}"
+        for entry in entries
+    ]
     picked = await views.browse(f"Calendar · search · {text.strip()}", listed, hint="↑ ↓ move · Enter show its day · esc back",
                                 empty=f"Nothing on the calendar has \"{text.strip()}\" in its title or note.")
     return entries[picked[1]] if picked and picked[1] is not None else None
 
 
-async def calendar_view(client, note) -> None:
+async def _unified_calendar_view(host, note) -> None:
+    app_client = AppClient(host)
+    try:
+        me = await asyncio.to_thread(app_client.me)
+    except Exception as error:  # noqa: BLE001
+        await views.failed("Could not load profile", error)
+        return
+    viewer_id = str((me or {}).get("participant_id") or "")
+    perms = set((me or {}).get("permissions") or ())
+    can_all = "calendar.all.read" in perms
+
+    mode, anchor, at, undo, scope = "week", time.time(), None, [], "self"
+
+    while True:
+        start, end = span(mode, anchor)
+        try:
+            found = await asyncio.to_thread(
+                app_client.calendar_events,
+                scope=scope,
+                from_iso=iso(start),
+                to_iso=iso(end),
+            )
+        except Exception as error:  # noqa: BLE001
+            await views.failed("The calendar could not be read", error)
+            return
+        raw_events = found.get("events") or found.get("items") or ()
+        entries = [_from_unified_event(ev, viewer_id) for ev in raw_events]
+        listed, headers, items = rows(entries, mode, start, end, viewer_id=viewer_id)
+        if at is None:
+            today_ = ("day", midnight(time.time()))
+            at = next(
+                (index for index, item in enumerate(items)
+                 if item == today_ or (isinstance(item, dict) and midnight(item["start"]) == today_[1])),
+                0,
+            )
+        scope_text = f"scope: {scope}" + (" (s switches self/all)" if can_all else " (self only)")
+        top = f"participant: {viewer_id} · {scope_text} · {len(entries)} event(s)"
+        title = {
+            "day": day_name(start),
+            "week": f"{day_name(start)[:9]} – {day_name(end - DAY)[:9]}",
+            "month": time.strftime("%B %Y", time.localtime(start)),
+        }[mode]
+        picked = await views.browse(
+            f"Calendar · {mode} · {title}",
+            listed,
+            top=top,
+            headers=headers,
+            keys=KEYS,
+            current=at,
+            hint=HINT,
+            empty=f"Nothing on the calendar this {mode}.",
+        )
+        if picked is None:
+            return
+        key, index = picked
+        item = items[index] if index is not None else None
+        entry = item if isinstance(item, dict) else None
+        at = index or 0
+
+        try:
+            if key in ("d", "w", "m"):
+                mode, at = {"d": "day", "w": "week", "m": "month"}[key], None
+                if isinstance(item, tuple):
+                    anchor = item[1] + 7200
+                elif entry is not None:
+                    anchor = entry["start"]
+            elif key == "t":
+                anchor, at = time.time(), None
+            elif key in ("n", "j", "right"):
+                anchor, at = moved(mode, anchor, 1), 0
+            elif key in ("p", "k", "left"):
+                anchor, at = moved(mode, anchor, -1), 0
+            elif key == "s":
+                if not can_all:
+                    await views.read("Scope restricted", "Missing permission: calendar.all.read")
+                else:
+                    scope = "all" if scope == "self" else "self"
+                    at = None
+            elif key == "/":
+                hit = await _search(None, app_client=app_client, scope=scope, viewer_id=viewer_id)
+                if hit is not None:
+                    mode, anchor, at = "day", hit["start"], None
+            elif key in ("c", "a"):
+                day = item[1] if isinstance(item, tuple) else entry["start"] if entry else max(start, time.time())
+                title_ = await views.ask("Event title", hint="Enter next · Esc cancel")
+                if not title_ or not title_.strip():
+                    continue
+                when = await views.ask(
+                    "Start time (YYYY-MM-DDTHH:MM)",
+                    time.strftime("%Y-%m-%dT%H:00", time.localtime(max(day, time.time()) + 3600)),
+                    hint="Enter next · Esc cancel",
+                )
+                if not when or not when.strip():
+                    continue
+                rrule_idx = await views.choose(
+                    "Repeats",
+                    [opt or "does not repeat" for opt in REPEATS],
+                    hint="↑↓ move · Enter add · Esc cancel",
+                )
+                if rrule_idx is None:
+                    continue
+                rrule_val = REPEATS[rrule_idx] or None
+                created = await asyncio.to_thread(
+                    app_client.calendar_create,
+                    title_.strip(),
+                    when.strip(),
+                    rrule=rrule_val,
+                )
+                ev_id = str(((created or {}).get("event") or {}).get("event_id") or "")
+                if ev_id:
+                    undo.append(("delete", ev_id, None))
+                    if note:
+                        note(f"added calendar event {title_.strip()}")
+            elif key == "enter" and isinstance(item, tuple):
+                mode, anchor, at = "day", item[1] + 7200, 0
+            elif entry is None:
+                continue
+            elif key in ("enter", "e"):
+                fields = [
+                    ("title", "Title", str(entry.get("title") or "")),
+                    ("start", "Starts", iso(entry["start"])[:16]),
+                    ("end", "Ends", iso(entry["end"])[:16] if entry.get("has_end") else ""),
+                    ("rrule", "Repeats", str(entry.get("repeat") or "")),
+                    ("notes", "Note", str(entry.get("note") or "")),
+                ]
+                which = await views.choose(
+                    str(entry.get("title")),
+                    [f"{label:<22} {value or '—'}" for _, label, value in fields],
+                    text=details(entry, viewer_id=viewer_id),
+                    hint="↑↓ move · Enter change · Esc back",
+                )
+                if which is None:
+                    continue
+                name, label, value = fields[which]
+                if name == "rrule":
+                    chosen = await views.choose(label, [option or "does not repeat" for option in REPEATS])
+                    new = None if chosen is None else REPEATS[chosen]
+                else:
+                    new = await views.ask(label, value, hint="Enter save · Esc cancel")
+                if new is None or new == value:
+                    continue
+                patch_val = (new.strip() or None) if name in ("end", "rrule") else (new.strip() if isinstance(new, str) else new)
+                await asyncio.to_thread(app_client.calendar_update, entry["id"], {name: patch_val})
+                undo.append(("update", entry["id"], {name: value or None}))
+            elif key in ("x", "delete"):
+                await asyncio.to_thread(app_client.calendar_delete, entry["id"])
+                undo.append(("restore", entry["id"], None))
+                if note:
+                    note(f"removed {entry.get('title')} from the calendar · z in /calendar puts it back")
+            elif key == "z":
+                if not undo:
+                    await views.read("Nothing to undo", "Nothing was changed in this calendar view yet.")
+                    continue
+                action, identifier, fields_ = undo.pop()
+                if action == "delete":
+                    await asyncio.to_thread(app_client.calendar_delete, identifier)
+                elif action == "restore":
+                    await asyncio.to_thread(app_client.calendar_restore, identifier)
+                elif action == "update":
+                    await asyncio.to_thread(app_client.calendar_update, identifier, fields_ or {})
+        except Exception as error:  # noqa: BLE001
+            await views.failed("The calendar was not changed", error)
+
+
+async def calendar_view(client, note, *, host=None) -> None:
+    resolved_host = host if host is not None else getattr(client, "host", None)
+    if resolved_host is not None:
+        await _unified_calendar_view(resolved_host, note)
+        return
+
     mode, anchor, at, undo = "week", time.time(), None, []
 
     async def post(body):

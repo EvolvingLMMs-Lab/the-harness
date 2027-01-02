@@ -62,6 +62,7 @@ test('J1: scope conflict regression lock — CUSTOMIZE_TABS excludes rules/skill
     const navHtml = renderNav({ identity: { id: 'p1', name: 'P1' }, identities: [] }, 'rules')
     const navIds = [...navHtml.matchAll(/data-arg="([^"]+)"/g)].map((m) => m[1])
     assert.deepEqual(navIds, GLOBAL_PAGES)
+    assert.ok(!navIds.includes('packages'), 'duplicate Packages tab is unified under Customize › Modules & Extensions')
     for (const idPage of IDENTITY_PAGES) {
         assert.ok(!navIds.includes(idPage), `Global Settings nav must not include identity page ${idPage}`)
     }

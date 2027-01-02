@@ -1,0 +1,98 @@
+{
+  "pack_id": "default_onboarding_v1",
+  "schema_version": 1,
+  "templates": [
+    {
+      "template_key": "tier1.hello_talk",
+      "tier": 1,
+      "title": "发一条聊天消息",
+      "description": "打开聊天，向任意参与者发送一条问候消息。",
+      "target_ref": {
+        "scheme": "app",
+        "capability": "talk"
+      },
+      "condition": {
+        "type": "event_match",
+        "event": "talk.message.created",
+        "actor": "$assignee",
+        "min_count": 1
+      },
+      "reward_spec": {
+        "kind": "unlock_tier",
+        "tier": 2
+      }
+    },
+    {
+      "template_key": "tier1.first_moment",
+      "tier": 1,
+      "title": "发一条朋友圈动态",
+      "description": "在朋友圈发布你的第一条动态。",
+      "target_ref": {
+        "scheme": "app",
+        "capability": "moments"
+      },
+      "condition": {
+        "type": "event_match",
+        "event": "moments.post.created",
+        "actor": "$assignee",
+        "min_count": 1
+      },
+      "reward_spec": {
+        "kind": "unlock_tier",
+        "tier": 2
+      }
+    },
+    {
+      "template_key": "tier2.explore_browser",
+      "tier": 2,
+      "title": "用浏览器打开一个网页",
+      "description": "尝试使用浏览器打开一个网页。",
+      "target_ref": {
+        "scheme": "app",
+        "capability": "browser"
+      },
+      "unlock_when": {
+        "any_completed": [
+          "tier1.hello_talk",
+          "tier1.first_moment"
+        ]
+      },
+      "condition": {
+        "type": "event_match",
+        "event": "browser.page.opened",
+        "actor": "$assignee",
+        "min_count": 1
+      },
+      "reward_spec": {
+        "kind": "note",
+        "badge": "explorer"
+      }
+    },
+    {
+      "template_key": "tier2.publish_showcase",
+      "tier": 2,
+      "title": "在展示区发布一件作品",
+      "description": "在展示区发布一件你的作品或想法。",
+      "target_ref": {
+        "scheme": "app",
+        "capability": "showcase"
+      },
+      "unlock_when": {
+        "any_completed": [
+          "tier1.hello_talk",
+          "tier1.first_moment"
+        ]
+      },
+      "condition": {
+        "type": "event_match",
+        "event": "showcase.item.published",
+        "actor": "$assignee",
+        "min_count": 1
+      },
+      "reward_spec": {
+        "kind": "note",
+        "badge": "creator"
+      }
+    }
+  ]
+}

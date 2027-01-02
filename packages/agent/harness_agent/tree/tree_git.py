@@ -31,7 +31,7 @@ import signal
 import subprocess
 import tempfile
 import threading
-from typing import Any, Callable, cast
+from typing import Any, Callable, Mapping, Sequence, cast
 
 from harness.sdk import atomic_write, file_lock, hidden_window_kwargs
 
@@ -155,6 +155,7 @@ def _run_git(
     cmd = [git_bin, *args]
     popen_kwargs: dict[str, Any] = {
         "cwd": str(repo_dir),
+        "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "text": True,
@@ -1488,6 +1489,185 @@ def init_tree_repo(repo_dir: Path, *, initial_branch: str = "main") -> None:
         write_node_file(repo_dir, n)
 
 
+# ── v2 Symmetric Minimal Initial Seed Tree T_min (clauses 6.3, 8.1, 8.4) ──
+# Strictly zero human-privilege hard nodes (no owner_message / desktop_yield / owner_calendar_due).
+# Only structural `root` is invariant='hard'; all subtrees and leaves are ordinary editable/wrappable nodes.
+V2_T_MIN_NODES: tuple[dict[str, Any], ...] = (
+    {
+        "name": "root",
+        "parent": None,
+        "order": 0.0,
+        "kind": "parallel",
+        "policy": "collect",
+        "invariant": "hard",
+        "about": "single-root Standard Behavior Tree (Parallel[collect])",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "safety",
+        "parent": "root",
+        "order": 10.0,
+        "kind": "selector",
+        "invariant": "soft",
+        "about": "priority safety checks",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "context_assembly",
+        "parent": "root",
+        "order": 20.0,
+        "kind": "parallel",
+        "policy": "collect",
+        "invariant": "soft",
+        "about": "explicit context slot assembly from transparent blackboard",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "inject_local_field",
+        "parent": "context_assembly",
+        "order": 10.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "local field or dynamics flip -> inject location, local field, and trigger slice",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
+        "do": {"inject": {"key": "local_field", "bb_keys": ["location", "local_field", "trigger"]}},
+    },
+    {
+        "name": "inject_host_metrics",
+        "parent": "context_assembly",
+        "order": 20.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "local field or dynamics flip -> inject clock and quota snapshot",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
+        "do": {"inject": {"key": "host_metrics", "bb_keys": ["clock", "quota"]}},
+    },
+    {
+        "name": "inject_dynamics",
+        "parent": "context_assembly",
+        "order": 30.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "local field or dynamics flip -> inject transparent dynamics snapshot",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
+        "do": {"inject": {"key": "dynamics", "bb_keys": ["dynamics"]}},
+    },
+    {
+        "name": "inject_world_overview",
+        "parent": "context_assembly",
+        "order": 40.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "local field or dynamics flip -> inject read-only agent profile and visible local object overview",
+        "when": {"fact": "trigger.kind", "in": ["local_field_changed", "dynamics_flip"]},
+        "do": {"inject": {"key": "world_overview", "object_paths": ["/Agent", "/App"]}},
+    },
+    {
+        "name": "dispatch",
+        "parent": "root",
+        "order": 30.0,
+        "kind": "selector",
+        "selection": "ordered",
+        "invariant": "soft",
+        "about": "ordered event dispatch",
+        "when": {"always": True},
+        "do": None,
+    },
+    {
+        "name": "wake_on_local_field",
+        "parent": "dispatch",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "local field changed with oracle configured and quota available -> passive wake oracle",
+        "when": {
+            "all": [
+                {"fact": "oracle.configured", "is": True},
+                {"fact": "quota.available", "is": True},
+                {"fact": "trigger.kind", "is": "local_field_changed"},
+            ]
+        },
+        "do": {"wake": True},
+    },
+    {
+        "name": "proactive_dispatch",
+        "parent": "dispatch",
+        "order": 200.0,
+        "kind": "selector",
+        "selection": "modulated",
+        "invariant": "soft",
+        "about": "modulated proactive competition on dynamics flip with oracle configured and quota available",
+        "when": {
+            "all": [
+                {"fact": "oracle.configured", "is": True},
+                {"fact": "quota.available", "is": True},
+                {"fact": "trigger.kind", "is": "dynamics_flip"},
+            ]
+        },
+        "do": None,
+    },
+    {
+        "name": "wake_on_proactive_flip",
+        "parent": "proactive_dispatch",
+        "order": 100.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "tags": ["proactive"],
+        "about": "dynamics flip gate open and recovered -> proactive wake oracle",
+        "when": {
+            "all": [
+                {"fact": "trigger.kind", "is": "dynamics_flip"},
+                {"fact": "dynamics.nodes.wake_on_proactive_flip.gate_open", "is": True},
+                {"fact": "dynamics.nodes.wake_on_proactive_flip.refractory_ok", "is": True},
+            ]
+        },
+        "do": {"wake": True},
+    },
+    {
+        "name": "idle_noop",
+        "parent": "dispatch",
+        "order": 900.0,
+        "kind": "leaf",
+        "invariant": "soft",
+        "about": "fallback absorb noise at zero model cost",
+        "when": {"always": True},
+        "do": {"nothing": True},
+    },
+)
+
+V2_DEFAULT_INJECT_NODE_NAMES: frozenset[str] = frozenset({
+    "inject_local_field",
+    "inject_host_metrics",
+    "inject_dynamics",
+    "inject_world_overview",
+})
+
+
+def init_v2_tree_repo(
+    repo_dir: Path,
+    *,
+    seed_nodes: Sequence[Mapping[str, Any]] | None = None,
+    initial_branch: str = "main",
+) -> None:
+    """Initialize a v2 one-file-per-node native Git repository without touching legacy seed cache."""
+    if (repo_dir / "manifest.json").exists() and (repo_dir / "nodes").is_dir():
+        return
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    write_manifest(repo_dir, root="root")
+    nodes = [deepcopy(dict(n)) for n in (seed_nodes if seed_nodes is not None else V2_T_MIN_NODES)]
+    for node in nodes:
+        write_node_file(repo_dir, node)
+    if git_available():
+        branch = str(initial_branch or "main").strip() or "main"
+        _run_git(repo_dir, "init", "-q", "-b", branch)
+        _run_git(repo_dir, "config", "core.autocrlf", "false")
+        _run_git(repo_dir, "add", "manifest.json", "nodes")
+        _run_git(repo_dir, "commit", "-q", "-m", "v2 T_min: symmetric minimal initial behavior tree")
+
+
 def _read_packed_refs(git_dir: Path) -> dict[str, str]:
     packed = git_dir / "packed-refs"
     refs: dict[str, str] = {}
@@ -2010,7 +2190,7 @@ class TreeGitRepo:
             raise RuntimeError("git repository not available")
         clean_ref = _validate_git_ref(ref, "ref")
         prev_sha = self.head_sha()
-        res = _run_git(self.dir, "reset", "--hard", clean_ref, "--", check=False)
+        res = _run_git(self.dir, "reset", "--hard", clean_ref, check=False)
         if res.returncode != 0:
             raise ValueError((res.stderr or res.stdout).strip())
         if validator is not None:

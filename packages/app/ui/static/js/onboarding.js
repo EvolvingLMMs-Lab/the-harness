@@ -9,12 +9,12 @@
 // two says it stays on and opens the chat, where it asks for its own name and manner. "Later"
 // leaves it for now; the composer then says that a model is still to be chosen.
 import { esc, tt, modelName } from './i18n.js'
-import { get, post } from './api.js'
+import { get, post, me as fetchMe } from './api.js'
 import { $$, dialog, closeDialog, refocus, press, steps, selectTriggerHtml, wireSelect } from './ui.js'
 import * as models from './models.js'
-import { openBotWizard } from './bot_wizard.js'
+import { renderOwnerProfileFieldsHtml, wireOwnerProfileFields } from './owner_profile.js'
 
-const NAMES = () => [tt('模型', 'Model'), tt('基本信息', 'Basics'), tt('性格与主动性', 'Style'), tt('称呼与人设', 'Persona')]
+const NAMES = () => [tt('模型', 'Model'), tt('个人资料', 'Profile'), tt('创建伙伴', 'Partner')]
 const WAIT = (ms) => new Promise((done) => setTimeout(done, ms))
 const KIND = { hermes: 'Hermes', openclaw: 'OpenClaw' }
 
@@ -161,6 +161,7 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
                 if (activeAsDefault) {
                     await post('/api/app/settings', { model: { reasoning_effort: 'default' } })
                 }
+                if (app && app.modelHint) app.modelHint()
                 const cached = lastCatalog.provider === r.data.provider ? lastCatalog.models : null
                 drawKept(r.data, cached)
             } else {
@@ -436,10 +437,19 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
     showExtra()
     refocus(d)
     if (d.querySelector('[data-import]')) d.querySelector('[data-import]').onclick = () => importDialog(app)
-    if (later) later.onclick = () => { closeDialog(); if (app.modelHint) app.modelHint() }
+    if (later) later.onclick = () => {
+        if (app.modelHint) app.modelHint()
+        if (first) return ownerStep(app, d, f)
+        closeDialog()
+    }
     if (cancel) cancel.onclick = closeDialog
     press(btn, async () => {
-        if (btn.dataset.next) { if (first) return identityStep(app, d, f); closeDialog(); if (app.modelHint) app.modelHint(); return after && after() }
+        if (btn.dataset.next) {
+            if (app && app.modelHint) app.modelHint()
+            if (first) return ownerStep(app, d, f)
+            closeDialog()
+            return after && after()
+        }
         const o = opts[chosen]
         const body = { provider: o.provider, model: o.model, ...(o.name ? { name: o.name } : {}) }
         if (o.more) {
@@ -477,6 +487,7 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
                 : tt(`${r.data.source || '模型'} 连接成功 · ${r.data.seconds} 秒 · 已保存（默认模型未更改）`, `${r.data.source || 'Model'} connected · ${r.data.seconds} s · saved (default model unchanged)`)}</span>`
             btn.textContent = tt('继续', 'Continue'); btn.dataset.next = '1'
             btn.focus()
+            if (app && app.modelHint) app.modelHint()
             kept(r.data, asDefault)
         } else {
             const why = (r.data && (r.data.detail || r.data.error)) || r.error || tt('连接失败', 'Connection failed')
@@ -491,18 +502,81 @@ ${first && (f.elsewhere || []).length ? `<button type="button" class="imp" data-
 
 export const STARTERS = () => [tt('你能在这台电脑上做什么？', 'What can you do on this computer?'), tt('看看这个文件夹里有什么', 'Look at this folder and tell me what is in it'), tt('每天早上给我一个当天的摘要', 'Give me a summary of the day every morning')]
 
-export function identityStep(app, d, f) {
-    return openBotWizard(app, {
-        mode: 'onboarding',
-        existingDialog: d,
-        found: f,
+export async function ownerStep(app, existingDialog, f) {
+    const latest = (await fetchMe(true)) || app?.me || {}
+    if (latest && latest.participant_id && app) {
+        app.me = { ...(app.me || {}), ...latest }
+    }
+    const d = existingDialog && existingDialog.isConnected ? existingDialog : dialog('', { cls: 'owner-prof-dialog' })
+    d.classList.remove('model-setup', 'ps-card', 'ps-wide', 'bw-dlg')
+    d.classList.add('owner-prof-dialog')
+    d.setAttribute('aria-label', tt('个人资料', 'My profile'))
+    d.innerHTML = `${steps(NAMES(), 1)}<h5>${tt('个人资料', 'My profile')}</h5>
+${renderOwnerProfileFieldsHtml(latest, { showSave: false, compact: true })}
+<div class="row ob-owner-foot">
+  <button type="button" class="btn quiet ob-back" data-back>${tt('上一步', 'Back')}</button>
+  <button type="button" class="btn quiet" data-skip>${tt('跳过', 'Skip')}</button>
+  <button type="button" class="btn" data-next data-default>${tt('下一步', 'Next')}</button>
+</div>`
+    const ctrl = wireOwnerProfileFields(d, app, { initial: latest })
+    const backBtn = d.querySelector('[data-back]')
+    const skipBtn = d.querySelector('[data-skip]')
+    const nextBtn = d.querySelector('[data-next]')
+    if (backBtn) backBtn.onclick = () => { closeDialog(d); modelDialog(app, { first: true }) }
+    if (skipBtn) skipBtn.onclick = () => partnerStep(app, d, f)
+    if (nextBtn) {
+        press(nextBtn, async () => {
+            if (ctrl.isDirty()) {
+                const saved = await ctrl.commit()
+                if (!saved) return
+            }
+            return partnerStep(app, d, f)
+        })
+    }
+    d.querySelector('[data-owner-name]')?.focus({ preventScroll: true })
+    return d
+}
+
+export async function partnerStep(app, existingDialog, f, initial = {}) {
+    const [{ mountNewPartner }, gotModels, appStatus] = await Promise.all([
+        import('./partner_studio.js'),
+        get('/api/app/models'),
+        get('/api/app'),
+    ])
+    const allModels = (gotModels && gotModels.models) || []
+    const llm = (appStatus && appStatus.llm) || {}
+    const defaultModelLabel = models.modelLabel(models.resolveDefaultEntry(allModels, { llm })) || tt('未配置', 'Not set')
+    const d = existingDialog && existingDialog.isConnected ? existingDialog : dialog('', { cls: 'ps-card' })
+    d.classList.remove('model-setup', 'owner-prof-dialog', 'bw-dlg')
+    return mountNewPartner(app, d, {
+        initial,
+        allModels,
+        llm,
+        defaultModelLabel,
+        onboarding: true,
+        stepBarHtml: steps(NAMES(), 2),
+        onBack: () => ownerStep(app, d, f),
+        onSkip: async () => {
+            await post('/api/app/onboarded', {})
+            if (d.isConnected) closeDialog(d)
+            if (app.modelHint) app.modelHint()
+        },
+        onCreated: async () => {
+            await post('/api/app/onboarded', {})
+            if (app && app.modelHint) await app.modelHint()
+        },
         onAddProvider: (draft) => modelDialog(app, {
             after: async () => {
                 if (app.modelHint) await app.modelHint()
-                openBotWizard(app, { mode: 'onboarding', found: f, initial: draft })
+                partnerStep(app, null, f, draft)
             },
         }),
+        reopen: (next) => partnerStep(app, null, f, next),
     })
+}
+
+export function identityStep(app, d, f) {
+    return ownerStep(app, d, f)
 }
 
 // Bringing an OpenClaw or Hermes agent over, or adopting a shared one (a link, a file or a

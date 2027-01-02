@@ -81,15 +81,40 @@ export async function draw(ctx) {
     return main + saved + here + others + acpSection
 }
 
+export async function countBusyChatsAcrossPartners(ctx) {
+    const app = (ctx && ctx.app) || {}
+    const ids = (Array.isArray(app.identities) ? app.identities : [])
+        .filter((i) => i && i.id && !i.moved)
+        .map((i) => i.id)
+    if (!ids.length && app.identity && app.identity.id && !app.identity.moved) {
+        ids.push(app.identity.id)
+    }
+    if (!ids.length) return { busyChats: 0, busyPartners: 0 }
+    const snaps = await Promise.all(ids.map((id) => ctx.get('/api/agent/life', { identity: id })))
+    let busyChats = 0
+    let busyPartners = 0
+    for (const snap of snaps) {
+        const list = Array.isArray(snap && snap.busy) ? snap.busy : []
+        if (list.length) {
+            busyPartners += 1
+            busyChats += list.length
+        }
+    }
+    return { busyChats, busyPartners }
+}
+
 async function applyDefaultModel(base, effort, statusNode, chosen) {
     const prev = base.dataset.value || ''
     const m = chosen || list.find((x) => x.id === prev)
     if (!m || m.id === prev) return
-    const busy = ((await c.get('/api/agent/life', { identity: c.app.identity.id })) || {}).busy || []
-    if (busy.length) {
+    const { busyChats, busyPartners } = await countBusyChatsAcrossPartners(c)
+    if (busyChats > 0) {
+        const detail = busyPartners > 1
+            ? tt(`${busyPartners} 位伙伴共有 ${busyChats} 个对话正在运行；下一次调用将切换至新模型。`, `${busyChats} chats running across ${busyPartners} partners; the new model takes effect on the next call.`)
+            : tt(`${busyChats} 个对话正在运行；下一次调用将切换至新模型。`, `${busyChats} chat${busyChats === 1 ? '' : 's'} running; the new model takes effect on the next call.`)
         const go = await confirm({
             title: tt('当前有任务正在运行，确定切换模型？', 'Tasks are running. Switch model now?'),
-            text: tt(`${busy.length} 个对话正在运行；下一次调用将切换至新模型。`, `${busy.length} chat${busy.length === 1 ? '' : 's'} running; the new model takes effect on the next call.`),
+            text: detail,
             yes: tt('切换', 'Switch'), no: tt('取消', 'Cancel'),
         })
         if (!go) return

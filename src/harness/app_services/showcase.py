@@ -52,8 +52,10 @@ class ShowcaseService:
         *,
         acl: AclStore,
         approvals: ApprovalStore,
+        agents_root: Path | None = None,
     ) -> None:
         self.root = Path(root)
+        self._agents_root = Path(agents_root).resolve() if agents_root is not None else (self.root / "agents")
         self.db = db
         self.events = events
         self.acl = acl
@@ -63,7 +65,7 @@ class ShowcaseService:
     def _import_legacy_once(self) -> None:
         if self.db.meta_get("migrated_showcase") == "1":
             return
-        agents_dir = self.root / "agents"
+        agents_dir = self._agents_root
         if not agents_dir.is_dir():
             self.db.meta_set("migrated_showcase", "1")
             return
@@ -89,13 +91,25 @@ class ShowcaseService:
                     item_id = f"leg_{author_id}_{r['id']}"
                     body = ""
                     fpath = items_dir / str(r.get("file") or "")
-                    if fpath.is_file() and str(r.get("kind") or "") in ("markdown", "html", "text"):
+                    legacy_kind = str(r.get("kind") or "")
+                    legacy_mime = str(r.get("mime") or "text/markdown")
+                    if fpath.is_file() and (
+                        legacy_kind in ("markdown", "html", "text")
+                        or legacy_mime == "image/svg+xml"
+                    ):
                         try:
                             body = fpath.read_text(encoding="utf-8", errors="replace")[:200_000]
                         except OSError:
                             body = ""
                     created = float(r.get("created") or now)
                     updated = float(r.get("updated") or created)
+                    preview_meta = {
+                        "legacy_file": r.get("file"),
+                        "legacy_kind": legacy_kind or None,
+                        "name": r.get("name"),
+                        "size": r.get("size"),
+                        "preview": r.get("preview"),
+                    }
                     conn.execute(
                         "INSERT OR IGNORE INTO showcase_items "
                         "(item_id, kind, author_id, title, summary, content_type, body, "
@@ -106,10 +120,10 @@ class ShowcaseService:
                             author_id,
                             str(r.get("title") or r["id"])[:160],
                             str(r.get("summary") or "")[:400],
-                            str(r.get("mime") or "text/markdown"),
+                            legacy_mime,
                             body,
                             json.dumps(r.get("tags") or [], ensure_ascii=False),
-                            json.dumps({"legacy_file": r.get("file"), "legacy_kind": r.get("kind")}, ensure_ascii=False),
+                            json.dumps(preview_meta, ensure_ascii=False),
                             created,
                             updated,
                         ),
@@ -117,7 +131,12 @@ class ShowcaseService:
         self.db.meta_set("migrated_showcase", "1")
 
     @staticmethod
-    def _format_item(row, comments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def _format_item(
+        row,
+        comments: list[dict[str, Any]] | None = None,
+        *,
+        comment_count: int | None = None,
+    ) -> dict[str, Any]:
         out: dict[str, Any] = {
             "id": str(row["item_id"]),
             "item_id": str(row["item_id"]),
@@ -136,6 +155,9 @@ class ShowcaseService:
         }
         if comments is not None:
             out["comments"] = comments
+            out["comment_count"] = len(comments)
+        elif comment_count is not None:
+            out["comment_count"] = int(comment_count)
         return out
 
     def list_items(
@@ -168,8 +190,15 @@ class ShowcaseService:
                 params.append(author_filter)
             sql += "ORDER BY updated_at DESC, item_id DESC"
             rows = conn.execute(sql, params).fetchall()
+            count_rows = conn.execute(
+                "SELECT item_id, COUNT(*) AS cnt FROM showcase_comments GROUP BY item_id"
+            ).fetchall()
+            comment_counts = {str(c["item_id"]): int(c["cnt"]) for c in count_rows}
 
-        formatted = [self._format_item(r) for r in rows]
+        formatted = [
+            self._format_item(r, comment_count=comment_counts.get(str(r["item_id"]), 0))
+            for r in rows
+        ]
         if tag_filter:
             formatted = [
                 it for it in formatted
@@ -227,30 +256,83 @@ class ShowcaseService:
             preview_meta = {**preview_meta, "entries": body["entries"]}
 
         now = self.db.now()
-        item_id = f"sh_{secrets.token_hex(10)}"
+        requested_id = str(body.get("item_id") or body.get("id") or "").strip()
         with self.db.transaction() as conn:
-            conn.execute(
-                "INSERT INTO showcase_items "
-                "(item_id, kind, author_id, title, summary, content_type, body, "
-                "attachment_ids_json, tags_json, preview_meta_json, source_catalog_entry, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
-                (
-                    item_id,
-                    kind,
-                    principal.participant_id,
-                    title,
-                    summary,
-                    content_type,
-                    text_body,
-                    json.dumps(attachment_ids, ensure_ascii=False),
-                    json.dumps(tags, ensure_ascii=False),
-                    json.dumps(preview_meta, ensure_ascii=False),
-                    now,
-                    now,
-                ),
-            )
+            existing = None
+            if requested_id:
+                existing = conn.execute(
+                    "SELECT * FROM showcase_items WHERE item_id = ? AND deleted_at IS NULL",
+                    (requested_id,),
+                ).fetchone()
+                if existing is not None and str(existing["author_id"]) != principal.participant_id:
+                    decision = self.acl.evaluate(
+                        "showcase", requested_id, principal.participant_id, "write", default="deny"
+                    )
+                    if decision.effect != "allow":
+                        raise PermissionDeniedError(
+                            "only the author can update this showcase item",
+                            permission="showcase.use",
+                            target=f"showcase:{requested_id}",
+                        )
+            if existing is not None:
+                item_id = str(existing["item_id"])
+                conn.execute(
+                    "UPDATE showcase_items SET kind = ?, title = ?, summary = ?, content_type = ?, "
+                    "body = ?, attachment_ids_json = ?, tags_json = ?, preview_meta_json = ?, "
+                    "updated_at = ? WHERE item_id = ?",
+                    (
+                        kind,
+                        title,
+                        summary,
+                        content_type,
+                        text_body,
+                        json.dumps(attachment_ids, ensure_ascii=False),
+                        json.dumps(tags, ensure_ascii=False),
+                        json.dumps(preview_meta, ensure_ascii=False),
+                        now,
+                        item_id,
+                    ),
+                )
+            else:
+                item_id = f"sh_{secrets.token_hex(10)}"
+                conn.execute(
+                    "INSERT INTO showcase_items "
+                    "(item_id, kind, author_id, title, summary, content_type, body, "
+                    "attachment_ids_json, tags_json, preview_meta_json, source_catalog_entry, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                    (
+                        item_id,
+                        kind,
+                        principal.participant_id,
+                        title,
+                        summary,
+                        content_type,
+                        text_body,
+                        json.dumps(attachment_ids, ensure_ascii=False),
+                        json.dumps(tags, ensure_ascii=False),
+                        json.dumps(preview_meta, ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
             row = conn.execute("SELECT * FROM showcase_items WHERE item_id = ?", (item_id,)).fetchone()
-            item = self._format_item(row, comments=[])
+            crows = conn.execute(
+                "SELECT * FROM showcase_comments WHERE item_id = ? ORDER BY created_at ASC",
+                (item_id,),
+            ).fetchall()
+            comments = [
+                {
+                    "id": str(c["comment_id"]),
+                    "comment_id": str(c["comment_id"]),
+                    "item_id": item_id,
+                    "author_id": str(c["author_id"]),
+                    "text": str(c["text"]),
+                    "reply_to": str(c["reply_to_id"]) if c["reply_to_id"] else None,
+                    "created_at": float(c["created_at"]),
+                }
+                for c in crows
+            ]
+            item = self._format_item(row, comments=comments)
 
         self.events.emit(
             "showcase",
@@ -321,7 +403,13 @@ class ShowcaseService:
             principal.participant_id,
             "showcase",
             iid,
-            {"item_id": iid, "comment_id": cid},
+            {
+                "id": cid,
+                "comment_id": cid,
+                "item_id": iid,
+                "author_id": principal.participant_id,
+                "text": clean_text[:200],
+            },
             audience=None,
         )
         return {"ok": True, "comment": comment}

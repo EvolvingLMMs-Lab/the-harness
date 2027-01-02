@@ -11,13 +11,14 @@ from __future__ import annotations
 import base64
 import copy
 import json
+from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 
-from harness.sdk import Preempted, RequestCancellation, ed25519, open_url
+from harness.sdk import Preempted, RequestCancellation, atomic_write, ed25519, open_url
 
 from harness_agent.world.errors import (
     AppDisconnectedError,
@@ -65,6 +66,8 @@ class AppClient:
         timeout: float = 30.0,
         sse_timeout: float = 30.0,
         reconnect_delay: float = 0.05,
+        cursor_path: Path | str | None = None,
+        initial_last_seq: int = 0,
     ) -> None:
         if not isinstance(base_url, str) or not base_url.strip():
             raise WorldError("AppClient requires a non-empty base_url", code="invalid_app_client")
@@ -85,14 +88,51 @@ class AppClient:
         self._timeout: float = float(timeout)
         self._sse_timeout: float = float(sse_timeout)
         self._reconnect_delay: float = float(reconnect_delay)
+        self._cursor_path: Path | None = Path(cursor_path) if cursor_path is not None else None
 
         self._lock = threading.RLock()
         self._delivery_lock = threading.Lock()
         self._connected: bool = False
-        self._last_seq: int = 0
+        self._last_seq: int = max(0, int(initial_last_seq))
         self._sse_cancel: RequestCancellation | None = None
         self._sse_worker: threading.Thread | None = None
         self._on_event: Callable[[dict[str, Any]], None] | None = None
+        self._load_cursor()
+
+    @property
+    def cursor_path(self) -> Path | None:
+        return self._cursor_path
+
+    def _load_cursor(self) -> None:
+        if self._cursor_path is None or not self._cursor_path.is_file():
+            return
+        try:
+            raw = json.loads(self._cursor_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(raw, Mapping):
+            return
+        if str(raw.get("participant_id") or "").strip() != self.participant_id:
+            return
+        try:
+            saved_seq = int(raw.get("last_seq", 0))
+        except (TypeError, ValueError):
+            return
+        if saved_seq > self._last_seq:
+            self._last_seq = saved_seq
+
+    def _persist_cursor(self, seq: int) -> None:
+        if self._cursor_path is None:
+            return
+        payload = json.dumps(
+            {"participant_id": self.participant_id, "last_seq": int(seq)},
+            ensure_ascii=False,
+            indent=2,
+        )
+        try:
+            atomic_write(self._cursor_path, payload)
+        except OSError:
+            pass
 
     @property
     def connected(self) -> bool:
@@ -305,6 +345,7 @@ class AppClient:
         envelope: Mapping[str, Any],
         callback: Callable[[dict[str, Any]], None],
     ) -> bool:
+        next_seq: int | None = None
         with self._delivery_lock:
             with self._lock:
                 if not self._connected:
@@ -318,8 +359,13 @@ class AppClient:
                     if seq > 0 and seq <= self._last_seq:
                         return False
                     if seq > self._last_seq:
-                        self._last_seq = seq
+                        next_seq = seq
             callback(copy.deepcopy(dict(envelope)))
+            if next_seq is not None:
+                self._persist_cursor(next_seq)
+                with self._lock:
+                    if next_seq > self._last_seq:
+                        self._last_seq = next_seq
             return True
 
     def poll_once(
@@ -348,6 +394,7 @@ class AppClient:
                 if self._deliver_envelope(item, cb):
                     delivered += 1
             else:
+                advanced_seq: int | None = None
                 with self._lock:
                     raw_seq = item.get("seq")
                     if raw_seq is not None:
@@ -357,7 +404,10 @@ class AppClient:
                             seq = 0
                         if seq > self._last_seq:
                             self._last_seq = seq
+                            advanced_seq = seq
                             delivered += 1
+                if advanced_seq is not None:
+                    self._persist_cursor(advanced_seq)
         return delivered
 
     def connect(
@@ -601,9 +651,9 @@ class AppClient:
         image_kind: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
+        # Keep optional `location` parameter for call-site compatibility, but omit it from payload.
+        _ = location
         body: dict[str, Any] = {"text": text}
-        if location is not None:
-            body["location"] = location
         if image_url is not None:
             body["image_url"] = image_url
         if image_kind is not None:
@@ -847,3 +897,41 @@ class AppClient:
 
     def tasks_get(self, task_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/api/tasks/{quote(task_id, safe='')}")
+
+    def tasks_update(
+        self,
+        task_id: str,
+        *,
+        status: str | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        target_ref: dict[str, Any] | None = None,
+        condition: Any = None,
+        prerequisites: Any = None,
+        reward_spec: Any = None,
+        result: Any = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if status is not None:
+            body["status"] = status
+        if title is not None:
+            body["title"] = title
+        if description is not None:
+            body["description"] = description
+        if target_ref is not None:
+            body["target_ref"] = target_ref
+        if condition is not None:
+            body["condition"] = condition
+        if prerequisites is not None:
+            body["prerequisites"] = prerequisites
+        if reward_spec is not None:
+            body["reward_spec"] = reward_spec
+        if result is not None:
+            body["result"] = result
+        if metadata is not None:
+            body["metadata"] = metadata
+        return self.request_json("PATCH", f"/api/tasks/{quote(task_id, safe='')}", body=body)
+
+    def tasks_delete(self, task_id: str) -> dict[str, Any]:
+        return self.request_json("DELETE", f"/api/tasks/{quote(task_id, safe='')}")

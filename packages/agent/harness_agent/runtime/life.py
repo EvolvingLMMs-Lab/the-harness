@@ -278,9 +278,11 @@ class Life(
                  runner_factory=None, clock=time.time, is_run_alive=None, orient_on_start=False,
                  model_ready=None, model_entry_ready=None,
                  commons_space: CommonsSpace | None = None, feed_fetcher=None, app_update_handler=None,
-                 preview_handler=None):
+                 preview_handler=None, server=None, platform=None):
         self.identity = identity
+        self.server = server
         self.connection = connection          # the host (harness.sdk.Host)
+        self.platform = platform if platform is not None else getattr(server, "platform", None)
         self.is_run_alive = is_run_alive      # (run_id) -> bool: whether the host currently runs it
         self.model_factory = model            # () -> ChatModel of this identity
         self.model_config_fn = model_config   # (name?) -> ChatModel config dict for dedicated calls
@@ -448,7 +450,7 @@ class Life(
         self.hooks["skill"] = self.run_skill
         self.commons_space: CommonsSpace | None = commons_space
         self.experience = ExperienceStream(identity.directory, clock=clock)
-        self.task_board = TaskBoard(identity, clock=clock)
+        self.task_board = TaskBoard(identity, clock=clock, platform=self.platform)
         self._approval_blocked_tasks: dict[str, list[str]] = {}
         self.worker_registry = WorkerRegistry(identity, task_board=self.task_board, clock=clock)
         self.maintenance = MaintenanceEngine(self)
@@ -469,8 +471,14 @@ class Life(
         self.contagion = ContagionMonitor(clock=clock)
         self._last_body_frame: dict | None = None
         self._last_room_to_personal_wake_at: float | None = None
-        self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
-        self.showcase_store = Showcase(identity, clock=clock)
+        self.feeds = FeedWatch(
+            identity.directory,
+            clock=clock,
+            fetcher=feed_fetcher,
+            platform=self.platform,
+            owner_id=identity.id,
+        )
+        self.showcase_store = Showcase(identity, clock=clock, platform=self.platform)
         self._feeds_poll_lock = threading.Lock()
         self._feeds_polling = False
         self.hooks["tick:feeds"] = self._feeds_tick
@@ -957,6 +965,7 @@ class Life(
     def close(self, *, quitting=True) -> None:
         """Quit: interrupt active turns cleanly, preserve resumable task checkpoints, then stop."""
         self.closing.set()
+        self._unwatch_platform_events()
         if hasattr(self, "learning") and hasattr(self.learning, "stop_background"):
             try:
                 self.learning.stop_background()
@@ -1372,17 +1381,17 @@ class Life(
             "tasks": total,
         }
 
-    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None):
+    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None, allow_internal=False):
         """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
         with `files`: ids of attachments of that chat (chats.attach)."""
         from harness_agent.identity import commands as slash_commands
 
         if not isinstance(text, str) or (not text.strip() and not files):
             raise ValueError("say something to the agent")
-        if chat not in self.chats.ids():
+        if chat not in self.chats.ids(include_internal=bool(allow_internal)):
             raise ValueError(f"no chat {chat!r}")
         self._purge_queued_reviews_for(chat)
-        attached = self.chats.attachments(chat, list(files)) if files else []
+        attached = self._resolve_say_files(chat, files, allow_internal=bool(allow_internal)) if files else []
         expanded = slash_commands.expand(
             text,
             identity=self.identity,
@@ -2938,10 +2947,6 @@ class Life(
             self._handle_soft_leaf_execution(chat, taken, event, True)
             return True
 
-    def remind(self, text, *, chat=None, node=None, kind="reminder") -> None:
-        """Remind the owner: in the main conversation (the list marks it)."""
-        self.chats.record(MAIN, kind, text=text, **({"in_chat": chat} if chat else {}), **({"node": node} if node else {}))
-
     def _route_waiting(self, chat) -> None:
         if self._is_departed(chat):
             if chat == MAIN:
@@ -4227,6 +4232,8 @@ class Life(
         outcomes = [r for r in rows if r["event"] == "outcome"]
         learned = [r for r in rows if r["event"] == "learned"]
         replied = any(r["event"] in ("reply", "commentary") for r in rows)
+        done_note = next((str(r.get("note") or "").strip() for r in reversed(rows) if r["event"] == "done" and str(r.get("note") or "").strip()), None)
+        has_steps = any(r["event"] == "task_step" for r in rows)
         asleep_note = (result or {}).get("asleep")
         if job.kind == "owner":
             who, title = "owner", job.data.get("text")
@@ -4234,138 +4241,26 @@ class Life(
                 return
         else:
             who, title = "own", "; ".join(job.data.get("why") or [])
-            if not outcomes and not replied and not learned and not asleep_note:
+            if not outcomes and not replied and not learned and not asleep_note and not (done_note and has_steps):
                 return
         is_learning = bool(learned or (job.data.get("review_only") and (outcomes or replied)))
+        resolved_outcome = (
+            outcomes[-1].get("end")
+            if outcomes
+            else ("done" if ((result or {}).get("answer") or done_note) else None)
+        )
         self.calendar.log(kind="turn", who=who, title=str(title)[:160], start=started, end=self.clock(), chat=chat,
                           place=self.chats.meta(chat).get("place"),
-                          outcome=outcomes[-1].get("end") if outcomes else ("done" if (result or {}).get("answer")
-                                                                           else None),
+                          outcome=resolved_outcome,
                           refused=any(r.get("end") == "refused" for r in outcomes),
                           **({"learning": True} if is_learning else {}),
-                          note=next((r.get("note") for r in reversed(rows) if r["event"] == "done"), None)
-                          or asleep_note)
+                          note=done_note or asleep_note)
 
     def _forget(self, job) -> None:
         with self._lock:
             removed = self._queued.pop(job.id, None) is not None
         if removed:
             self._persist()
-
-    @staticmethod
-    def _is_readonly_quiet_action(row: dict, *, ended_silently: bool = False) -> bool:
-        """True when an `action` record is purely read-only inspection or passive status
-        (or a silent shell/python execution whose side effects are judged objectively by
-        `_workspace_snapshot`), so checking around during an idle wake and ending silently
-        does not fabricate action-ledger rows or block `_idle_settled` (H3 / 6a / 6b)."""
-        verb = str(row.get("verb") or "").strip().lower()
-        always_quiet = {
-            "end_turn_silent", "state", "recall", "history", "set_presence",
-            "read", "read_file", "view_file", "view_file_outline", "view_code_item",
-            "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
-            "search_web", "stat", "ls", "cat", "head", "tail",
-            "browser__read", "browser__look", "browser__elements",
-        }
-        if ended_silently:
-            always_quiet.update({"python", "shell", "run", "bash", "run_command", "exec", "terminal"})
-        if verb in always_quiet:
-            return True
-        args = row.get("args") if isinstance(row.get("args"), dict) else {}
-        op = str(args.get("op") or "").strip().lower()
-        if verb == "calendar":
-            return op == "list"
-        if verb == "commons":
-            return op in ("read", "rooms", "files", "read_file", "feeds", "feed_items", "feed_article")
-        if verb == "feeds":
-            return op in ("read", "list", "read_article")
-        if verb == "showcase":
-            return op in ("list", "read")
-        if verb == "app_update":
-            return op in ("", "status")
-        if verb == "contribute":
-            return op in ("", "status", "search_issues")
-        if verb == "norm":
-            return op == "list"
-        if verb == "chat":
-            return op in ("list", "read")
-        if verb == "task":
-            return op == "list"
-        if verb == "inspect_evidence":
-            return True
-        return False
-
-    @staticmethod
-    def _is_readonly_quiet_task_step(row: dict, *, ended_silently: bool = False) -> bool:
-        """True when a `task_step(kind='skill')` record is purely read-only inspection (e.g.
-        `read`, `read_file`, `grep`, `list_dir`, `search`) or a silent shell/python execution
-        whose workspace side effects are judged objectively by `_workspace_snapshot` (6a/6b/H3)."""
-        skill = str(row.get("skill") or "").strip().lower()
-        if not skill:
-            return False
-        if row.get("ok") is False or str(row.get("status") or "").strip().lower() in ("error", "failed", "refused"):
-            return False
-        readonly_skills = {
-            "read", "read_file", "view_file", "view_file_outline", "view_code_item",
-            "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
-            "search_web", "stat", "ls", "cat", "head", "tail",
-            "end_turn_silent", "state", "recall", "history", "set_presence", "inspect_evidence",
-            "life__state", "life__recall", "life__history", "life__set_presence", "life__inspect_evidence",
-            "browser__read", "browser__look", "browser__elements",
-        }
-        if skill in readonly_skills:
-            return True
-        if ended_silently and skill in ("run", "run_command", "shell", "bash", "exec", "terminal", "python", "cell"):
-            return True
-        return False
-
-    @staticmethod
-    def _is_nothing_answer(taken) -> bool:
-        """True when a Behavior Tree `_route()` decision absorbed an event with `nothing`."""
-        return bool(
-            isinstance(taken, dict)
-            and isinstance(taken.get("answer"), dict)
-            and "nothing" in taken["answer"]
-        )
-
-    @staticmethod
-    def _is_host_bridge_task_step_skill(skill: str) -> bool:
-        """True when a `task_step(kind='skill')` name refers to Harness's own host-bridge
-        MCP tool (`harness-host`, `end_turn_silent`, or bare `life__*`/`browser__*` with no
-        external MCP server). Host-bridge calls are judged via their structured `action` rows."""
-        text = str(skill or "").strip()
-        if not text:
-            return False
-        from harness.sdk import approval as approval_ssot
-
-        if approval_ssot.is_host_bridge_tool(text):
-            return True
-        return (
-            approval_ssot.explicit_mcp_server(text) is None
-            and text.lower().startswith(("life__", "browser__"))
-        )
-
-    @classmethod
-    def _is_non_bridge_substantive_task_step(cls, row: dict, *, ended_silently: bool = False) -> bool:
-        """True when a `task_step(kind='skill')` represents substantive non-host-bridge work."""
-        if not isinstance(row, dict) or row.get("event") != "task_step" or row.get("kind") != "skill":
-            return False
-        if cls._is_host_bridge_task_step_skill(str(row.get("skill") or "")):
-            return False
-        return not cls._is_readonly_quiet_task_step(row, ended_silently=ended_silently)
-
-    @classmethod
-    def _is_substantive_dialogue_turn(cls, user_text: str, answer_text: str, turn_rows: list[dict]) -> bool:
-        """True when a dialogue turn involved real tool/state work or substantive conversation
-        (excludes tiny 1-word acks like 'ok' / 'thanks' / '好' with zero tool work)."""
-        for r in turn_rows:
-            ev = r.get("event")
-            if ev in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase"):
-                return True
-            if ev == "task_step" and r.get("kind") in ("skill", "cell"):
-                return True
-            if ev == "action" and not cls._is_readonly_quiet_action(r):
-                return True
-        return len(str(user_text or "").strip()) >= 20 or len(str(answer_text or "").strip()) >= 60
 
     _SNAPSHOT_SKIP_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".mypy_cache"})
 
@@ -5619,75 +5514,6 @@ class Life(
             reply_policy=scoped_reply_policy,
         )
 
-    def approve_send(self, chat, request) -> tuple:
-        """A command that sends (a push): the safety layer's rule for sending, then the owner."""
-        from harness.sdk import approval as approval_ssot
-
-        place = self.places.get(self.chats.meta(chat).get("place"))
-        verdict, reason = self.check(chat, "task", place=place, effect="send")
-        if verdict == "refuse":
-            return "refused", reason
-        if verdict == "allow":
-            return "approved", "full access"
-        presented = approval_ssot.present({
-            "kind": "send",
-            "command": request.get("send"),
-            "description": str(request.get("goal") or "")[:200],
-        })
-        return self.approvals.ask(
-            chat,
-            presented["what"],
-            verb="send",
-            place=getattr(place, "id", None),
-            effect="send",
-            title=presented["title"],
-            target=presented["target"],
-            effect_label=presented["effect_label"],
-            detail=presented.get("detail"),
-            policy_reason=reason,
-        )
-
-    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None, target_chat=None):
-        """A reply goes back where it was asked: the place's chat (a reply to the message that
-        woke it), or the owner's channel chat."""
-        if not answer:
-            return
-        meta = self.chats.meta(chat)
-        if chat == MAIN and channel and (reply_to or chat in self.reply_to):
-            place, message = reply_to if reply_to else self.reply_to.pop(chat)
-            found = self.places.get(place)
-            names = (self.channel_kinds.get(place) or {}).get("messages") or {}
-            if found is not None and hasattr(found, "act"):
-                if message and names.get("reply"):
-                    verb, obj, label = names["reply"], message, "reply"
-                elif target_chat and names.get("send"):
-                    verb, obj, label = names["send"], target_chat, "send"
-                else:
-                    verb, obj, label = None, None, None
-                if verb:
-                    outcome = found.act(verb, {"text": answer}, obj)
-                    self.chats.record(chat, "outcome", verb=label, channel=channel, **outcome_fields(outcome))
-            return
-        if meta.get("kind") == "place":
-            found = self.places.get(meta.get("place"))
-            # How a reply is said there is what the place's channel declares; a place that
-            # declares none keeps the reply in its record.
-            names = (self.channel_kinds.get(meta.get("place")) or {}).get("messages") or {}
-            if found is None or not hasattr(found, "act") or not (names.get("reply") or names.get("send")):
-                return
-            message = next((e["data"].get("message") for e in reversed(list(events))
-                            if (e.get("data") or {}).get("message") and e.get("addressed")), None)
-            if message is None:
-                message = next((e["data"].get("message") for e in reversed(list(events))
-                                if (e.get("data") or {}).get("message")), None)
-            verb, obj = (names["reply"], message) if message and names.get("reply") else (names.get("send"),
-                                                                                              meta.get("thing"))
-            if not verb:
-                return
-            self.chats.record(chat, "action", verb=verb, object=obj, args={"text": answer})
-            outcome = self.act(chat, verb, obj, {"text": answer})
-            self.chats.record(chat, "outcome", verb=verb, **outcome_fields(outcome))
-
 
 WAKE = """My thinking here stays private by default: plain-text wrap-up (or <done>brief note</done> / end_turn_silent) sends nothing to this conversation.
 I use life.send(text="...") only when I deliberately choose to message here, life.react(reaction="👌") for a lightweight reaction on a message, or life.set_presence(text="...") to update my ambient status.
@@ -5732,19 +5558,27 @@ class Service:
         self._lock = threading.Lock()
         self._name_locks: dict[str, threading.RLock] = {}
         self._commons: CommonsSpace | None = None
+        self._cleanup_callbacks: list = []
+        self._talk_bridge = None
 
     def get_commons(self) -> CommonsSpace:
         """Lazily start and return the host-wide zero-config local multi-agent Commons space."""
+        created_space = None
         with self._lock:
             if self._commons is None:
-                root = agents_root().parent / "commons"
-                space = CommonsSpace(root)
+                space = CommonsSpace(agents_root().parent / "commons")
+                plat = getattr(self.server, "platform", None)
+                if plat is not None and hasattr(space.feeds, "attach_platform"):
+                    space.feeds.attach_platform(plat, owner_id="commons")
                 try:
                     space.start()
                 except Exception:
                     pass
-                self._commons = space
-            return self._commons
+                self._commons = created_space = space
+            space, bridge = self._commons, self._talk_bridge
+        if created_space is not None and bridge is not None:
+            bridge.on_commons_ready(created_space)
+        return space
 
     def _lock_for(self, name: str) -> threading.RLock:
         with self._lock:
@@ -5874,7 +5708,7 @@ class Service:
                 return {"error": "desktop app package is not installed in this host"}
             return agent_preview(self.server, op=op, identity=identity, chat=chat, **kwargs)
 
-        return Life(identity, connection=connection, model=chat_model,
+        life = Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
@@ -5883,13 +5717,17 @@ class Service:
                     model_entry_ready=lambda name=None: model_ready(name or identity.model_entry()),
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler,
-                    preview_handler=preview_handler)
+                    preview_handler=preview_handler,
+                    server=self.server,
+                    platform=getattr(self.server, "platform", None))
+        if self._talk_bridge is not None:
+            self._talk_bridge.bind_life(life)
+        return life
 
     def start(self) -> None:
         from harness_agent.memory import sources as sources_mod
         from harness_agent.runtime.recover import heal_identity
 
-        first()  # a new user has the identity `default` from the first start on
         try:
             app_dir = getattr(getattr(self.server, "app", None), "directory", None)
             sources_mod.migrate_legacy_identity_sources(Path(app_dir) if app_dir else None)
@@ -5964,11 +5802,29 @@ class Service:
     def keep_alive(self) -> bool:
         return any(life.alive for life in self.active())
 
+    def attach_talk_bridge(self, bridge) -> None:
+        with self._lock:
+            self._talk_bridge = bridge
+
     def close(self) -> None:
         with self._lock:
             names = list(self.lives)
             commons = self._commons
             self._commons = None
+            bridge = getattr(self, "_talk_bridge", None)
+            self._talk_bridge = None
+            cleanups = list(self._cleanup_callbacks)
+            self._cleanup_callbacks.clear()
+        for cb in cleanups:
+            try:
+                cb()
+            except Exception:
+                pass
+        if bridge is not None:
+            try:
+                bridge.close()
+            except Exception:
+                pass
         for name in names:
             self.close_life(name)
         if commons is not None:

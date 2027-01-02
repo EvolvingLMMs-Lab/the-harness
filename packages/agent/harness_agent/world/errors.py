@@ -178,3 +178,21 @@ class SignalPolicyError(WorldError):
     """Raised when a signal field strategy violates kernel invariants or returns invalid values."""
 
     default_code = "signal_policy_error"
+
+
+class BehaviorTreeError(WorldError):
+    """Raised when a behavior tree mutation or validation violates Layer 4 v2 invariants."""
+
+    default_code = "behavior_tree_error"
+
+
+class BlackboardError(WorldError):
+    """Raised when a blackboard write or observation violates transparency or locality rules."""
+
+    default_code = "blackboard_error"
+
+
+class ContextSlotError(WorldError):
+    """Raised when an Oracle context slot is missing, closed, invalid, or accessed out of scope."""
+
+    default_code = "context_slot_error"

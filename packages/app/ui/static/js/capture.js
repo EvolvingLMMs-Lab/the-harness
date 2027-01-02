@@ -4,7 +4,7 @@
 // system's picker takes the region. In a browser the screen is asked for here.
 // The picture stays on this computer until the owner copies it or puts it in a message.
 import { language, tt } from './i18n.js'
-import { el, toast } from './ui.js'
+import { el, toast, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { combo, mac } from './keys.js'
 
@@ -18,16 +18,25 @@ let open = null
 // ── taking it ──
 
 // `insert(file)`: puts the picture in the message being written; absent where there is none.
-export async function capture({ insert } = {}) {
+export async function capture({ insert, hideMain = false } = {}) {
     if (open) return
     if (shell()) {
         waiting = insert || null
         try {
-            const bytes = await shell().invoke('capture_start', { insert: !!insert, language: language(), theme: document.documentElement.dataset.theme || '' })
+            const bytes = await shell().invoke('capture_start', {
+                insert: !!insert,
+                language: language(),
+                theme: document.documentElement.dataset.theme || '',
+                hideMain: !!hideMain,
+            })
             // macOS: the region its own picker took, to mark. Elsewhere it goes on over the screens.
-            if (bytes.byteLength) here(await decode(bytes), insert, true)
+            if (bytes.byteLength) {
+                waiting = null
+                here(await decode(bytes), insert, true)
+            }
             return
         } catch (e) {
+            waiting = null
             if (e === 'permission') return toast(tt('没有录屏权限', 'Screen recording is not allowed'), { error: true,
                 fix: tt('系统设置 › 隐私与安全性 › 录屏', 'System Settings › Privacy & Security › Screen Recording') })
             if (e === 'failed') return toast(tt('无法截图', 'Unable to capture the screen'), { error: true })
@@ -125,6 +134,71 @@ export function under(point, windows, width, height) {
     return { x: 0, y: 0, w: width, h: height }
 }
 
+// Pure undo/redo/clear history stack for canvas annotations (`clear()` is undoable via Ctrl+Z).
+export function createMarkHistory() {
+    let current = []
+    let done = []
+    let undone = []
+    return {
+        get marks() { return current },
+        get canUndo() { return done.length > 0 },
+        get canRedo() { return undone.length > 0 },
+        get canClear() { return current.length > 0 },
+        push(mark) {
+            current = [...current, mark]
+            done.push({ kind: 'push', mark })
+            undone = []
+            return current
+        },
+        undo() {
+            if (!done.length) return false
+            const op = done.pop()
+            if (op.kind === 'push') current = current.slice(0, -1)
+            else if (op.kind === 'clear') current = op.prev.slice()
+            undone.push(op)
+            return true
+        },
+        redo() {
+            if (!undone.length) return false
+            const op = undone.pop()
+            if (op.kind === 'push') current = [...current, op.mark]
+            else if (op.kind === 'clear') current = []
+            done.push(op)
+            return true
+        },
+        clear() {
+            if (!current.length) return false
+            done.push({ kind: 'clear', prev: current })
+            current = []
+            undone = []
+            return true
+        },
+        reset() {
+            current = []
+            done = []
+            undone = []
+        },
+    }
+}
+
+// Resolve where a finished screenshot inserts: active Talk thread, active Workspace composer, or copy-only.
+export function resolveCaptureTarget({ page, focused = true, hidden = false, hasTalkThread = false, canWorkAttach = false } = {}) {
+    if (!focused || hidden) return 'copy-only'
+    if (page === 'messages' && hasTalkThread) return 'talk'
+    if (page === 'work' && canWorkAttach) return 'work'
+    return 'copy-only'
+}
+
+// Clamp the floating text annotation input so it never clips outside the viewport edges.
+export function clampTextInputPos(x, y, vw, vh, { width = 156, height = 36, pad = 8 } = {}) {
+    const maxX = Math.max(pad, (Number(vw) || 0) - width - pad)
+    const maxY = Math.max(pad, (Number(vh) || 0) - height - pad)
+    return {
+        x: Math.round(Math.min(Math.max(pad, Number(x) || 0), maxX)),
+        y: Math.round(Math.min(Math.max(pad, Number(y) || 0), maxY)),
+    }
+}
+
 function drawMark(ctx, mark, picture) {
     const { tool, color, points, scale } = mark, [a] = points, b = points[points.length - 1]
     ctx.save()
@@ -169,10 +243,11 @@ export function edit(picture, { windows = [], over, whole, insert, onSelect, onC
     const layer = el('div', 'cap', `<div class="cap-view"><canvas class="cap-marks" width="${width}" height="${height}"></canvas>
           <div class="cap-area">${HANDLES.map(h => `<i data-handle="${h}"></i>`).join('')}<output></output></div></div>
         <div class="cap-bar" role="toolbar" aria-label="${name}" hidden>
-          ${TOOLS.map(([id, glyph, zh, en]) => `<button type="button" data-tool="${id}" aria-pressed="false" aria-label="${tt(zh, en)}" title="${tt(zh, en)}">${icon(glyph)}</button>`).join('')}
+          ${TOOLS.map(([id, glyph, zh, en]) => `<button type="button" data-tool="${id}" aria-pressed="false" aria-label="${tt(zh, en)}" data-tip="${tt(zh, en)}">${icon(glyph)}</button>`).join('')}
           <span class="cap-colors">${COLORS.map(c => `<button type="button" data-color="${c}" aria-label="${c}" style="--c:${c}"></button>`).join('')}</span>
-          <button type="button" data-do="undo" aria-label="${tt('撤销', 'Undo')}" title="${tt('撤销', 'Undo')} · ${mac ? '⌘Z' : 'Ctrl+Z'}">${icon('rewind')}</button>
-          <button type="button" data-do="redo" aria-label="${tt('重做', 'Redo')}" title="${tt('重做', 'Redo')} · ${mac ? '⇧⌘Z' : 'Ctrl+Y'}">${icon('forward')}</button>
+          <button type="button" data-do="undo" aria-label="${tt('撤销', 'Undo')}" data-tip="${tt('撤销', 'Undo')}" data-keys="${mac ? '⌘Z' : 'Ctrl+Z'}">${icon('rewind')}</button>
+          <button type="button" data-do="redo" aria-label="${tt('重做', 'Redo')}" data-tip="${tt('重做', 'Redo')}" data-keys="${mac ? '⇧⌘Z' : 'Ctrl+Y'}">${icon('forward')}</button>
+          <button type="button" data-do="clear" aria-label="${tt('清空', 'Clear')}" data-tip="${tt('清空标注', 'Clear annotations')}">${icon('clear')}</button>
           <span class="cap-gap"></span>
           <button type="button" class="btn quiet" data-do="cancel">${tt('取消', 'Cancel')}</button>
           <button type="button" class="btn${insert ? ' quiet' : ''}" data-do="copy">${tt('复制', 'Copy')}</button>
@@ -192,7 +267,8 @@ export function edit(picture, { windows = [], over, whole, insert, onSelect, onC
     layer.focus()
 
     let area = whole ? { x: 0, y: 0, w: width, h: height } : null, hover = under({ x: -1, y: -1 }, [], width, height)
-    let tool = '', color = COLORS[0], marks = [], undone = [], live = null, takenAt = 0
+    const history = createMarkHistory()
+    let tool = '', color = COLORS[0], live = null, takenAt = 0
     let k = 1 // pixels of the picture in one of the page's
     const at = e => { const r = view.getBoundingClientRect(); return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k } }
     const inside = (p, r) => p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h
@@ -226,23 +302,27 @@ export function edit(picture, { windows = [], over, whole, insert, onSelect, onC
         if (!r) return
         target.save()
         target.beginPath(); target.rect(r.x, r.y, r.w, r.h); target.clip()
-        for (const mark of live?.kind === 'mark' ? [...marks, live] : marks) drawMark(target, mark, picture)
+        for (const mark of live?.kind === 'mark' ? [...history.marks, live] : history.marks) drawMark(target, mark, picture)
         target.restore()
     }
     function sync() {
         for (const b of bar.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === tool)
         for (const b of bar.querySelectorAll('[data-color]')) b.setAttribute('aria-pressed', b.dataset.color === color)
-        bar.querySelector('[data-do=undo]').disabled = !marks.length
-        bar.querySelector('[data-do=redo]').disabled = !undone.length
+        bar.querySelector('[data-do=undo]').disabled = !history.canUndo
+        bar.querySelector('[data-do=redo]').disabled = !history.canRedo
+        bar.querySelector('[data-do=clear]').disabled = !history.canClear
+        const active = document.activeElement
+        if (!active || !layer.contains(active) || active.disabled) layer.focus()
         paint()
         place()
     }
-    const add = mark => { marks.push(mark); undone = []; sync() }
-    function reset() { area = live = null; tool = ''; marks = []; undone = []; sync() }
+    const add = mark => { history.push(mark); sync() }
+    function reset() { area = live = null; tool = ''; history.reset(); sync() }
 
     function write(point, e) {
         const field = el('input', 'cap-text')
-        Object.assign(field.style, { left: e.clientX + 'px', top: e.clientY + 'px', color })
+        const pos = clampTextInputPos(e.clientX, e.clientY, innerWidth, innerHeight)
+        Object.assign(field.style, { left: pos.x + 'px', top: pos.y + 'px', color })
         field.setAttribute('aria-label', tt('文字', 'Text'))
         layer.append(field)
         const ink = color
@@ -257,7 +337,7 @@ export function edit(picture, { windows = [], over, whole, insert, onSelect, onC
         }
         field.onkeydown = ev => {
             ev.stopPropagation()
-            if (ev.isComposing) return
+            if (isImeComposing(ev)) return
             if (ev.key === 'Enter') finish(true)
             if (ev.key === 'Escape') finish(false)
         }
@@ -322,8 +402,9 @@ export function edit(picture, { windows = [], over, whole, insert, onSelect, onC
         onClose?.()
     }
     const run = {
-        undo() { if (marks.length) { undone.push(marks.pop()); sync() } },
-        redo() { if (undone.length) { marks.push(undone.pop()); sync() } },
+        undo() { if (history.undo()) sync() },
+        redo() { if (history.redo()) sync() },
+        clear() { if (history.clear()) sync() },
         cancel: close,
         async copy() {
             try {

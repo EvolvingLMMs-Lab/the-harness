@@ -69,6 +69,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import mimetypes
 from pathlib import Path
 import re
 import sys
@@ -86,6 +87,7 @@ from .acl import AclStore, ApprovalStore
 from .auth import (
     AuthError,
     AuthStore,
+    NotFoundError,
     PermissionDeniedError,
     Principal,
     UnauthorizedError,
@@ -237,6 +239,44 @@ def lanes_of(directory: Path) -> dict:
 _CLIENT_DISCONNECT = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
+_ATT_FORCE_TEXT_TYPES = frozenset({
+    "text/html",
+    "application/xhtml+xml",
+    "application/javascript",
+    "text/javascript",
+})
+_ATT_FORCE_ATTACHMENT_TYPES = frozenset({"image/svg+xml"})
+_ATT_PDF_MIME = "application/pdf"
+_ATT_PDF_CSP = "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'"
+_ATT_SANDBOX_CSP = "default-src 'none'; sandbox"
+
+
+def _safe_attachment_response(mime: str, filename: str) -> tuple[str, list[tuple[str, str]]]:
+    """Downgrade active HTML/JS to text/plain and force attachment download on HTML/JS/SVG."""
+    base_mime = str(mime or "").split(";", 1)[0].strip().lower() or "application/octet-stream"
+    guessed, _ = mimetypes.guess_type(str(filename or ""))
+    guessed_mime = (guessed or "").lower()
+    if (
+        guessed_mime in _ATT_FORCE_TEXT_TYPES
+        or guessed_mime in _ATT_FORCE_ATTACHMENT_TYPES
+        or guessed_mime == _ATT_PDF_MIME
+    ):
+        eff_mime = guessed_mime
+    else:
+        eff_mime = base_mime
+    download = eff_mime in _ATT_FORCE_TEXT_TYPES or eff_mime in _ATT_FORCE_ATTACHMENT_TYPES
+    serve_mime = "text/plain; charset=utf-8" if eff_mime in _ATT_FORCE_TEXT_TYPES else eff_mime
+    headers = [
+        ("X-Content-Type-Options", "nosniff"),
+        ("Content-Security-Policy", _ATT_PDF_CSP if serve_mime == _ATT_PDF_MIME and not download else _ATT_SANDBOX_CSP),
+        ("Referrer-Policy", "no-referrer"),
+    ]
+    if download:
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", str(filename or ""))[:80] or "attachment"
+        headers.append(("Content-Disposition", f'attachment; filename="{safe_name}"'))
+    return serve_mime, headers
+
+
 class Server(OwnPort, ThreadingHTTPServer):
     """The GUI's HTTP server over the runs directory `root`, with the session key
     `token` (a new random one by default)."""
@@ -262,6 +302,8 @@ class Server(OwnPort, ThreadingHTTPServer):
         *,
         bootstrap_admin_id: str = "owner",
         bootstrap_admin_name: str = "Owner",
+        task_policy=None,
+        task_pack_path: Path | str | None = None,
     ):
         self.root = Path(root).resolve()
         auth_db = self.root / "app" / "auth.sqlite3"
@@ -274,8 +316,16 @@ class Server(OwnPort, ThreadingHTTPServer):
         self.approvals = ApprovalStore(auth_db, acl_store=self.acl)
         admin = self.auth.ensure_bootstrap_admin()
         self.bootstrap_admin_id = admin["participant_id"]
-        if (self.root / "agents").is_dir():
-            self.auth.sync_existing_agents(self.root / "agents")
+        from ..paths import data as configured_data, home as configured_home
+
+        agents_dir = (
+            configured_home() / "agents"
+            if self.root.resolve() == configured_data().resolve()
+            else self.root / "agents"
+        )
+        self.agents_root = agents_dir
+        if agents_dir.is_dir():
+            self.auth.sync_existing_agents(agents_dir)
         boot = self.auth.issue_bootstrap_token(self.bootstrap_admin_id, raw_token=token)
         self._bootstrap_token = boot["token"]
         self._bootstrap_token_id = boot["token_id"]
@@ -290,6 +340,9 @@ class Server(OwnPort, ThreadingHTTPServer):
             acl=self.acl,
             approvals=self.approvals,
             bootstrap_admin_id=self.bootstrap_admin_id,
+            task_policy=task_policy,
+            task_pack_path=task_pack_path,
+            agents_root=agents_dir,
         )
         # The deploy experiments are resolved against (default $HARNESS_DEPLOY).
         self.deploy = deploy
@@ -304,6 +357,13 @@ class Server(OwnPort, ThreadingHTTPServer):
 
     def unregister_telemetry_provider(self, name: str) -> None:
         self.telemetry_providers.pop(str(name), None)
+
+    def register_partner_provisioner(self, provisioner: Callable) -> None:
+        """Register an optional runtime identity provisioner without reverse package imports."""
+        self.platform.partners.set_provisioner(provisioner)
+
+    def unregister_partner_provisioner(self) -> None:
+        self.platform.partners.set_provisioner(None)
 
     @property
     def token(self) -> str:
@@ -669,6 +729,44 @@ class Handler(BaseHTTPRequestHandler):
         )
         self._json(result)
 
+    def _sync_global_owner_file(self, profile: dict) -> None:
+        """Mirror global owner display_name & bio into `<agents_root>/.owner.json` so all agents read it."""
+        agents_dir = getattr(self.server, "agents_root", None)
+        if agents_dir is None:
+            agents_dir = self.server.root / "agents"
+        owner_file = Path(agents_dir) / ".owner.json"
+        existing: dict = {}
+        if owner_file.is_file():
+            try:
+                raw = json.loads(owner_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+            except (OSError, ValueError):
+                pass
+        name = str(profile.get("display_name") or "").strip()[:80]
+        bio = str(profile.get("bio") or "").strip()[:2000]
+        if name:
+            existing["owner_name"] = name
+        existing["bio"] = bio
+        try:
+            from ..core import atomic_write
+
+            owner_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(owner_file, json.dumps(existing, ensure_ascii=False, indent=2) + "\n", private=True)
+        except OSError:
+            pass
+
+    def _me_avatar_dir(self) -> Path:
+        return Path(self.server.root) / "app" / "media" / "avatars"
+
+    def _find_me_avatar(self, participant_id: str) -> Path | None:
+        av_dir = self._me_avatar_dir()
+        for ext in ("png", "jpg", "jpeg", "webp", "gif"):
+            cand = av_dir / f"me_{participant_id}.{ext}"
+            if cand.is_file() and not cand.is_symlink():
+                return cand
+        return None
+
     def get_me(self, query):
         principal = require_permission("profile.self", target="me", server=self.server)
         profile = self.server.auth.get_participant(principal.participant_id, include_permissions=True)
@@ -683,24 +781,126 @@ class Handler(BaseHTTPRequestHandler):
 
     def patch_me(self, body):
         principal = require_permission("profile.self", target="me", server=self.server)
+        bio_val = body.get("bio") if "bio" in body else body.get("about")
         updated = self.server.auth.update_profile(
             principal.participant_id,
             display_name=body.get("display_name"),
+            bio=bio_val,
             avatar=body.get("avatar"),
             presence=body.get("presence"),
         )
-        if body.get("presence") is not None and getattr(self.server, "platform", None) is not None:
+        if principal.participant_id == getattr(self.server, "bootstrap_admin_id", "owner") and (
+            "display_name" in body or "bio" in body or "about" in body
+        ):
+            self._sync_global_owner_file(updated)
+        if getattr(self.server, "platform", None) is not None:
+            if body.get("presence") is not None:
+                self.server.platform.events.emit(
+                    "presence",
+                    "presence.updated",
+                    principal.participant_id,
+                    "participant",
+                    principal.participant_id,
+                    {"presence": updated.get("presence")},
+                    audience=None,
+                )
+            if any(k in body for k in ("display_name", "bio", "about", "avatar")):
+                self.server.platform.events.emit(
+                    "profile",
+                    "profile.updated",
+                    principal.participant_id,
+                    "participant",
+                    principal.participant_id,
+                    {
+                        "display_name": updated.get("display_name"),
+                        "bio": updated.get("bio", ""),
+                        "avatar": updated.get("avatar"),
+                    },
+                    audience=None,
+                )
+        updated["permissions"] = sorted(principal.permissions)
+        self._json(updated)
+
+    def get_me_avatar(self, query):
+        principal = require_permission("profile.self", target="me", server=self.server)
+        from ..app_services.moments import detect_image_format
+
+        path = self._find_me_avatar(principal.participant_id)
+        if path is None:
+            return self._error_envelope(HTTPStatus.NOT_FOUND, "not_found", "avatar not set")
+        blob = path.read_bytes()
+        fmt = detect_image_format(blob)
+        mime = fmt[1] if fmt else "image/png"
+        self._send_bytes(blob, mime, [("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")])
+
+    def put_me_avatar(self, body: dict):
+        principal = require_permission("profile.self", target="me", server=self.server)
+        from ..app_services.moments import detect_image_format
+
+        raw = bytes(body.get("data") or b"")
+        if not raw:
+            raise ValueError("avatar image data is empty")
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("avatar image exceeds 8 MB limit")
+        fmt = detect_image_format(raw)
+        if fmt is None:
+            raise ValueError("unsupported avatar image format; use PNG, JPEG, WebP, or GIF")
+        ext, mime = fmt
+        av_dir = self._me_avatar_dir()
+        av_dir.mkdir(parents=True, exist_ok=True)
+        for old_ext in ("png", "jpg", "jpeg", "webp", "gif"):
+            old = av_dir / f"me_{principal.participant_id}.{old_ext}"
+            if old.is_file():
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        dest = av_dir / f"me_{principal.participant_id}.{ext}"
+        dest.write_bytes(raw)
+        url = f"/api/me/avatar?v={int(time.time() * 1000)}"
+        updated = self.server.auth.update_profile(
+            principal.participant_id,
+            avatar={"kind": "asset", "url": url},
+        )
+        if getattr(self.server, "platform", None) is not None:
             self.server.platform.events.emit(
-                "presence",
-                "presence.updated",
+                "profile",
+                "profile.updated",
                 principal.participant_id,
                 "participant",
                 principal.participant_id,
-                {"presence": updated.get("presence")},
+                {"avatar": updated.get("avatar")},
                 audience=None,
             )
         updated["permissions"] = sorted(principal.permissions)
-        self._json(updated)
+        self._json({"ok": True, "url": url, "mime": mime, "size": len(raw), "profile": updated})
+
+    def delete_me_avatar(self, body: dict):
+        principal = require_permission("profile.self", target="me", server=self.server)
+        av_dir = self._me_avatar_dir()
+        for old_ext in ("png", "jpg", "jpeg", "webp", "gif"):
+            old = av_dir / f"me_{principal.participant_id}.{old_ext}"
+            if old.is_file():
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        updated = self.server.auth.update_profile(
+            principal.participant_id,
+            avatar={"kind": "none", "url": None},
+        )
+        if getattr(self.server, "platform", None) is not None:
+            self.server.platform.events.emit(
+                "profile",
+                "profile.updated",
+                principal.participant_id,
+                "participant",
+                principal.participant_id,
+                {"avatar": updated.get("avatar")},
+                audience=None,
+            )
+        updated["permissions"] = sorted(principal.permissions)
+        self._json({"ok": True, "profile": updated})
 
     def get_participants(self, query):
         principal = require_any_permission(("participant.manage", "partner.read"), target="participants", server=self.server)
@@ -719,6 +919,9 @@ class Handler(BaseHTTPRequestHandler):
             permissions=body.get("permissions"),
             granted_by=principal.participant_id,
         )
+        pid = str(created.get("participant_id") or "").strip()
+        if pid:
+            self.server.platform.notify_participant_ready(pid)
         self._json(created, HTTPStatus.CREATED)
 
     def patch_participant_permissions(self, participant_id: str, body: dict):
@@ -889,7 +1092,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.principal.participant_id,
                 "approval",
                 approval_id,
-                {"approval_id": approval_id, "status": row.get("status"), "decision": decision},
+                {
+                    "approval_id": approval_id,
+                    "status": row.get("status"),
+                    "decision": decision,
+                    "object_kind": row.get("object_kind"),
+                    "object_id": row.get("object_id"),
+                    "action": row.get("action"),
+                    "remember_scope": row.get("remember_scope"),
+                },
                 audience={"participants": [row.get("requester_id"), self.principal.participant_id], "perm": "approval.decide"},
             )
         self._json({"ok": True, "approval": row})
@@ -967,7 +1178,7 @@ class Handler(BaseHTTPRequestHandler):
             return 4 * 1024 * 1024
         if method == "POST" and path == "/api/app/attachments":
             return 20 * 1024 * 1024
-        if method == "PUT" and re.fullmatch(r"/api/partners/[^/]+/avatar", path):
+        if method == "PUT" and (path == "/api/me/avatar" or re.fullmatch(r"/api/partners/[^/]+/avatar", path)):
             return 8 * 1024 * 1024
         return None
 
@@ -990,6 +1201,18 @@ class Handler(BaseHTTPRequestHandler):
             after=self._q1(query, "after"),
             limit=int(self._q1(query, "limit", "50")),
         )
+        self._json(res)
+
+    def get_talk_thread_files(self, thread_id: str, query: dict):
+        path_arg = str(self._q1(query, "path", "") or "").strip()
+        if path_arg:
+            res = self.server.platform.talk.read_thread_file(self.principal, thread_id, path_arg)
+        else:
+            res = self.server.platform.talk.list_thread_files(
+                self.principal,
+                thread_id,
+                prefix=str(self._q1(query, "prefix", "") or ""),
+            )
         self._json(res)
 
     def get_talk_search(self, query):
@@ -1538,6 +1761,166 @@ class Handler(BaseHTTPRequestHandler):
         )
         self._json(res, HTTPStatus.CREATED)
 
+    # Modules Workbench (Contract §3.3 / A2.3)
+    def _packages_manager(self):
+        app = getattr(self.server, "app", None)
+        if app is not None and getattr(app, "packages", None) is not None:
+            return app.packages
+        mgr = getattr(self.server, "_fallback_packages", None)
+        if mgr is None:
+            from ..packages.manager import Packages
+
+            mgr = Packages(self.server.root)
+            self.server._fallback_packages = mgr
+        return mgr
+
+    def _packages_state(self) -> dict:
+        app = getattr(self.server, "app", None)
+        if app is not None and hasattr(app, "packages_state"):
+            base = app.packages_state()
+            mgr = getattr(app, "packages", None)
+        else:
+            from ..packages.describe import describe
+
+            mgr = self._packages_manager()
+            rows = mgr.installed()
+            base = {
+                "packages": [{**row, "shown": describe(row)} for row in rows],
+                "problems": dict(getattr(mgr, "problems", {}) or {}),
+                "auto_install": mgr.auto_install(),
+                "registry": mgr.registry.base,
+            }
+        platform = getattr(self.server, "platform", None)
+        if platform is not None and getattr(platform, "modules", None) is not None:
+            return platform.modules.enrich_packages(base, packages_mgr=mgr)
+        return base
+
+    def get_app_packages(self, query):
+        self._json(self._packages_state())
+
+    def get_app_packages_tags(self, query):
+        user_tags = self.server.platform.modules.list_tags()
+        self._json({"ok": True, "user_tags": user_tags, "tags": user_tags})
+
+    def put_app_packages_tags(self, body):
+        require_permission("modules.manage", target="modules:tags", server=self.server)
+        pkg_name = body.get("package_name") or body.get("name")
+        tags = body.get("tags")
+        if tags is None:
+            tags = []
+        res = self.server.platform.modules.set_tags(
+            pkg_name,
+            tags,
+            actor_id=self.principal.participant_id,
+        )
+        self._json(res)
+
+    def get_app_packages_profiles(self, query):
+        self._json({"ok": True, "profiles": self.server.platform.modules.list_profiles()})
+
+    def post_app_packages_profiles(self, body):
+        require_permission("modules.manage", target="modules:profiles", server=self.server)
+        res = self.server.platform.modules.save_profile(
+            body.get("name"),
+            body.get("states") if body.get("states") is not None else {},
+            actor_id=self.principal.participant_id,
+        )
+        self._json(res)
+
+    def delete_app_packages_profile(self, name: str, body):
+        require_permission("modules.manage", target=f"modules:profile:{name}", server=self.server)
+        res = self.server.platform.modules.delete_profile(
+            name,
+            actor_id=self.principal.participant_id,
+        )
+        self._json(res)
+
+    def patch_app_packages_config(self, name: str, body):
+        require_permission("modules.manage", target=f"modules:config:{name}", server=self.server)
+        mgr = self._packages_manager()
+        records = mgr.records()
+        if name not in records:
+            raise NotFoundError(f"package {name!r} is not installed", target=f"module:{name}")
+        if bool(body.get("reset")):
+            existing = self.server.platform.modules.get_config(name)
+            default_on = bool(existing.get("default_enabled", True))
+            updated = self.server.platform.modules.update_config(
+                name,
+                actor_id=self.principal.participant_id,
+                reset=True,
+            )
+            user_pkgs = mgr.user().packages
+            if name in user_pkgs and bool(user_pkgs[name].enabled) != default_on:
+                mgr.enable(name, default_on)
+            self._json({"ok": True, "config": updated, **self._packages_state()})
+            return
+
+        from ..app_services.modules import derive_param_specs
+
+        param_specs = derive_param_specs(records[name][0].path)
+        updated = self.server.platform.modules.update_config(
+            name,
+            actor_id=self.principal.participant_id,
+            scope_mode=body.get("scope_mode"),
+            workspace_id=body.get("workspace_id"),
+            params=body.get("params"),
+            param_specs=param_specs,
+        )
+        self._json({"ok": True, "config": updated, **self._packages_state()})
+
+    def post_app_packages_reset(self, body):
+        require_permission("modules.manage", target="modules:reset", server=self.server)
+        mgr = self._packages_manager()
+        old_configs = self.server.platform.modules.list_configs()
+        res = self.server.platform.modules.reset_all(actor_id=self.principal.participant_id)
+        for pkg_name, record in list(mgr.user().packages.items()):
+            default_on = bool(old_configs.get(pkg_name, {}).get("default_enabled", True))
+            if bool(record.enabled) != default_on:
+                mgr.enable(pkg_name, default_on)
+        self._json({"ok": True, "cleared": res["cleared"], **self._packages_state()})
+
+    def post_app_packages_enable_with_deps(self, name: str, body):
+        require_permission("modules.manage", target=f"modules:enable:{name}", server=self.server)
+        mgr = self._packages_manager()
+        installed_rows = mgr.installed()
+        plan = self.server.platform.modules.resolve_enable_plan(name, installed_rows)
+        if plan["missing_dependencies"]:
+            missing = plan["missing_dependencies"]
+            return self._json(
+                {
+                    "error": {
+                        "code": "missing_dependencies",
+                        "message": f"missing required dependencies for {name}: {', '.join(missing)}",
+                        "target": f"module:{name}",
+                        "next_action": "install missing dependencies first",
+                    },
+                    "missing_dependencies": missing,
+                    "target": name,
+                },
+                HTTPStatus.CONFLICT,
+            )
+        user_pkgs = mgr.user().packages
+        enabled_now: list[str] = []
+        for pkg_name in plan["to_enable"]:
+            if pkg_name in user_pkgs:
+                mgr.enable(pkg_name, True)
+                enabled_now.append(pkg_name)
+        self.server.platform.events.emit(
+            "system",
+            "modules.updated",
+            self.principal.participant_id,
+            "module",
+            name,
+            {"action": "enable_with_deps", "package_name": name, "enabled": enabled_now},
+            audience=None,
+        )
+        self._json({
+            "ok": True,
+            "enabled": enabled_now,
+            "order": plan["order"],
+            **self._packages_state(),
+        })
+
     def _match_get_route(self, path: str):
         """Resolve REST GET routes (including parameterized paths)."""
         if path == "/api/events/stream":
@@ -1554,6 +1937,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             tid = unquote(m.group(1))
             return lambda query: self.get_talk_thread_messages(tid, query)
+        m = re.fullmatch(r"/api/talk/threads/([^/]+)/files", path)
+        if m:
+            tid = unquote(m.group(1))
+            return lambda query: self.get_talk_thread_files(tid, query)
         m = re.fullmatch(r"/api/moments/media/([^/]+)", path)
         if m:
             mid = unquote(m.group(1))
@@ -1617,10 +2004,18 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 pid = unquote(m.group(1))
                 return lambda body: self.patch_partner_item(pid, body)
+            m = re.fullmatch(r"/api/app/packages/([^/]+)/config", path)
+            if m:
+                pkg = unquote(m.group(1))
+                return lambda body: self.patch_app_packages_config(pkg, body)
             return None
         if method == "PUT":
+            if path == "/api/me/avatar":
+                return self.put_me_avatar
             if path == "/api/acl":
                 return self.put_acl
+            if path == "/api/app/packages/tags":
+                return self.put_app_packages_tags
             m = re.fullmatch(r"/api/partners/([^/]+)/avatar", path)
             if m:
                 pid = unquote(m.group(1))
@@ -1631,8 +2026,14 @@ class Handler(BaseHTTPRequestHandler):
                 return lambda body: self.put_partner_appearance(pid, body)
             return None
         if method == "DELETE":
+            if path == "/api/me/avatar":
+                return self.delete_me_avatar
             if path == "/api/acl":
                 return self.delete_acl
+            m = re.fullmatch(r"/api/app/packages/profiles/([^/]+)", path)
+            if m:
+                pname = unquote(m.group(1))
+                return lambda body: self.delete_app_packages_profile(pname, body)
             m = re.fullmatch(r"/api/participants/([^/]+)/tokens/([^/]+)", path)
             if m:
                 pid, tid = unquote(m.group(1)), unquote(m.group(2))
@@ -1665,6 +2066,14 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             if path == "/api/app/attachments":
                 return self.post_app_attachments_upload
+            if path == "/api/app/packages/reset":
+                return self.post_app_packages_reset
+            if path == "/api/app/packages/profiles":
+                return self.post_app_packages_profiles
+            m = re.fullmatch(r"/api/app/packages/([^/]+)/enable-with-deps", path)
+            if m:
+                pkg = unquote(m.group(1))
+                return lambda body: self.post_app_packages_enable_with_deps(pkg, body)
             m = re.fullmatch(r"/api/participants/([^/]+)/tokens", path)
             if m:
                 pid = unquote(m.group(1))
@@ -1744,12 +2153,9 @@ class Handler(BaseHTTPRequestHandler):
                         if getattr(self.server, "platform", None) is not None:
                             found_att = self.server.platform.read_attachment(self.principal, raw_att_id)
                             if found_att is not None:
-                                blob, mime, _fname = found_att
-                                return self._send_bytes(
-                                    blob,
-                                    mime,
-                                    [("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "default-src 'none'; sandbox")],
-                                )
+                                blob, mime, fname = found_att
+                                serve_mime, att_headers = _safe_attachment_response(mime, fname)
+                                return self._send_bytes(blob, serve_mime, att_headers)
                     handler = package_api(url.path)
                     extra = {}
                     if handler is None and url.path.startswith("/api/app/attachments/"):

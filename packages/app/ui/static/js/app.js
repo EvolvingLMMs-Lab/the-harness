@@ -16,17 +16,16 @@
 // otherwise. The list, the life and the approvals are asked every 1.5 s; usage and the models
 // every 10 s. With the page closed the life goes on.
 import { mountUnifiedShell } from './unified_shell.js'
-import { isPartnerPage } from './shell_logic.js'
-import { SHELL_PAGES } from './shell_logic.js'
-import { get, post, failed, onReach, unreachable, agent } from './api.js'
-import { esc, tt, when, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
-import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
+import { isPartnerPage, SHELL_PAGES, resolveInitialRoute, resolvePulseIdentity } from './shell_logic.js'
+import { get, post, patch, me, search as apiSearch, eventsStream, failed, onReach, unreachable, agent, partners } from './api.js'
+import { esc, tt, when, language, setLanguage, onLanguageChange, GLOBAL_SECTIONS, IDENTITY_SECTIONS, sectionName } from './i18n.js'
+import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy, setNotificationMuted } from './ui.js'
 import { icon } from './icons.js'
 import * as models from './models.js'
-import { sortIdentities, slugifyIdentityId, identitySubtitle, resolveSection, isIdentityPage, isGlobalPage } from './settings_logic.js'
+import { sortIdentities, resolveSection, isIdentityPage, isGlobalPage } from './settings_logic.js'
 import { prefs, perIdentity, resolveRestoredChat } from './prefs.js'
 import * as keys from './keys.js'
-import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands } from './palette.js'
+import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands, runUnifiedSearch } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
 import { reconcilePending, collectPreviewHandoff, mergeChatRecords, inspectErrorTurn, formatErrorCopy } from './chat.js'
@@ -37,11 +36,11 @@ import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
 import * as settings from './settings.js'
 import * as calendar from './calendar.js'
-import * as commons from './commons.js'
 import * as customizations from './customizations.js'
 import * as onboarding from './onboarding.js'
-import { openBotWizard } from './bot_wizard.js'
-import { refreshPortraitTheme, renderAvatarHtml } from './avatars.js'
+import { openNewPartnerDialog } from './partner_studio.js'
+import { refreshPortraitTheme } from './avatars.js'
+import { mergePartnerRoster } from './partner_recipe.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
 import * as sash from './sash.js'
@@ -68,6 +67,8 @@ const rememberIdentityChat = (identityId, chat) => {
 }
 
 const app = window.harnessApp = {
+    me: null,
+    focusMuted: false,
     identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [], background: { busy: false, stopping: false, tasks: [] } }, chats: [], chat: 'main',
     draft: null, history: null,
     records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
@@ -89,6 +90,7 @@ const navHistory = []
 let navIndex = -1
 let navJumping = false
 
+app.syncRail = () => app.shell?.syncApprovals?.()
 app.canNavBack = () => navIndex > 0
 app.canNavForward = () => navIndex >= 0 && navIndex < navHistory.length - 1
 app.navBack = () => {
@@ -175,16 +177,32 @@ app.row = (chat = app.chat) => {
 }
 const row = () => app.row()
 
+app.hasPermission = (perm) => {
+    if (!perm) return true
+    const perms = app.me && app.me.permissions
+    return Array.isArray(perms) ? perms.includes(perm) : false
+}
+app.previewTheme = (choice) => theme(choice)
+
 app.widgetDraft = (text) => composer.loadText(text)
 app.widgetSend = (text) => composer.send(app, text)
 
 function theme(choice) {
     const system = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
     const next = choice === 'light' || choice === 'dark' ? choice : system
-    document.documentElement.dataset.theme = next
+    const rootEl = document.documentElement
+    rootEl.classList.add('theme-switching')
+    rootEl.dataset.theme = next
+    void rootEl.offsetHeight
     try { localStorage.setItem('harness.theme', next) } catch { /* the next start follows the system */ }
+    panel.syncTerminalTheme()
     syncWidgetThemes(next)
     refreshPortraitTheme(app.identities)
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => rootEl.classList.remove('theme-switching'))
+    } else {
+        rootEl.classList.remove('theme-switching')
+    }
 }
 const narrow = () => matchMedia('(max-width: 699px)').matches
 
@@ -193,6 +211,8 @@ function frame() {
     document.body.innerHTML = `
 <div class="app${prefs.get('side.hidden', false) ? ' side-hidden' : ''}" data-view="chat">
 ${titlebar.frameHtml()}
+<div class="pg-reach" hidden></div>
+<div class="pg-upd" hidden></div>
 <div class="app-body">
 ${sidebar.frameHtml()}
 ${sash.sashHtml('side')}
@@ -209,7 +229,6 @@ ${sash.sashHtml('side')}
       ${ic('moreVert', tt('更多操作', 'More actions'), { act: 'chat-more' })}
       ${ic('overview', tt('右侧边栏', 'Right side panel'), { act: 'tools-toggle', keys: keys.keysOf('tools'), cls: 'overview-toggle', attrs: 'aria-pressed="false"' })}
     </header>
-    <div class="pg-reach" hidden></div>
     <div class="pg-canvas">
       <div class="pg-center">
         <section class="pg-chatarea" aria-label="${tt('对话', 'Chat')}">
@@ -235,7 +254,6 @@ ${sash.sashHtml('side')}
   </section>
 </div>
 <section class="pc"></section>
-<section class="pg-commons" aria-label="${tt('公共空间', 'Commons')}"></section>
 <section class="pg-custom" aria-label="${tt('行为树', 'Behavior Tree')}"></section>
 <section class="pg-settings" aria-label="${tt('设置', 'Settings')}"><nav></nav>${sash.sashHtml('side')}<div class="pane"></div></section>
 <div class="pg-layer"></div>
@@ -715,11 +733,19 @@ async function openChat(chat) {
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { if (app.identity.id) agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
 app.newChat = () => newChat()
+app.openLocalFolder = async () => {
+    if (app.view !== 'chat' || app.section) await openChat(app.chat || 'main')
+    return composer.openFolder(app, { then: (place) => app.newProjectChat(place) })
+}
+app.openSshProject = async () => {
+    if (app.view !== 'chat' || app.section) await openChat(app.chat || 'main')
+    return composer.openSshProject(app, { then: (place) => app.newProjectChat(place) })
+}
 app.say = (text) => composer.send(app, text)
 app.focusComposer = () => composer.focus()
 app.openSettings = (section, opts = null) => { settings.open(app, section, false, opts); panel.syncNativeBrowser(app) }
@@ -732,7 +758,9 @@ app.openSettingsFor = async (section, identityId, opts = null) => {
 }
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
-app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
+app.hasUsableModel = () => composer.modelOf(app).usable
+app.openModelSetup = () => onboarding.modelDialog(app, { after: () => app.modelHint?.() })
+app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); app.shell?.syncModelState?.(); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
 
 // ── the views ──
 function openCalendar(at = {}) {
@@ -746,20 +774,10 @@ function openCalendar(at = {}) {
     settings.closeSettings(app); sidebar.draw(app)
     return calendar.open(app).then(() => at.event && calendar.locate(at.event))
 }
-function openCommons(tab = null) {
-    userNavigated = true
-    const root = $('.app')
-    if (app.view === 'chat') composer.leave(app)
-    closeChatStream()
-    app.shell?.show('work')
-    app.view = 'commons'; root.dataset.view = 'commons'; root.classList.remove('side-open')
-    panel.syncNativeBrowser(app)
-    settings.closeSettings(app); sidebar.draw(app)
-    return commons.open(app, tab)
-}
 function openCustomizations(tab = null, opts = {}) {
     userNavigated = true
-    const raw = customizations.settingsTargetForTab(tab) || tab || 'tree'
+    const normTab = String(tab || '').trim().toLowerCase()
+    const raw = normTab === 'packages' ? 'modules' : (customizations.settingsTargetForTab(tab) || tab || 'tree')
     const isShellCustomTab = raw === 'appearance' || raw === 'modules' || raw === 'tree'
     if (!isShellCustomTab && !isIdentityPage(raw) && isGlobalPage(raw)) {
         return app.openSettings(resolveSection(raw), opts)
@@ -793,7 +811,6 @@ app.openSocial = (page) => {
     app.shell.show(page)
 }
 app.openCustomizations = openCustomizations
-app.openCommons = openCommons
 app.openCalendar = openCalendar
 app.openPanel = (tab) => { if (app.view !== 'chat') return openChat(app.chat).then(() => panel.open(app, tab)); panel.open(app, tab) }
 app.focusRecord = (seq, stepKey = '') => thread.focusRecord(seq, stepKey)
@@ -986,6 +1003,10 @@ async function toggleTimeline() {
     panel.toggleTimeline(app)
 }
 async function find() {
+    if (app.shell?.page === 'messages' && !app.section) {
+        app.shell.findInMessages?.()
+        return
+    }
     if (app.view !== 'chat' || app.section) await openChat(app.chat)
     thread.openFind()
 }
@@ -1010,6 +1031,8 @@ function resetIdentitySessionState(nextIdentity = null) {
 
 function avatarFields(current) {
     return {
+        ...(current.partner_id ? { partner_id: current.partner_id } : {}),
+        ...(current.avatar ? { avatar: current.avatar } : {}),
         avatar_source: current.avatar_source,
         iris_skin: current.iris_skin,
         iris_mounts: current.iris_mounts,
@@ -1018,10 +1041,25 @@ function avatarFields(current) {
     }
 }
 
+let preferredIdentityId = ''
+
 async function loadIdentity(preloaded) {
-    const rows = (arguments.length ? preloaded : await get('/api/agent/identities')) || []
-    const raw = Array.isArray(rows) ? rows : rows.identities || []
-    const current = raw.find((i) => i.current && !i.moved) || raw.find((i) => !i.moved) || raw.find((i) => i.current) || raw[0]
+    let partnerRows, legacyRows
+    if (arguments.length && preloaded && typeof preloaded === 'object' && !Array.isArray(preloaded) && ('partners' in preloaded || 'identities' in preloaded)) {
+        partnerRows = preloaded.partners
+        legacyRows = preloaded.identities
+    } else if (arguments.length) {
+        legacyRows = preloaded
+        partnerRows = await partners.list()
+    } else {
+        [partnerRows, legacyRows] = await Promise.all([partners.list(), get('/api/agent/identities')])
+    }
+    const raw = mergePartnerRoster(partnerRows, legacyRows)
+    const current = (preferredIdentityId && raw.find((i) => i.id === preferredIdentityId && !i.moved))
+        || raw.find((i) => i.current && !i.moved)
+        || raw.find((i) => !i.moved)
+        || raw.find((i) => i.current)
+        || raw[0]
     if (current) {
         const prevId = app.identity && app.identity.id
         const prevName = app.identity && app.identity.name
@@ -1039,47 +1077,32 @@ async function loadIdentity(preloaded) {
         if (prevId && (prevId !== next.id || prevName !== next.name)) {
             plugins.notifyIdentityChanged(app.identity)
         }
+    } else {
+        const hadId = Boolean(app.identity && app.identity.id)
+        if (hadId) resetIdentitySessionState({ id: null, name: '' })
+        else app.identity = { id: null, name: '' }
     }
     app.identities = sortIdentities(raw, app.identity.id)
     app.refreshShell?.()
 }
 
-function idMenu(anchor) {
-    const lang = language()
-    const upd = update.menuItem(app)
-    menu(anchor, [
-        { head: tt('Ghost Bot', 'Ghost Bots') },
-        ...app.identities.map((i) => ({ label: i.name || i.id, checked: i.id === app.identity.id,
-            avatarHtml: renderAvatarHtml(i, { size: 22 }),
-            right: i.moved ? tt('已停用', 'Retired') : '',
-            sub: identitySubtitle(i, { lang }),
-            run: () => {
-                if (i.moved) { app.openSettingsFor('profile', i.id); return }
-                if (i.id !== app.identity.id) useIdentity(i.id)
-            } })),
-    ], {
-        side: 'top',
-        label: tt('Ghost Bot', 'Ghost Bots'),
-        filter: app.identities.length > 4 ? tt('搜索 Ghost Bot…', 'Search Ghost Bots…') : '',
-        footer: [
-            upd,
-            { label: tt('编辑当前 Ghost Bot 与人设…', 'Edit Ghost Bot & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') },
-            { label: tt('新建 Ghost Bot…', 'New Ghost Bot…'), icon: 'plus', run: () => newIdentity() },
-            { label: tt('从 OpenClaw 或 Hermes 导入…', 'Import from OpenClaw or Hermes…'), icon: 'latest', run: () => onboarding.importDialog(app) },
-        ].filter(Boolean),
-    })
-}
-
 async function useIdentity(id, { destination, tab } = {}) {
     const r = await post('/api/agent/identity', { action: 'use', id })
-    if (!r.ok) return said(r)
+    let target = (app.identities || []).find((i) => i.id === id)
+    if (!r.ok && !target) {
+        const got = await partners.get(id)
+        if (got && got.partner) target = mergePartnerRoster([got.partner], [])[0]
+    }
+    const purePartnerSwitch = !r.ok && Boolean(target)
+        && (r.status === 404 || r.status === 400 || r.code === 'no-route' || /no identity|not found/i.test(String(r.error || '')))
+    if (!r.ok && !purePartnerSwitch) return said(r)
+    preferredIdentityId = r.ok ? '' : id
     rememberIdentityChat(app.identity && app.identity.id, app.chat)
     if (app.view === 'chat') composer.leave(app)
-    const target = (app.identities || []).find((i) => i.id === id)
     const savedChat = resolveRestoredChat(lastChats.get(id), null, { draftId: DRAFT_CHAT })
-    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '', effort: (target && target.effort) || '', model_options: (target && target.model_options) || null })
+    const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '', effort: (target && target.effort) || '', model_options: (target && target.model_options) || null, ...(target ? avatarFields(target) : {}) })
     settings.follow()
-    const preloaded = r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
+    const preloaded = r.ok && r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
     if (preloaded) await loadIdentity(preloaded)
     else await loadIdentity()
     if (identityEpoch !== epoch) return
@@ -1135,17 +1158,21 @@ app.afterUnretire = async (id) => {
 // An identity was deleted: when it was the one in use, another takes its place.
 app.identityGone = async (id) => {
     lastChats.set(id, null)
+    if (preferredIdentityId === id) preferredIdentityId = ''
     settings.follow()
-    const rows = (await get('/api/agent/identities')) || []
-    const left = (Array.isArray(rows) ? rows : rows.identities || []).filter((i) => i.id !== id)
+    const [partnerRows, legacyRows] = await Promise.all([partners.list(), get('/api/agent/identities')])
+    const left = mergePartnerRoster(partnerRows, legacyRows).filter((i) => i.id !== id)
     if (id !== app.identity.id || !left.length) { await app.reloadIdentities(); return settings.open(app, 'profile') }
     settings.closeSettings(app)
     return useIdentity((left.find((i) => i.current) || left[0]).id)
 }
 
 async function newIdentity(initial = {}) {
-    return openBotWizard(app, {
-        mode: 'new',
+    if (app.me && !app.hasPermission('partner.create')) {
+        toast(tt('没有创建伙伴的权限', 'No permission to create partners'))
+        return null
+    }
+    return openNewPartnerDialog(app, {
         initial,
         onAddProvider: (draft) => onboarding.modelDialog(app, {
             after: async () => {
@@ -1209,7 +1236,6 @@ async function list() {
     if (more && JSON.stringify(more) === JSON.stringify(sidebar.query())) sidebar.results(app, extra)
     else sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
-    else if (app.view === 'commons') { commons.refresh(app) }
 }
 // The host says when something changed; nothing is read again until it does. The first answer comes
 // before the first reads, so a change made meanwhile is not missed. Without an answer (the host is
@@ -1218,10 +1244,16 @@ async function follow() {
     const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
     let seen = null, started = false, slowAt = Date.now()
     for (;;) {
-        const id = app.identity.id
-        const now = id && !app.identity.moved ? await agent.pulse(id, seen?.token, { signal: identitySignal() }) : null
-        if (app.identity.id !== id) continue
-        if (!now) { seen = null; await sleep(LIST_MS); await tick(); continue }
+        const pulseId = resolvePulseIdentity(app.identity, app.identities)
+        const now = pulseId ? await agent.pulse(pulseId, seen?.token, { signal: identitySignal() }) : null
+        if (resolvePulseIdentity(app.identity, app.identities) !== pulseId) { seen = null; continue }
+        if (!now) {
+            seen = null
+            await sleep(LIST_MS)
+            if (app.identity?.id && !app.identity.moved) await tick()
+            else app.shell?.syncApprovals?.()
+            continue
+        }
         const before = seen
         seen = now
         if (!before) {
@@ -1231,8 +1263,12 @@ async function follow() {
         }
         if (before.token === now.token) continue
         app.shell?.changed(now, before)
-        if (now.chats[id] !== before.chats[id] || differs(now.life, before.life) || differs(now.approvals[id], before.approvals[id])
-            || (app.view === 'commons' && now.commons !== before.commons)) {
+        const activeId = app.identity?.id
+        if (activeId && !app.identity.moved && (
+            now.chats[activeId] !== before.chats[activeId]
+            || (pulseId === activeId && differs(now.life, before.life))
+            || differs(now.approvals[activeId], before.approvals[activeId])
+        )) {
             await tick()
             if (Date.now() - slowAt > USAGE_MS && !app.life.busy?.length) { slowAt = Date.now(); slow({ skipIdentities: true }) }
         }
@@ -1245,9 +1281,9 @@ async function slow({ skipIdentities = false } = {}) {
     if (!id) return
     if (app.identity.moved) {
         if (!skipIdentities) {
-            const idRows = await get('/api/agent/identities')
-            if (idRows && app.identity.id === id) {
-                const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
+            const [partnerRows, idRows] = await Promise.all([partners.list(), get('/api/agent/identities')])
+            if ((partnerRows || idRows) && app.identity.id === id) {
+                const raw = mergePartnerRoster(partnerRows, idRows)
                 app.identities = sortIdentities(raw, app.identity.id)
                 const cur = app.identities.find((x) => x.id === id)
                 if (cur) app.identity.moved = !!cur.moved
@@ -1257,17 +1293,18 @@ async function slow({ skipIdentities = false } = {}) {
         return
     }
     const reqOpts = { signal: identitySignal() }
-    const [usage, learned, idRows] = await Promise.all([
+    const [usage, learned, partnerRows, idRows] = await Promise.all([
         get('/api/agent/usage', { identity: id }, reqOpts),
         get('/api/agent/learned', { identity: id }, reqOpts),
+        skipIdentities ? null : partners.list(reqOpts),
         skipIdentities ? null : get('/api/agent/identities', null, reqOpts),
         skipIdentities && composer.hasSources() ? null : composer.loadSources(),
     ])
     if (app.identity.id !== id) return
     app.usage = usage || app.usage
     if (learned && Array.isArray(learned.skills)) app.skills = learned.skills
-    if (idRows && snapshot === app.identity) {
-        const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
+    if ((partnerRows || idRows) && snapshot === app.identity) {
+        const raw = mergePartnerRoster(partnerRows, idRows)
         app.identities = sortIdentities(raw, app.identity.id)
         const active = app.identities.find(i => i.id === id)
         if (active) app.identity = { ...app.identity, ...avatarFields(active) }
@@ -1283,8 +1320,8 @@ async function slow({ skipIdentities = false } = {}) {
         }
     }
     sidebar.draw(app)
+    app.shell?.syncModelState?.()
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
-    else if (app.view === 'commons') { commons.refresh(app) }
 }
 app.refresh = async () => {
     await Promise.all([refreshList(), slow()])
@@ -1318,16 +1355,24 @@ app.applied = (section, key, value) => {
     if (app.view === 'chat') statusbar.draw(app)
 }
 async function setGeneral(key, value) {
-    const r = await post('/api/app/settings', { general: { [key]: value } })
-    if (!r.ok) return said(r)
-    app.applied('general', key, value)
+    const r = await app.saveSetting('general', key, value)
+    if (!r || !r.ok) return said(r)
 }
 app.saveSetting = async (section, key, value) => {
     const spec = (app.schema && app.schema[section] && app.schema[section][key]) || {}
     const isIdentity = spec.scope === 'identity' && app.identity && app.identity.id
-    const r = isIdentity
-        ? await post('/api/agent/settings', { identity: app.identity.id, key: `${section}.${key}`, value })
-        : await post('/api/app/settings', { [section]: { [key]: value } })
+    let r
+    if (isIdentity) {
+        r = await patch(`/api/settings/identity/${encodeURIComponent(app.identity.id)}`, { [`${section}.${key}`]: value })
+        if (!r.ok && r.status === 404 && r.code === 'no-route') {
+            r = await post('/api/agent/settings', { identity: app.identity.id, key: `${section}.${key}`, value })
+        }
+    } else {
+        r = await patch('/api/settings/global', { [section]: { [key]: value } })
+        if (!r.ok && r.status === 404 && r.code === 'no-route') {
+            r = await post('/api/app/settings', { [section]: { [key]: value } })
+        }
+    }
     if (!r.ok) return r
     settings.invalidateCache()
     if (isIdentity) {
@@ -1379,7 +1424,6 @@ function redraw() {
     if (app.view === 'calendar') openCalendar()
     else if (app.view === 'customizations') openCustomizations(tab)
     else if (app.view === 'messages' || app.view === 'moments') app.openSocial(app.view)
-    else if (app.view === 'commons') openCommons()
     if (section) settings.open(app, section)
     update.draw(app)
 }
@@ -1493,24 +1537,24 @@ async function openLogs(seq) {
 }
 
 // ── the palette: every place and action by name, and what was said or planned anywhere ──
-async function findEverywhere(words, signal) {
-    const got = await agent.find(words, { signal })
-    if (!got) return []
-    const name = (id) => { const i = app.identities.find((x) => x.id === id); return (i && i.name) || id }
-    const own = new Set(app.chats.map((c) => c.chat))
-    return [
-        ...got.chats.filter((c) => c.identity !== app.identity.id || !own.has(c.chat)).map((c) => ({ title: c.title, icon: 'folder', group: name(c.identity), run: () => app.shell?.openWork(c.identity, c.chat) })),
-        ...got.messages.map((m) => ({
-            title: m.text, icon: m.room ? 'chat' : m.chat === 'main' ? 'chat' : 'folder',
-            group: `${m.room ? '#' + m.title : m.chat === 'main' ? name(m.identity) : `${name(m.identity)} · ${m.title}`} · ${when(m.time, { brief: true })}`,
-            run: async () => {
-                if (m.room || m.chat === 'main') return app.shell?.reveal(m)
-                await app.shell?.openWork(m.identity, m.chat)
-                thread.focusRecord(m.seq)
-            },
-        })),
-        ...got.events.map((e) => ({ title: e.title, icon: 'calendar', group: `${name(e.identity)} · ${when(e.start, { brief: true })}`, run: () => app.shell?.openEvent(e) })),
-    ]
+function findEverywhere(words, signal) {
+    return runUnifiedSearch(words, {
+        signal,
+        searchApi: apiSearch,
+        legacyFind: agent.find,
+        identities: app.identities,
+        currentIdentityId: app.identity?.id || '',
+        ownChats: app.chats,
+        tt,
+        when,
+        onOpenDirect: (id) => app.shell?.openDirect(id),
+        onReveal: (hit) => app.shell?.reveal(hit),
+        onOpenWork: (id, chat) => app.shell?.openWork(id, chat),
+        onFocusRecord: (seq) => thread.focusRecord(seq),
+        onOpenEvent: (e) => app.shell?.openEvent(e),
+        onOpenMomentAuthor: (id) => app.shell?.openMomentAuthor(id),
+        onGoPage: (page) => app.shell?.go(page),
+    })
 }
 function commands() {
     const go = tt('前往', 'Go to'), act = tt('操作', 'Action'), look = tt('外观', 'Appearance')
@@ -1530,9 +1574,10 @@ function commands() {
         ...buildViewCommands({
             tt,
             go,
-            commonsTabs: commons.TABS,
+            shellPages: SHELL_PAGES,
+            openPage: (id) => app.shell?.go(id),
+            pageKeys: (id) => keys.keysOf('page-' + id),
             openCalendar,
-            openCommons,
             openTree: () => openCustomizations('tree'),
             openCustomizations,
             openSettings: () => settings.open(app, 'general'),
@@ -1545,7 +1590,34 @@ function commands() {
         { title: tt('显示或隐藏时间线', 'Show or hide the timeline'), group: act, icon: 'timeline', run: toggleTimeline },
         ...thinkingModes.map(([id, zh, en]) => ({ title: tt(`思考过程：${zh}`, `Thinking display: ${en}`), group: look, also: 'thinking reasoning 思考', run: () => setGeneral('thinking', id) })),
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
-        ...SECTIONS.map(([id]) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', run: () => settings.open(app, id) })),
+        ...GLOBAL_SECTIONS.map(([id]) => ({
+            title: `${tt('设置', 'Settings')} › ${sectionName(id)}`,
+            group: go,
+            icon: id === 'account' ? 'user' : 'settings',
+            also: id === 'account' ? 'account profile me owner 个人资料 账号' : id,
+            run: () => settings.open(app, id),
+        })),
+        {
+            title: `${tt('自定义', 'Customize')} › ${tt('形象装扮', 'Appearance')}${app.identity?.id ? ` · ${app.identity.name || app.identity.id}` : ''}`,
+            group: go,
+            icon: 'image',
+            also: 'appearance avatar studio customize 形象 装扮 头像 自定义',
+            run: () => openCustomizations('appearance'),
+        },
+        {
+            title: `${tt('自定义', 'Customize')} › ${tt('模块与扩展', 'Modules & Extensions')}`,
+            group: go,
+            icon: 'plugins',
+            also: 'modules extensions packages plugins 模块 扩展 扩展包 插件',
+            run: () => openCustomizations('modules'),
+        },
+        ...IDENTITY_SECTIONS.map(([id]) => ({
+            title: `${tt('自定义', 'Customize')} › ${sectionName(id)}${app.identity?.id ? ` · ${app.identity.name || app.identity.id}` : ''}`,
+            group: go,
+            icon: 'sliders',
+            also: `${id} customize partner 自定义 伙伴`,
+            run: () => openCustomizations(id),
+        })),
         ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),
         ...plugins.paletteCommands(),
         ...languages.map(([id, zh, en]) => ({ title: tt(`语言：${zh}`, `Language: ${en}`), group: look, also: 'language 语言', run: () => setGeneral('language', id) })),
@@ -1565,15 +1637,12 @@ function actions() {
     on('project-open-folder', () => composer.openFolder(app, { then: (place) => app.newProjectChat(place) }))
     on('project-open-ssh', () => composer.openSshProject(app, { then: (place) => app.newProjectChat(place) }))
     on('calendar', openCalendar)
-    on('commons', (n) => openCommons((n && n.dataset && n.dataset.arg) || null))
     on('tree', () => openCustomizations('tree'))
     on('customizations', (n) => openCustomizations((n && n.dataset && n.dataset.arg) || null))
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
-    commons.actions(app)
     customizations.actions(app)
     on('copy-text', (n) => copy(n.dataset.arg))
-    on('identity-menu', (n) => idMenu(n))
     on('identity-unretire', async () => {
         const id = app.identity && app.identity.id
         if (!id) return
@@ -1582,7 +1651,7 @@ function actions() {
         toast(tt('已重新启用', 'Re-enabled'))
         await app.afterUnretire(id)
     })
-    on('approvals-next', () => sidebar.openInbox(app))
+    on('approvals-next', () => app.shell?.inbox?.())
     on('approval-jump', (n) => thread.focusApproval((n && n.dataset && n.dataset.arg) || null))
     on('side-toggle', sideToggle)
     on('timeline', toggleTimeline)
@@ -1657,6 +1726,7 @@ function actions() {
     on('starter', (n) => composer.send(app, n.dataset.arg))
     on('turn-stop', () => composer.stop(app))
     on('attach', () => composer.attachPick())
+    on('capture', () => app.shell?.screenshot?.())
     on('attach-remove', (n) => composer.attachRemove(app, +n.dataset.arg))
     on('attach-retry', (n) => composer.attachRetry(app, +n.dataset.arg))
     on('queue-toggle', () => composer.queueToggle(app))
@@ -1761,15 +1831,21 @@ function shortcuts() {
     keys.bind('nav-back', () => app.navBack())
     keys.bind('nav-forward', () => app.navForward())
     keys.bind('find', find)
+    keys.bind('talk-prev', () => (app.shell?.page === 'messages' && !app.section ? (app.shell.stepThread?.(-1), true) : false))
+    keys.bind('talk-next', () => (app.shell?.page === 'messages' && !app.section ? (app.shell.stepThread?.(1), true) : false))
     keys.bind('search-chats', () => { app.shell?.go('work'); sidebar.search(app) })
     keys.bind('inbox', () => app.shell?.inbox())
-    // Esc, asked in this order: what is open over the page, then what has the keyboard, then
-    // the views, and with nothing left the turn at work
+    // Esc, asked in this order: context menu -> floating popovers -> palette -> dialog ->
+    // messages (multi-select -> quote -> drawer) -> moments (editor -> reply -> author) ->
+    // workspace/calendar/settings/narrow drawers -> stop generation.
     const within = (selector) => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(selector))
     keys.onEscape(5, () => plugins.handleEscape())
-    keys.onEscape(10, closePalette)
-    keys.onEscape(20, () => closeMenu(true))
+    keys.onEscape(10, () => closeMenu(true))
+    keys.onEscape(15, () => models.closeModelConfigPopover(true) || !!app.shell?.closeFloat?.())
+    keys.onEscape(20, closePalette)
     keys.onEscape(30, closeDialog)
+    keys.onEscape(35, () => app.shell?.page === 'messages' && !app.section && !!app.shell.escapeMessages?.())
+    keys.onEscape(38, () => app.shell?.page === 'moments' && !app.section && !!app.shell.escapeMoments?.())
     keys.onEscape(40, () => within('.pg-findbar') && thread.closeFind())
     keys.onEscape(42, () => thread.escapeCard((code) => answer(code, false)))
     keys.onEscape(44, () => (within('.pe-unread-wrap.editing') || within('.pg-queue')) && composer.queueCancel(app))
@@ -1784,11 +1860,98 @@ function shortcuts() {
     keys.start({ blocked: (id) => (plugins.isBlockingKeys() || dialogOpen() || menuOpen() || paletteOpen()) && id !== 'palette' })
 }
 
+let platformEventSource = null
+let platformEventTimer = null
+let platformEventBackoffMs = 1000
+let platformEventSeq = 0
+const PLATFORM_EVENT_TYPES = [
+    'presence.updated',
+    'approval.requested',
+    'approval.decided',
+    'approval.expired',
+    'modules.updated',
+    'talk.message.created',
+    'talk.message.recalled',
+    'talk.message.deleted',
+    'talk.message.reacted',
+    'talk.typing',
+    'talk.thread.updated',
+    'talk.peer.patted',
+    'talk.peer.nudged',
+    'group.updated',
+    'group.member.joined',
+    'group.member.left',
+    'moments.post.created',
+    'moments.post.deleted',
+    'moments.liked',
+    'moments.comment.created',
+    'moments.comment.deleted',
+    'partner.created',
+    'partner.updated',
+    'partner.deleted',
+    'profile.updated',
+]
+
+function stopPlatformEvents() {
+    clearTimeout(platformEventTimer)
+    platformEventTimer = null
+    if (platformEventSource) {
+        try { platformEventSource.close() } catch { /* ignore */ }
+        platformEventSource = null
+    }
+}
+
+function startPlatformEvents() {
+    if (typeof EventSource === 'undefined') return
+    stopPlatformEvents()
+    let es
+    try {
+        es = eventsStream({ after: platformEventSeq, topics: 'presence,approval,system,talk,group,moments,partner,profile' })
+    } catch {
+        return
+    }
+    platformEventSource = es
+    const handleEvent = (rawEv) => {
+        if (platformEventSource !== es) return
+        platformEventBackoffMs = 1000
+        let evt = null
+        try { evt = JSON.parse(rawEv.data) } catch { return }
+        if (!evt || typeof evt !== 'object') return
+        const seq = Number(evt.seq || rawEv.lastEventId || 0)
+        if (Number.isFinite(seq) && seq > platformEventSeq) platformEventSeq = seq
+        if (evt.type === 'partner.created' || evt.type === 'partner.updated' || evt.type === 'partner.deleted') {
+            app.reloadIdentities?.()
+        }
+        app.shell?.onEvent?.(evt)
+    }
+    for (const evType of PLATFORM_EVENT_TYPES) {
+        es.addEventListener(evType, handleEvent)
+    }
+    es.onopen = () => {
+        if (platformEventSource === es) platformEventBackoffMs = 1000
+    }
+    es.onerror = () => {
+        if (platformEventSource !== es) return
+        try { es.close() } catch { /* ignore */ }
+        platformEventSource = null
+        const waitMs = platformEventBackoffMs
+        platformEventBackoffMs = Math.min(30000, platformEventBackoffMs * 2)
+        clearTimeout(platformEventTimer)
+        platformEventTimer = setTimeout(startPlatformEvents, waitMs)
+    }
+}
+
 async function main() {
-    const [setRaw, idRows, catalog] = await Promise.all([
-        get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'),
+    const [setRaw, partnerRows, idRows, catalog, meRaw] = await Promise.all([
+        get('/api/app/settings'), partners.list(), get('/api/agent/identities'), get('/api/agent/presets'), me(true),
     ])
-    app.ownerProfile = { owner_name: catalog?.defaults?.owner_name || '' }
+    app.me = meRaw && typeof meRaw === 'object' && meRaw.participant_id ? meRaw : null
+    app.focusMuted = app.me?.presence?.status === 'focus' || app.me?.presence?.delivery_mode === 'silent'
+    setNotificationMuted(app.focusMuted)
+    app.ownerProfile = {
+        owner_name: app.me?.display_name || catalog?.defaults?.owner_name || '',
+        bio: typeof app.me?.bio === 'string' ? app.me.bio : '',
+    }
     const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []
     setLanguage((app.values.general || {}).language)
@@ -1803,42 +1966,57 @@ async function main() {
     wireActions(document); tips(document); contextmenu.mount(app)
     onReach(reach)
     const query = new URLSearchParams(location.search), view = query.get('view'), chat = query.get('chat')
+    const initialRoute = resolveInitialRoute(view, chat)
     // The shell is there before any chat or partner is read: a start fills it, and never swaps it.
-    const firstPage = view === 'calendar' || view === 'moments' ? view
-        : chat || (view && view.startsWith('commons')) ? 'work' : view === 'tree' || view === 'customize' || (view && view.startsWith('customizations')) ? 'customize' : 'messages'
+    const firstPage = initialRoute.page
     if (firstPage === 'messages' || firstPage === 'moments') app.view = firstPage
     frame()
     mountUnifiedShell(app, firstPage)
+    startPlatformEvents()
+    window.addEventListener('pagehide', stopPlatformEvents)
     plugins.initEarly(app)
     // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it
     get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
-    await loadIdentity(idRows)
+    await loadIdentity({ partners: partnerRows, identities: idRows })
     await plugins.sync(app)
     if (!app.identity.id) {
-        // No identity to show: the host says why (a package it left out, or the request's own failure).
-        app.view = 'chat'; app.shell.show('work')
         const host = (await get('/api/host')) || {}
         const left = Object.values(host.problems || {})
-        $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') }
-            : failed.get('/api/agent/identities') || { error: tt('服务未返回身份信息。', 'Host returned no identity.'), fix: tt('在终端运行 the-harness doctor 查看原因。', 'Run the-harness doctor in a terminal to see why.') },
-        { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
-        return
+        const idErr = failed.get('/api/agent/identities')
+        if (left.length || idErr) {
+            app.view = 'chat'; app.shell.show('work')
+            $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') } : idErr,
+                { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
+            return
+        }
     }
     follow()
-    await tick()
+    if (app.identity.id) await tick()
     if (!userNavigated) {
-        const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
-        if (!chat && (!view || view === 'messages' || view === 'moments')) {
-            app.chat = initialChat
-            app.openSocial(view || 'messages')
-        } else await openChat(initialChat)
-        if (view === 'calendar') openCalendar()
-        else if (view === 'customize') openCustomizations('appearance')
-        else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
-        else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
-        else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
+        if (!app.identity.id) {
+            if (initialRoute.page === 'calendar') openCalendar()
+            else if (initialRoute.page === 'customize' && initialRoute.tab === 'modules') openCustomizations('modules')
+            else if (initialRoute.settings) settings.open(app, initialRoute.settings)
+            else app.openSocial(initialRoute.page === 'moments' ? 'moments' : 'messages')
+        } else {
+            const initialChat = initialRoute.chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
+            if (initialRoute.page === 'messages' || initialRoute.page === 'moments') {
+                app.chat = initialChat
+                app.openSocial(initialRoute.page)
+            } else if (initialRoute.page === 'calendar') {
+                app.chat = initialChat
+                openCalendar()
+            } else if (initialRoute.page === 'customize') {
+                app.chat = initialChat
+                openCustomizations(initialRoute.tab || 'appearance')
+            } else {
+                await openChat(initialChat)
+            }
+            if (initialRoute.settings) settings.open(app, initialRoute.settings)
+        }
     }
-    await slow({ skipIdentities: true })
+    if (app.identity.id) await slow({ skipIdentities: true })
+    else composer.loadSources().then(() => app.shell?.syncModelState?.())
     setInterval(slow, SLOW_MS)
     let lastFocusOverviewRefreshAt = 0
     const refreshOverviewOnFocus = () => {

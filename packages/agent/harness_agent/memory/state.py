@@ -1465,18 +1465,32 @@ class Identity:
         return keys.sign(base64.b64decode(stored["seed"]), message)
 
     def persona(self) -> str:
-        """What the model is told about who it is: its name, SOUL.md and USER.md."""
+        """What the model is told about who it is: its name, SOUL.md, global owner profile, and USER.md."""
         soul = _strip_comments((self.directory / "SOUL.md").read_text(encoding="utf-8")) \
             if (self.directory / "SOUL.md").exists() else ""
         user = _strip_comments((self.directory / "USER.md").read_text(encoding="utf-8")) \
             if (self.directory / "USER.md").exists() else ""
         soul = re.sub(r"^# Soul\s*", "", soul).strip()
         user = re.sub(r"^# User\s*", "", user).strip()
+
+        owner_lines: list[str] = []
+        owner_meta = read(self.root / ".owner.json", {})
+        if isinstance(owner_meta, dict):
+            oname = str(owner_meta.get("owner_name") or "").strip()
+            obio = str(owner_meta.get("bio") or "").strip()
+            if oname and oname not in user:
+                owner_lines.append(f"- Preferred name: {oname}")
+            if obio and obio not in user:
+                owner_lines.append(obio)
+        if user:
+            owner_lines.append(user)
+        combined_owner = "\n".join(owner_lines).strip()
+
         parts = [f"Your name is {self.name} (identity id {self.id})."]
         if soul:
             parts.append("Your persona:\n" + soul)
-        if user:
-            parts.append("About your owner:\n" + user)
+        if combined_owner:
+            parts.append("About your owner:\n" + combined_owner)
         return "\n\n".join(parts)
 
     @property

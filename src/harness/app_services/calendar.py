@@ -76,6 +76,33 @@ def _rrule_days(rrule: str | None) -> int | None:
     return _REPEAT_DAYS.get(str(rrule).strip().lower())
 
 
+def _latest_occurrence_ts(start_ts: float, rrule: str | None, when: float) -> float:
+    """Latest scheduled local-wall-clock occurrence start <= `when`, or `start_ts` if still upcoming."""
+    days_step = _rrule_days(rrule)
+    if not days_step or when <= start_ts:
+        return start_ts
+    step_secs = days_step * 86400.0
+    base_dt = datetime.fromtimestamp(start_ts)
+    k = max(0, int((when - start_ts) // step_secs))
+    while k > 0 and (base_dt + timedelta(days=days_step * k)).timestamp() > when:
+        k -= 1
+    while (base_dt + timedelta(days=days_step * (k + 1))).timestamp() <= when:
+        k += 1
+    return start_ts if k == 0 else (base_dt + timedelta(days=days_step * k)).timestamp()
+
+
+def _parse_metadata(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return dict(parsed) if isinstance(parsed, dict) else {}
+
+
 def _require_cap(principal: Principal, perm: str, target: str) -> None:
     if not principal.has_permission(perm):
         raise PermissionDeniedError(
@@ -134,17 +161,26 @@ class CalendarService:
         events: EventBus,
         *,
         acl: AclStore,
+        agents_root: Path | None = None,
     ) -> None:
         self.root = Path(root)
+        self._agents_root = Path(agents_root).resolve() if agents_root is not None else (self.root / "agents")
         self.db = db
         self.events = events
         self.acl = acl
+        self._ensure_schema()
         self._import_legacy_once()
+
+    def _ensure_schema(self) -> None:
+        with self.db.transaction() as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(calendar_events)").fetchall()}
+            if "metadata_json" not in cols:
+                conn.execute("ALTER TABLE calendar_events ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
 
     def _import_legacy_once(self) -> None:
         if self.db.meta_get("migrated_calendar") == "1":
             return
-        agents_dir = self.root / "agents"
+        agents_dir = self._agents_root
         if not agents_dir.is_dir():
             self.db.meta_set("migrated_calendar", "1")
             return
@@ -172,19 +208,41 @@ class CalendarService:
                     except (TypeError, ValueError):
                         continue
                     end_raw = r.get("until")
-                    end_ts = float(end_raw) if end_raw is not None else start_ts + 3600.0
+                    has_end = end_raw not in (None, "")
+                    end_ts = float(end_raw) if has_end else start_ts + 3600.0
                     rrule = None
                     try:
                         rrule = _normalize_rrule(r.get("repeat"))
                     except ValueError:
                         rrule = None
-                    created_by = str(r.get("by") or owner_id)
+                    raw_by = str(r.get("by") or "").strip()
+                    if raw_by == "agent":
+                        created_by = owner_id
+                        by_role = "agent"
+                    elif raw_by in ("", "owner", "local"):
+                        created_by = "owner"
+                        by_role = "owner"
+                    else:
+                        created_by = raw_by
+                        by_role = raw_by
                     created_at = float(r.get("created") or now)
+                    meta: dict[str, Any] = {
+                        "kind": str(r.get("kind") or ("plan" if by_role == "agent" else "task")),
+                        "has_end": has_end,
+                        "by": by_role,
+                    }
+                    if r.get("chat"):
+                        meta["chat"] = str(r["chat"])
+                    if r.get("place"):
+                        meta["place"] = str(r["place"])
+                    for mkey in ("missed", "done", "done_through", "outcome", "completed_at", "occurrence_results"):
+                        if r.get(mkey) is not None:
+                            meta[mkey] = r[mkey]
                     conn.execute(
                         "INSERT OR IGNORE INTO calendar_events "
                         "(event_id, owner_id, created_by, title, start_ts, end_ts, all_day, rrule, "
-                        "participants_json, notes, status, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, 0, ?, '[]', ?, 'active', ?, ?)",
+                        "participants_json, notes, status, metadata_json, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, 0, ?, '[]', ?, 'active', ?, ?, ?)",
                         (
                             f"leg_{owner_id}_{eid}",
                             owner_id,
@@ -194,6 +252,7 @@ class CalendarService:
                             max(start_ts, end_ts),
                             rrule,
                             str(r.get("note") or "")[:1000],
+                            json.dumps(meta, ensure_ascii=False),
                             created_at,
                             created_at,
                         ),
@@ -224,7 +283,12 @@ class CalendarService:
             participants = json.loads(row["participants_json"]) if row["participants_json"] else []
         except ValueError:
             participants = []
-        return {
+        try:
+            raw_meta = row["metadata_json"]
+        except (IndexError, KeyError):
+            raw_meta = None
+        meta = _parse_metadata(raw_meta)
+        out = {
             "id": str(row["event_id"]),
             "event_id": str(row["event_id"]),
             "owner_id": str(row["owner_id"]),
@@ -239,11 +303,95 @@ class CalendarService:
             "participants": participants if isinstance(participants, list) else [],
             "notes": str(row["notes"] or ""),
             "status": str(row["status"] or "active"),
+            "kind": str(meta.get("kind") or "task"),
+            "has_end": bool(meta["has_end"]) if "has_end" in meta else True,
+            "metadata": meta,
             "deleted": row["deleted_at"] is not None,
             "deleted_at": float(row["deleted_at"]) if row["deleted_at"] is not None else None,
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
         }
+        if meta.get("chat"):
+            out["chat"] = str(meta["chat"])
+        if meta.get("place"):
+            out["place"] = str(meta["place"])
+        return out
+
+    def list_owner_events(self, owner_id: str, *, include_deleted: bool = False) -> list[dict[str, Any]]:
+        """Read unexpanded events owned by `owner_id` (used by the resident agent runtime bridge)."""
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        with self.db.lock() as conn:
+            sql = "SELECT * FROM calendar_events WHERE owner_id = ? "
+            if not include_deleted:
+                sql += "AND deleted_at IS NULL "
+            sql += "ORDER BY start_ts ASC, event_id ASC"
+            rows = conn.execute(sql, (oid,)).fetchall()
+        return [self._format_row(r) for r in rows]
+
+    def get_owner_event(
+        self,
+        owner_id: str,
+        event_id: str,
+        *,
+        include_deleted: bool = False,
+    ) -> dict[str, Any] | None:
+        """Fetch a single event owned by `owner_id`, or `None` if absent."""
+        oid = str(owner_id or "").strip()
+        eid = str(event_id or "").strip()
+        if not oid or not eid:
+            return None
+        with self.db.lock() as conn:
+            sql = "SELECT * FROM calendar_events WHERE owner_id = ? AND event_id = ? "
+            if not include_deleted:
+                sql += "AND deleted_at IS NULL"
+            row = conn.execute(sql, (oid, eid)).fetchone()
+        return self._format_row(row) if row is not None else None
+
+    def update_owner_metadata(
+        self,
+        owner_id: str,
+        event_id: str,
+        metadata: dict[str, Any],
+        *,
+        note: str | None = None,
+        emit: bool = False,
+    ) -> dict[str, Any] | None:
+        """Persist runtime execution metadata (`done`, `done_through`, `outcome`, etc.) on an owner's event."""
+        oid = str(owner_id or "").strip()
+        eid = str(event_id or "").strip()
+        if not oid or not eid:
+            return None
+        now = self.db.now()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM calendar_events WHERE owner_id = ? AND event_id = ? AND deleted_at IS NULL",
+                (oid, eid),
+            ).fetchone()
+            if row is None:
+                return None
+            clean_meta = {k: v for k, v in dict(metadata or {}).items() if v is not None}
+            new_notes = str(row["notes"] or "")
+            if note is not None and not new_notes.strip():
+                new_notes = str(note).strip()[:2000]
+            conn.execute(
+                "UPDATE calendar_events SET metadata_json = ?, notes = ?, updated_at = ? WHERE event_id = ?",
+                (json.dumps(clean_meta, ensure_ascii=False), new_notes, now, eid),
+            )
+            updated = self._format_row(conn.execute("SELECT * FROM calendar_events WHERE event_id = ?", (eid,)).fetchone())
+        if emit:
+            aud_participants = sorted({updated["owner_id"], updated["created_by"], *updated["participants"]})
+            self.events.emit(
+                "calendar",
+                "calendar.event.updated",
+                oid,
+                "calendar",
+                eid,
+                {"owner_id": updated["owner_id"], "title": updated["title"], "start": updated["start"], "end": updated["end"]},
+                audience={"participants": aud_participants, "perm": "calendar.all.read"},
+            )
+        return updated
 
     def list_events(
         self,
@@ -340,13 +488,35 @@ class CalendarService:
         status = str(body.get("status") or "active").strip() or "active"
 
         now = self.db.now()
+        placed_at = _parse_ts(body["placed_at"]) if body.get("placed_at") not in (None, "") else now
+        raw_meta = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
+        meta = dict(raw_meta) if raw_meta is not None else {}
+        if "has_end" in body:
+            meta["has_end"] = bool(body["has_end"])
+        elif "has_end" not in meta:
+            meta["has_end"] = raw_end not in (None, "")
+        if body.get("kind"):
+            meta["kind"] = str(body["kind"]).strip()
+        elif "kind" not in meta:
+            meta["kind"] = "task"
+        if body.get("chat"):
+            meta["chat"] = str(body["chat"]).strip()
+        if body.get("place"):
+            meta["place"] = str(body["place"]).strip()
+        if raw_meta is None or ("missed" not in raw_meta and "done" not in raw_meta):
+            if start_ts <= placed_at:
+                meta["missed"] = placed_at
+                meta["done"] = placed_at
+                meta["done_through"] = _latest_occurrence_ts(start_ts, rrule, placed_at)
+        clean_meta = {k: v for k, v in meta.items() if v is not None}
+
         event_id = f"cal_{secrets.token_hex(10)}"
         with self.db.transaction() as conn:
             conn.execute(
                 "INSERT INTO calendar_events "
                 "(event_id, owner_id, created_by, title, start_ts, end_ts, all_day, rrule, "
-                "participants_json, notes, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "participants_json, notes, status, metadata_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     event_id,
                     owner_id,
@@ -359,6 +529,7 @@ class CalendarService:
                     json.dumps(participants, ensure_ascii=False),
                     notes,
                     status,
+                    json.dumps(clean_meta, ensure_ascii=False),
                     now,
                     now,
                 ),
@@ -419,10 +590,64 @@ class CalendarService:
             notes = str(body["notes"])[:2000] if "notes" in body else (str(body["note"])[:2000] if "note" in body else str(row["notes"]))
             status = str(body["status"]).strip() if "status" in body and str(body["status"]).strip() else str(row["status"])
 
+            existing_meta = _parse_metadata(row["metadata_json"])
+            raw_meta = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
+            meta = dict(raw_meta) if raw_meta is not None else dict(existing_meta)
+            placed_at = _parse_ts(body["placed_at"]) if body.get("placed_at") not in (None, "") else now
+            if "has_end" in body:
+                meta["has_end"] = bool(body["has_end"])
+            elif "end" in body:
+                meta["has_end"] = body["end"] not in (None, "")
+            elif "until" in body:
+                meta["has_end"] = body["until"] not in (None, "")
+            if "kind" in body and str(body["kind"] or "").strip():
+                meta["kind"] = str(body["kind"]).strip()
+            if "chat" in body:
+                chat_val = str(body["chat"] or "").strip()
+                if chat_val:
+                    meta["chat"] = chat_val
+                else:
+                    meta.pop("chat", None)
+            if "place" in body:
+                place_val = str(body["place"] or "").strip()
+                if place_val:
+                    meta["place"] = place_val
+                else:
+                    meta.pop("place", None)
+
+            start_changed = ("start" in body or "at" in body) and start_ts != float(row["start_ts"])
+            rrule_changed = ("rrule" in body or "repeat" in body) and rrule != row["rrule"]
+            if raw_meta is None:
+                if start_changed:
+                    for key in ("done", "done_through", "completed_at", "outcome", "occurrence_results", "missed"):
+                        meta.pop(key, None)
+                    if start_ts <= placed_at:
+                        meta["missed"] = placed_at
+                        meta["done"] = placed_at
+                        meta["done_through"] = _latest_occurrence_ts(start_ts, rrule, placed_at)
+                elif rrule_changed:
+                    meta.pop("occurrence_results", None)
+                    if meta.get("done") is not None:
+                        done_ts = float(meta["done"])
+                        meta["done_through"] = _latest_occurrence_ts(start_ts, rrule, done_ts) if done_ts >= start_ts else done_ts
+            clean_meta = {k: v for k, v in meta.items() if v is not None}
+
             conn.execute(
                 "UPDATE calendar_events SET title = ?, start_ts = ?, end_ts = ?, all_day = ?, rrule = ?, "
-                "participants_json = ?, notes = ?, status = ?, updated_at = ? WHERE event_id = ?",
-                (title, start_ts, end_ts, 1 if all_day else 0, rrule, participants_json, notes, status, now, eid),
+                "participants_json = ?, notes = ?, status = ?, metadata_json = ?, updated_at = ? WHERE event_id = ?",
+                (
+                    title,
+                    start_ts,
+                    end_ts,
+                    1 if all_day else 0,
+                    rrule,
+                    participants_json,
+                    notes,
+                    status,
+                    json.dumps(clean_meta, ensure_ascii=False),
+                    now,
+                    eid,
+                ),
             )
             updated = self._format_row(conn.execute("SELECT * FROM calendar_events WHERE event_id = ?", (eid,)).fetchone())
 

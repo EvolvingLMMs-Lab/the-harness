@@ -54,7 +54,7 @@ LIFE_MIXIN_MODULES: dict[str, str] = {
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "tree": frozenset({"reactions", "tree_git", "dynamics", "evolution", "settlement", "policy_compiler", "cdl_codec", "migration", "share"}),
     "runtime": frozenset(
-        {"life", "session", "worker", "maintenance", "recover", "scope"}
+        {"life", "session", "worker", "maintenance", "recover", "scope", "talk_bridge"}
         | set(LIFE_MIXIN_MODULES)
     ),
     "memory": frozenset({"state", "experience", "learning", "sources", "task_board"}),
@@ -70,10 +70,13 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
         "errors", "permissions", "object", "location", "execution", "world",
         "clock", "quota", "model", "app_client", "app_objects", "agent_objects", "runtime",
         "signal_types", "signal_policy", "signal_field",
+        "oracle_context", "blackboard", "tree_object", "memory_objects",
+        "adaptation_types", "adaptation_policy", "codex_backend", "tree_maintenance",
     }),
 }
 
 SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
+    "talk_bridge",
     "dynamics", "evolution", "settlement", "novelty", "optimize", "share",
     "world_engine", "world_kernel", "open_objects",
     "world_substrate", "event_topology", "objective_broadcast",
@@ -81,6 +84,8 @@ SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "errors", "permissions", "object", "location", "execution", "world",
     "clock", "quota", "model", "app_client", "app_objects", "agent_objects", "runtime",
     "signal_types", "signal_policy", "signal_field",
+    "oracle_context", "blackboard", "tree_object", "memory_objects",
+    "adaptation_types", "adaptation_policy", "codex_backend", "tree_maintenance",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {

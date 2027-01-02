@@ -11,15 +11,21 @@ Implements v2 Contract §3.4:
 
 from __future__ import annotations
 
+import copy
 from http import HTTPStatus
 import json
+import logging
 import secrets
 import threading
 import time
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..host.auth import Principal
 from .db import PlatformDB, clamp_limit
+
+_LOG = logging.getLogger(__name__)
+EventObserver = Callable[[dict[str, Any]], None]
+_MAX_OBSERVER_DISPATCH_DEPTH = 4
 
 
 def _parse_topics(raw: str | Iterable[str] | None) -> set[str] | None:
@@ -53,11 +59,33 @@ class EventBus:
         self._closed = False
         self._stream_counts: dict[str, int] = {}
         self._disconnected_streams: set[str] = set()
+        self._observers_lock = threading.RLock()
+        self._observers: list[EventObserver] = []
+        self._dispatch_local = threading.local()
+
+    def subscribe(self, callback: EventObserver) -> Callable[[], None]:
+        """Register an in-process read-only listener called after event commit; returns unsubscribe fn."""
+        if not callable(callback):
+            raise TypeError("EventBus observer callback must be callable")
+        with self._observers_lock:
+            if callback not in self._observers:
+                self._observers.append(callback)
+        return lambda: self.unsubscribe(callback)
+
+    def unsubscribe(self, callback: EventObserver) -> None:
+        """Remove a previously registered in-process listener."""
+        with self._observers_lock:
+            try:
+                self._observers.remove(callback)
+            except ValueError:
+                pass
 
     def close(self) -> None:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
+        with self._observers_lock:
+            self._observers.clear()
 
     @staticmethod
     def _row_to_envelope(row) -> dict[str, Any]:
@@ -163,7 +191,30 @@ class EventBus:
         }
         with self._cond:
             self._cond.notify_all()
+        self._dispatch_observers(envelope)
         return envelope
+
+    def _dispatch_observers(self, envelope: dict[str, Any]) -> None:
+        if self._closed:
+            return
+        depth = int(getattr(self._dispatch_local, "depth", 0))
+        if depth >= _MAX_OBSERVER_DISPATCH_DEPTH:
+            return
+        with self._observers_lock:
+            observers = list(self._observers)
+        if not observers:
+            return
+        self._dispatch_local.depth = depth + 1
+        try:
+            for callback in observers:
+                if self._closed:
+                    break
+                try:
+                    callback(copy.deepcopy(envelope))
+                except Exception:
+                    _LOG.exception("EventBus observer failed for event %s (%s)", envelope.get("event_id"), envelope.get("type"))
+        finally:
+            self._dispatch_local.depth = depth
 
     def latest_seq(self) -> int:
         with self.db.lock() as conn:

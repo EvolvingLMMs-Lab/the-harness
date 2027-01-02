@@ -214,13 +214,131 @@ def _make_agent_telemetry_provider(service):
     return _provider
 
 
+def _make_partner_provisioner(service):
+    """Provision or tear down a full native format-2 Identity when AppPlatform creates or deletes a partner."""
+
+    def _provision(action: str, **kwargs):
+        pid = str(kwargs.get("partner_id") or "").strip()
+        if not pid:
+            return None
+        root = kwargs.get("agents_root")
+        if action == "delete":
+            srv = getattr(service, "server", None)
+            if srv is not None:
+                _close_life(srv, pid)
+                _detach_commons(srv, pid)
+            elif service is not None and hasattr(service, "close_life"):
+                service.close_life(pid)
+            folder = state.agents_root(root) / pid
+            if folder.is_dir():
+                state.delete(pid, root=root)
+            return pid
+        if action != "create":
+            return None
+        try:
+            state.identifier(pid)
+        except ValueError:
+            return None
+        ident = Identity(pid, root=root, create=True)
+        display_name = str(kwargs.get("display_name") or "").strip()
+        if display_name and display_name != pid:
+            ident.rename(display_name)
+        persona_summary = str(kwargs.get("persona_summary") or "").strip()
+        if persona_summary:
+            state.write_persona_md(ident.directory, "SOUL.md", persona_summary)
+        default_model = str(kwargs.get("default_model") or "").strip()
+        if default_model:
+            ident.set_setting("model", default_model, "agent")
+        avatar_meta = kwargs.get("avatar") if isinstance(kwargs.get("avatar"), dict) else {}
+        appearance_meta = kwargs.get("appearance") if isinstance(kwargs.get("appearance"), dict) else {}
+        preset = str(avatar_meta.get("preset") or "").strip()
+        if preset:
+            ident.set_avatar_preset(preset)
+        iris_mounts = appearance_meta.get("iris_mounts")
+        if isinstance(iris_mounts, dict) and iris_mounts:
+            ident.update_iris_avatar(iris_mounts=iris_mounts)
+        if service is not None and hasattr(service, "life"):
+            try:
+                service.life(ident.id)
+            except Exception:
+                pass
+        return ident.id
+
+    return _provision
+
+
+def _make_approval_decision_listener(service):
+    """Unblock waiting `Life.approvals` turns immediately when `POST /api/approvals/{id}/decide` decides them."""
+
+    def _on_decided(updated: dict) -> None:
+        approval_id = str(updated.get("approval_id") or "").strip()
+        status = str(updated.get("status") or "").strip().lower()
+        if not approval_id or status not in ("approved", "denied"):
+            return
+        accept = status == "approved"
+        reason = str(updated.get("decision_reason") or "")
+        decider = str(updated.get("decision_by") or "app")
+        scope = {
+            "once": "once",
+            "session": "session",
+            "always": "place",
+        }.get(str(updated.get("remember_scope") or "once").strip().lower(), "once")
+        payload = updated.get("request_payload") if isinstance(updated.get("request_payload"), dict) else {}
+        candidate_ids = [
+            str(cid).strip()
+            for cid in (payload.get("identity"), payload.get("partner_id"), updated.get("requester_id"))
+            if cid and str(cid).strip()
+        ]
+        lives_map = getattr(service, "lives", None) or {}
+        ordered_lives = []
+        seen = set()
+        for cid in candidate_ids:
+            life = lives_map.get(cid)
+            if life is not None and id(life) not in seen:
+                seen.add(id(life))
+                ordered_lives.append(life)
+        for life in (service.active() if hasattr(service, "active") else list(lives_map.values())):
+            if id(life) not in seen:
+                seen.add(id(life))
+                ordered_lives.append(life)
+        for life in ordered_lives:
+            approvals_obj = getattr(life, "approvals", None)
+            if approvals_obj is None:
+                continue
+            row = approvals_obj._find_row(approval_id)
+            if row is not None and row.get("state") == "waiting":
+                approvals_obj.answer(
+                    approval_id,
+                    accept,
+                    reason,
+                    by=decider,
+                    scope=scope,
+                    actor_id=decider,
+                )
+                return
+
+    return _on_decided
+
+
 def background(server):
     from harness_agent.runtime.life import Service
+    from harness_agent.runtime.talk_bridge import TalkReplyBridge
 
     service = Service(server)
     reg = getattr(server, "register_telemetry_provider", None)
     if callable(reg):
         reg("agent", _make_agent_telemetry_provider(service))
+    reg_prov = getattr(server, "register_partner_provisioner", None)
+    if callable(reg_prov):
+        reg_prov(_make_partner_provisioner(service))
+    host_approvals = getattr(server, "approvals", None)
+    if host_approvals is not None and hasattr(host_approvals, "add_decision_listener"):
+        unsub = host_approvals.add_decision_listener(_make_approval_decision_listener(service))
+        service._cleanup_callbacks.append(unsub)
+    bridge = TalkReplyBridge(server, service)
+    service.attach_talk_bridge(bridge)
+    if not bridge.start():
+        service.attach_talk_bridge(None)
     return service
 
 
@@ -275,7 +393,6 @@ def memory(server, body):
 
 def identities(server, body):
     require_permission("partner.read", target="partners", server=server)
-    state.first()
     return Agent.list()
 
 
@@ -302,6 +419,16 @@ def _detach_commons(server, ident_id: str) -> None:
         space.unregister_feed_listener(ident_id)
     if hasattr(space, "unregister_member"):
         space.unregister_member(ident_id)
+
+
+def _mark_partner_deleted(server, ident_id: str) -> None:
+    platform = getattr(server, "platform", None)
+    partners_svc = getattr(platform, "partners", None) if platform is not None else None
+    if partners_svc is not None and hasattr(partners_svc, "mark_deleted"):
+        try:
+            partners_svc.mark_deleted(str(ident_id), actor_id=_caller_actor(server))
+        except Exception:
+            pass
 
 
 def _is_untouched_default(ident_id: str) -> bool:
@@ -377,6 +504,7 @@ def avatar(server, body):
             require_permission("partner.update", target=f"partner:{target.id}", server=server)
         raw_src = body.get("avatar_source")
         avatar_src = str(raw_src).strip() if raw_src is not None and str(raw_src).strip() else None
+        blob = None
         try:
             if body.get("clear"):
                 target.clear_avatar()
@@ -415,25 +543,49 @@ def avatar(server, body):
                 "provide a valid avatar_source ('generated'|'uploaded'|'preset') and verified M3 iris skin/mounts",
                 code="invalid_avatar",
             ) from None
-        return {"identity": target.id, **target.avatar_info()}
+        info = target.avatar_info()
+        platform = getattr(server, "platform", None)
+        partners_svc = getattr(platform, "partners", None) if platform is not None else None
+        if partners_svc is not None and hasattr(partners_svc, "sync_agent_avatar"):
+            try:
+                partners_svc.sync_agent_avatar(
+                    target.id,
+                    png_bytes=blob,
+                    clear=bool(body.get("clear")),
+                    preset=str(body["avatar_preset"]) if body.get("avatar_preset") else None,
+                    avatar_source=info.get("avatar_source"),
+                    iris_skin=info.get("iris_skin"),
+                    iris_mounts=info.get("iris_mounts"),
+                    update_iris=bool(has_iris_mutation),
+                )
+            except Exception:
+                pass
+        return {"identity": target.id, **info}
 
-    avatar_path = target.directory / "avatar.png"
-    if not avatar_path.is_file() or avatar_path.is_symlink():
-        payload = _json.dumps({"error": "avatar not found"}).encode("utf-8")
+    platform = getattr(server, "platform", None)
+    partners_svc = getattr(platform, "partners", None) if platform is not None else None
+    found_av = partners_svc.get_avatar(target.id) if partners_svc is not None else None
+    if found_av is not None:
+        data, mime = found_av
+    else:
+        avatar_path = target.directory / "avatar.png"
+        if not avatar_path.is_file() or avatar_path.is_symlink():
+            payload = _json.dumps({"error": "avatar not found"}).encode("utf-8")
 
-        def _missing(handler):
-            handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
-                          [("X-Content-Type-Options", "nosniff")])
+            def _missing(handler):
+                handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
+                              [("X-Content-Type-Options", "nosniff")])
 
-        return _missing
-    data = avatar_path.read_bytes()
+            return _missing
+        data = avatar_path.read_bytes()
+        mime = "image/png"
     headers = [
         ("X-Content-Type-Options", "nosniff"),
         ("Cache-Control", "private, max-age=3600"),
     ]
 
     def _serve(handler):
-        handler._send(HTTPStatus.OK, data, "image/png", headers)
+        handler._send(HTTPStatus.OK, data, mime, headers)
 
     return _serve
 
@@ -623,7 +775,23 @@ def identity_change(server, body):
     user_body = str(body.get("user") or "").strip()
     lang = str(body.get("lang") or "zh")
     if owner_name:
-        presets_mod.save_owner_profile(owner_name)
+        admin_id = str(getattr(server, "bootstrap_admin_id", "owner"))
+        presets_mod.save_owner_profile(
+            owner_name,
+            auth_store=getattr(server, "auth", None),
+            participant_id=admin_id,
+        )
+        platform = getattr(server, "platform", None)
+        if platform is not None and getattr(platform, "events", None) is not None:
+            platform.events.emit(
+                "profile",
+                "profile.updated",
+                admin_id,
+                "participant",
+                admin_id,
+                {"display_name": owner_name[:80]},
+                audience=None,
+            )
     combined_user = (
         user_body if (user_body and (not owner_name or owner_name in user_body))
         else presets_mod.format_user_md(owner_name, user_body, lang=lang)
@@ -679,6 +847,7 @@ def identity_change(server, body):
         _close_life(server, name)
         state.delete(name)
         _detach_commons(server, name)
+        _mark_partner_deleted(server, name)
     elif action == "setup":
         require_permission("partner.update", target=f"partner:{name or 'setup'}", server=server)
         cur_id = str(name or state.resolve()).strip()
@@ -706,6 +875,7 @@ def identity_change(server, body):
                 _close_life(server, cur_id)
                 state.delete(cur_id)
                 _detach_commons(server, cur_id)
+                _mark_partner_deleted(server, cur_id)
         else:
             target = Identity(cur_id, create=False)
             if display:
@@ -790,8 +960,41 @@ def usage(server, body):
             "today": today, **({"week": account.week()} if _one(body.get("week")) else {})}
 
 
+def _idle_life_status() -> dict:
+    return {
+        "identity": None,
+        "name": "",
+        "alive": False,
+        "paused": False,
+        "paused_own": False,
+        "asleep": False,
+        "busy": [],
+        "stopping": [],
+        "places": [],
+    }
+
+
+def _active_lives(server) -> list:
+    service = (getattr(server, "background", None) or {}).get("agent")
+    if service is None:
+        return []
+    return list(service.active() if hasattr(service, "active") else service.lives.values())
+
+
 def life(server, body):
     """The identity's life: alive, paused, busy chats, places."""
+    if not _one(body.get("identity")):
+        names = state.identities()
+        if not names:
+            return _idle_life_status()
+        if len(names) > 1 and not state.current():
+            active = _active_lives(server)
+            return {
+                **_idle_life_status(),
+                "alive": any(item.alive for item in active),
+                "paused": bool(active) and all(item.paused for item in active),
+                "busy": sorted({c for item in active for c in item.busy if c != "maintenance"}),
+            }
     return _life(server, body).status()
 
 
@@ -1632,12 +1835,38 @@ def new_chat(server, body):
 
 
 def pause(server, body):
+    if not _one(body.get("identity")):
+        names = state.identities()
+        if not names:
+            return _idle_life_status()
+        if len(names) > 1 and not state.current():
+            active = _active_lives(server)
+            for item in active:
+                item.pause()
+            return {
+                **_idle_life_status(),
+                "alive": any(item.alive for item in active),
+                "paused": bool(active),
+            }
     found = _life(server, body)
     found.pause()
     return found.status()
 
 
 def resume(server, body):
+    if not _one(body.get("identity")):
+        names = state.identities()
+        if not names:
+            return _idle_life_status()
+        if len(names) > 1 and not state.current():
+            active = _active_lives(server)
+            for item in active:
+                item.resume()
+            return {
+                **_idle_life_status(),
+                "alive": any(item.alive for item in active),
+                "paused": False,
+            }
     found = _life(server, body)
     found.resume()
     return found.status()
@@ -1963,6 +2192,11 @@ def _pulse(server, found) -> dict:
         + ":" + ",".join(sorted(f"{row['id']}={int(bool(row.get('online')))}" for row in list(space._members.values()))),
         "moments": _stamp(_moments_store(server).store_path),
         "asleep": sorted(life.identity.id for life in lives if life.asleep_since),
+        "busy": {
+            life.identity.id: sorted(c for c in life.busy if c != "maintenance")
+            for life in lives
+        },
+        "paused": sorted(life.identity.id for life in lives if life.paused),
     }
     token = hashlib.sha256(json.dumps(now, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"token": token, **now}
@@ -1993,8 +2227,59 @@ def approvals(server, body):
     if req_key is not None and not isinstance(req_key, list):
         require_permission("approval.decide", target=f"approval:{req_key}", server=server)
         actor = _caller_actor(server)
-        return found.approvals.answer(req_key, bool(body.get("accept")), str(body.get("reason") or ""),
-                                      by=actor, scope=str(body.get("scope") or "once"), actor_id=actor)
+        accept = bool(body.get("accept"))
+        reason = str(body.get("reason") or "")
+        scope = str(body.get("scope") or "once")
+        if found.approvals._find_row(req_key) is not None:
+            return found.approvals.answer(req_key, accept, reason, by=actor, scope=scope, actor_id=actor)
+        host_store = getattr(server, "approvals", None)
+        if host_store is not None:
+            existing = host_store.get(str(req_key))
+            if existing is not None:
+                from harness.host.auth import GoneError
+
+                mapped_scope = {"once": "once", "session": "session", "place": "always"}.get(
+                    scope.strip().lower(), "once"
+                )
+                decision = "approve" if accept else "deny"
+                try:
+                    updated = host_store.decide(
+                        str(req_key),
+                        _principal_for_platform(server),
+                        decision,
+                        reason=reason,
+                        remember_scope=mapped_scope,
+                    )
+                except GoneError:
+                    latest = host_store.get(str(req_key)) or existing
+                    return {"id": str(req_key), "state": latest.get("status", "handled"), "handled_elsewhere": True}
+                platform = getattr(server, "platform", None)
+                if platform is not None and getattr(platform, "events", None) is not None:
+                    platform.events.emit(
+                        "approval",
+                        "approval.decided",
+                        actor,
+                        "approval",
+                        str(req_key),
+                        {
+                            "approval_id": str(req_key),
+                            "status": updated.get("status"),
+                            "decision": decision,
+                            "object_kind": updated.get("object_kind"),
+                            "object_id": updated.get("object_id"),
+                            "action": updated.get("action"),
+                            "remember_scope": updated.get("remember_scope"),
+                        },
+                        audience={"participants": [updated.get("requester_id"), actor], "perm": "approval.decide"},
+                    )
+                return {
+                    "id": str(req_key),
+                    "state": "approved" if accept else "rejected",
+                    "handled_elsewhere": False,
+                    "scope": scope,
+                    "decided_by": actor,
+                }
+        return found.approvals.answer(req_key, accept, reason, by=actor, scope=scope, actor_id=actor)
     principal = current_principal()
     if principal is not None and not principal.has_permission("approval.decide"):
         return {"pending": []}
@@ -2029,13 +2314,60 @@ def _principal_for_platform(server):
 
 
 def _legacy_cal_entry(ev: dict) -> dict:
-    return {
-        **ev,
-        "at": ev.get("start"),
-        "until": ev.get("end"),
-        "by": ev.get("created_by"),
-        "note": ev.get("notes", ""),
+    from harness_agent.places import calendar as cal_mod
+
+    meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+    rrule = str(ev.get("rrule") or "").strip().lower()
+    repeat = "daily" if rrule in ("daily", "freq=daily") else ("weekly" if rrule in ("weekly", "freq=weekly") else None)
+    start = float(ev.get("start") if ev.get("start") is not None else ev.get("start_ts") or 0.0)
+    end = ev.get("end") if ev.get("end") is not None else ev.get("end_ts")
+    has_end = bool(meta["has_end"]) if "has_end" in meta else (end is not None)
+    created_by = str(ev.get("created_by") or "")
+    if meta.get("by") == "agent" or created_by == "agent":
+        by = "agent"
+    else:
+        by = created_by or "owner"
+    kind = str(meta.get("kind") or ev.get("kind") or ("plan" if by == "agent" else "task"))
+    missed_ts = meta.get("missed")
+    missed = bool(missed_ts is not None and start <= float(missed_ts))
+    row_for_calc = {
+        "at": float(ev.get("start_ts") if ev.get("start_ts") is not None else start),
+        "repeat": repeat,
+        "done": meta.get("done"),
+        "done_through": meta.get("done_through"),
+        "outcome": meta.get("outcome"),
+        "completed_at": meta.get("completed_at"),
+        **({"occurrence_results": meta["occurrence_results"]} if isinstance(meta.get("occurrence_results"), dict) else {}),
     }
+    last_due = cal_mod._handled_through(row_for_calc)
+    handled = last_due == start
+    if repeat:
+        occ_res = cal_mod._result_of(row_for_calc, cal_mod._occurrence_results(row_for_calc), start)
+    else:
+        occ_res = row_for_calc
+    raw_outcome = occ_res.get("outcome") if (occ_res.get("completed_at") is not None or handled) else None
+    outcome = "missed" if missed else (raw_outcome or ("done" if handled else None))
+    out = {
+        **ev,
+        "at": start,
+        "until": end if has_end else None,
+        "by": by,
+        "who": by,
+        "note": ev.get("notes", ""),
+        "kind": kind,
+        "repeat": repeat,
+        "planned": True,
+        "has_end": has_end,
+        "missed": missed,
+        "outcome": outcome,
+    }
+    if occ_res.get("completed_at") is not None:
+        out["completed_at"] = occ_res["completed_at"]
+    if meta.get("chat"):
+        out["chat"] = str(meta["chat"])
+    if meta.get("place"):
+        out["place"] = str(meta["place"])
+    return out
 
 
 def calendar(server, body):
@@ -2047,42 +2379,105 @@ def calendar(server, body):
         principal = _principal_for_platform(server)
         ident_raw = _one(body.get("identity"))
         owner_id = str(ident_raw).strip() if ident_raw else principal.participant_id
+        service = (getattr(server, "background", None) or {}).get("agent")
+        found_life = None
+        if service is not None and owner_id in state.identities():
+            try:
+                found_life = service.life(owner_id)
+            except Exception:
+                found_life = None
         result = None
         if action == "add":
+            has_end = ("until" in body and body.get("until") not in (None, "")) or (
+                "end" in body and body.get("end") not in (None, "")
+            )
             created = plat.calendar.create_event(principal, {
                 "owner_id": owner_id,
                 "title": body.get("title"),
                 "start": body.get("at") if "at" in body else body.get("start"),
                 "end": body.get("until") if "until" in body else body.get("end"),
+                "has_end": has_end,
+                "kind": body.get("kind") or "task",
                 "rrule": body.get("repeat") if "repeat" in body else body.get("rrule"),
                 "notes": body.get("note") if "note" in body else (body.get("notes") or ""),
+                **({"place": body["place"]} if body.get("place") else {}),
+                **({"chat": body["chat"]} if body.get("chat") else {}),
             })["event"]
             result = _legacy_cal_entry(created)
         elif action in ("update", "move"):
-            updated = plat.calendar.update_event(principal, str(body.get("id") or ""), {
-                key: body[key] for key in ("title", "at", "until", "start", "end", "repeat", "rrule", "note", "notes")
+            eid = str(body.get("id") or "")
+            before_ev = plat.calendar.get_owner_event(owner_id, eid) if found_life is not None else None
+            before_row = _legacy_cal_entry(before_ev) if before_ev is not None else None
+            payload = {
+                key: body[key]
+                for key in ("title", "at", "until", "start", "end", "kind", "repeat", "rrule", "note", "notes", "place", "chat")
                 if key in body
-            })["event"]
+            }
+            if "until" in body and body["until"] in (None, ""):
+                payload["has_end"] = False
+            elif "end" in body and body["end"] in (None, ""):
+                payload["has_end"] = False
+            updated = plat.calendar.update_event(principal, eid, payload)["event"]
             result = _legacy_cal_entry(updated)
+            if found_life is not None and before_row is not None:
+                found_life.calendar.remember_external_change(
+                    action=action, before=before_row, after=result, by=principal.participant_id
+                )
         elif action == "remove":
-            deleted = plat.calendar.delete_event(principal, str(body.get("id") or ""))["event"]
+            eid = str(body.get("id") or "")
+            before_ev = plat.calendar.get_owner_event(owner_id, eid) if found_life is not None else None
+            before_row = _legacy_cal_entry(before_ev) if before_ev is not None else None
+            deleted = plat.calendar.delete_event(principal, eid)["event"]
             result = _legacy_cal_entry(deleted)
+            if found_life is not None and before_row is not None:
+                found_life.calendar.remember_external_change(
+                    action="remove", before=before_row, by=principal.participant_id
+                )
         elif action == "restore":
-            restored = plat.calendar.restore_event(principal, str(body.get("id") or ""))["event"]
+            eid = str(body.get("id") or "")
+            restored = plat.calendar.restore_event(principal, eid)["event"]
             result = _legacy_cal_entry(restored)
+            if found_life is not None:
+                found_life.calendar.remember_external_change(
+                    action="restore", before=result, by=principal.participant_id
+                )
         elif action:
             raise Problem(f"no calendar action {action!r}", "the actions are add, update, move, remove, restore, "
                           "pause_own and resume_own", code="no_action")
         scope = "self" if owner_id == principal.participant_id else f"participant:{owner_id}"
+        from_raw = _one(body.get("from"))
+        to_raw = _one(body.get("to"))
+        q_raw = _one(body.get("q")) if not action else None
         listed = plat.calendar.list_events(
             principal,
             scope=scope,
-            from_raw=_one(body.get("from")),
-            to_raw=_one(body.get("to")),
-            q=_one(body.get("q")) if not action else None,
+            from_raw=from_raw,
+            to_raw=to_raw,
+            q=q_raw,
         )
-        entries = [_legacy_cal_entry(ev) for ev in listed.get("items") or ()]
-        return {"entries": entries, "done": [], **({"result": result} if result is not None else {})}
+        planned = [_legacy_cal_entry(ev) for ev in listed.get("items") or ()]
+        done_and_live = []
+        extra_state = {}
+        try:
+            if found_life is not None:
+                week = found_life.calendar.week(from_raw, to_raw, q=q_raw)
+                done_and_live = [
+                    row for row in (week.get("entries") or ())
+                    if not row.get("planned")
+                ]
+                for key in ("paused_own", "paused", "asleep"):
+                    if key in week:
+                        extra_state[key] = week[key]
+        except Exception:
+            done_and_live = []
+        entries = sorted(planned + done_and_live, key=lambda r: float(r.get("start") or 0.0))
+        done_rows = [row for row in done_and_live if not row.get("live")]
+        return {
+            "entries": entries,
+            "done": done_rows,
+            **extra_state,
+            **({"result": result} if result is not None else {}),
+        }
 
     found = _life(server, body)
     principal = current_principal()
@@ -2481,10 +2876,22 @@ def take(server, body):
         result = taking.retire(identity, notify_host=False)
         _close_life(server, identity.id)
         _detach_commons(server, identity.id)
+        platform = getattr(server, "platform", None)
+        if platform is not None and getattr(platform, "partners", None) is not None:
+            try:
+                platform.partners.sync_from_disk()
+            except Exception:
+                pass
         return {**result, "paused_in_host": True}
     if action == "unretire":
         identity = _identity(body, allow_retired=True)
         result = taking.unretire(identity, notify_host=False)
+        platform = getattr(server, "platform", None)
+        if platform is not None and getattr(platform, "partners", None) is not None:
+            try:
+                platform.partners.sync_from_disk()
+            except Exception:
+                pass
         service = (getattr(server, "background", None) or {}).get("agent")
         resumed = False
         if service is not None:
@@ -3626,12 +4033,20 @@ def artifact_preview(server, body):
     source_kind = "moment" if moment_id else "message"
     source_id = moment_id or message_id or ""
     browser_obj = _resolve_browser_world_object(server, found)
+    plat = getattr(server, "platform", None)
     resolved_uri: str | None = None
 
     if moment_id:
-        app_obj = _resolve_app_world_object(server, found)
-        mom_store = getattr(app_obj, "moments", None) or _moments_store(server)
-        moment_row = mom_store.get_moment(moment_id, viewer=viewer)
+        moment_row = None
+        if plat is not None and getattr(plat, "moments", None) is not None:
+            try:
+                moment_row = plat.moments.get_moment(_principal_for_platform(server), moment_id)
+            except Exception:
+                moment_row = None
+        if moment_row is None:
+            app_obj = _resolve_app_world_object(server, found)
+            mom_store = getattr(app_obj, "moments", None) or _moments_store(server)
+            moment_row = mom_store.get_moment(moment_id, viewer=viewer)
         if moment_row is not None:
             src_ref = moment_row.get("source_ref")
             if isinstance(src_ref, str) and src_ref.strip():
@@ -3645,6 +4060,10 @@ def artifact_preview(server, body):
                         if u and not u.lower().startswith("data:"):
                             resolved_uri = u
                             break
+                if not resolved_uri:
+                    img_u = str(moment_row.get("image_url") or "").strip()
+                    if img_u and not img_u.lower().startswith("data:"):
+                        resolved_uri = img_u
     else:
         if not message_id:
             raise Problem("message_id is required", "pass message_id", code="bad_request")
@@ -3667,6 +4086,19 @@ def artifact_preview(server, body):
         resolved_uri = msg_uri
 
     if browser_obj is None:
+        if plat is not None and getattr(plat, "browser", None) is not None and callable(
+            getattr(plat.browser, "get_shared_preview", None)
+        ):
+            try:
+                plat_preview = plat.browser.get_shared_preview(
+                    _principal_for_platform(server),
+                    moment_id=moment_id,
+                    message_id=message_id,
+                )
+            except Exception:
+                plat_preview = None
+            if isinstance(plat_preview, dict) and plat_preview.get("ok"):
+                return plat_preview
         return {
             "ok": False,
             "available": False,

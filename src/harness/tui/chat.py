@@ -874,17 +874,21 @@ class Chat(Commands):
     # The approval level and the settings the chat reads.
 
     def settings_values(self) -> dict:
-        """Read global settings via /api/app/settings when host is connected, else local config.toml."""
+        """Read global settings via /api/settings/global?surface=tui when host is connected, else local config.toml."""
+        from ..host.client import is_auth_or_validation_error
         from ..settings import Settings
 
         host = getattr(self.conversation, "host", None) or getattr(self, "host", None)
         if host is not None:
-            try:
-                remote = host.get("/api/app/settings")
-                if isinstance(remote, dict) and isinstance(remote.get("values"), dict):
-                    return remote["values"]
-            except Exception:  # noqa: BLE001
-                pass
+            for endpoint in ("/api/settings/global?surface=tui", "/api/app/settings"):
+                try:
+                    remote = host.get(endpoint)
+                    if isinstance(remote, dict) and isinstance(remote.get("values"), dict):
+                        return remote["values"]
+                except Exception as error:  # noqa: BLE001
+                    if is_auth_or_validation_error(error):
+                        raise
+            return {}
         try:
             return Settings(data()).get()
         except (OSError, ValueError):
@@ -959,16 +963,27 @@ class Chat(Commands):
         self.app.invalidate()
 
     def _update_settings(self, patch: dict) -> None:
-        """Persist global settings via Host API /api/app/settings when available, else local Settings."""
+        """Persist global settings via PATCH /api/settings/global when host is connected; never
+        silently fall back to local config.toml on auth/permission/validation errors."""
+        from ..host.client import is_auth_or_validation_error
         from ..settings import Settings
 
         host = getattr(self.conversation, "host", None) or getattr(self, "host", None)
         if host is not None:
+            if hasattr(host, "patch"):
+                try:
+                    host.patch("/api/settings/global", patch)
+                    return
+                except Exception as error:  # noqa: BLE001
+                    if is_auth_or_validation_error(error) or getattr(error, "status", None) != 404:
+                        raise
             try:
                 host.post("/api/app/settings", patch)
                 return
-            except Exception:  # noqa: BLE001 - fall back to local store when host lacks route
-                pass
+            except Exception as error:  # noqa: BLE001
+                if is_auth_or_validation_error(error):
+                    raise
+                raise
         Settings(data()).update(patch)
 
     async def _watch(self):

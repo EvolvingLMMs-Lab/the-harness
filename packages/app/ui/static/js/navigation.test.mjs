@@ -98,59 +98,33 @@ const doc = {
 globalThis.document = doc
 globalThis.window = globalThis.window || { addEventListener() {}, removeEventListener() {} }
 
-const commons = await import('./commons.js')
 const customizations = await import('./customizations.js')
 const palette = await import('./palette.js')
 const settings = await import('./settings.js')
 
-test('commons.js and customizations.js export unified SSOT TABS catalogs and sidebar aligns with Behavior Tree', () => {
-    assert.deepEqual(commons.TABS, [
-        ['commons', '房间', 'Rooms', 'chat'],
-        ['showcase', '作品橱窗', 'Showcase', 'model'],
-        ['feeds', '世界订阅', 'Feeds', 'browser'],
-    ])
+test('customizations.js exports Behavior Tree TABS and Workspace sidebar removes CSS-hidden legacy nav buttons', () => {
     assert.deepEqual(customizations.TABS, [
         ['tree', '行为树', 'Behavior Tree', 'branch'],
     ])
 
     const sidebarSrc = read('js/sidebar.js')
-    assert.match(sidebarSrc, /data-act="tree"[^>]*>\$\{icon\('branch',\s*15\)\}<span>\$\{tt\('行为树',\s*'Behavior Tree'\)\}<\/span>/, 'Sidebar must show Behavior Tree with branch icon')
-    assert.doesNotMatch(sidebarSrc, /data-act="customizations"/, 'Sidebar must not keep legacy Customizations button')
+    assert.doesNotMatch(sidebarSrc, /data-act="customizations"|data-act="commons"|data-act="calendar"|data-act="tree"|data-act="inbox-toggle"|data-act="identity-menu"|class="pg-me"|class="set"/, 'Workspace sidebar must not retain CSS-hidden legacy navigation chrome')
     for (const tuple of customizations.TABS) {
         assert.equal(tuple.length, 4)
         assert.ok(tuple[1] && tuple[2] && tuple[3])
     }
 })
 
-test('Commons names the page once and keeps the rooms route in both languages', async (t) => {
-    const { setLanguage } = await import('./i18n.js')
-    const root = new MiniEl()
-    t.mock.method(doc, 'querySelector', (sel) => sel === '.pg-commons' ? root : null)
-    t.after(() => setLanguage('en'))
-    for (const [locale, title, rooms] of [['en', 'Commons', 'Rooms'], ['zh', '公共空间', '房间']]) {
-        setLanguage(locale)
-        commons.draw({ identity: { id: 'default' } }, { force: true })
-        const head = root.innerHTML.split('</header>')[0]
-        assert.ok(head.includes(`<h2>${title}</h2>`))
-        assert.equal(head.split(`>${title}<`).length - 1, 1)
-        assert.match(head, /data-act="commons-tab" data-arg="commons"/)
-        assert.ok(head.includes(`<span>${rooms}</span>`))
-        assert.doesNotMatch(head, /commons-refresh/)
-    }
-})
-
-test('Calendar has one sidebar toggle in the shared title bar above the whole stage', async (t) => {
+test('Calendar renders sidebar toggle directly in .pc-head without a hidden .cu-head wrapper', async (t) => {
     const { frameHtml } = await import('./calendar.js')
     const { setLanguage } = await import('./i18n.js')
     t.after(() => setLanguage('en'))
-    for (const [locale, title] of [['en', 'Calendar'], ['zh', '日历']]) {
+    for (const locale of ['en', 'zh']) {
         setLanguage(locale)
-        const [head, stage] = frameHtml().split('</header>')
-        assert.match(head, /<header class="cu-head">/)
-        assert.match(head, /data-act="side-toggle"/)
-        assert.ok(head.includes(`<h2>${title}</h2>`))
-        assert.match(stage, /class="pc-main"[\s\S]*data-act="cal-create"[\s\S]*class="pc-head"/)
-        assert.doesNotMatch(stage, /data-act="side-toggle"/)
+        const html = frameHtml()
+        assert.doesNotMatch(html, /<header class="cu-head"/)
+        assert.match(html, /class="pc-main"[\s\S]*data-act="cal-create"[\s\S]*class="pc-head"[\s\S]*data-act="side-toggle"/)
+        assert.equal((html.match(/data-act="side-toggle"/g) || []).length, 1)
     }
 })
 
@@ -176,25 +150,21 @@ test('Profile shows distinct identity IDs and file status without repeating name
     assert.match(await draw('Nova'), /<small>default<\/small>/)
 })
 
-test('App README lists the current settings page titles and Commons tabs', async () => {
+test('App README lists the current settings page titles', async () => {
     const { SECTIONS } = await import('./i18n.js')
     const readme = read('../../README.md')
-    for (const [page, entries] of [['Settings', SECTIONS], ['Commons', commons.TABS]]) {
-        const row = readme.split('\n').find((line) => line.startsWith(`| ${page} |`))
-        assert.ok(row, page)
-        for (const [, , title] of entries) assert.ok(row.includes('`' + title + '`'), title)
-    }
+    const row = readme.split('\n').find((line) => line.startsWith('| Settings |'))
+    assert.ok(row, 'Settings')
+    for (const [, , title] of SECTIONS) assert.ok(row.includes('`' + title + '`'), title)
 })
 
-test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior Tree, and Settings', () => {
+test('palette.buildViewCommands covers Calendar, Behavior Tree, and Settings with zero legacy Commons entries', () => {
     assert.equal(typeof palette.buildViewCommands, 'function', 'palette.js must export buildViewCommands')
     const calls = []
     const cmds = palette.buildViewCommands({
         tt: (_zh, en) => en,
         go: 'Go to',
-        commonsTabs: commons.TABS,
         openCalendar: () => calls.push(['calendar']),
-        openCommons: (tab) => calls.push(['commons', tab]),
         openTree: () => calls.push(['tree']),
         openSettings: () => calls.push(['settings']),
         settingsKeys: '⌘,',
@@ -202,35 +172,27 @@ test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior 
 
     const byTitle = new Map(cmds.map((c) => [c.title, c]))
     assert.ok(byTitle.has('Calendar'))
-    assert.ok(byTitle.has('Commons'))
-    assert.ok(byTitle.has('Commons › Showcase'))
-    assert.ok(byTitle.has('Commons › Feeds'))
+    assert.equal(byTitle.has('Commons'), false)
+    assert.equal(byTitle.has('Commons › Showcase'), false)
+    assert.equal(byTitle.has('Commons › Feeds'), false)
     assert.ok(byTitle.has('Behavior Tree'))
     assert.equal(byTitle.has('Customizations'), false)
     assert.ok(byTitle.has('Settings'))
     assert.equal(byTitle.get('Settings').keys, '⌘,')
 
-    byTitle.get('Commons').run()
-    byTitle.get('Commons › Showcase').run()
-    byTitle.get('Commons › Feeds').run()
+    byTitle.get('Calendar').run()
     byTitle.get('Behavior Tree').run()
     byTitle.get('Settings').run()
     assert.deepEqual(calls, [
-        ['commons', 'commons'],
-        ['commons', 'showcase'],
-        ['commons', 'feeds'],
+        ['calendar'],
         ['tree'],
         ['settings'],
     ])
 
     // Live palette filtering across English & Chinese keywords
     for (const [query, expectedTitle] of [
-        ['commons', 'Commons'],
-        ['公共空间', 'Commons'],
-        ['showcase', 'Commons › Showcase'],
-        ['作品橱窗', 'Commons › Showcase'],
-        ['feeds', 'Commons › Feeds'],
-        ['世界订阅', 'Commons › Feeds'],
+        ['calendar', 'Calendar'],
+        ['日历', 'Calendar'],
         ['行为树', 'Behavior Tree'],
         ['tree', 'Behavior Tree'],
     ]) {
@@ -245,9 +207,19 @@ test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior 
         palette.closePalette()
     }
 
+    // Legacy Commons queries yield zero matches and show friendly empty copy
+    palette.openPalette(cmds)
+    const layer = appBody.children.find((c) => c.className === 'pal-layer')
+    const inp = layer.querySelector('input')
+    const list = layer.querySelector('.pal-list')
+    inp.value = '公共空间'
+    inp.dispatch('input', {})
+    assert.match(list.innerHTML, /No matching results|无匹配结果/)
+    palette.closePalette()
+
     const appSrc = read('js/app.js')
     assert.match(appSrc, /buildViewCommands\(/, 'app.js commands() must consume palette.buildViewCommands()')
-    assert.match(appSrc, /commonsTabs:\s*commons\.TABS/, 'app.js must pass commons.TABS into buildViewCommands')
+    assert.doesNotMatch(appSrc, /commonsTabs:\s*commons\.TABS/, 'app.js must not leak legacy commons.TABS into buildViewCommands')
     assert.match(appSrc, /openTree:/, 'app.js must pass openTree into buildViewCommands')
 })
 
@@ -258,7 +230,8 @@ test('settings.renderNav wraps scrollable sections inside .nav-scroll and narrow
         identities: [{ id: 'default', name: 'Tester' }],
     }, 'model')
 
-    assert.match(html, /^<div class="nt">[\s\S]*<div class="nav-search">[\s\S]*<div class="nav-scroll">[\s\S]*data-arg="general"[\s\S]*data-arg="model" class="on"[\s\S]*data-arg="safety"[\s\S]*data-arg="rules"[\s\S]*data-arg="skills"[\s\S]*data-arg="mcp"[\s\S]*data-arg="packages"[\s\S]*data-arg="about"[\s\S]*<\/div><div class="nf">/)
+    assert.match(html, /^<div class="nt">[\s\S]*<div class="nav-search">[\s\S]*<div class="nav-scroll">[\s\S]*data-arg="account"[\s\S]*data-arg="general"[\s\S]*data-arg="model" class="on"[\s\S]*data-arg="safety"[\s\S]*data-arg="rules"[\s\S]*data-arg="skills"[\s\S]*data-arg="mcp"[\s\S]*data-arg="about"[\s\S]*<\/div><div class="nf">/)
+    assert.doesNotMatch(html, /data-arg="packages"/, 'duplicate Packages tab must not appear in Settings nav')
 
     assert.doesNotMatch(html, /data-arg="(?:profile|access|learned|channels|budget|usage)"/, 'identity-scoped pages belong to Customize')
 

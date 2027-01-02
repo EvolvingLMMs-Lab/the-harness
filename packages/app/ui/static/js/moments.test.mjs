@@ -130,3 +130,29 @@ test('per-post read receipts require visibility and match only the selected time
 test('an unsuccessful application response cannot be projected as a timeline', () => {
     assert.equal(timeline({ ok:false, moments:[] }), null)
 })
+
+test('A4.1 momentImage allows /api/moments/media/* and watermark map tracks read state per author', () => {
+    const origin = 'http://localhost:4567'
+    assert.equal(
+        momentImage({ image_url: '/api/moments/media/mm_1234.png', image_kind: 'image' }, origin),
+        origin + '/api/moments/media/mm_1234.png',
+    )
+    assert.equal(
+        momentImage({ image_url: '/api/moments/media/mm_1234.png', image_kind: 'image' }, origin, 'secret'),
+        origin + '/api/moments/media/mm_1234.png?token=secret',
+    )
+    assert.equal(momentImage({ image_url: '/api/moments/media/../secret.png' }, origin), '')
+    const stream = [
+        { author_id: 'usr_me', id: 'm0', created_at: 30 },
+        { author_id: 'ag_a', id: 'm2', created_at: 20 },
+        { author_id: 'ag_b', id: 'm1', created_at: 10 },
+    ]
+    assert.deepEqual(
+        getUnreadMomentAuthors(stream, { ag_a: 'm2' }, { myId: 'usr_me' }).map(p => p.author_id),
+        ['ag_b'],
+    )
+    assert.deepEqual(
+        getUnreadMomentAuthors(stream, { ag_a: 'm2', ag_b: 'm1' }, { myId: 'usr_me' }),
+        [],
+    )
+})

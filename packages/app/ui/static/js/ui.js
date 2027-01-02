@@ -19,6 +19,67 @@ import { icon } from './icons.js'
 
 export const $ = (s, root = document) => root.querySelector(s)
 export const $$ = (s, root = document) => [...root.querySelectorAll(s)]
+// Unified CJK / IME composition guard (handles both standard isComposing and Chromium/Windows keyCode === 229).
+export const isImeComposing = (e) => Boolean(e && (e.isComposing || e.keyCode === 229))
+
+export function prefersReducedMotion() {
+    try {
+        return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    } catch {
+        return false
+    }
+}
+
+export function cancelExit(node) {
+    if (!node) return
+    if (node._exitTimer) {
+        clearTimeout(node._exitTimer)
+        node._exitTimer = null
+    }
+    node._exitCancel = null
+    if (node.classList && typeof node.classList.remove === 'function') {
+        node.classList.remove('is-exiting')
+    }
+}
+
+// Paired exit animation helper: plays `.is-exiting` for `ms` in real browsers,
+// or completes synchronously under reduced-motion / headless DOM environments.
+export function dismissWithExit(node, onDone, ms = 110) {
+    if (!node) {
+        onDone?.()
+        return () => {}
+    }
+    cancelExit(node)
+    const canAnimate = ms > 0
+        && !prefersReducedMotion()
+        && typeof window !== 'undefined'
+        && typeof window.getComputedStyle === 'function'
+        && node.classList
+        && typeof node.classList.add === 'function'
+    if (!canAnimate) {
+        onDone?.()
+        return () => {}
+    }
+    let finished = false
+    node.classList.add('is-exiting')
+    const finish = () => {
+        if (finished) return
+        finished = true
+        node._exitTimer = null
+        node._exitCancel = null
+        node.classList.remove('is-exiting')
+        onDone?.()
+    }
+    node._exitTimer = setTimeout(finish, ms)
+    node._exitCancel = () => {
+        finished = true
+        if (node._exitTimer) clearTimeout(node._exitTimer)
+        node._exitTimer = null
+        node._exitCancel = null
+        node.classList.remove('is-exiting')
+    }
+    return node._exitCancel
+}
 export function el(tag, cls, html) {
     const d = document.createElement(tag)
     if (cls) d.className = cls
@@ -82,11 +143,13 @@ export const empty = (title, text = '', more = '') => `<div class="st st-empty">
 // p: what api.js keeps of a failure ({error, fix, log}); retry: the action a click runs again.
 export function problem(p, { title, retry, more = '' } = {}) {
     const said = p || {}
+    const hasDiag = Boolean(said.error || said.log)
     return `<div class="st st-problem" role="alert"><b>${icon('alert')}<span>${esc(title || tt('加载失败', 'Failed to load'))}</span></b>`
-        + `<span class="why">${esc(said.error || tt('未返回具体原因。', 'No details returned.'))}</span>`
         + (said.fix ? `<span class="fix">${esc(said.fix)}</span>` : '')
-        + (said.log ? `<small>${esc(tt('日志：', 'Log: '))}${esc(said.log)}</small>` : '')
         + (retry || more ? `<div class="st-acts">${retry ? `<button type="button" class="b" data-act="${esc(retry)}">${icon('retry')}${esc(tt('重试', 'Try again'))}</button>` : ''}${more}</div>` : '')
+        + (hasDiag
+            ? `<div class="st-diag">${said.error ? `<span class="why">${esc(said.error)}</span>` : `<span class="why">${esc(tt('未返回具体原因。', 'No details returned.'))}</span>`}${said.log ? `<small>${esc(tt('日志：', 'Log: '))}${esc(said.log)}</small>` : ''}</div>`
+            : `<div class="st-diag"><span class="why">${esc(tt('未返回具体原因。', 'No details returned.'))}</span></div>`)
         + `</div>`
 }
 
@@ -142,14 +205,16 @@ export function scrollAffectsTarget(scrollTarget, anchor) {
 
 // ── tooltips: any element with data-tip, under the pointer after a moment or under the
 // keyboard's focus at once; the shortcut (data-keys) beside the name ──
-let tipNode = null, tipFor = null, tipTimer = null, tipPending = null
+let tipNode = null, tipFor = null, tipTimer = null, tipPending = null, lastTipHiddenAt = 0
 function showTip(target) {
+    const wasOpen = !!tipNode
     hideTip()
     const text = target.dataset.tip
     if (!text || !document.contains(target)) return
     tipFor = target
     tipNode = el('div', 'tip', esc(text) + (target.dataset.keys ? `<kbd>${esc(target.dataset.keys)}</kbd>` : ''))
     tipNode.setAttribute('role', 'tooltip')
+    if (wasOpen) lastTipHiddenAt = Date.now()
     ;(overlayHost() || document.body).append(tipNode)
     const r = target.getBoundingClientRect(), w = tipNode.offsetWidth, h = tipNode.offsetHeight
     const left = Math.max(4, Math.min(innerWidth - w - 4, r.left + r.width / 2 - w / 2))
@@ -166,7 +231,10 @@ function showTip(target) {
 function hideTip() {
     clearTimeout(tipTimer)
     tipTimer = null; tipPending = null
-    if (tipNode) tipNode.remove()
+    if (tipNode) {
+        lastTipHiddenAt = Date.now()
+        tipNode.remove()
+    }
     tipNode = null; tipFor = null
 }
 export function tips(root) {
@@ -175,7 +243,8 @@ export function tips(root) {
         if (!b || b === tipFor) return
         clearTimeout(tipTimer)
         tipPending = b
-        tipTimer = setTimeout(() => showTip(b), 450)
+        const warm = !!tipNode || (lastTipHiddenAt > 0 && Date.now() - lastTipHiddenAt <= 300)
+        tipTimer = setTimeout(() => showTip(b), warm ? 80 : 420)
     })
     root.addEventListener('mouseout', (e) => {
         const b = e.target.closest('[data-tip]')
@@ -210,7 +279,9 @@ export function refocus(d) {
 }
 
 export function dialog(html, { onClose, label } = {}) {
+    if (menuOpen()) closeMenu(true)
     const layer = $('.pg-layer')
+    cancelExit(layer)
     if (!layer.classList.contains('open')) returnTo = document.activeElement
     else if (layer._onClose) { const f = layer._onClose; layer._onClose = null; f() }
     layer.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`
@@ -272,17 +343,23 @@ export function setDialogOnClose(onClose) {
 
 export const dialogOpen = () => {
     const layer = $('.pg-layer')
-    return !!(layer && layer.classList.contains('open'))
+    return !!(layer && layer.classList.contains('open') && !layer.classList.contains('is-exiting'))
 }
 export function closeDialog() {
     const layer = $('.pg-layer')
-    if (!layer || !layer.classList.contains('open')) return false
+    if (!layer || !layer.classList.contains('open') || layer.classList.contains('is-exiting')) return false
     closeMenu()
     $$('.mcb-menu').forEach((n) => n.remove())
-    layer.classList.remove('open'); layer.innerHTML = ''
-    if (layer._onClose) { const f = layer._onClose; layer._onClose = null; f() }
-    if (returnTo && document.contains(returnTo)) returnTo.focus()
+    const onClose = layer._onClose
+    layer._onClose = null
+    const focusBack = returnTo
     returnTo = null
+    dismissWithExit(layer, () => {
+        layer.classList.remove('open')
+        layer.innerHTML = ''
+    }, 105)
+    if (onClose) onClose()
+    if (focusBack && document.contains(focusBack)) focusBack.focus()
     return true
 }
 // The dialog layer's own keys and clicks, wired once with the frame.
@@ -320,7 +397,14 @@ export function wireDialogs() {
     })
     layer.addEventListener('keydown', (e) => {
         const d = layer.firstElementChild
-        if (!d || e.isComposing) return
+        if (!d || isImeComposing(e)) return
+        if (e.key === 'Escape') {
+            if (menuOpen() || document.querySelector('.mcb-menu')) return
+            e.preventDefault()
+            e.stopPropagation()
+            closeDialog()
+            return
+        }
         if (e.key === 'Tab') {
             const all = reachable(d)
             if (!all.length) { e.preventDefault(); return }
@@ -413,7 +497,8 @@ export function closeMenu(refocusAnchor = false) {
     if (!openMenu) return false
     const { node, anchor, off, onClose, preserveFocus } = openMenu
     openMenu = null
-    off(); node.remove()
+    off()
+    dismissWithExit(node, () => node.remove(), 100)
     if (anchor) anchor.setAttribute('aria-expanded', 'false')
     if (refocusAnchor && !preserveFocus && anchor && document.contains(anchor)) anchor.focus()
     if (onClose) onClose()
@@ -512,7 +597,7 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
         position()
     }
     node.addEventListener('keydown', (e) => {
-        if (e.isComposing) return
+        if (isImeComposing(e)) return
         if (e.key === 'ArrowDown') { e.preventDefault(); move(1) }
         else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1) }
         else if (e.key === 'Home' && e.target !== field) { e.preventDefault(); move(1, null) }
@@ -535,7 +620,7 @@ export function menu(anchor, items, { side = 'bottom', align = 'start', filter =
     }
     const onWheel = (e) => { if (!node.contains(e.target)) closeMenu() }
     const onDocKey = (e) => {
-        if (!preserveFocus || node.contains(document.activeElement) || e.isComposing) return
+        if (!preserveFocus || node.contains(document.activeElement) || isImeComposing(e)) return
         if (e.key === 'ArrowDown') { e.preventDefault(); move(1, null) }
         else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, null) }
     }
@@ -657,6 +742,22 @@ export function wireSelect(btn, {
 }
 
 // ── feedback ──
+let notificationMuted = false
+export function setNotificationMuted(muted) {
+    notificationMuted = Boolean(muted)
+    return notificationMuted
+}
+export const isNotificationMuted = () => notificationMuted
+export function shouldSilenceNotification(opts = {}, muted = notificationMuted) {
+    if (!muted || !opts || typeof opts !== 'object' || opts.error) return false
+    return opts.incoming === true || opts.kind === 'notification'
+}
+export function playNotificationSound(playFn, opts = {}, muted = notificationMuted) {
+    if (muted && !(opts && (opts.force || opts.error))) return false
+    if (typeof playFn === 'function') playFn()
+    return true
+}
+
 function toasts() {
     const host = overlayHost() || document.body
     let box = typeof host.querySelector === 'function' ? host.querySelector(':scope > .toasts') : null
@@ -669,6 +770,7 @@ function toasts() {
 // and returns a handle `{ element, update(next), close() }` for in-place transitions.
 export function toast(text, opts = {}) {
     if (!text) return null
+    if (shouldSilenceNotification(opts)) return null
     const state = {
         text,
         error: !!opts.error,
@@ -746,6 +848,7 @@ export function toast(text, opts = {}) {
                 ? state.timeout
                 : state.error ? 7000 : hasActs ? 8000 : 3200
             timer = setTimeout(close, ms)
+            timer?.unref?.()
         }
     }
 

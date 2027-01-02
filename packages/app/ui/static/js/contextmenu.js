@@ -13,9 +13,8 @@ import { post } from './api.js'
 import { menu, copy, copyImage, toast, said } from './ui.js'
 import * as keys from './keys.js'
 import * as composer from './composer.js'
-import * as commons from './commons.js'
-import { previewQuery } from './shared_preview_logic.js'
 import * as panel from './panel.js'
+import { openAttachmentPreview, openUrlPreview } from './attachments.js'
 import { localFileContext, revealInFileManager, revealLabel } from './file-reveal.js'
 
 const k = (combo) => keys.label(combo)
@@ -124,30 +123,6 @@ export function buildContextMenuSpec(ctx = {}) {
         ]
     }
 
-    // 1c. Commons room row (left rail or room bar menu)
-    if (ctx.commonsRoom) {
-        const { canDelete } = ctx.commonsRoom
-        const roomItems = [
-            { id: 'cm-room-rename', label: tt('重命名…', 'Rename…'), icon: 'edit', keys: 'F2' },
-            { id: 'cm-room-copy', label: tt('复制房间名', 'Copy room name'), icon: 'copy' },
-        ]
-        if (canDelete) {
-            roomItems.push('-', { id: 'cm-room-delete', label: tt('删除房间…', 'Delete room…'), icon: 'trash', keys: k('delete'), danger: true })
-        }
-        return roomItems
-    }
-
-    // 1d. Commons shared file row
-    if (ctx.commonsFile) {
-        return [
-            { id: 'cm-file-open', label: tt('打开文件', 'Open file'), icon: 'file' },
-            ...(ctx.commonsFile.editable !== false ? [{ id: 'cm-file-edit', label: tt('编辑文件', 'Edit file'), icon: 'edit' }] : []),
-            { id: 'cm-file-copy-path', label: tt('复制路径', 'Copy path'), icon: 'copy' },
-            '-',
-            { id: 'cm-file-delete', label: tt('删除…', 'Delete…'), icon: 'trash', danger: true },
-        ]
-    }
-
     // 2. Editable controls: input / textarea / contenteditable (aligned with T3 Code DesktopWindow.ts:752-773 & OpenCode environment.ts:17-37)
     if (ctx.editable) {
         const { readOnly, disabled, hasSelection, valueLength } = ctx.editable
@@ -156,6 +131,7 @@ export function buildContextMenuSpec(ctx = {}) {
             { id: 'edit-cut', label: tt('剪切', 'Cut'), icon: 'cut', keys: k('mod+x'), disabled: !hasSelection || !canModify },
             { id: 'edit-copy', label: tt('复制', 'Copy'), icon: 'copy', keys: k('mod+c'), disabled: !hasSelection },
             { id: 'edit-paste', label: tt('粘贴', 'Paste'), icon: 'paste', keys: k('mod+v'), disabled: !canModify },
+            { id: 'edit-paste-plain', label: tt('粘贴为纯文本', 'Paste as plain text'), icon: 'paste', keys: k('mod+shift+v'), disabled: !canModify },
             '-',
             { id: 'edit-select-all', label: tt('全选', 'Select All'), icon: 'selectAll', keys: k('mod+a'), disabled: valueLength === 0 },
         ]
@@ -184,7 +160,21 @@ export function buildContextMenuSpec(ctx = {}) {
         if (ctx.image.hasLightbox) items.push({ id: 'view-image', label: tt('查看大图', 'View image'), icon: 'image' })
         if (ctx.image.src) items.push({ id: 'copy-image', label: tt('复制图片', 'Copy Image'), icon: 'copy' })
         if (ctx.image.src && (ctx.image.inLightbox || ctx.image.downloadName)) {
-            items.push({ id: 'download-image', label: tt('下载图片', 'Download Image'), icon: 'download' })
+            items.push({ id: 'download-image', label: tt('另存为', 'Save as'), icon: 'download' })
+        }
+        items.push('-')
+    }
+
+    // 4b. Attachment file cards (e.g., .msg-att-card in Talk/Chat)
+    if (ctx.attFile) {
+        if (ctx.attFile.canPreview !== false) {
+            items.push({ id: 'att-file-preview', label: tt('轻量预览', 'Quick preview'), icon: 'file' })
+        }
+        if (ctx.attFile.url) {
+            items.push({ id: 'att-file-save', label: tt('另存为', 'Save as'), icon: 'download' })
+        }
+        if (ctx.attFile.localPath) {
+            items.push({ id: 'att-file-reveal', label: revealLabel(), icon: 'folder' })
         }
         items.push('-')
     }
@@ -252,22 +242,6 @@ export function buildContextMenuSpec(ctx = {}) {
         items.push('-')
     }
 
-    // 9b. Commons room message actions
-    if (ctx.commonsMessage) {
-        const cm = ctx.commonsMessage
-        items.push({ id: 'cm-msg-reply', label: tt('回复', 'Reply'), icon: 'chat' })
-        if (cm.hasText) {
-            items.push({ id: 'cm-msg-copy', label: tt('复制消息', 'Copy message'), icon: 'copy' })
-        }
-        if (previewQuery('message', cm)) {
-            items.push({ id: 'cm-msg-preview', label: tt('预览共享文件', 'Preview shared file'), icon: 'file' })
-        }
-        if (!cm.fromOwner && (cm.name || cm.sender)) {
-            items.push({ id: 'cm-msg-mention', label: tt(`@ 提及 ${cm.name || cm.sender}`, `Mention @${cm.name || cm.sender}`), icon: 'plus' })
-        }
-        items.push('-', { id: 'cm-msg-delete', label: tt('删除消息…', 'Delete message…'), icon: 'trash', danger: true }, '-')
-    }
-
     // 10. Scoped Select All inside readable content areas
     if (ctx.inSelectableArea && (!ctx.fileRef || ctx.fileRef.source === 'viewer' || ctx.fileRef.source === 'diff')) {
         items.push({ id: 'select-all-scope', label: tt('全选', 'Select All'), icon: 'selectAll', keys: k('mod+a') })
@@ -327,27 +301,7 @@ function isDevEscapeAllowed(e) {
     return /dev/i.test(document.title || '')
 }
 
-export function openCommonsRoomMenu(app, roomId, anchor = null, point = null) {
-    if (!roomId) return
-    const r = commons.getRoomById(roomId) || { id: roomId, title: roomId }
-    const spec = buildContextMenuSpec({
-        commonsRoom: { id: r.id, title: r.title || r.id, canDelete: r.id !== 'lounge' },
-    })
-    const handlers = {
-        'cm-room-rename': () => commons.renameRoom(app, r.id),
-        'cm-room-copy': () => commons.copyRoomName(r.id),
-        'cm-room-delete': () => commons.deleteRoom(app, r.id),
-    }
-    menu(anchor, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), {
-        point,
-        label: `#${r.title || r.id}`,
-    })
-}
-
 export function mount(app) {
-    if (app) {
-        app.openCommonsRoomMenu = (roomId, anchor = null, point = null) => openCommonsRoomMenu(app, roomId, anchor, point)
-    }
     document.addEventListener('contextmenu', (e) => {
         if (e.defaultPrevented) return
         if (isDevEscapeAllowed(e)) return
@@ -393,6 +347,21 @@ export function mount(app) {
                     valueLength: isInput ? ed.value.length : (ed.textContent || '').length,
                 },
             })
+            const pasteText = async ({ plain = false } = {}) => {
+                if (!navigator.clipboard || !navigator.clipboard.readText) {
+                    toast(tt('无法读取剪贴板，请使用快捷键粘贴', 'Clipboard read unavailable; use keyboard paste'), { error: true })
+                    return
+                }
+                try {
+                    const raw = await navigator.clipboard.readText()
+                    const text = plain ? String(raw || '').replace(/\r\n?/g, '\n') : raw
+                    if (!text) return
+                    if (isInput) replaceEditableRange(ed, start, end, text)
+                    else try { document.execCommand('insertText', false, text) } catch {}
+                } catch {
+                    toast(tt('剪贴板权限被拒绝', 'Clipboard permission denied'), { error: true })
+                }
+            }
             const handlers = {
                 'edit-cut': async () => {
                     if (!selected) return
@@ -401,20 +370,8 @@ export function mount(app) {
                     else try { document.execCommand('delete') } catch {}
                 },
                 'edit-copy': () => { if (selected) copy(selected, tt('已复制', 'Copied')) },
-                'edit-paste': async () => {
-                    if (!navigator.clipboard || !navigator.clipboard.readText) {
-                        toast(tt('无法读取剪贴板，请使用快捷键粘贴', 'Clipboard read unavailable; use keyboard paste'), { error: true })
-                        return
-                    }
-                    try {
-                        const text = await navigator.clipboard.readText()
-                        if (!text) return
-                        if (isInput) replaceEditableRange(ed, start, end, text)
-                        else try { document.execCommand('insertText', false, text) } catch {}
-                    } catch {
-                        toast(tt('剪贴板权限被拒绝', 'Clipboard permission denied'), { error: true })
-                    }
-                },
+                'edit-paste': () => pasteText({ plain: false }),
+                'edit-paste-plain': () => pasteText({ plain: true }),
                 'edit-select-all': () => {
                     ed.focus()
                     if (typeof ed.select === 'function') ed.select()
@@ -440,32 +397,8 @@ export function mount(app) {
             return
         }
 
-        // 2c. Commons room row
-        const cmRoomEl = target.closest('.cm-room-row[data-room], .cm-room-btn[data-room]')
-        if (cmRoomEl && cmRoomEl.dataset.room) {
-            openCommonsRoomMenu(app, cmRoomEl.dataset.room, null, point)
-            return
-        }
-
-        // 2d. Commons shared file row
-        const cmFileEl = target.closest('.cm-file-btn[data-arg]')
-        if (cmFileEl && cmFileEl.dataset.arg) {
-            const fpath = cmFileEl.dataset.arg
-            const meta = commons.getFileByPath(fpath)
-            const isBinaryImg = meta && meta.kind === 'image' && !/\.svg$/i.test(fpath)
-            const spec = buildContextMenuSpec({ commonsFile: { path: fpath, editable: !isBinaryImg } })
-            const handlers = {
-                'cm-file-open': () => commons.openSharedFile(app, fpath, { edit: false }),
-                'cm-file-edit': () => commons.openSharedFile(app, fpath, { edit: true }),
-                'cm-file-copy-path': () => copy(fpath, tt('路径已复制', 'Path copied')),
-                'cm-file-delete': () => commons.deleteSharedFile(app, fpath),
-            }
-            menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: fpath })
-            return
-        }
-
         // 3. Snapshot non-editable context
-        const inCommons = !!target.closest('.pg-commons')
+        const inTalkStage = !!target.closest('.msg-main-wrap')
         const selectionText = getSelectedText()
         const panelInfo = panel.getContextInfo(app)
 
@@ -473,7 +406,7 @@ export function mount(app) {
         const rawHref = anchorEl ? anchorEl.getAttribute('href') : ''
         const extUrl = parseSafeExternalUrl(rawHref)
         const mailto = parseMailtoAddress(rawHref)
-        const link = anchorEl && rawHref ? { href: extUrl || rawHref, external: !!extUrl, mailto, canPreview: !inCommons } : null
+        const link = anchorEl && rawHref ? { href: extUrl || rawHref, external: !!extUrl, mailto, canPreview: true } : null
 
         const imgBtn = target.closest('[data-act="att-lightbox"]')
         const inLightbox = !!target.closest('dialog.att-lightbox')
@@ -484,6 +417,25 @@ export function mount(app) {
             inLightbox,
             downloadName: imgEl.getAttribute('alt') || (imgBtn && imgBtn.getAttribute('title')) || '',
         } : null
+
+        const attCard = target.closest('.msg-att-card[data-act="att-preview"]')
+        let attFile = null
+        let attGroupItems = []
+        let attIdx = 0
+        if (attCard) {
+            const grp = attCard.closest('[data-lightbox-group]')
+            if (grp) {
+                try { attGroupItems = JSON.parse(grp.dataset.lightboxGroup || '[]') } catch { attGroupItems = [] }
+            }
+            attIdx = Math.max(0, Number(attCard.dataset.idx || 0))
+            const item = attGroupItems[attIdx] || {}
+            attFile = {
+                name: item.name || attCard.getAttribute('title') || 'file',
+                url: item.url || '',
+                localPath: item.local_path || attCard.dataset.localPath || '',
+                canPreview: Boolean(item.url),
+            }
+        }
 
         // File context: inline chip, file tree row, file viewer, or diff card
         let fileRef = null
@@ -552,7 +504,7 @@ export function mount(app) {
             }
         }
 
-        const cbEl = target.closest('.md .cb')
+        const cbEl = target.closest('.md .cb, .cb') || target.closest('pre code')?.closest('pre')
         const inlineArtifactPath = target.closest('[data-artifact-path]')?.dataset.artifactPath
         const viewing = panelInfo.artifactViewing
         let artifact = null
@@ -576,58 +528,42 @@ export function mount(app) {
             }
         }
 
-        const cmMsgEl = target.closest('.cm-msg[data-mid]')
-        let commonsMessage = null
-        let cmMsgRec = null
-        if (cmMsgEl && cmMsgEl.dataset.mid) {
-            const mid = cmMsgEl.dataset.mid
-            const cmFeed = cmMsgEl.closest('.cm-feed')
-            const roomId = (cmFeed && cmFeed.dataset && cmFeed.dataset.room) || 'lounge'
-            cmMsgRec = commons.getMessageById(mid, roomId)
-            const fallbackText = (cmMsgEl.querySelector('.cm-msg-text') && cmMsgEl.querySelector('.cm-msg-text').textContent) || ''
-            commonsMessage = {
-                room: roomId,
-                id: mid,
-                message_id: cmMsgRec?.message_id ?? cmMsgRec?.id,
-                has_shared_artifact: cmMsgRec?.has_shared_artifact,
-                sender: (cmMsgRec && cmMsgRec.sender) || '',
-                name: (cmMsgRec && cmMsgRec.name) || (cmMsgEl.querySelector('.cm-msg-meta b') && cmMsgEl.querySelector('.cm-msg-meta b').textContent) || '',
-                fromOwner: cmMsgRec ? !!cmMsgRec.from_owner : cmMsgEl.classList.contains('from-owner'),
-                hasText: Boolean((cmMsgRec && cmMsgRec.text) || fallbackText.trim()),
-            }
-        }
-
         const scopeEl = keys.findSelectableScope(target)
-        const inSelectableArea = !!(target.closest('.pg-feed, .cm-feed, .cm-file-view, .cm-sc-detail-body, .fv-body, .art-view, .pg-diff, .dlg .logs, .dlg .logtail'))
+        const inSelectableArea = !!(target.closest('.pg-feed, .fv-body, .art-view, .pg-diff, .dlg .logs, .dlg .logtail'))
 
         const spec = buildContextMenuSpec({
             selectionText,
             link,
             image,
+            attFile,
             fileRef,
             diffPath,
             codeBlock: !!cbEl,
             artifact,
             message,
-            commonsMessage,
             inSelectableArea,
         })
         if (!spec.length) return
 
         const handlers = {
-            'open-link-preview': () => link && panel.openUrl(app, link.href),
+            'open-link-preview': () => link && (inTalkStage ? openUrlPreview(link.href) : panel.openUrl(app, link.href)),
             'open-link-external': () => link && window.open(link.href, '_blank', 'noopener'),
             'copy-link': () => link && copy(link.href, tt('链接已复制', 'Link copied')),
             'copy-email': () => link && link.mailto && copy(link.mailto, tt('邮箱已复制', 'Email copied')),
             'view-image': () => imgBtn && app.openLightbox && app.openLightbox(imgBtn),
             'copy-image': () => image && copyImage(image.src),
             'download-image': () => image && downloadImageSrc(image.src, image.downloadName || 'image.png'),
+            'att-file-preview': () => {
+                if (attGroupItems.length) openAttachmentPreview(attGroupItems, attIdx)
+                else if (attCard && app.openLightbox) app.openLightbox(attCard)
+            },
+            'att-file-save': () => attFile && attFile.url && downloadImageSrc(attFile.url, attFile.name || 'file'),
+            'att-file-reveal': () => attFile && attFile.localPath && revealInFileManager(attFile.localPath),
             'copy-selection': () => copy(selectionText, tt('已复制', 'Copied')),
             'quote-selection': () => {
                 const isCode = !!(cbEl || inFileViewer || diffCard)
                 const quoted = formatQuoteText(selectionText, { code: isCode })
-                if (inCommons) commons.insertComposerText(quoted, app)
-                else composer.insertText(quoted)
+                composer.insertText(quoted)
             },
             'open-file': () => fileRef && panel.openFile(app, fileRef.path, fileRef.line, { basePath: fileRef.basePath }),
             'mention-file': () => fileRef && composer.insertText(`@file:${fileRef.path} `),
@@ -646,7 +582,7 @@ export function mount(app) {
             },
             'revert-diff': () => diffPath && panel.revertFile(app, diffPath),
             'copy-code': () => {
-                const pre = cbEl && cbEl.querySelector('pre')
+                const pre = cbEl && (cbEl.tagName === 'PRE' ? cbEl : cbEl.querySelector('pre'))
                 if (pre) copy(pre.textContent || '', tt('代码已复制', 'Code copied'))
             },
             'artifact-copy': () => panel.copyViewingArtifact(app),
@@ -654,14 +590,6 @@ export function mount(app) {
             'msg-copy': () => msgRec && msgRec.text && copy(msgRec.text, tt('已复制', 'Copied')),
             'msg-regen': () => message && app.regenerate && app.regenerate(message.seq),
             'msg-rewind': () => message && app.rewindTo && app.rewindTo(message.seq),
-            'cm-msg-reply': () => commonsMessage && commons.replyToMessage(commonsMessage.room, commonsMessage.id),
-            'cm-msg-preview': () => commons.previewMessage(commonsMessage.room, commonsMessage.id),
-            'cm-msg-copy': () => {
-                const raw = (cmMsgRec && cmMsgRec.text) || (cmMsgEl && cmMsgEl.querySelector('.cm-msg-text') && cmMsgEl.querySelector('.cm-msg-text').textContent) || ''
-                if (raw) copy(raw, tt('已复制', 'Copied'))
-            },
-            'cm-msg-mention': () => commonsMessage && commons.mentionMember(app, commonsMessage.name || commonsMessage.sender),
-            'cm-msg-delete': () => commonsMessage && commons.deleteMessage(app, commonsMessage.room, commonsMessage.id),
             'select-all-scope': () => scopeEl && keys.selectContents(scopeEl),
         }
 

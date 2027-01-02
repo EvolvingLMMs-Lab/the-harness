@@ -17,11 +17,10 @@ import { calendarScope } from './shell_logic.js'
 import { sashHtml } from './sash.js'
 import { esc, tt, outcome, usd } from './i18n.js'
 import { get, post, failed } from './api.js'
-import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect } from './ui.js'
+import { $, $$, el, on, dialog, closeDialog, dialogOpen, menuOpen, press, toast, said, ask, loading, problem, ic, selectTriggerHtml, wireSelect, dismissWithExit, isImeComposing } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
-import { pageHeader } from './page-header.js'
-import { meant } from './keys.js'
+import { keysOf, meant } from './keys.js'
 import { laneCapacity, layoutTimed } from './calendar-layout.js'
 import { calendarSources, readCalendars } from './calendar-sources.js'
 
@@ -55,8 +54,35 @@ const WEEKDAYS = () => tt(['周一', '周二', '周三', '周四', '周五', '�
 const monthName = (d) => tt(`${d.getFullYear()}年${d.getMonth() + 1}月`, d.toLocaleString('en', { month: 'long', year: 'numeric' }))
 const dayName = (d) => tt(`${d.getMonth() + 1}月${d.getDate()}日 ${WEEKDAYS()[(d.getDay() + 6) % 7]}`, d.toLocaleDateString('en', { weekday: 'short', month: 'short', day: 'numeric' }))
 const local = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-const title = () => (view === 'day' ? tt(`${anchor.getFullYear()}年${anchor.getMonth() + 1}月${anchor.getDate()}日`, anchor.toLocaleDateString('en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }))
-    : view === 'year' ? String(anchor.getFullYear()) : monthName(view === 'week' ? weekStart(anchor) : anchor))
+export function formatCalendarTitle(viewMode, anchorDate, { tt: t = tt } = {}) {
+    const d = anchorDate instanceof Date ? anchorDate : new Date(anchorDate)
+    if (viewMode === 'day') {
+        return t(
+            `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`,
+            d.toLocaleDateString('en', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }),
+        )
+    }
+    if (viewMode === 'year') return String(d.getFullYear())
+    if (viewMode === 'week') {
+        const ws = weekStart(d)
+        const we = plus(ws, 6)
+        if (ws.getFullYear() === we.getFullYear() && ws.getMonth() === we.getMonth()) {
+            return t(`${ws.getFullYear()}年${ws.getMonth() + 1}月`, ws.toLocaleString('en', { month: 'long', year: 'numeric' }))
+        }
+        if (ws.getFullYear() === we.getFullYear()) {
+            return t(
+                `${ws.getFullYear()}年${ws.getMonth() + 1}月 – ${we.getMonth() + 1}月`,
+                `${ws.toLocaleString('en', { month: 'short' })} – ${we.toLocaleString('en', { month: 'short' })} ${ws.getFullYear()}`,
+            )
+        }
+        return t(
+            `${ws.getFullYear()}年${ws.getMonth() + 1}月 – ${we.getFullYear()}年${we.getMonth() + 1}月`,
+            `${ws.toLocaleString('en', { month: 'short', year: 'numeric' })} – ${we.toLocaleString('en', { month: 'short', year: 'numeric' })}`,
+        )
+    }
+    return t(`${d.getFullYear()}年${d.getMonth() + 1}月`, d.toLocaleString('en', { month: 'long', year: 'numeric' }))
+}
+const title = () => formatCalendarTitle(view, anchor)
 
 // what an entry is drawn as: whose it is
 function cls(e) {
@@ -99,10 +125,11 @@ function range() {
 }
 const stretch = () => { const [from, to] = range(); return { from: from.toISOString(), to: to.toISOString() } }
 
-// The picker changes what is displayed, never the active identity. Only the active
-// identity's own calendar accepts changes. The empty selection overlays all calendars.
-let source, calendarFor, roster = []
-const readOnly = () => source !== app.identity.id
+// The picker selects which partner's calendar is displayed and edited, without forcing
+// a global workspace identity switch. Specific partners are fully editable; aggregate
+// views ('' for All, null for Me) overlay multiple calendars in read-only mode.
+let source, calendarFor, roster = [], budgetVersion = 0
+const readOnly = () => !source
 const sources = () => calendarSources(app.identities || [app.identity])
 
 function selectSource(id, list = sources()) {
@@ -113,7 +140,8 @@ function selectSource(id, list = sources()) {
     entries = []; loaded = false; broken = null; found = null
     chosen = null; dragging = null
     closePop()
-    $('.pc').classList.toggle('read-only', readOnly())
+    $('.pc')?.classList.toggle('read-only', readOnly())
+    budget()
 }
 
 function updatePicker() {
@@ -136,42 +164,69 @@ function updatePicker() {
 
 async function readRange(params) {
     const read = identity => get('/api/agent/calendar', { identity, ...params })
-    if (!readOnly()) return read(app.identity.id)
-    const list = sources().filter(s => !source || s.id === source)
+    if (!readOnly()) return read(source)
+    const list = sources()
     const result = await readCalendars(list, read)
     if (result.unavailable) {
         const names = result.unavailable.join(tt('、', ', '))
         return { error: tt(`无法加载日历：${names}`, `Could not load calendars: ${names}`) }
     }
-    return { entries: calendarScope(result.entries, source === null) }
+    return { entries: calendarScope(result.entries, source === null, app.me?.participant_id) }
 }
 
 // ── the frame ──
-export async function open(given) {
+function armTimers() {
+    clearInterval(clock)
+    clock = setInterval(() => { if (app.view === 'calendar') nowLine(); else clearInterval(clock) }, 30000)
+    clearInterval(reloading)
+    reloading = setInterval(() => {
+        if (app.view !== 'calendar') return clearInterval(reloading)
+        if (!pop && !dragging && !dialogOpen() && !document.hidden) load(true)
+    }, 30000)
+}
+
+export async function open(given, { force = false } = {}) {
     app = given
-    ++loadVersion; query = ''
     const host = $('.pc')
+    const alreadyMounted = !force && host && host.dataset?.mounted === '1' && host.querySelector('.pc-body')
+    if (alreadyMounted) {
+        let switched = false
+        if (calendarFor !== app.identity.id) {
+            selectSource(app.identity.id)
+            calendarFor = app.identity.id
+            switched = true
+        }
+        armTimers()
+        updatePicker()
+        if (query) await search()
+        else await load(true)
+        if (!switched) budget()
+        return
+    }
+    ++loadVersion; query = ''; found = null
     host.innerHTML = frameHtml()
+    host.dataset.mounted = '1'
     wireFrame(host)
     await load()
-    budget()
 }
 
 export function frameHtml() {
-    return `${pageHeader(tt('日历', 'Calendar'))}
-<div class="pc-main">
-  <div class="pc-left"><button type="button" class="pc-create" data-act="cal-create" data-tip="${tt('新建', 'Create')}" data-keys="C">${icon('plus', 14)}<span>${tt('创建', 'Create')}</span></button>
-    <div class="pc-mini"></div>
-    <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
-      ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
-        .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
-    <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
+    return `<div class="pc-main">
+  <div class="pc-left">
+    <div class="pc-left-scroll">
+      <button type="button" class="pc-create" data-act="cal-create" data-tip="${tt('新建', 'Create')}" data-keys="C">${icon('plus', 14)}<span>${tt('创建', 'Create')}</span></button>
+      <div class="pc-mini"></div>
+      <fieldset class="pc-cals"><legend>${tt('筛选', 'Filters')}</legend>
+        ${[['owner', tt('计划任务', 'Scheduled')], ['own', tt('自主运行', 'Autonomous')], ['learn', tt('学习', 'Learning')], ['sleep', tt('暂停 / 休眠', 'Paused / Asleep')]]
+          .map(([k, n]) => `<label class="${k}"><input type="checkbox" data-cal="${k}"${SHOW[k] ? ' checked' : ''}><i></i><span>${n}</span></label>`).join('')}</fieldset>
+      <div class="pc-budget"><b>${tt('今日自主预算', "Today's budget")}</b><div class="ubar"><i></i></div><small></small></div>
+    </div>
     <div class="pc-agent-slot"></div>
   </div>
   ${sashHtml('side')}
   <div class="pc-content">
     <div class="pc-head">
-      <button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
+      ${ic('sidebar', tt('切换左栏', 'Toggle sidebar'), { act: 'side-toggle', keys: keysOf('sidebar') })}<button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
       <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">
 
       <span class="pc-views seg" role="radiogroup" aria-label="${tt('视图', 'View')}">${VIEWS.map(([k, z, e, key]) => `<button type="button" role="radio" aria-checked="${k === view}" data-act="cal-view" data-arg="${k}" data-tip="${tt(z + '视图', e + ' view')}" data-keys="${key.toUpperCase()}">${tt(z, e)}</button>`).join('')}</span>
@@ -182,12 +237,6 @@ export function frameHtml() {
 }
 
 function wireFrame(host) {
-    // Reuse the shared header control inside the calendar toolbar.
-    const toggle = host.querySelector('.cu-head [data-act="side-toggle"]')
-    toggle.classList.remove('show-side')
-    toggle.dataset.tip = tt('切换左栏', 'Toggle sidebar')
-    toggle.setAttribute('aria-label', toggle.dataset.tip)
-    host.querySelector('.pc-head').prepend(toggle)
     $$('[data-cal]', host).forEach((box) => { box.onchange = () => { SHOW[box.dataset.cal] = box.checked; draw() } })
     selectSource(calendarFor === app.identity.id ? source : app.identity.id)
     calendarFor = app.identity.id
@@ -211,17 +260,16 @@ function wireFrame(host) {
         if (app.view === 'calendar' && col && !pop && !dragging && laneCapacity(col.clientWidth, view) !== gridCapacity) draw()
     })
     resizing.observe(body)
-    clearInterval(clock); clock = setInterval(() => { if (app.view === 'calendar') nowLine(); else clearInterval(clock) }, 30000)
-    clearInterval(reloading); reloading = setInterval(() => { if (app.view !== 'calendar') return clearInterval(reloading); if (!pop && !dragging && !dialogOpen() && !document.hidden) load(true) }, 30000)
+    armTimers()
 }
 
 export async function load(quiet = false) {
     updatePicker()
     const version = ++loadVersion
-    const identity = app.identity.id
+    const targetSource = source
     const asked = `${view}/${anchor.getTime()}`
     const got = await readRange(stretch())
-    if (version !== loadVersion || identity !== app.identity.id || asked !== `${view}/${anchor.getTime()}` || app.view !== 'calendar') return
+    if (version !== loadVersion || targetSource !== source || asked !== `${view}/${anchor.getTime()}` || app.view !== 'calendar') return
     if (got?.error) { broken = got; draw(); return }
     if (!got) { if (!loaded || !quiet) { broken = failed.get('/api/agent/calendar'); draw() } return }
     broken = null; loaded = true
@@ -236,9 +284,9 @@ export const refresh = () => load()
 // the entry. `back`: how to take it back (said with "Undo", and done by z).
 async function change(body, saidText, back) {
     if (readOnly()) return null
-    const identity = app.identity.id
+    const identity = source
     const r = await post('/api/agent/calendar', { identity, ...body, ...stretch() })
-    if (app.identity.id !== identity || readOnly()) return null
+    if (source !== identity || readOnly()) return null
     if (!r.ok) { said(r, tt('修改失败', 'Failed to update')); draw(); return null }
     entries = r.data.entries || entries
     found = null
@@ -295,9 +343,9 @@ function draw() {
 }
 
 function schedulesView(body) {
-    const planned = entries.filter(scheduled).sort((a, b) => a.start - b.start)
+    const planned = visible().filter(scheduled).sort((a, b) => a.start - b.start)
     if (!planned.length) {
-        body.innerHTML = `<div class="pc-sched"><div class="st st-empty"><b>${tt('暂无定时任务', 'No scheduled automations')}</b>${readOnly() ? '' : `<button type="button" class="b" data-act="cal-create">${icon('plus', 14)}${tt('新建任务', 'Create schedule')}</button>`}</div></div>`
+        body.innerHTML = `<div class="pc-sched"><div class="st st-empty"><b>${tt('暂无日程', 'No upcoming events')}</b>${readOnly() ? '' : `<button type="button" class="b" data-act="cal-create">${icon('plus', 14)}${tt('新建日程', 'New event')}</button>`}</div></div>`
         return
     }
     const seen = new Set(), uniq = []
@@ -333,7 +381,7 @@ const groupTime = ({ start, end }) => {
     return a === b ? a : `${a}–${b}`
 }
 const statusText = (status) => status === 'waiting' ? tt('待处理', 'Pending') : outcome(status)
-const mark = (e) => { const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome; return oc && oc !== 'waiting' ? `<span class="oc ${esc(oc)}" title="${esc(outcome(oc))}"></span>` : '' }
+const mark = (e) => { const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome; return oc && oc !== 'waiting' ? `<span class="oc ${esc(oc)}" data-tip="${esc(outcome(oc))}"></span>` : '' }
 const label = (e) => `${e.title}, ${span(e)}, ${who(e)}${e.refused ? ', ' + tt('被安全层拒绝', 'refused by the safety layer') : missed(e) ? ', ' + outcome('missed') : e.outcome ? ', ' + statusText(e.outcome) : ''}`
 const nodeOf = (e) => $(`.pc-body .pc-ev[data-id="${CSS.escape(String(e.id))}"][data-start="${e.start}"]`)
 const attrs = (e) => `data-id="${esc(e.id)}" data-start="${e.start}" aria-label="${esc(label(e))}"`
@@ -382,7 +430,7 @@ function grid(body) {
             const h = Math.max(14, Math.min(dayBottom - y0, y1 - y0))
             const text = sleepLabel(e)
             const tip = `${text} · ${hm(date(Math.max(e.start, start)))}–${e.live ? tt('现在', 'now') : hm(date(Math.min(e.end, end)))}`
-            return `<div class="pc-sleep${e.live ? ' live' : ''}" style="top:${y0}px;height:${h}px" title="${esc(tip)}">${h >= 18 ? `<span>${esc(text)}</span>` : ''}</div>`
+            return `<div class="pc-sleep${e.live ? ' live' : ''}" style="top:${y0}px;height:${h}px" data-tip="${esc(tip)}">${h >= 18 ? `<span>${esc(text)}</span>` : ''}</div>`
         }).join('')
         const items = here.filter((e) => cls(e) !== 'sleep').map((e) => {
             const y = px(Math.max(e.start, start))
@@ -415,7 +463,7 @@ function timedEntry({ entry: e, group, category, top, bottom, leftPct, widthPct,
         const parts = [urgent ? tt(`${urgent} 需关注`, `${urgent} flagged`) : '', running ? tt(`${running} 进行中`, `${running} running`) : '', plans && cat !== 'owner' ? tt(`${plans} 计划`, `${plans} planned`) : ''].filter(Boolean).join(tt('，', ', '))
         const summary = [catLabel, groupTime(g), entryCount(group.length), parts || badge].filter(Boolean).join(' · ')
         const title = group.find((x) => priority(x) === (urgent ? 0 : 1))?.title
-        return `<button type="button" class="pc-ev pc-group ${esc(cat)}${urgent ? ' flagged' : plans ? ' planned' : ''}" data-group="${index}" style="${style}" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(summary)}" title="${esc(summary)}">`
+        return `<button type="button" class="pc-ev pc-group ${esc(cat)}${urgent ? ' flagged' : plans ? ' planned' : ''}" data-group="${index}" style="${style}" aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(summary)}" data-tip="${esc(summary)}">`
             + `<span><strong>${esc(catLabel)}</strong><i class="cnt">${group.length}</i>${badge ? `<em>${esc(badge)}</em>` : ''}</span>`
             + `${height >= 34 ? `<small>${esc(title || groupTime(g))}</small>` : ''}</button>`
     }
@@ -487,7 +535,9 @@ function closePop(refocus = false) {
     if (!pop) return false
     const back = pop._back
     if (back?.matches('.pc-group')) { back.setAttribute('aria-expanded', 'false'); back.classList.remove('sel'); chosen = null }
-    pop.remove(); pop = null
+    const closing = pop
+    pop = null
+    dismissWithExit(closing, () => closing.remove(), 100)
     $$('.pc .ghost').forEach((g) => g.remove())
     if (refocus && back && document.contains(back)) back.focus()
     return true
@@ -561,11 +611,22 @@ function card(e, target, container = null) {
         + (oc ? `<dt>${tt('结果', 'Outcome')}</dt><dd><span class="oc ${esc(oc)}">${esc(statusText(oc))}</span>${e.refused ? ' ' + esc(tt('安全层拒绝了其中一步', 'the safety layer refused a step')) : ''}${oc === 'missed' ? ' ' + esc(tt('已过期，未执行', 'Expired (not run)')) : ''}</dd>` : e.planned && date(e.start) > new Date() ? `<dt>${tt('结果', 'Outcome')}</dt><dd>${tt('尚未到期', 'Not due yet')}</dd>` : '')
         + (e.place ? `<dt>${tt('在哪里', 'Where')}</dt><dd>${esc(e.place)}</dd>` : '')
         + (e.note ? `<dt>${tt('备注', 'Note')}</dt><dd>${esc(e.note)}</dd>` : '') + `</dl>`
-        + (e.chat && !readOnly() ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : '')
+        + (e.chat && (!readOnly() || e.source) ? `<div class="pa"><button type="button" class="b" data-chat>${tt('打开对应对话', 'Open conversation')}</button></div>` : '')
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', e.title)
     box._back = target
     if (container) positionPop(box, target.getBoundingClientRect()); else place(box, target.getBoundingClientRect())
-    const open = box.querySelector('[data-chat]'); if (open) open.onclick = () => { closePop(); app.openChat(e.chat) }
+    const open = box.querySelector('[data-chat]')
+    if (open) open.onclick = () => {
+        closePop()
+        const targetIdentity = e.source || source || app.identity.id
+        if (targetIdentity && targetIdentity !== app.identity.id) {
+            if (typeof app.shell?.openWork === 'function') return app.shell.openWork(targetIdentity, e.chat)
+            if (typeof app.switchIdentity === 'function') {
+                return Promise.resolve(app.switchIdentity(targetIdentity)).then(() => app.openChat?.(e.chat))
+            }
+        }
+        app.openChat?.(e.chat)
+    }
     const edit = box.querySelector('[data-edit]'); if (edit) edit.onclick = () => { closePop(); form({ ...e, edit: e }) }
     const del = box.querySelector('[data-delete]'); if (del) del.onclick = () => { closePop(); chosen = null; remove(e) }
     box.querySelector('[data-close]').onclick = () => closePop(true)
@@ -630,7 +691,7 @@ function showGroup(target, selected = null) {
 // The whole form ("More options", Edit, and Create from the keyboard).
 function form({ title: name = '', start, end, kind = 'task', repeat = null, note = '', has_end = true, edit = null }) {
     if (readOnly()) return
-    const identity = app.identity.id
+    const identity = source
     const a = date(start), b = date(end)
     const allDay = end - start >= DAY && a.getHours() === 0 && a.getMinutes() === 0
     const kindOpts = KINDS.map(([k, z, e]) => ({ value: k, label: tt(z, e) }))
@@ -674,9 +735,9 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
             for (const k of Object.keys(fields)) if (fields[k] === was[k]) delete fields[k]
             if (!Object.keys(fields).length) return closeDialog()
         }
-        if (readOnly() || identity !== app.identity.id) return
+        if (readOnly() || identity !== source) return
         const r = await post('/api/agent/calendar', { identity, action: edit ? 'update' : 'add', ...(edit ? { id: edit.id } : {}), ...fields, ...stretch() })
-        if (readOnly() || identity !== app.identity.id) return
+        if (readOnly() || identity !== source) return
         if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
         closeDialog()
         entries = r.data.entries || entries; found = null
@@ -708,6 +769,15 @@ function wirePointer(body) {
         col.append(g)
         return g
     }
+    body.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest('.pc-pop, .pc-group')) return
+        const node = ev.target.closest('.pc-ev:not(.ghost)')
+        if (!node) return
+        const e = entry(node)
+        if (!e || !mine(e)) return
+        closePop()
+        form({ ...e, edit: e })
+    })
     body.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0 || ev.target.closest('.pc-pop, .pc-group')) return
         const node = ev.target.closest('.pc-ev:not(.ghost)')
@@ -800,9 +870,17 @@ function wirePointer(body) {
 }
 
 async function budget() {
-    const u = (await get('/api/agent/usage', { identity: app.identity.id })) || {}
     const box = $('.pc-budget')
     if (!box) return
+    if (readOnly()) {
+        ++budgetVersion
+        box.hidden = true
+        return
+    }
+    const target = source
+    const version = ++budgetVersion
+    const u = (await get('/api/agent/usage', { identity: target })) || {}
+    if (version !== budgetVersion || source !== target) return
     const d = u.today || {}
     if (u.budget_available === false || d.budget_available === false) {
         box.hidden = true
@@ -919,7 +997,7 @@ export function actions(given, { blocked }) {
     }, true)
     // the calendar's own keys, while it is in view and nothing else has the keyboard
     document.addEventListener('keydown', (ev) => {
-        if (!app || app.view !== 'calendar' || app.section || ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing || ev.keyCode === 229 || blocked()) return
+        if (!app || app.view !== 'calendar' || app.section || ev.ctrlKey || ev.metaKey || ev.altKey || isImeComposing(ev) || blocked()) return
         const t = ev.target
         if (t && t.closest && t.closest('input:not([type="checkbox"]), textarea, select, [contenteditable]')) return // typing is typing
         const key = meant(ev, 'calendar')

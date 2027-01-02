@@ -1,5 +1,5 @@
 """Lossless compatibility adapter for legacy `agents/<partner_id>/sessions/chats.db`
-and `<data>/commons/rooms/` historical data.
+and `<home>/commons/` (and legacy `<data>/commons/rooms/`) data.
 
 Guarantees:
 - Never mutates or degrades existing `sessions/chats.db` tables or schemas.
@@ -8,6 +8,9 @@ Guarantees:
 - Maps `chat == "main"` onto the canonical unordered DM pair key `dm:<lo>:<hi>`
   between `(bootstrap_admin_id, partner_id)` so legacy DMs and newly initiated
   `POST /api/talk/dm` threads never duplicate.
+- Continuously syncs Commons rooms from both `CommonsSpace`'s flat
+  `rooms/<slug>.jsonl` + `rooms.json` format and legacy directory-layout
+  `rooms/<slug>/{room.json,messages.jsonl}` into `th_commons_<slug>` threads.
 """
 
 from __future__ import annotations
@@ -94,20 +97,78 @@ def _read_legacy_chat_meta(agent_dir: Path, chat_id: str) -> dict[str, Any]:
 
 
 class LegacyChatsDbAdapter:
-    """Discovers and projects existing `agents/*/sessions/chats.db` and `<data>/commons/`."""
+    """Discovers and projects existing `agents/*/sessions/chats.db` and Commons rooms."""
 
-    def __init__(self, root: Path, db: PlatformDB, *, bootstrap_admin_id: str) -> None:
+    def __init__(
+        self,
+        root: Path,
+        db: PlatformDB,
+        *,
+        bootstrap_admin_id: str,
+        agents_root: Path | None = None,
+    ) -> None:
         self.root = Path(root)
+        self._agents_root = Path(agents_root).resolve() if agents_root is not None else (self.root / "agents").resolve()
         self.db = db
         self.bootstrap_admin_id = str(bootstrap_admin_id)
-        self._commons_imported = False
+        self._commons_sync_sig: dict[str, Any] = {}
+
+    def commons_roots(self) -> list[Path]:
+        """Return candidate Commons roots in priority order (`agents_root.parent / 'commons'` first,
+        then `root / 'commons'` if distinct for backward-compatible tests)."""
+        primary = (self._agents_root.parent / "commons").resolve()
+        fallback = (self.root / "commons").resolve()
+        if fallback != primary:
+            return [primary, fallback]
+        return [primary]
+
+    def commons_root(self) -> Path:
+        """Return the primary Commons root directory (`agents_root.parent / 'commons'`),
+        falling back to `root / 'commons'` only when primary does not exist and fallback does."""
+        roots = self.commons_roots()
+        primary = roots[0]
+        if (
+            (primary / "rooms").is_dir()
+            or (primary / "files").is_dir()
+            or (primary / "rooms.json").is_file()
+        ):
+            return primary
+        if len(roots) > 1:
+            fb = roots[1]
+            if (fb / "rooms").is_dir() or (fb / "files").is_dir() or (fb / "rooms.json").is_file():
+                return fb
+        return primary
+
+    def commons_files_dir(self) -> Path:
+        """Return the Commons shared files directory (`<commons_root>/files`)."""
+        for root in self.commons_roots():
+            candidate = root / "files"
+            if candidate.is_dir():
+                return candidate
+        return self.commons_root() / "files"
+
+    def _active_agent_ids(self) -> list[str]:
+        agents_dir = self._agents_root
+        if not agents_dir.is_dir():
+            return []
+        active: list[str] = []
+        try:
+            for entry in sorted(agents_dir.iterdir()):
+                if not entry.is_dir() or entry.name.startswith("."):
+                    continue
+                if (entry / "retired.json").exists():
+                    continue
+                active.append(entry.name)
+        except OSError:
+            pass
+        return active
 
     def chats_db_path(self, partner_id: str) -> Path:
-        return self.root / "agents" / str(partner_id) / "sessions" / "chats.db"
+        return self._agents_root / str(partner_id) / "sessions" / "chats.db"
 
     def sync_legacy_threads(self) -> None:
-        """Scan `<root>/agents/*/sessions/chats.db` and register stable rows in `talk_threads`."""
-        agents_dir = self.root / "agents"
+        """Scan `<agents_root>/*/sessions/chats.db` and Commons rooms, syncing into `talk_*`."""
+        agents_dir = self._agents_root
         if agents_dir.is_dir():
             for entry in sorted(agents_dir.iterdir()):
                 if not entry.is_dir() or entry.name.startswith("."):
@@ -117,9 +178,7 @@ class LegacyChatsDbAdapter:
                 if not db_path.is_file():
                     continue
                 self._sync_partner_db(partner_id, entry, db_path)
-        if not self._commons_imported:
-            self._import_commons_once()
-            self._commons_imported = True
+        self._sync_commons_rooms()
 
     def _sync_partner_db(self, partner_id: str, agent_dir: Path, db_path: Path) -> None:
         conn = _open_readonly_sqlite(db_path)
@@ -134,7 +193,7 @@ class LegacyChatsDbAdapter:
                 return
             chat_rows = conn.execute(
                 "SELECT chat, MIN(COALESCE(time, 0)) AS first_ts, MAX(COALESCE(time, 0)) AS last_ts "
-                "FROM records GROUP BY chat"
+                "FROM records WHERE event IN ('user', 'reply') GROUP BY chat"
             ).fetchall()
         except sqlite3.Error:
             return
@@ -144,10 +203,16 @@ class LegacyChatsDbAdapter:
         now = self.db.now()
         for crow in chat_rows:
             chat_id = str(crow["chat"] or "").strip()
-            if not chat_id or chat_id in LEGACY_INTERNAL_CHATS:
+            if (
+                not chat_id
+                or chat_id in LEGACY_INTERNAL_CHATS
+                or chat_id.startswith("talk_")
+                or chat_id == "place-commons"
+                or chat_id.startswith("place-commons-")
+            ):
                 continue
             meta = _read_legacy_chat_meta(agent_dir, chat_id)
-            if meta.get("kind") == "maintenance":
+            if meta.get("kind") in ("maintenance", "talk") or meta.get("place") == "commons":
                 continue
             first_ts = float(crow["first_ts"] or 0.0) or now
             last_ts = float(crow["last_ts"] or 0.0) or first_ts
@@ -169,17 +234,29 @@ class LegacyChatsDbAdapter:
                         (pair_key,),
                     ).fetchone()
                     if existing is not None:
+                        tid = str(existing["thread_id"])
+                        msg_max_row = pconn.execute(
+                            "SELECT MAX(created_at) AS ts FROM talk_messages WHERE thread_id = ?",
+                            (tid,),
+                        ).fetchone()
+                        effective_ts = max(last_ts, float((msg_max_row["ts"] if msg_max_row else 0.0) or 0.0))
                         pconn.execute(
                             "UPDATE talk_threads SET legacy_partner_id = ?, legacy_chat_id = ?, "
-                            "updated_ts = MAX(updated_ts, ?) WHERE thread_id = ?",
-                            (partner_id, chat_id, last_ts, str(existing["thread_id"])),
+                            "updated_ts = ? WHERE thread_id = ?",
+                            (partner_id, chat_id, effective_ts, tid),
                         )
                         continue
                 if existing is not None:
-                    if last_ts > float(existing["updated_ts"] or 0.0):
+                    tid = str(existing["thread_id"])
+                    msg_max_row = pconn.execute(
+                        "SELECT MAX(created_at) AS ts FROM talk_messages WHERE thread_id = ?",
+                        (tid,),
+                    ).fetchone()
+                    effective_ts = max(last_ts, float((msg_max_row["ts"] if msg_max_row else 0.0) or 0.0))
+                    if abs(effective_ts - float(existing["updated_ts"] or 0.0)) > 1e-6:
                         pconn.execute(
                             "UPDATE talk_threads SET updated_ts = ? WHERE thread_id = ?",
-                            (last_ts, str(existing["thread_id"])),
+                            (effective_ts, tid),
                         )
                     continue
 
@@ -259,7 +336,17 @@ class LegacyChatsDbAdapter:
                         reaction_states[key] = (rev, active)
                 continue
 
-            if event == "event":
+            if event == "reply":
+                # Proactive DM replies mirrored into `talk_messages` carry `talk_msg_id`
+                # or `mirrored_to_talk` so they are never duplicated at negative msg_seq.
+                if data.get("talk_msg_id") or data.get("mirrored_to_talk"):
+                    continue
+                text = str(data.get("text") or "")
+                if not text:
+                    continue
+                sender_id = partner_id
+                kind = "text"
+            elif event == "event":
                 # Only project external messages with text; ignore internal system noise.
                 payload_sub = data.get("data") if isinstance(data.get("data"), dict) else {}
                 text = str(payload_sub.get("text") or data.get("text") or "").strip()
@@ -273,12 +360,6 @@ class LegacyChatsDbAdapter:
                 if not text and not attachments:
                     continue
                 sender_id = self.bootstrap_admin_id
-                kind = "text"
-            elif event == "reply":
-                text = str(data.get("text") or "")
-                if not text:
-                    continue
-                sender_id = partner_id
                 kind = "text"
             else:
                 text = str(data.get("text") or "").strip()
@@ -324,43 +405,142 @@ class LegacyChatsDbAdapter:
 
         return messages
 
-    def _import_commons_once(self) -> None:
-        """One-time lossless import of `<data>/commons/rooms/` historical group rooms."""
-        if self.db.meta_get("migrated_commons") == "1":
-            return
-        commons_dir = self.root / "commons"
+    @staticmethod
+    def _file_sig(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+            return (int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            return None
+
+    def _normalize_commons_actor(self, raw_id: Any) -> str:
+        sid = str(raw_id or "").strip()
+        if not sid or sid == "local":
+            return self.bootstrap_admin_id
+        return sid
+
+    def _commons_dir_signature(self, commons_dir: Path, active_agents: tuple[str, ...]) -> tuple[Any, ...]:
+        rooms_json_sig = self._file_sig(commons_dir / "rooms.json")
+        entries: list[tuple[str, Any]] = []
         rooms_dir = commons_dir / "rooms"
-        if not rooms_dir.is_dir():
-            self.db.meta_set("migrated_commons", "1")
+        if rooms_dir.is_dir():
+            try:
+                for item in sorted(rooms_dir.iterdir()):
+                    if item.name.startswith("."):
+                        continue
+                    if item.is_file() and item.suffix == ".jsonl":
+                        entries.append(("flat:" + item.name, self._file_sig(item)))
+                    elif item.is_dir():
+                        entries.append((
+                            "dir:" + item.name,
+                            self._file_sig(item / "room.json"),
+                            self._file_sig(item / "messages.jsonl"),
+                        ))
+            except OSError:
+                pass
+        return (rooms_json_sig, tuple(entries), active_agents)
+
+    def _sync_commons_rooms(self, *, force: bool = False) -> None:
+        """Continuously sync Commons rooms (flat `rooms/<slug>.jsonl` + `rooms.json` and
+        legacy directory-layout `rooms/<slug>/{room.json,messages.jsonl}`) into `th_commons_<slug>`."""
+        active_agents = tuple(self._active_agent_ids())
+        for commons_dir in self.commons_roots():
+            rooms_json = commons_dir / "rooms.json"
+            rooms_dir = commons_dir / "rooms"
+            if not rooms_json.is_file() and not rooms_dir.is_dir():
+                continue
+            key = str(commons_dir)
+            sig = self._commons_dir_signature(commons_dir, active_agents)
+            if not force and self._commons_sync_sig.get(key) == sig:
+                continue
+            self._sync_commons_dir(commons_dir, active_agents)
+            self._commons_sync_sig[key] = sig
+
+    def _sync_commons_dir(self, commons_dir: Path, active_agents: tuple[str, ...]) -> None:
+        now = self.db.now()
+        rooms_meta: dict[str, dict[str, Any]] = {}
+        rooms_json = commons_dir / "rooms.json"
+        if rooms_json.is_file():
+            try:
+                loaded = json.loads(rooms_json.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    for k, v in loaded.items():
+                        if isinstance(v, dict):
+                            slug = str(v.get("id") or k).strip()
+                            if slug:
+                                rooms_meta[slug] = dict(v)
+            except (OSError, ValueError):
+                pass
+
+        rooms_dir = commons_dir / "rooms"
+        flat_files: dict[str, Path] = {}
+        dir_folders: dict[str, Path] = {}
+        if rooms_dir.is_dir():
+            try:
+                for entry in sorted(rooms_dir.iterdir()):
+                    if entry.name.startswith("."):
+                        continue
+                    if entry.is_file() and entry.suffix == ".jsonl":
+                        flat_files[entry.stem] = entry
+                    elif entry.is_dir():
+                        dir_folders[entry.name] = entry
+            except OSError:
+                pass
+
+        all_slugs = sorted(set(rooms_meta.keys()) | set(flat_files.keys()) | set(dir_folders.keys()))
+        if not all_slugs:
             return
 
-        now = self.db.now()
         with self.db.transaction() as conn:
-            for room_folder in sorted(rooms_dir.iterdir()):
-                if not room_folder.is_dir() or room_folder.name.startswith("."):
-                    continue
-                slug = room_folder.name
-                meta_file = room_folder / "room.json"
-                meta: dict[str, Any] = {}
-                if meta_file.is_file():
-                    try:
-                        loaded = json.loads(meta_file.read_text(encoding="utf-8"))
-                        if isinstance(loaded, dict):
-                            meta = loaded
-                    except (OSError, ValueError):
-                        meta = {}
-                thread_id = f"th_commons_{slug}"
-                title = str(meta.get("title") or slug)
-                creator_id = str(meta.get("created_by") or self.bootstrap_admin_id)
-                created_at = float(meta.get("created_at") or now)
-                members = set(meta.get("members") or ())
-                members.add(creator_id)
-                members.add(self.bootstrap_admin_id)
+            for slug in all_slugs:
+                meta: dict[str, Any] = dict(rooms_meta.get(slug) or {})
+                is_dir_layout = False
+                folder = dir_folders.get(slug)
+                if folder is not None and not flat_files.get(slug):
+                    is_dir_layout = True
+                    meta_file = folder / "room.json"
+                    if meta_file.is_file():
+                        try:
+                            loaded_dir_meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                            if isinstance(loaded_dir_meta, dict):
+                                meta = {**loaded_dir_meta, **meta}
+                        except (OSError, ValueError):
+                            pass
 
-                msgs_file = room_folder / "messages.jsonl"
+                thread_id = f"th_commons_{slug}"
+                title = str(meta.get("title") or slug).strip() or slug
+                raw_creator = meta.get("creator") or meta.get("created_by") or self.bootstrap_admin_id
+                creator_id = self._normalize_commons_actor(raw_creator)
+                created_at = float(meta.get("created") or meta.get("created_at") or now)
+
+                membership_mode = str(meta.get("membership_mode") or "open_default").strip().lower()
+                is_explicit = (not is_dir_layout) and membership_mode == "explicit"
+                members: set[str] = set()
+                if is_explicit:
+                    raw_members = meta.get("members") or ()
+                    for m in raw_members:
+                        norm_m = self._normalize_commons_actor(m)
+                        if norm_m:
+                            members.add(norm_m)
+                    if creator_id:
+                        members.add(creator_id)
+                else:
+                    for m in (meta.get("members") or ()):
+                        norm_m = self._normalize_commons_actor(m)
+                        if norm_m:
+                            members.add(norm_m)
+                    members.add(creator_id)
+                    members.add(self.bootstrap_admin_id)
+                    members.update(active_agents)
+
+                msgs_file = flat_files.get(slug) or (folder / "messages.jsonl" if folder is not None else None)
                 parsed_msgs: list[dict[str, Any]] = []
+                reaction_states: dict[tuple[str, str, str], tuple[int, bool, float]] = {}
+                commons_id_to_talk_id: dict[str, str] = {}
                 last_ts = created_at
-                if msgs_file.is_file():
+                msg_idx = 0
+
+                if msgs_file is not None and msgs_file.is_file():
                     try:
                         for line in msgs_file.read_text(encoding="utf-8", errors="replace").splitlines():
                             line = line.strip()
@@ -372,12 +552,77 @@ class LegacyChatsDbAdapter:
                                 continue
                             if not isinstance(row, dict):
                                 continue
-                            sender = str(row.get("sender") or row.get("sender_id") or "").strip()
-                            if sender:
+                            rec_type = str(row.get("record") or "message").strip().lower()
+                            if rec_type in ("reaction", "reaction_removed"):
+                                target_raw_id = str(row.get("message_id") or "").strip()
+                                emoji = str(row.get("reaction") or "").strip()
+                                r_sender = self._normalize_commons_actor(
+                                    row.get("sender") or row.get("sender_id"),
+                                )
+                                r_active = (rec_type != "reaction_removed") and (row.get("active") is not False)
+                                r_rev = int(row.get("reaction_rev") or 0)
+                                r_ts = float(row.get("time") or row.get("ts") or now)
+                                if target_raw_id and emoji and r_sender:
+                                    rkey = (target_raw_id, emoji, r_sender)
+                                    prev = reaction_states.get(rkey)
+                                    if prev is None or r_rev >= prev[0]:
+                                        reaction_states[rkey] = (r_rev, r_active, r_ts)
+                                continue
+                            if rec_type != "message":
+                                continue
+
+                            raw_id = str(row.get("id") or "").strip()
+                            talk_msg_id = str(row.get("talk_msg_id") or "").strip()
+                            if not talk_msg_id:
+                                idem = str(row.get("idempotency_key") or "").strip()
+                                if idem.startswith("talk:") and len(idem) > 5:
+                                    talk_msg_id = idem[5:].strip()
+                            if talk_msg_id:
+                                mid = talk_msg_id
+                            elif raw_id:
+                                mid = f"m_commons_{slug}_{raw_id}"
+                            else:
+                                mid = f"m_commons_{slug}_{msg_idx}"
+                            msg_idx += 1
+                            if raw_id:
+                                commons_id_to_talk_id[raw_id] = mid
+
+                            sender = self._normalize_commons_actor(
+                                row.get("sender") or row.get("sender_id"),
+                            )
+                            if sender and (not is_explicit or sender in members):
                                 members.add(sender)
-                            ts = float(row.get("time") or row.get("ts") or now)
+                            ts = float(row.get("time") or row.get("ts") or created_at)
                             last_ts = max(last_ts, ts)
-                            parsed_msgs.append(row)
+
+                            raw_mentions = row.get("mentions") if isinstance(row.get("mentions"), list) else []
+                            norm_mentions = [str(m).strip() for m in raw_mentions if str(m).strip()]
+                            raw_reply_to = str(row.get("reply_to") or row.get("reply_to_id") or "").strip() or None
+                            reply_to_id = (
+                                commons_id_to_talk_id.get(raw_reply_to, f"m_commons_{slug}_{raw_reply_to}")
+                                if raw_reply_to
+                                else None
+                            )
+                            parsed_msgs.append({
+                                "msg_id": mid,
+                                "raw_id": raw_id,
+                                "sender_id": sender,
+                                "text": str(row.get("text") or ""),
+                                "mentions": norm_mentions,
+                                "reply_to_id": reply_to_id,
+                                "created_at": ts,
+                            })
+                            # Compacted logs may store inline reactions on the message row.
+                            for inline_r in row.get("reactions") or ():
+                                if not isinstance(inline_r, dict):
+                                    continue
+                                emoji = str(inline_r.get("reaction") or "").strip()
+                                r_sender = self._normalize_commons_actor(inline_r.get("sender"))
+                                r_ts = float(inline_r.get("time") or ts)
+                                if raw_id and emoji and r_sender:
+                                    rkey = (raw_id, emoji, r_sender)
+                                    if rkey not in reaction_states:
+                                        reaction_states[rkey] = (0, True, r_ts)
                     except OSError:
                         pass
 
@@ -387,6 +632,19 @@ class LegacyChatsDbAdapter:
                     "VALUES (?, 'group', NULL, ?, ?, ?, ?)",
                     (thread_id, title, creator_id, last_ts, created_at),
                 )
+                existing_thread = conn.execute(
+                    "SELECT title, updated_ts FROM talk_threads WHERE thread_id = ?",
+                    (thread_id,),
+                ).fetchone()
+                if existing_thread is not None:
+                    cur_updated = float(existing_thread["updated_ts"] or 0.0)
+                    new_updated = max(cur_updated, last_ts)
+                    if new_updated > cur_updated + 1e-6:
+                        conn.execute(
+                            "UPDATE talk_threads SET updated_ts = ? WHERE thread_id = ?",
+                            (new_updated, thread_id),
+                        )
+
                 for member_id in sorted(m for m in members if m):
                     role = "admin" if member_id == creator_id else "member"
                     conn.execute(
@@ -394,15 +652,67 @@ class LegacyChatsDbAdapter:
                         "(thread_id, participant_id, role, joined_at) VALUES (?, ?, ?, ?)",
                         (thread_id, member_id, role, created_at),
                     )
-                for idx, m in enumerate(parsed_msgs):
-                    mid = str(m.get("id") or f"m_commons_{slug}_{idx}")
-                    sender = str(m.get("sender") or m.get("sender_id") or self.bootstrap_admin_id)
-                    text = str(m.get("text") or "")
-                    ts = float(m.get("time") or m.get("ts") or created_at)
-                    conn.execute(
+
+                inserted_any = False
+                for m in parsed_msgs:
+                    cur = conn.execute(
                         "INSERT OR IGNORE INTO talk_messages "
-                        "(msg_id, thread_id, sender_id, kind, text, created_at) "
-                        "VALUES (?, ?, ?, 'text', ?, ?)",
-                        (mid, thread_id, sender, text, ts),
+                        "(msg_id, thread_id, sender_id, kind, text, reply_to_id, mentions_json, created_at) "
+                        "VALUES (?, ?, ?, 'text', ?, ?, ?, ?)",
+                        (
+                            m["msg_id"],
+                            thread_id,
+                            m["sender_id"],
+                            m["text"],
+                            m["reply_to_id"],
+                            json.dumps(m["mentions"], ensure_ascii=False),
+                            m["created_at"],
+                        ),
                     )
-        self.db.meta_set("migrated_commons", "1")
+                    if cur.rowcount > 0:
+                        inserted_any = True
+                        msg_seq = int(cur.lastrowid)
+                        conn.execute(
+                            "UPDATE talk_members SET last_read_msg_id = ?, last_read_seq = MAX(last_read_seq, ?) "
+                            "WHERE thread_id = ? AND participant_id = ?",
+                            (m["msg_id"], msg_seq, thread_id, m["sender_id"]),
+                        )
+                        for ment in m["mentions"]:
+                            if ment.lower() == "all":
+                                conn.execute(
+                                    "UPDATE talk_members SET mention_me = 1 "
+                                    "WHERE thread_id = ? AND participant_id != ? AND left_at IS NULL",
+                                    (thread_id, m["sender_id"]),
+                                )
+                            elif ment != m["sender_id"]:
+                                conn.execute(
+                                    "UPDATE talk_members SET mention_me = 1 "
+                                    "WHERE thread_id = ? AND participant_id = ? AND left_at IS NULL",
+                                    (thread_id, ment),
+                                )
+
+                if inserted_any:
+                    conn.execute(
+                        "UPDATE talk_members SET hidden = 0 WHERE thread_id = ? AND left_at IS NULL",
+                        (thread_id,),
+                    )
+
+                for (raw_mid, emoji, r_sender), (_rev, r_active, r_ts) in reaction_states.items():
+                    target_mid = commons_id_to_talk_id.get(raw_mid)
+                    if not target_mid:
+                        continue
+                    if r_active:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO talk_reactions (msg_id, emoji, participant_id, created_at) "
+                            "VALUES (?, ?, ?, ?)",
+                            (target_mid, emoji, r_sender, r_ts),
+                        )
+                    else:
+                        conn.execute(
+                            "DELETE FROM talk_reactions WHERE msg_id = ? AND emoji = ? AND participant_id = ?",
+                            (target_mid, emoji, r_sender),
+                        )
+
+    def _import_commons_once(self) -> None:
+        """Backward-compatible entry point delegating to continuous Commons room sync."""
+        self._sync_commons_rooms(force=True)

@@ -246,13 +246,11 @@ test('buildSrcdoc ignores decoy <head>/<html> inside comments, raw-text tags, an
     assert.match(out1, /window\.parent\.postMessage\.bind\(window\.parent\)/)
     assert.match(out1, /Navigator\.prototype,\s*'userActivation'/)
 
-    // Guard against regressions of raw SVG innerHTML XSS in Commons/Showcase and unescaped DOM interpolations
+    // Guard against unescaped DOM interpolations
     const fs = await import('node:fs')
     const path = await import('node:path')
     const { fileURLToPath } = await import('node:url')
     const dir = path.dirname(fileURLToPath(import.meta.url))
-    const commonsSrc = fs.readFileSync(path.join(dir, 'commons.js'), 'utf8')
-    assert.doesNotMatch(commonsSrc, /<div class="cm-sc-img">\$\{(?:file|it)\.content\}<\/div>/)
     const connectorsSrc = fs.readFileSync(path.join(dir, 'pages', 'connectors.js'), 'utf8')
     assert.doesNotMatch(connectorsSrc, /\$\{row\.owner\}/)
     const calendarSrc = fs.readFileSync(path.join(dir, 'calendar.js'), 'utf8')

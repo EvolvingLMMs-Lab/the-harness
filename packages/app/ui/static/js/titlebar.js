@@ -6,6 +6,15 @@
 import { tt } from './i18n.js'
 import { menu } from './ui.js'
 import * as keys from './keys.js'
+import { SHELL_PAGES } from './shell_logic.js'
+
+const PAGE_ICONS = {
+    messages: 'chat',
+    work: 'folder',
+    calendar: 'calendar',
+    customize: 'sliders',
+    moments: 'image',
+}
 
 const getShell = () => window.__TAURI_INTERNALS__ || null
 const call = (command) => {
@@ -49,33 +58,39 @@ export function frameHtml() {
         + `</header>`
 }
 
-function openTitleMenu(app, kind, anchor) {
+export function buildTitleMenuSpec(app, kind) {
+    const goPage = (id) => {
+        if (app?.shell?.go) return app.shell.go(id)
+        return keys.run('page-' + id)
+    }
     if (kind === 'file') {
-        menu(anchor, [
-            { label: tt('新对话', 'New Conversation'), icon: 'plus', keys: keys.keysOf('new-chat'), run: () => app && app.newChat && app.newChat() },
-            { label: tt('打开本地文件夹…', 'Open Folder…'), icon: 'folderPlus', run: () => { const b = document.querySelector('[data-act="project-open-folder"]'); if (b) b.click() } },
-            { label: tt('连接 SSH 项目…', 'Connect SSH Project…'), icon: 'server', run: () => { const b = document.querySelector('[data-act="project-open-ssh"]'); if (b) b.click() } },
+        return [
+            { label: tt('新对话', 'New Conversation'), icon: 'plus', keys: keys.keysOf('new-chat'), run: () => app?.newChat?.() },
+            { label: tt('打开本地文件夹…', 'Open Folder…'), icon: 'folderPlus', run: () => app?.openLocalFolder?.() },
+            { label: tt('连接 SSH 项目…', 'Connect SSH Project…'), icon: 'server', run: () => app?.openSshProject?.() },
             '-',
-            { label: tt('设置', 'Settings'), icon: 'settings', keys: keys.keysOf('settings'), run: () => app && app.openSettings && app.openSettings('general') },
-        ], { align: 'start', label: tt('文件', 'File') })
-        return
+            { label: tt('设置', 'Settings'), icon: 'settings', keys: keys.keysOf('settings'), run: () => app?.openSettings?.('general') },
+        ]
     }
     if (kind === 'view') {
-        menu(anchor, [
+        return [
+            ...SHELL_PAGES.map((p) => ({
+                label: tt(p.zh, p.en),
+                icon: PAGE_ICONS[p.id] || 'folder',
+                keys: keys.keysOf('page-' + p.id),
+                run: () => goPage(p.id),
+            })),
+            '-',
             { label: tt('命令面板', 'Command Palette'), icon: 'command', keys: keys.keysOf('palette'), run: () => keys.run('palette') },
             { label: tt('快捷键', 'Keyboard Shortcuts'), icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: () => keys.run('shortcuts') },
             '-',
             { label: tt('切换左侧栏', 'Toggle Sidebar'), icon: 'sidebar', keys: keys.keysOf('sidebar'), run: () => keys.run('sidebar') },
             { label: tt('切换概览面板', 'Toggle Overview'), icon: 'overview', keys: keys.keysOf('tools'), run: () => keys.run('tools') },
             { label: tt('切换底部终端', 'Toggle Terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), run: () => keys.run('terminal') },
-            '-',
-            { label: tt('日历', 'Calendar'), icon: 'calendar', run: () => { const b = document.querySelector('[data-act="calendar"]'); if (b) b.click() } },
-            { label: tt('自定义中心', 'Customizations'), icon: 'sliders', run: () => app && app.openCustomizations && app.openCustomizations() },
-        ], { align: 'start', label: tt('视图', 'View') })
-        return
+        ]
     }
     if (kind === 'window') {
-        menu(anchor, [
+        return [
             { label: tt('上一个对话', 'Back'), icon: 'arrowLeft', keys: keys.keysOf('nav-back'), run: () => keys.run('nav-back') },
             { label: tt('下一个对话', 'Forward'), icon: 'arrowRight', keys: keys.keysOf('nav-forward'), run: () => keys.run('nav-forward') },
             '-',
@@ -84,8 +99,20 @@ function openTitleMenu(app, kind, anchor) {
             { label: tt('重新加载界面', 'Reload Window'), icon: 'retry', run: () => location.reload() },
             '-',
             { label: tt('关闭到托盘', 'Close to Tray'), run: () => call('close') },
-        ], { align: 'start', label: tt('窗口', 'Window') })
+        ]
     }
+    return []
+}
+
+function openTitleMenu(app, kind, anchor) {
+    const items = buildTitleMenuSpec(app, kind)
+    if (!items.length) return
+    const labels = {
+        file: tt('文件', 'File'),
+        view: tt('视图', 'View'),
+        window: tt('窗口', 'Window'),
+    }
+    menu(anchor, items, { align: 'start', label: labels[kind] || '' })
 }
 
 export function start(app) {

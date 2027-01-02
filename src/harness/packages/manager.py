@@ -243,6 +243,8 @@ class Packages:
             rows.append({"name": name, "version": record.version, "scope": scope, "source": record.source,
                          "path": record.path, "link": record.link, "enabled": record.enabled,
                          "trusted": record.trusted, "summary": package.summary if package else "",
+                         "depends": dict(package.depends) if package else {},
+                         "requires": list(package.depends) if package else [],
                          "provides": {k: list(v) for k, v in (package.provides if package else {}).items()},
                          **({"problem": self.problems[name]} if name in self.problems else {})})
         return rows

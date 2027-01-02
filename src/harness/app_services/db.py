@@ -112,7 +112,6 @@ CREATE TABLE IF NOT EXISTS moments (
     moment_id  TEXT PRIMARY KEY,
     author_id  TEXT NOT NULL,
     text       TEXT NOT NULL DEFAULT '',
-    location   TEXT,
     image_url  TEXT,
     image_kind TEXT,
     media_id   TEXT,
@@ -166,6 +165,7 @@ CREATE TABLE IF NOT EXISTS calendar_events (
     participants_json TEXT NOT NULL DEFAULT '[]',
     notes             TEXT NOT NULL DEFAULT '',
     status            TEXT NOT NULL DEFAULT 'active',
+    metadata_json     TEXT NOT NULL DEFAULT '{}',
     deleted_at        REAL,
     created_at        REAL NOT NULL,
     updated_at        REAL NOT NULL
@@ -264,6 +264,20 @@ CREATE TABLE IF NOT EXISTS app_tasks (
     updated_at         REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_app_tasks_status ON app_tasks(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_app_tasks_status_assignee
+    ON app_tasks(status, assignee_id, updated_at DESC);
+
+-- Pluggable task policy private progress state (isolated from app_tasks)
+CREATE TABLE IF NOT EXISTS app_task_policy_state (
+    policy_id      TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    template_key   TEXT NOT NULL,
+    status         TEXT NOT NULL CHECK(status IN ('issued','completed','dismissed')),
+    task_id        TEXT,
+    metadata_json  TEXT NOT NULL DEFAULT '{}',
+    updated_at     REAL NOT NULL,
+    PRIMARY KEY(policy_id, participant_id, template_key)
+);
 
 -- Partners Directory
 CREATE TABLE IF NOT EXISTS partners (
@@ -290,6 +304,33 @@ CREATE TABLE IF NOT EXISTS app_attachments (
     mime          TEXT NOT NULL,
     size_bytes    INTEGER NOT NULL,
     created_at    REAL NOT NULL
+);
+
+-- Module Workbench Persistence (A2.3)
+CREATE TABLE IF NOT EXISTS module_configs (
+    package_name    TEXT PRIMARY KEY,
+    scope_mode      TEXT NOT NULL DEFAULT 'global' CHECK(scope_mode IN ('global','workspace')),
+    workspace_id    TEXT NOT NULL DEFAULT '',
+    params_json     TEXT NOT NULL DEFAULT '{}',
+    default_enabled INTEGER NOT NULL DEFAULT 1,
+    updated_by      TEXT,
+    updated_at      REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS module_tags (
+    package_name TEXT NOT NULL,
+    tag          TEXT NOT NULL,
+    created_by   TEXT,
+    created_at   REAL NOT NULL,
+    PRIMARY KEY(package_name, tag)
+);
+CREATE INDEX IF NOT EXISTS idx_module_tags_tag ON module_tags(tag);
+
+CREATE TABLE IF NOT EXISTS module_profiles (
+    profile_name TEXT PRIMARY KEY,
+    states_json  TEXT NOT NULL,
+    created_by   TEXT,
+    updated_at   REAL NOT NULL
 );
 """
 
@@ -334,6 +375,9 @@ def open_platform_db(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(PLATFORM_SCHEMA_SQL)
+    cal_cols = {row["name"] for row in conn.execute("PRAGMA table_info(calendar_events)").fetchall()}
+    if "metadata_json" not in cal_cols:
+        conn.execute("ALTER TABLE calendar_events ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
     conn.commit()
     return conn
 

@@ -4,9 +4,10 @@ import { esc, tt, language } from '../i18n.js'
 import { post, failed } from '../api.js'
 import { row, mark, toggle, empty, problem, toast, said, selectTriggerHtml, wireSelect } from '../ui.js'
 import { allowsAccessItem, allowsAccessCapability } from '../bot_access.js'
+import { createPartnerPageStore, isStalePartnerContext } from '../settings_logic.js'
 
 export const identity = true
-let lastSnap = null
+const pageStore = createPartnerPageStore(() => ({ snap: null }))
 
 function localized(obj, fallback = '') {
     if (!obj || typeof obj !== 'object') return String(fallback || '')
@@ -26,15 +27,17 @@ function modeOptionsOf(snap) {
 }
 
 export async function draw(ctx) {
-    const snap = await ctx.get('/api/agent/access', { identity: ctx.id })
+    const partnerId = ctx.id
+    const snap = await ctx.get('/api/agent/access', { identity: partnerId })
     if (!snap) {
-        lastSnap = null
+        pageStore.set(partnerId, { snap: null })
         return problem(failed.get('/api/agent/access'), { title: tt('无法加载访问权限', 'Failed to load access policy'), retry: 'settings' })
     }
-    lastSnap = snap
+    pageStore.set(partnerId, { snap })
     if (ctx.claim) ctx.claim('access.mode')
-    const identRow = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === ctx.id)
+    const identRow = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === partnerId)
     const retired = !!(identRow && identRow.moved)
+    const readOnly = retired || ctx.canWriteIdentity === false
     const pol = snap.access || { mode: 'all', mcp: { allow: [], deny: [] }, skills: { allow: [], deny: [] }, capabilities: {} }
     const mode = pol.mode === 'selected' ? 'selected' : 'all'
     const modeOpts = modeOptionsOf(snap)
@@ -47,15 +50,15 @@ export async function draw(ctx) {
 
     const gSkills = (snap.global_skills || []).filter((s) => s && s.name && !s.locked)
     const globalSkillNames = new Set(gSkills.map((s) => s.name))
-    const skillGranted = gSkills.filter((s) => s.on !== false && allowsAccessItem(pol, 'skills', s.name)).length
+    const skillGranted = gSkills.filter((s) => s.on !== false && !s.problem && allowsAccessItem(pol, 'skills', s.name)).length
     const learned = (snap.learned_skills || []).filter((s) => s && s.name && !s.archived)
 
     const caps = snap.capabilities || {}
     const capSpecs = (snap.catalog && Array.isArray(snap.catalog.capabilities) ? snap.catalog.capabilities : [])
 
     const defaultRow = `<div class="lg">${tt('默认策略', 'Default access')}</div>`
-        + `<div class="sr" data-acc-mode-row><div><b id="sr-acc-mode">${esc(modeTitle)}</b></div>`
-        + `<div class="ctl">${selectTriggerHtml({ cls: 'field', value: mode, label: modeLabel, attrs: `aria-labelledby="sr-acc-mode" data-acc-mode${retired ? ' disabled' : ''}` })}</div></div>`
+        + `<div class="sr${readOnly ? ' is-readonly' : ''}" data-acc-mode-row><div><b id="sr-acc-mode">${esc(modeTitle)}</b></div>`
+        + `<div class="ctl">${selectTriggerHtml({ cls: 'field', value: mode, label: modeLabel, disabled: readOnly, attrs: `aria-labelledby="sr-acc-mode" data-acc-mode${readOnly ? ' aria-disabled="true"' : ''}` })}</div></div>`
 
     const mcpRows = mcps.length
         ? mcps.map((s) => {
@@ -63,25 +66,35 @@ export async function draw(ctx) {
             const allowed = !globalOff && allowsAccessItem(pol, 'mcp', s.name)
             const toolsMeta = s.tools_all != null ? tt(`${s.tools_on ?? s.tools_all} 个工具`, `${s.tools_on ?? s.tools_all} tool${(s.tools_on ?? s.tools_all) === 1 ? '' : 's'}`) : ''
             const sub = [toolsMeta, globalOff ? tt('全局已关闭', 'off globally') : s.state || ''].filter(Boolean).join(' · ')
+            const targetTitle = s.title || s.name
             return row({
-                title: esc(s.title || s.name),
+                title: esc(targetTitle),
                 sub: esc(sub),
                 marks: globalOff ? mark(tt('全局关闭', 'global off'), 'off') : '',
-                actions: toggle(allowed, s.title || s.name, `data-acc-item="mcp" data-name="${esc(s.name)}"${globalOff || retired ? ' disabled' : ''}`),
+                actions: toggle(allowed, targetTitle, `data-acc-item="mcp" data-name="${esc(s.name)}" data-label="${esc(targetTitle)}"${globalOff || readOnly ? ' disabled aria-disabled="true"' : ''}`),
             })
         }).join('')
         : empty(tt('暂无 MCP 服务', 'No MCP servers'), '')
 
     const skillRows = gSkills.length
         ? gSkills.map((s) => {
-            const globalOff = s.on === false || !!s.problem
-            const allowed = !globalOff && allowsAccessItem(pol, 'skills', s.name)
-            const sub = [s.package || (s.origin && s.origin.from) || (s.source === 'built-in' ? tt('内置', 'built-in') : s.path || ''), globalOff ? tt('全局已关闭', 'off globally') : ''].filter(Boolean).join(' · ')
+            const hasProblem = Boolean(s.problem)
+            const globalOff = s.on === false
+            const unavailable = hasProblem || globalOff
+            const allowed = !unavailable && allowsAccessItem(pol, 'skills', s.name)
+            const origin = s.package || (s.origin && s.origin.from) || (s.source === 'built-in' ? tt('内置', 'built-in') : s.path || '')
+            const sub = [
+                origin,
+                hasProblem ? String(s.problem) : '',
+                globalOff ? tt('全局已关闭', 'off globally') : '',
+            ].filter(Boolean).join(' · ')
+            const marks = (hasProblem ? mark(tt('异常', 'problem'), 'failed') : '')
+                + (globalOff ? mark(tt('全局关闭', 'global off'), 'off') : '')
             return row({
                 title: esc(s.name),
                 sub: esc(sub),
-                marks: globalOff ? mark(tt('全局关闭', 'global off'), 'off') : '',
-                actions: toggle(allowed, s.name, `data-acc-item="skills" data-name="${esc(s.name)}"${globalOff || retired ? ' disabled' : ''}`),
+                marks,
+                actions: toggle(allowed, s.name, `data-acc-item="skills" data-name="${esc(s.name)}" data-label="${esc(s.name)}"${unavailable || readOnly ? ' disabled aria-disabled="true"' : ''}`),
             })
         }).join('')
         : empty(tt('暂无全局技能', 'No global skills'), '')
@@ -94,7 +107,7 @@ export async function draw(ctx) {
                 title: esc(s.name),
                 sub: esc(sub),
                 marks: promoted ? mark(tt('已全局共享', 'shared globally'), 'eff') : '',
-                actions: retired
+                actions: readOnly
                     ? ''
                     : `<button type="button" class="lb" data-acc-promote="${esc(s.name)}">${promoted ? tt('更新全局副本', 'Update global') : tt('共享到全局', 'Share to Global')}</button>`,
             })
@@ -111,7 +124,7 @@ export async function draw(ctx) {
             title: esc(title),
             sub: esc(sub),
             marks: globalOff ? mark(tt('全局关闭', 'global off'), 'off') : '',
-            actions: toggle(on, title, `data-acc-cap="${esc(key)}"${globalOff || retired ? ' disabled' : ''}`),
+            actions: toggle(on, title, `data-acc-cap="${esc(key)}" data-label="${esc(title)}"${globalOff || readOnly ? ' disabled aria-disabled="true"' : ''}`),
         })
     }).join('')
 
@@ -121,7 +134,7 @@ export async function draw(ctx) {
         + mcpRows
         + `<div class="lg"><span>${tt('全局技能', 'Global skills')} (${skillGranted}/${gSkills.length})</span></div>`
         + skillRows
-        + `<div class="lg"><span>${esc(tt(`${ctx.name || ctx.id} 习得技能`, `Learned by ${ctx.name || ctx.id}`))} (${learned.length})</span></div>`
+        + `<div class="lg"><span>${esc(tt(`${ctx.name || partnerId} 习得技能`, `Learned by ${ctx.name || partnerId}`))} (${learned.length})</span></div>`
         + learnedRows
         + `<div class="lg"><span>${tt('系统能力', 'System capabilities')}</span></div>`
         + capRows
@@ -129,57 +142,83 @@ export async function draw(ctx) {
 }
 
 export function wire(ctx, pane) {
-    if (!lastSnap) return
+    const partnerId = ctx.id
+    const partnerName = ctx.name || partnerId
+    const snap = pageStore.get(partnerId).snap
+    if (!snap) return
+    const stale = () => (typeof ctx.isStale === 'function' ? ctx.isStale() : isStalePartnerContext(partnerId, ctx.app?.identity?.id))
+    const identRow = ((ctx.app && ctx.app.identities) || []).find((i) => i.id === partnerId)
+    const readOnly = Boolean(identRow && identRow.moved) || ctx.canWriteIdentity === false
+
     const modeBtn = pane.querySelector('[data-acc-mode]')
-    if (modeBtn && !modeBtn.disabled) {
-        const modeOpts = modeOptionsOf(lastSnap)
+    if (modeBtn && !readOnly && !modeBtn.disabled) {
+        const modeOpts = modeOptionsOf(snap)
         wireSelect(modeBtn, {
             options: modeOpts,
-            value: (lastSnap.access && lastSnap.access.mode) || 'all',
+            value: (snap.access && snap.access.mode) || 'all',
             align: 'end',
             onChange: async (nextMode) => {
-                const r = await post('/api/agent/access', { identity: ctx.id, action: 'set_mode', mode: nextMode })
-                if (!r.ok) return said(r)
-                toast(tt('已保存', 'Saved'))
+                const targetLabel = (modeOpts.find((o) => o.value === nextMode) || {}).label || nextMode
+                const r = await post('/api/agent/access', { identity: partnerId, action: 'set_mode', mode: nextMode })
+                if (stale()) return
+                if (!r.ok) {
+                    said(r, tt(`权限更新失败：${partnerName} · ${targetLabel}`, `Failed to update access: ${partnerName} · ${targetLabel}`))
+                    return ctx.reload()
+                }
+                toast(tt(`已更新权限：${partnerName} · ${targetLabel}`, `Access updated: ${partnerName} · ${targetLabel}`))
                 return ctx.reload()
             },
         })
     }
 
     const root = pane.querySelector('[data-access-page]')
-    if (!root) return
+    if (!root || readOnly) return
     root.onclick = async (e) => {
         const itemBtn = e.target.closest('[data-acc-item]')
         if (itemBtn && !itemBtn.disabled) {
             const domain = itemBtn.dataset.accItem
             const name = itemBtn.dataset.name
+            const targetLabel = itemBtn.dataset.label || name
             const nextAllowed = itemBtn.getAttribute('aria-checked') !== 'true'
             itemBtn.disabled = true
-            const r = await post('/api/agent/access', { identity: ctx.id, action: 'set_item', domain, name, allowed: nextAllowed })
+            const r = await post('/api/agent/access', { identity: partnerId, action: 'set_item', domain, name, allowed: nextAllowed })
             itemBtn.disabled = false
-            if (!r.ok) return said(r)
-            toast(tt('已更新权限', 'Access updated'))
+            if (stale()) return
+            if (!r.ok) {
+                said(r, tt(`权限更新失败：${partnerName} · ${targetLabel}`, `Failed to update access: ${partnerName} · ${targetLabel}`))
+                return ctx.reload()
+            }
+            toast(tt(`已更新权限：${partnerName} · ${targetLabel}`, `Access updated: ${partnerName} · ${targetLabel}`))
             return ctx.reload()
         }
         const capBtn = e.target.closest('[data-acc-cap]')
         if (capBtn && !capBtn.disabled) {
             const capability = capBtn.dataset.accCap
+            const targetLabel = capBtn.dataset.label || capability
             const nextAllowed = capBtn.getAttribute('aria-checked') !== 'true'
             capBtn.disabled = true
-            const r = await post('/api/agent/access', { identity: ctx.id, action: 'set_capability', capability, allowed: nextAllowed })
+            const r = await post('/api/agent/access', { identity: partnerId, action: 'set_capability', capability, allowed: nextAllowed })
             capBtn.disabled = false
-            if (!r.ok) return said(r)
-            toast(tt('已更新权限', 'Access updated'))
+            if (stale()) return
+            if (!r.ok) {
+                said(r, tt(`权限更新失败：${partnerName} · ${targetLabel}`, `Failed to update access: ${partnerName} · ${targetLabel}`))
+                return ctx.reload()
+            }
+            toast(tt(`已更新权限：${partnerName} · ${targetLabel}`, `Access updated: ${partnerName} · ${targetLabel}`))
             return ctx.reload()
         }
         const promBtn = e.target.closest('[data-acc-promote]')
         if (promBtn && !promBtn.disabled) {
             const name = promBtn.dataset.accPromote
             promBtn.disabled = true
-            const r = await post('/api/agent/access', { identity: ctx.id, action: 'promote_skill', name })
+            const r = await post('/api/agent/access', { identity: partnerId, action: 'promote_skill', name })
             promBtn.disabled = false
-            if (!r.ok) return said(r)
-            toast(tt(`已共享到全局：${name}`, `Shared to Global: ${name}`))
+            if (stale()) return
+            if (!r.ok) {
+                said(r, tt(`共享失败：${partnerName} · ${name}`, `Failed to share: ${partnerName} · ${name}`))
+                return ctx.reload()
+            }
+            toast(tt(`已共享到全局：${partnerName} · ${name}`, `Shared to Global: ${partnerName} · ${name}`))
             return ctx.reload()
         }
     }

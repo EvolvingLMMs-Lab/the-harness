@@ -132,7 +132,329 @@ export async function me(force = false, opts = {}) {
 }
 export function resetMeCache() { cachedMe = null }
 
+export async function updateMe(body, opts = {}) {
+    const res = await patch('/api/me', body, opts)
+    if (res.ok && res.data && typeof res.data === 'object' && res.data.participant_id) cachedMe = res.data
+    return res
+}
+
+export async function uploadMeAvatar(blobOrBytes, opts = {}) {
+    const init = {
+        method: 'PUT',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(opts.contentType ? { 'Content-Type': opts.contentType } : {}),
+            ...(opts.headers || {}),
+        },
+        body: blobOrBytes,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+    }
+    try {
+        const r = await fetch('/api/me/avatar', init)
+        if (!r.ok) {
+            const payload = await r.json().catch(() => ({}))
+            return { ok: false, status: r.status, error: payload.error?.message || payload.error || r.statusText, data: payload }
+        }
+        const data = await r.json().catch(() => ({}))
+        if (data?.profile && typeof data.profile === 'object' && data.profile.participant_id) {
+            cachedMe = data.profile
+        }
+        return { ok: true, status: r.status, data }
+    } catch (err) {
+        return { ok: false, status: 0, error: String(err?.message || err || 'upload failed') }
+    }
+}
+
+export async function deleteMeAvatar(opts = {}) {
+    const res = await del('/api/me/avatar', undefined, opts)
+    if (res.ok && res.data?.profile && typeof res.data.profile === 'object' && res.data.profile.participant_id) {
+        cachedMe = res.data.profile
+    }
+    return res
+}
+
+export const approvals = (status = 'pending', opts = {}) => get('/api/approvals', status ? { status } : {}, opts)
+
+export const search = (q, { scopes, limit = 20 } = {}, opts = {}) => get('/api/search', {
+    q,
+    ...(scopes ? { scopes: Array.isArray(scopes) ? scopes.join(',') : scopes } : {}),
+    limit,
+}, opts)
+
+export function decideApproval(approvalId, body = {}, idempotencyKey = '', opts = {}) {
+    const key = idempotencyKey
+        || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `apr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`)
+    return post(`/api/approvals/${encodeURIComponent(approvalId)}/decide`, body, {
+        ...opts,
+        headers: { ...(opts.headers || {}), 'Idempotency-Key': key },
+    })
+}
+
+export function eventsStream({ after, topics } = {}) {
+    const query = {}
+    if (after !== undefined && after !== null && after !== '') query.after = after
+    if (topics) query.topics = Array.isArray(topics) ? topics.join(',') : topics
+    if (token) query.token = token
+    return new EventSource(url('/api/events/stream', query))
+}
+
 export const sessionKey = () => token
+
+function makeIdempotencyKey(prefix = 'req') {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+    return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function toBinaryBlob(blobOrDataUrl, fallbackMime = 'image/png') {
+    if (blobOrDataUrl instanceof Blob) return blobOrDataUrl
+    const raw = String(blobOrDataUrl || '')
+    const match = raw.match(/^data:([^;,]+);base64,(.+)$/i)
+    if (!match) throw new Error('Invalid avatar binary payload')
+    const mime = match[1] || fallbackMime
+    const b64 = match[2]
+    const bin = typeof atob === 'function'
+        ? atob(b64)
+        : Buffer.from(b64, 'base64').toString('binary')
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return new Blob([bytes], { type: mime })
+}
+
+// ── Unified Partners Directory (/api/partners*) ──
+export const partners = {
+    list: (opts = {}) => get('/api/partners', undefined, opts),
+    get: (partner_id, opts = {}) => get(`/api/partners/${encodeURIComponent(partner_id)}`, undefined, opts),
+    create: (payload, opts = {}) => {
+        const hdrs = opts && opts.headers ? opts.headers : {}
+        const key = hdrs['Idempotency-Key'] || makeIdempotencyKey('prt')
+        return post('/api/partners', payload, {
+            ...opts,
+            headers: { ...hdrs, 'Idempotency-Key': key },
+        })
+    },
+    update: (partner_id, payload, opts = {}) => patch(`/api/partners/${encodeURIComponent(partner_id)}`, payload, opts),
+    remove: (partner_id, opts = {}) => del(`/api/partners/${encodeURIComponent(partner_id)}`, undefined, opts),
+    putAvatar: async (partner_id, blobOrDataUrl, opts = {}) => {
+        try {
+            const blob = toBinaryBlob(blobOrDataUrl, 'image/png')
+            const hdrs = {
+                ...headers(false),
+                'Content-Type': blob.type || 'image/png',
+                ...(opts && opts.headers ? opts.headers : {}),
+            }
+            const init = {
+                method: 'PUT',
+                headers: hdrs,
+                credentials: 'same-origin',
+                body: blob,
+            }
+            if (opts && opts.signal) init.signal = opts.signal
+            const r = await fetch(`/api/partners/${encodeURIComponent(partner_id)}/avatar`, init)
+            reached(null)
+            const text = await r.text()
+            let data = null
+            try { data = text ? JSON.parse(text) : null } catch { data = null }
+            if (!r.ok) return { ok: false, ...problem(r.status, data, text || r.statusText) }
+            return { ok: true, status: r.status, data }
+        } catch (e) {
+            if (e && e.name === 'AbortError') return { ok: false, aborted: true }
+            const found = problem(0, null, String(e && e.message || e))
+            reached(found)
+            return { ok: false, ...found }
+        }
+    },
+    putAppearance: (partner_id, appearance, opts = {}) =>
+        put(`/api/partners/${encodeURIComponent(partner_id)}/appearance`, { appearance }, opts),
+}
+
+function readBlobBase64(blob) {
+    return new Promise((resolve, reject) => {
+        if (typeof FileReader !== 'undefined') {
+            const reader = new FileReader()
+            reader.onload = () => {
+                const raw = String(reader.result || '')
+                const idx = raw.indexOf(',')
+                resolve(idx >= 0 ? raw.slice(idx + 1) : raw)
+            }
+            reader.onerror = () => reject(reader.error || new Error('Failed to read file'))
+            reader.readAsDataURL(blob)
+            return
+        }
+        blob.arrayBuffer().then((buf) => {
+            const bytes = new Uint8Array(buf)
+            let bin = ''
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+            resolve(btoa(bin))
+        }, reject)
+    })
+}
+
+// ── Unified Talk (DM & Group Chat · /api/talk/*) ──
+export const talk = {
+    threads: ({ type = 'all', include_hidden = true, limit = 200, cursor = '' } = {}, opts = {}) =>
+        get('/api/talk/threads', {
+            type,
+            include_hidden: include_hidden ? 'true' : 'false',
+            limit,
+            ...(cursor ? { cursor } : {}),
+        }, opts),
+    messages: (thread_id, { before = '', after = '', limit = 100 } = {}, opts = {}) =>
+        get(`/api/talk/threads/${encodeURIComponent(thread_id)}/messages`, {
+            ...(before ? { before } : {}),
+            ...(after ? { after } : {}),
+            limit,
+        }, opts),
+    files: (thread_id, { path = '', prefix = '' } = {}, opts = {}) =>
+        get(`/api/talk/threads/${encodeURIComponent(thread_id)}/files`, {
+            ...(path ? { path } : {}),
+            ...(prefix ? { prefix } : {}),
+        }, opts),
+    dm: (peer_id, opts = {}) => post('/api/talk/dm', { peer_id }, opts),
+    createGroup: (title, members = [], opts = {}) => post('/api/talk/create_group', { title, members }, opts),
+    threadAct: (thread_id, action, extra = {}, opts = {}) => post('/api/talk/thread_act', { thread_id, action, ...extra }, opts),
+    read: (payload, opts = {}) => post('/api/talk/read', payload, opts),
+    send: (payload, opts = {}) => {
+        const hdrs = opts && opts.headers ? opts.headers : {}
+        const key = hdrs['Idempotency-Key'] || makeIdempotencyKey('talk')
+        return post('/api/talk/send', payload, {
+            ...opts,
+            headers: { ...hdrs, 'Idempotency-Key': key },
+        })
+    },
+    msgAct: (payload, opts = {}) => post('/api/talk/msg_act', payload, opts),
+    search: (thread_id, { q = '', kind = 'all', cursor = '', limit = 50 } = {}, opts = {}) =>
+        get('/api/talk/search', {
+            thread_id,
+            q,
+            kind,
+            ...(cursor ? { cursor } : {}),
+            limit,
+        }, opts),
+    uploadAttachment: async (file, { scope_kind = 'thread', scope_id = '' } = {}, opts = {}) => {
+        const data_b64 = await readBlobBase64(file)
+        const res = await post('/api/app/attachments', {
+            data_b64,
+            filename: file?.name || 'attachment.bin',
+            mime: file?.type || '',
+            scope_kind,
+            scope_id,
+        }, opts)
+        if (res.ok && res.data && typeof res.data === 'object') {
+            const d = res.data
+            const name = d.name || d.filename || file?.name || 'attachment.bin'
+            const size = Number(d.size ?? d.size_bytes ?? file?.size ?? 0)
+            const mime = d.mime || d.type || file?.type || ''
+            return {
+                ...res,
+                data: {
+                    ...d,
+                    id: d.id || d.attachment_id,
+                    name,
+                    filename: d.filename || name,
+                    mime,
+                    type: mime,
+                    size,
+                    size_bytes: size,
+                },
+            }
+        }
+        return res
+    },
+}
+
+// ── Unified Moments (/api/moments/*) ──
+export const moments = {
+    feed: ({ author_id = '', cursor = '', limit = 50 } = {}, opts = {}) =>
+        get('/api/moments/feed', {
+            ...(author_id ? { author_id } : {}),
+            ...(cursor ? { cursor } : {}),
+            limit,
+        }, opts),
+    publish: (payload, opts = {}) => {
+        const hdrs = opts && opts.headers ? opts.headers : {}
+        const key = hdrs['Idempotency-Key'] || makeIdempotencyKey('mom')
+        return post('/api/moments/publish', payload, {
+            ...opts,
+            headers: { ...hdrs, 'Idempotency-Key': key },
+        })
+    },
+    remove: (moment_id, opts = {}) => post('/api/moments/delete', { moment_id }, opts),
+    delete: (moment_id, opts = {}) => post('/api/moments/delete', { moment_id }, opts),
+    like: (moment_id, liked, opts = {}) => post('/api/moments/like', {
+        moment_id,
+        ...(typeof liked === 'boolean' ? { liked } : {}),
+    }, opts),
+    comment: (moment_id, text, reply_to = null, opts = {}) => post('/api/moments/comment', {
+        moment_id,
+        text,
+        ...(reply_to ? { reply_to } : {}),
+    }, opts),
+    deleteComment: (moment_id, comment_id, opts = {}) => post('/api/moments/delete_comment', {
+        moment_id,
+        comment_id,
+    }, opts),
+    read: (payload, opts = {}) => post('/api/moments/read', payload, opts),
+    uploadMedia: async (blobOrFile, filename = '', opts = {}) => {
+        try {
+            const name = filename || blobOrFile?.name || 'moment.png'
+            const hdrs = {
+                ...headers(false),
+                'Content-Type': blobOrFile?.type || 'application/octet-stream',
+                'X-Filename': encodeURIComponent(name),
+                ...(opts && opts.headers ? opts.headers : {}),
+            }
+            const init = {
+                method: 'POST',
+                headers: hdrs,
+                credentials: 'same-origin',
+                body: blobOrFile,
+            }
+            if (opts && opts.signal) init.signal = opts.signal
+            const r = await fetch('/api/moments/media', init)
+            reached(null)
+            const text = await r.text()
+            let data = null
+            try { data = text ? JSON.parse(text) : null } catch { data = null }
+            if (!r.ok) return { ok: false, ...problem(r.status, data, text || r.statusText) }
+            return { ok: true, status: r.status, data }
+        } catch (e) {
+            if (e && e.name === 'AbortError') return { ok: false, aborted: true }
+            const found = problem(0, null, String(e && e.message || e))
+            reached(found)
+            return { ok: false, ...found }
+        }
+    },
+}
+
+// ── User sticker library & pluggable search (/api/app/stickers, /api/app/sticker_media) ──
+export const stickers = {
+    list: (opts = {}) => get('/api/app/stickers', null, opts),
+    search: (q, extra = {}, opts = {}) => get('/api/app/stickers', { q, ...extra }, opts),
+    saveRemote: (item, opts = {}) => post('/api/app/stickers', {
+        action: 'save',
+        url: item.url,
+        fallback_url: item.fallback_url || '',
+        title: item.title || '',
+        tags: Array.isArray(item.tags) ? item.tags : [],
+        source: item.source || 'remote',
+        mark_used: true,
+    }, opts),
+    upload: (payload, opts = {}) => post('/api/app/stickers', { action: 'upload', ...payload }, opts),
+    use: (id, opts = {}) => post('/api/app/stickers', { action: 'use', id }, opts),
+    pin: (id, pinned, opts = {}) => post('/api/app/stickers', {
+        action: 'pin',
+        id,
+        ...(typeof pinned === 'boolean' ? { pinned } : {}),
+    }, opts),
+    remove: (id, opts = {}) => post('/api/app/stickers', { action: 'delete', id }, opts),
+    mediaUrl: (id) => url('/api/app/sticker_media', { id, ...(token ? { token } : {}) }),
+    withToken: (rawUrl) => {
+        if (!rawUrl || !token || /[?&]token=/.test(rawUrl)) return rawUrl
+        return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+    },
+}
 
 // ── The chat's own requests, one function each, as the host's API gives them ──
 // (the agent package's /api/agent/<name>; every one takes the identity).
@@ -184,33 +506,6 @@ export const agent = {
     context: (identity, chat) => get('/api/agent/context', { identity, chat }),
     // Self-heal and restart the agent background service in-process; diagnose=true runs a Life-free agent turn.
     recover: (identity, diagnose = false) => post('/api/agent/recover', { identity, diagnose: !!diagnose }),
-    // Local multi-agent Moments & Commons rooms (SSOT across GUI, TUI, CLI; identity from /api/me).
-    moments: (identity, page = {}) => get('/api/app/moments', { ...page, identity }),
-    momentsAct: (op, body = {}) => post('/api/app/moments', { ...body, op, _write: true }),
-    commons: async (room = 'lounge', more = {}, onForbidden) => {
-        const data = await get('/api/agent/commons', { room, ...more }, {
-            onProblem: issue => { if (issue.code === 'forbidden' || issue.code === 'bad_room') onForbidden?.() },
-        })
-        // Management rights alone do not grant a participant access to restricted conversations.
-        if (!Array.isArray(data?.rooms)) return data
-        let viewerId = data.actor_id || data.participant_id || cachedMe?.participant_id || ''
-        if (!viewerId && data.rooms.some(r => r?.membership_mode === 'explicit')) {
-            const selfInfo = await me()
-            viewerId = selfInfo?.participant_id || ''
-        }
-        const rooms = data.rooms.filter(r => r?.id && (r.can_read === undefined || r.can_read === true)
-            && (r.membership_mode === undefined || r.membership_mode === 'open_default'
-                || r.membership_mode === 'explicit' && Array.isArray(r.members) && Boolean(viewerId) && r.members.includes(viewerId)))
-        return { ...data, rooms }
-    },
     // Every partner's chats, the rooms and the calendars, by the words in them: {messages, chats, events}.
     find: (q, opts = {}) => get('/api/agent/find', { q }, opts),
-    commonsAct: (action, body = {}) => post('/api/agent/commons', { action, ...body }),
-    // Passive private Showcase works.
-    showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),
-    showcaseAct: (identity, action, body = {}) => post('/api/agent/showcase', { identity, action, ...body }),
-    // Shared world subscriptions. The list and subscribe/unsubscribe calls do not send an identity;
-    // GET asks for scope=shared, which is also the host default.
-    feeds: (id = '') => get('/api/agent/feeds', id ? { scope: 'shared', id } : { scope: 'shared' }),
-    feedsAct: (action, body = {}) => post('/api/agent/feeds', { ...body, scope: 'shared', action }),
 }

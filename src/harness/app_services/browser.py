@@ -18,6 +18,8 @@ from html.parser import HTMLParser
 import http.client
 import ipaddress
 import json
+import os
+from pathlib import Path
 import re
 import secrets
 import socket
@@ -47,6 +49,22 @@ _BLANK_LINES_RE = re.compile(r"\n{3,}")
 
 Fetcher = Callable[[str], Mapping[str, Any]]
 SearchProvider = Callable[[str, int], list[dict[str, Any]]]
+WorkspaceResolver = Callable[[str], Path | None]
+
+WORKSPACE_PREVIEW_MIME: dict[str, str] = {
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".svg": "image/svg+xml",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".json": "application/json",
+    ".csv": "text/csv",
+    ".css": "text/css",
+    ".js": "application/javascript",
+    ".xml": "application/xml",
+}
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _require_cap(principal: Principal, perm: str, target: str) -> None:
@@ -399,6 +417,197 @@ def parse_subscription_document(raw: bytes | str, mime: str, url: str, charset: 
     return {"kind": "webpage", "title": doc["title"] or url, "hash": page_hash, "items": [item]}
 
 
+def _unwrap_ddg_href(raw_href: str) -> str:
+    href = str(raw_href or "").strip()
+    if not href:
+        return ""
+    if href.startswith("//"):
+        href = "https:" + href
+    parsed = urllib.parse.urlsplit(href)
+    host = (parsed.hostname or "").lower()
+    if host == "duckduckgo.com" or host.endswith(".duckduckgo.com"):
+        qs = urllib.parse.parse_qs(parsed.query)
+        uddg = qs.get("uddg")
+        if uddg and uddg[0]:
+            href = urllib.parse.unquote(uddg[0]).strip()
+    try:
+        validate_web_url(href)
+    except ValueError:
+        return ""
+    return href
+
+
+class _DdgHtmlParser(HTMLParser):
+    """Minimal stdlib parser for DuckDuckGo HTML public search results."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._in_title_a = False
+        self._in_snippet = False
+        self._cur_href = ""
+        self._cur_title: list[str] = []
+        self._cur_snippet: list[str] = []
+        self.results: list[dict[str, Any]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        attr_map = dict(attrs)
+        cls_tokens = set((attr_map.get("class") or "").split())
+        if t == "a" and "result__a" in cls_tokens:
+            href = _unwrap_ddg_href(attr_map.get("href") or "")
+            if href:
+                self._in_title_a = True
+                self._cur_href = href
+                self._cur_title = []
+        elif t in ("a", "div", "span") and "result__snippet" in cls_tokens and self.results:
+            self._in_snippet = True
+            self._cur_snippet = []
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "a" and self._in_title_a:
+            title = " ".join("".join(self._cur_title).split())[:300]
+            if self._cur_href:
+                self.results.append(
+                    {
+                        "title": title or self._cur_href,
+                        "url": self._cur_href,
+                        "snippet": "",
+                        "source": "web",
+                    }
+                )
+            self._in_title_a = False
+            self._cur_href = ""
+            self._cur_title = []
+        elif self._in_snippet and t in ("a", "div", "span"):
+            snippet = " ".join("".join(self._cur_snippet).split())[:300]
+            if self.results and snippet and not self.results[-1]["snippet"]:
+                self.results[-1]["snippet"] = snippet
+            self._in_snippet = False
+            self._cur_snippet = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title_a:
+            self._cur_title.append(data)
+        elif self._in_snippet:
+            self._cur_snippet.append(data)
+
+
+def parse_ddg_html_search_results(html_text: str, limit: int = 10) -> list[dict[str, Any]]:
+    parser = _DdgHtmlParser()
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:
+        pass
+    return parser.results[: max(0, int(limit))]
+
+
+def default_public_web_search(
+    query: str,
+    limit: int = 10,
+    *,
+    fetcher: Fetcher = default_ssrf_safe_fetch,
+) -> list[dict[str, Any]]:
+    """Best-effort stdlib public web search strictly routed through SSRF-safe fetcher.
+
+    Never bypasses anti-bot/CAPTCHA gates; on HTTP error, timeout, or offline state,
+    gracefully returns whatever public results were retrieved (or an empty list).
+    """
+    q = str(query or "").strip()
+    lim = max(1, min(int(limit or 10), 20))
+    if not q:
+        return []
+
+    hits: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    def _add(item: dict[str, Any]) -> None:
+        u = str(item.get("url") or "").strip()
+        if not u or u in seen_urls or len(hits) >= lim:
+            return
+        try:
+            validate_web_url(u)
+        except ValueError:
+            return
+        seen_urls.add(u)
+        hits.append(
+            {
+                "title": str(item.get("title") or u)[:300],
+                "url": u,
+                "snippet": str(item.get("snippet") or "")[:300],
+                "source": "web",
+            }
+        )
+
+    # 1. DuckDuckGo public HTML search endpoint (only used on clean HTTP 200).
+    try:
+        ddg_url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote_plus(q)}"
+        resp = fetcher(ddg_url)
+        if int(resp.get("status", 200)) == 200:
+            raw_body = resp.get("body", b"")
+            html_text = raw_body.decode(str(resp.get("charset") or "utf-8"), errors="replace") if isinstance(raw_body, bytes) else str(raw_body)
+            for item in parse_ddg_html_search_results(html_text, lim):
+                _add(item)
+    except Exception:
+        pass
+
+    # 2. Wikipedia MediaWiki public search API (language-matched to query).
+    if len(hits) < lim:
+        wiki_hosts = ["zh.wikipedia.org", "en.wikipedia.org"] if _CJK_RE.search(q) else ["en.wikipedia.org"]
+        for host in wiki_hosts:
+            if len(hits) >= lim:
+                break
+            try:
+                api_url = (
+                    f"https://{host}/w/api.php?action=query&list=search&utf8=1&format=json"
+                    f"&srlimit={min(lim, 10)}&srsearch={urllib.parse.quote_plus(q)}"
+                )
+                resp = fetcher(api_url)
+                if int(resp.get("status", 200)) != 200:
+                    continue
+                raw_body = resp.get("body", b"")
+                data = json.loads(raw_body.decode("utf-8", errors="replace") if isinstance(raw_body, bytes) else str(raw_body))
+                entries = ((data.get("query") or {}).get("search") or []) if isinstance(data, dict) else []
+                for entry in entries:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    title = str(entry.get("title") or "").strip()
+                    if not title:
+                        continue
+                    page_url = f"https://{host}/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
+                    snippet = " ".join(_HTML_TAG_STRIP_RE.sub(" ", str(entry.get("snippet") or "")).split())
+                    _add({"title": title, "url": page_url, "snippet": snippet, "source": "web"})
+            except Exception:
+                continue
+
+    # 3. Hacker News Algolia public search API for tech articles, repos, and discussions.
+    if len(hits) < lim:
+        try:
+            hn_url = f"https://hn.algolia.com/api/v1/search?query={urllib.parse.quote_plus(q)}&hitsPerPage={min(lim, 10)}"
+            resp = fetcher(hn_url)
+            if int(resp.get("status", 200)) == 200:
+                raw_body = resp.get("body", b"")
+                data = json.loads(raw_body.decode("utf-8", errors="replace") if isinstance(raw_body, bytes) else str(raw_body))
+                for entry in (data.get("hits") or []) if isinstance(data, dict) else []:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    title = str(entry.get("title") or entry.get("story_title") or "").strip()
+                    obj_id = str(entry.get("objectID") or "").strip()
+                    url = str(entry.get("url") or "").strip()
+                    if not url and obj_id:
+                        url = f"https://news.ycombinator.com/item?id={obj_id}"
+                    if title and url:
+                        points = entry.get("points")
+                        author = entry.get("author")
+                        snippet = f"HN discussion (points={points}, by={author})" if points is not None else "Hacker News"
+                        _add({"title": title, "url": url, "snippet": snippet, "source": "web"})
+        except Exception:
+            pass
+
+    return hits[:lim]
+
+
 class BrowserService:
     """App Browser & Subscriptions service."""
 
@@ -413,6 +622,9 @@ class BrowserService:
         talk=None,
         fetcher: Fetcher | None = None,
         search_provider: SearchProvider | None = None,
+        workspace_resolver: WorkspaceResolver | None = None,
+        root: Path | None = None,
+        agents_root: Path | None = None,
     ) -> None:
         self.db = db
         self.events = events
@@ -422,12 +634,203 @@ class BrowserService:
         self.talk = talk
         self._fetcher: Fetcher | None = fetcher
         self._search_provider: SearchProvider | None = search_provider
+        self._workspace_resolver: WorkspaceResolver | None = workspace_resolver
+        self.root = Path(root).resolve() if root is not None else None
+        self._agents_root = (
+            Path(agents_root).resolve()
+            if agents_root is not None
+            else (self.root / "agents" if self.root is not None else None)
+        )
+        if self._agents_root is not None or self.root is not None:
+            self._import_legacy_once()
+
+    @staticmethod
+    def _normalize_sub_items(raw_items: Any, default_url: str) -> list[dict[str, Any]]:
+        if not isinstance(raw_items, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for it in raw_items[:MAX_SUB_ITEMS]:
+            if not isinstance(it, dict):
+                continue
+            item_url = str(it.get("url") or it.get("link") or default_url).strip()
+            item_title = str(it.get("title") or item_url)[:300]
+            item_id = str(it.get("id") or "").strip() or hashlib.sha256(
+                f"{item_title}|{item_url}".encode("utf-8")
+            ).hexdigest()[:16]
+            entry: dict[str, Any] = {
+                "id": item_id,
+                "title": item_title,
+                "url": item_url,
+                "link": item_url,
+                "summary": str(it.get("summary") or "")[:500],
+            }
+            if it.get("published"):
+                entry["published"] = str(it["published"])
+            if it.get("seen_at") is not None:
+                try:
+                    entry["seen_at"] = float(it["seen_at"])
+                except (TypeError, ValueError):
+                    pass
+            out.append(entry)
+        return out
+
+    def _import_legacy_feeds_file(self, conn, feeds_file: Path, *, owner_id: str, now: float) -> None:
+        if not feeds_file.is_file():
+            return
+        try:
+            raw = json.loads(feeds_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        rows = raw.get("feeds") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            return
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            url = str(row.get("url") or "").strip()
+            if not url:
+                continue
+            try:
+                validate_web_url(url)
+            except ValueError:
+                continue
+            existing = conn.execute(
+                "SELECT sub_id FROM browser_subscriptions WHERE owner_id = ? AND url = ?",
+                (owner_id, url),
+            ).fetchone()
+            if existing is not None:
+                continue
+            raw_fid = str(row.get("id") or "").strip()
+            sub_id = f"leg_{owner_id}_{raw_fid}" if raw_fid else f"sub_{secrets.token_hex(10)}"
+            title = str(row.get("title") or url).strip()[:200] or url
+            items = self._normalize_sub_items(row.get("items"), url)
+            raw_seen = row.get("seen_ids") if isinstance(row.get("seen_ids"), list) else []
+            seen_ids = [str(s) for s in raw_seen if str(s or "").strip()]
+            if not seen_ids:
+                seen_ids = [str(it["id"]) for it in items if it.get("id")]
+            seen_ids = seen_ids[-300:]
+            created_at = float(row.get("created") or now)
+            updated_at = float(row.get("last_checked") or created_at)
+            conn.execute(
+                "INSERT OR IGNORE INTO browser_subscriptions "
+                "(sub_id, owner_id, url, title, last_hash, seen_ids_json, items_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)",
+                (
+                    sub_id,
+                    owner_id,
+                    url,
+                    title,
+                    json.dumps(seen_ids, ensure_ascii=False),
+                    json.dumps(items, ensure_ascii=False),
+                    created_at,
+                    updated_at,
+                ),
+            )
+
+    def _import_legacy_once(self) -> None:
+        if self.db.meta_get("migrated_browser_feeds") == "1":
+            return
+        now = self.db.now()
+        with self.db.transaction() as conn:
+            if self._agents_root is not None and self._agents_root.is_dir():
+                for entry in sorted(self._agents_root.iterdir()):
+                    if not entry.is_dir() or entry.name.startswith("."):
+                        continue
+                    self._import_legacy_feeds_file(
+                        conn,
+                        entry / "feeds.json",
+                        owner_id=entry.name,
+                        now=now,
+                    )
+            commons_candidates: list[Path] = []
+            if self._agents_root is not None:
+                commons_candidates.append((self._agents_root.parent / "commons" / "feeds.json").resolve())
+            if self.root is not None:
+                cand = (self.root / "commons" / "feeds.json").resolve()
+                if cand not in commons_candidates:
+                    commons_candidates.append(cand)
+            for cfile in commons_candidates:
+                self._import_legacy_feeds_file(conn, cfile, owner_id="commons", now=now)
+        self.db.meta_set("migrated_browser_feeds", "1")
 
     def set_fetcher(self, fetcher: Fetcher | None) -> None:
         self._fetcher = fetcher
 
     def set_search_provider(self, provider: SearchProvider | None) -> None:
         self._search_provider = provider
+
+    def set_workspace_resolver(self, resolver: WorkspaceResolver | None) -> None:
+        self._workspace_resolver = resolver
+
+    def _fetch_workspace_file(self, principal: Principal, clean_url: str) -> dict[str, Any]:
+        """Safely read a static/text file strictly inside the calling participant's own workspace."""
+        if len(clean_url) > MAX_URL_CHARS:
+            raise ValueError("workspace:// URL exceeds maximum length")
+        if any(ord(ch) < 32 for ch in clean_url):
+            raise ValueError("workspace:// URL must not contain control characters")
+        raw_rel = clean_url[len("workspace://") :]
+        raw_rel = raw_rel.split("#", 1)[0].split("?", 1)[0]
+        if not raw_rel:
+            raise ValueError("workspace:// URL must specify a relative file path")
+        if raw_rel.startswith(("/", "\\")) or "\\" in raw_rel or ":" in raw_rel:
+            raise ValueError("workspace:// path must be a relative POSIX path without drive prefix or backslashes")
+        segments = raw_rel.split("/")
+        for seg in segments:
+            if not seg or seg in (".", ".."):
+                raise ValueError("workspace:// path must not contain empty, '.' or '..' segments")
+
+        ws_root = self._workspace_resolver(principal.participant_id) if self._workspace_resolver is not None else None
+        if ws_root is None:
+            raise PermissionDeniedError(
+                "no workspace is configured for this participant",
+                permission="browser.use",
+                target=clean_url,
+            )
+        ws_root_path = Path(ws_root)
+        if ws_root_path.is_symlink() or not ws_root_path.is_dir():
+            raise PermissionDeniedError(
+                "participant workspace directory is unavailable",
+                permission="browser.use",
+                target=clean_url,
+            )
+        ws_root_resolved = ws_root_path.resolve()
+
+        # Walk segment by segment to reject any symbolic link before resolving.
+        cur = ws_root_path
+        for seg in segments:
+            cur = cur / seg
+            if cur.is_symlink():
+                raise ValueError("symbolic links are not allowed in workspace:// paths")
+
+        if not cur.exists():
+            raise NotFoundError(f"workspace file not found: {raw_rel}", target=clean_url)
+        if not cur.is_file():
+            raise ValueError("workspace:// target must be a regular file")
+
+        resolved = cur.resolve()
+        if not resolved.is_relative_to(ws_root_resolved):
+            raise ValueError("workspace:// path escapes participant workspace")
+
+        ext = resolved.suffix.lower()
+        mime = WORKSPACE_PREVIEW_MIME.get(ext)
+        if mime is None:
+            raise ValueError(
+                f"unsupported workspace:// file extension {ext!r}; allowed: {', '.join(sorted(WORKSPACE_PREVIEW_MIME))}"
+            )
+
+        file_size = resolved.stat().st_size
+        if file_size > MAX_FETCH_BYTES:
+            raise ValueError(f"workspace:// file exceeds {MAX_FETCH_BYTES} bytes limit")
+
+        raw_bytes = resolved.read_bytes()
+        return {
+            "url": clean_url,
+            "final_url": f"workspace://{'/'.join(segments)}",
+            "status": 200,
+            "mime": mime,
+            "charset": "utf-8",
+            "body": raw_bytes,
+        }
 
     def _fetch(self, url: str) -> dict[str, Any]:
         validate_web_url(url)
@@ -516,7 +919,10 @@ class BrowserService:
         _require_cap(principal, "browser.use", "browser:open")
         clean_url = str(url or "").strip()
         self._enforce_browser_acl(principal, "read", f"open url: {clean_url[:120]}")
-        fetched = self._fetch(clean_url)
+        if clean_url.lower().startswith("workspace://"):
+            fetched = self._fetch_workspace_file(principal, clean_url)
+        else:
+            fetched = self._fetch(clean_url)
         final_url = str(fetched.get("final_url") or clean_url)
         doc = extract_page_document(
             fetched.get("body", b""),
@@ -680,6 +1086,24 @@ class BrowserService:
                                 break
                     if len(results) >= lim:
                         break
+        if (
+            len(results) < lim
+            and self._fetcher is None
+            and os.environ.get("HARNESS_BROWSER_OFFLINE", "").strip() != "1"
+        ):
+            seen_urls = {str(item.get("url") or "") for item in results}
+            try:
+                web_hits = default_public_web_search(q, lim - len(results))
+            except Exception:
+                web_hits = []
+            for hit in web_hits:
+                u = str(hit.get("url") or "").strip()
+                if not u or u in seen_urls:
+                    continue
+                seen_urls.add(u)
+                results.append(hit)
+                if len(results) >= lim:
+                    break
         return {"ok": True, "query": q, "results": results[:lim]}
 
     def list_subscriptions(self, principal: Principal, *, cursor: str | None = None, limit: int = 50) -> dict[str, Any]:
@@ -817,6 +1241,145 @@ class BrowserService:
                 )
             conn.execute("DELETE FROM browser_subscriptions WHERE sub_id = ?", (sid,))
         return {"ok": True, "sub_id": sid, "deleted": True}
+
+    def list_subscriptions_raw(self, owner_id: str) -> list[dict[str, Any]]:
+        """Internal helper for runtime subscription bridges (includes seen_ids)."""
+        oid = str(owner_id or "").strip()
+        if not oid:
+            return []
+        with self.db.lock() as conn:
+            rows = conn.execute(
+                "SELECT * FROM browser_subscriptions WHERE owner_id = ? "
+                "ORDER BY updated_at DESC, sub_id DESC",
+                (oid,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            formatted = self._format_sub(r)
+            try:
+                seen_ids = json.loads(r["seen_ids_json"]) if r["seen_ids_json"] else []
+            except ValueError:
+                seen_ids = []
+            formatted["seen_ids"] = [str(s) for s in seen_ids if str(s or "").strip()] if isinstance(seen_ids, list) else []
+            out.append(formatted)
+        return out
+
+    def sync_subscription(
+        self,
+        owner_id: str,
+        *,
+        url: str,
+        sub_id: str | None = None,
+        title: str = "",
+        last_hash: str = "",
+        seen_ids: list[str] | None = None,
+        items: list[dict[str, Any]] | None = None,
+        created_at: float | None = None,
+        updated_at: float | None = None,
+        emit_new_items: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Upsert a subscription row for `owner_id` so runtime feeds and `browser_subscriptions` stay unified."""
+        oid = str(owner_id or "").strip()
+        clean_url = str(url or "").strip()
+        if not oid:
+            raise ValueError("owner_id is required")
+        validate_web_url(clean_url)
+        now = self.db.now()
+        eff_updated = float(updated_at) if updated_at is not None else now
+        eff_created = float(created_at) if created_at is not None else eff_updated
+        norm_items = self._normalize_sub_items(items or [], clean_url)
+        norm_seen = [str(s) for s in (seen_ids or []) if str(s or "").strip()][-300:]
+        if not norm_seen and norm_items:
+            norm_seen = [str(it["id"]) for it in norm_items if it.get("id")][-300:]
+        sub_title = str(title or "").strip()[:200] or clean_url
+        req_sid = str(sub_id or "").strip() or None
+
+        with self.db.transaction() as conn:
+            existing = None
+            if req_sid:
+                existing = conn.execute(
+                    "SELECT * FROM browser_subscriptions WHERE sub_id = ? AND owner_id = ?",
+                    (req_sid, oid),
+                ).fetchone()
+            if existing is None:
+                existing = conn.execute(
+                    "SELECT * FROM browser_subscriptions WHERE owner_id = ? AND url = ?",
+                    (oid, clean_url),
+                ).fetchone()
+            if existing is not None:
+                eff_sid = str(existing["sub_id"])
+                conn.execute(
+                    "UPDATE browser_subscriptions SET url = ?, title = ?, last_hash = ?, "
+                    "seen_ids_json = ?, items_json = ?, updated_at = ? WHERE sub_id = ?",
+                    (
+                        clean_url,
+                        sub_title,
+                        str(last_hash or existing["last_hash"] or ""),
+                        json.dumps(norm_seen, ensure_ascii=False),
+                        json.dumps(norm_items, ensure_ascii=False),
+                        eff_updated,
+                        eff_sid,
+                    ),
+                )
+            else:
+                eff_sid = req_sid or f"sub_{secrets.token_hex(10)}"
+                # Guard against primary key collision across owners.
+                collision = conn.execute(
+                    "SELECT 1 FROM browser_subscriptions WHERE sub_id = ?",
+                    (eff_sid,),
+                ).fetchone()
+                if collision is not None:
+                    eff_sid = f"sub_{secrets.token_hex(10)}"
+                conn.execute(
+                    "INSERT INTO browser_subscriptions "
+                    "(sub_id, owner_id, url, title, last_hash, seen_ids_json, items_json, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        eff_sid,
+                        oid,
+                        clean_url,
+                        sub_title,
+                        str(last_hash or ""),
+                        json.dumps(norm_seen, ensure_ascii=False),
+                        json.dumps(norm_items, ensure_ascii=False),
+                        eff_created,
+                        eff_updated,
+                    ),
+                )
+            row = conn.execute("SELECT * FROM browser_subscriptions WHERE sub_id = ?", (eff_sid,)).fetchone()
+            sub = self._format_sub(row)
+            sub["seen_ids"] = norm_seen
+
+        if emit_new_items:
+            aud = None if oid == "commons" else [oid]
+            self.events.emit(
+                "browser",
+                "browser.subscription.updated",
+                oid,
+                "browser_subscription",
+                sub["sub_id"],
+                {
+                    "sub_id": sub["sub_id"],
+                    "url": sub["url"],
+                    "title": sub["title"],
+                    "new_items": self._normalize_sub_items(emit_new_items[:10], clean_url),
+                },
+                audience=aud,
+            )
+        return sub
+
+    def delete_subscription_raw(self, owner_id: str, target: str) -> bool:
+        """Delete a subscription by `sub_id` or `url` for `owner_id`."""
+        oid = str(owner_id or "").strip()
+        key = str(target or "").strip()
+        if not oid or not key:
+            return False
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM browser_subscriptions WHERE owner_id = ? AND (sub_id = ? OR url = ?)",
+                (oid, key, key),
+            )
+            return cur.rowcount > 0
 
     def get_shared_preview(
         self,

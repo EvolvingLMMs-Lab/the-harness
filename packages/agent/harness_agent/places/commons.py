@@ -652,6 +652,7 @@ class CommonsSpace:
             scope="shared",
         )
         self._feed_listeners: dict[str, Any] = {}
+        self._event_listeners: list[Any] = []
         self._feeds_poll_lock = threading.Lock()
         self._feeds_polling = False
         self._rooms: dict[str, dict[str, Any]] = {}
@@ -1376,8 +1377,39 @@ class CommonsSpace:
             self._thread.join(timeout=5.0)
         self.address = None
 
+    def add_event_listener(self, callback):
+        """Register an in-process listener `(event_type, data)` notified on every Commons mutation."""
+        if not callable(callback):
+            raise TypeError("callback must be callable")
+        with self._lock:
+            if callback not in self._event_listeners:
+                self._event_listeners.append(callback)
+
+        def _unsub() -> None:
+            self.remove_event_listener(callback)
+
+        return _unsub
+
+    def remove_event_listener(self, callback) -> None:
+        with self._lock:
+            try:
+                self._event_listeners.remove(callback)
+            except ValueError:
+                pass
+
+    def _notify_event_listeners(self, event_type: str, data: dict[str, Any]) -> None:
+        with self._lock:
+            listeners = list(self._event_listeners)
+        for cb in listeners:
+            try:
+                cb(event_type, dict(data))
+            except Exception:
+                pass
+
     def _emit_asp(self, event_type: str, data: dict[str, Any], *, source: str | None = None) -> None:
-        """Schedule an ASP event broadcast onto the space's event loop (thread-safe)."""
+        """Schedule an ASP event broadcast onto the space's event loop (thread-safe)
+        and notify in-process listeners (even if the WebSocket loop is not started)."""
+        self._notify_event_listeners(event_type, data)
         loop = self._loop
         if loop is None or loop.is_closed():
             return
@@ -1926,6 +1958,15 @@ class CommonsSpace:
             projected = self._project_room_info_unlocked(
                 slug, raw_info, actor_id=actor_id, has_manage_override=has_manage_override
             )
+        self._notify_event_listeners(
+            "commons.room_members_updated",
+            {
+                "room": slug,
+                "title": projected["title"],
+                "members": list(projected["members"]),
+                "membership_mode": projected["membership_mode"],
+            },
+        )
         return {"ok": True, **projected}
 
     def remove_room_member(
@@ -1959,6 +2000,15 @@ class CommonsSpace:
             projected = self._project_room_info_unlocked(
                 slug, raw_info, actor_id=actor_id, has_manage_override=has_manage_override
             )
+        self._notify_event_listeners(
+            "commons.room_members_updated",
+            {
+                "room": slug,
+                "title": projected["title"],
+                "members": list(projected["members"]),
+                "membership_mode": projected["membership_mode"],
+            },
+        )
         return {"ok": True, **projected}
 
     def set_room_workspace(
@@ -2035,6 +2085,7 @@ class CommonsSpace:
         actor_id: str | None = None,
         source: str | None = None,
         has_manage_override: bool = False,
+        from_talk: bool = False,
     ) -> dict[str, Any]:
         """Rename an existing Commons room's display title (keeping its slug id intact)."""
         clean_title = str(title or "").strip()
@@ -2055,7 +2106,12 @@ class CommonsSpace:
             )
         self._emit_asp(
             "commons.room_renamed",
-            {"room": slug, "title": info["title"], "chat": f"room:{slug}"},
+            {
+                "room": slug,
+                "title": info["title"],
+                "chat": f"room:{slug}",
+                **({"from_talk": True} if from_talk else {}),
+            },
             source=source,
         )
         return info
@@ -2418,6 +2474,20 @@ class CommonsSpace:
             existing = (self._idempotency_index.get(slug) or {}).get(idem_key)
             return dict(existing) if existing is not None else None
 
+    def find_by_talk_msg_id(self, room: str, talk_msg_id: str) -> dict[str, Any] | None:
+        """Look up a persisted message in `room` mirrored from Platform Talk by `talk_msg_id`."""
+        tid = str(talk_msg_id or "").strip()
+        if not tid:
+            return None
+        slug = self._resolve_room_slug(room)
+        with self._lock, self._room_lock(slug):
+            self._sync_rooms_meta_from_disk_unlocked()
+            self._sync_room_from_disk_unlocked(slug)
+            for m in reversed(self._messages.get(slug) or ()):
+                if str(m.get("talk_msg_id") or "") == tid or str(m.get("idempotency_key") or "") == f"talk:{tid}":
+                    return dict(m)
+        return None
+
     def post_message(
         self,
         room: str,
@@ -2432,6 +2502,7 @@ class CommonsSpace:
         expected_seq: int | None = None,
         has_shared_artifact: bool | None = None,
         uris: list[str] | tuple[str, ...] | None = None,
+        talk_msg_id: str | None = None,
     ) -> dict[str, Any]:
         slug = self._resolve_room_slug(room)
         body = str(text or "").strip()
@@ -2514,6 +2585,7 @@ class CommonsSpace:
                 msg_id = secrets.token_hex(8)
                 if msg_id not in existing_ids:
                     break
+            clean_talk_mid = str(talk_msg_id or "").strip() or None
             row = {
                 "record": "message",
                 "id": msg_id,
@@ -2530,6 +2602,7 @@ class CommonsSpace:
                 **({"uris": clean_uris} if clean_uris else {}),
                 **({"reply_to": reply_id, "reply_preview": reply_preview} if reply_id and reply_preview else {}),
                 **({"idempotency_key": idem_key} if idem_key is not None else {}),
+                **({"talk_msg_id": clean_talk_mid} if clean_talk_mid is not None else {}),
             }
             msgs.append(row)
             if idem_key is not None:
@@ -2557,6 +2630,7 @@ class CommonsSpace:
             "has_shared_artifact": has_art,
             "time": row["time"],
             **({"reply_to": reply_id, "reply_preview": reply_preview} if reply_id and reply_preview else {}),
+            **({"talk_msg_id": clean_talk_mid} if clean_talk_mid is not None else {}),
         }
         self._emit_asp("commons.message", ev_data, source=source)
         if self._world_engine is not None:
@@ -2593,6 +2667,7 @@ class CommonsSpace:
         self, room: str, reaction: str, *, active: bool, sender_id: str, sender_name: str,
         message_id: str | None = None, target_seq: int | None = None,
         expected_reaction_rev: int | None = None, from_owner: bool = False, source: str | None = None,
+        from_talk: bool = False,
     ) -> dict[str, Any]:
         """Set membership. Only a write to this vote can invalidate a snapshot."""
         if not isinstance(active, bool):
@@ -2676,6 +2751,7 @@ class CommonsSpace:
                 "name": rec["name"],
                 "others": True,
                 "time": rec["time"],
+                **({"from_talk": True} if from_talk else {}),
             },
             source=source,
         )

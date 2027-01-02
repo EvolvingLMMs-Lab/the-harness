@@ -1,0 +1,5 @@
+---
+---
+Extend `tools/c2_autonomous_eval.py` with read-only D4 observability and interactive owner control (capturing `taken`, `lit_paths`, `skill_results`, `wake_feedback`, `maintenance`, per-commit Behavior Tree `git log -p` JSON diffs, subsequent evolved-node hit tracking, early-vs-late global conservation curves, strict #13/#15 audit checks, and `--interactive-control` console `flip`/`prune`/`status`/`quit` with default `rounds=0`), plus offline unit tests in `tests/test_d4_eval_observer.py` registered in `tools/dev_check.py`. Zero modifications to `packages/agent/` or `src/harness/`.
+<!-- zh -->
+为 D4 终验补齐只读观测与交互控制能力（仅改动 `tools/c2_autonomous_eval.py`、`tests/test_d4_eval_observer.py` 与 `tools/dev_check.py`，严格零改动 `packages/agent/` 与 `src/harness/`）：采集 `.world/executions.jsonl` 中 D1–D3 落盘字段（`taken`、`lit_paths`、`skill_results`、`wake_feedback`、`maintenance`、`dynamics` 时间序列与主动节点慢权重）、产出行为树真实 `git log -p` 节点 JSON diff 与新长出节点后续命中统计、生成前期 vs 后期全局守恒曲线与零模型占比对照、在逐案实录中完整展示零模型决策与机械维护回执、强化 #13/#15 审计标准，并新增 `--interactive-control` 交互控制模式（`flip`/`prune`/`status`/`quit`，未显式传 `--rounds` 时默认 `rounds=0` 跳过开场自动翻转）。

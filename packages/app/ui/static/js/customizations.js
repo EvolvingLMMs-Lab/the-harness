@@ -53,7 +53,6 @@ export const LEGACY_TAB_TO_SETTINGS = {
     memory: 'learned',
     connectors: 'mcp',
     mcp: 'mcp',
-    packages: 'packages',
 }
 
 let selectedNode = null // node name in Behavior Tree
@@ -122,6 +121,11 @@ export function settingsTargetForTab(tab) {
 
 export async function open(app, nextTab = null, opts = {}) {
     if ((nextTab && nextTab !== 'tree') || (opts && opts.node)) clearOpModeState()
+    const normTab = String(nextTab || '').trim().toLowerCase()
+    if (normTab === 'packages' || normTab === 'modules') {
+        if (app && app.openCustomizations) return app.openCustomizations('modules', opts)
+        if (app && app.openSettings) return app.openSettings('packages', opts)
+    }
     const mapped = settingsTargetForTab(nextTab)
     if (mapped && app && app.openSettings) {
         return app.openSettings(mapped, opts)
@@ -277,12 +281,12 @@ function renderTreeNodesHtml(nodes, depth, q, pathSet, hitName, ctxSet, learnedO
         const isPreview = treeOpMode === 'import'
         const rowHtml = `<div class="bt-row${selected ? ' on' : ''}${n.enabled === false ? ' dim' : ''}${n.lit ? ' lit' : ''}${pathSet.has(n.name) ? ' sim-path' : ''}${n.name === hitName ? ' sim-hit' : ''}${ctxSet.has(n.name) ? ' sim-ctx' : ''}"${isPreview ? '' : ' draggable="true"'} data-bt-node="${esc(n.name)}" data-bt-folder="${isFolder ? '1' : '0'}" style="padding-left:${pad}px">
             <button type="button" class="bt-tw" data-bt-toggle="${esc(n.name)}" aria-label="${isOpen ? tt('折叠', 'Collapse') : tt('展开', 'Expand')}">${isFolder ? icon(isOpen ? 'down' : 'right', 11) : ''}</button>
-            <button type="button" class="bt-pick" data-bt-sel="${esc(n.name)}" title="${esc(tip)}">
+            <button type="button" class="bt-pick" data-bt-sel="${esc(n.name)}" data-tip="${esc(tip)}">
                 <span class="bt-ord">${glyph || (idx + 1)}</span>
                 ${icon(isFolder ? 'folder' : 'file', 14)}
                 <span class="bt-name">${esc(lbl)}</span>
                 ${isFolder && !hasChildren ? '<em class="bt-off">0</em>' : ''}
-                ${n.lit ? '<i class="bt-dot" title="Active"></i>' : ''}
+                ${n.lit ? `<i class="bt-dot" data-tip="${esc(tt('已激活', 'Active'))}"></i>` : ''}
                 ${n.enabled === false ? `<em class="bt-off">${tt('停用', 'off')}</em>` : ''}
             </button>
             ${isPreview ? '' : `<span class="bt-acts">
@@ -451,7 +455,7 @@ function inspectorHtml(node, situations) {
             <div class="cu-ins-acts">
                 ${mark(e.text, e.cls)}
                 <span class="fv">${statsText}</span>
-                ${node.name === 'root' ? '' : `<button type="button" class="b quiet" data-bt-test-node="${esc(node.name)}" title="${esc(tt('按该节点条件运行推演', 'Simulate with this node condition'))}">${tt('测试', 'Test')}</button>`}
+                ${node.name === 'root' ? '' : `<button type="button" class="b quiet" data-bt-test-node="${esc(node.name)}" data-tip="${esc(tt('按该节点条件运行推演', 'Simulate with this node condition'))}">${tt('测试', 'Test')}</button>`}
                 ${node.name === 'root' || !subtreeHasCustom(node) ? '' : `<button type="button" class="b quiet" data-bt-share-node="${esc(node.name)}">${tt('分享', 'Share')}</button>`}
                 ${node.name === 'root' ? '' : `<button type="button" class="b${node.enabled === false ? '' : ' quiet'}" data-bt-enable="${esc(node.name)}" data-on="${node.enabled === false ? '1' : '0'}">${node.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable')}</button>`}
                 ${isHard ? '' : `<button type="button" class="b quiet danger" data-bt-del="${esc(node.name)}">${tt('删除', 'Delete')}</button>`}
@@ -639,11 +643,11 @@ async function renderTree(app, body) {
                 </div>
                 <div class="st-zoom" role="group" aria-label="${esc(tt('画布视图', 'Canvas controls'))}">
                     ${layoutMenuHtml()}
-                    <button type="button" class="b quiet st-fit" data-bt-layout-toggle aria-haspopup="menu" aria-expanded="${layoutMenuOpen}" title="${esc(tt('切换布局或列表视图', 'Switch layout or outline list'))}">${esc(tt('布局', 'Layout'))}</button>
+                    <button type="button" class="b quiet st-fit" data-bt-layout-toggle aria-haspopup="menu" aria-expanded="${layoutMenuOpen}" data-tip="${esc(tt('切换布局或列表视图', 'Switch layout or outline list'))}">${esc(tt('布局', 'Layout'))}</button>
                     <button type="button" class="b quiet st-fit" data-bt-fold-all>${canvasCollapsed.size > 0 ? tt('展开', 'Expand') : tt('收拢', 'Fold')}</button>
-                    <button type="button" class="pa" data-st-zoom-out aria-label="${esc(tt('缩小', 'Zoom out'))}">${icon('minus', 12)}</button>
-                    <span class="st-zoom-val" data-st-zoom-val title="${esc(tt('重置 100%', 'Reset 100%'))}">100%</span>
-                    <button type="button" class="pa" data-st-zoom-in aria-label="${esc(tt('放大', 'Zoom in'))}">${icon('plus', 12)}</button>
+                    <button type="button" class="pa" data-st-zoom-out aria-label="${esc(tt('缩小', 'Zoom out'))}" data-tip="${esc(tt('缩小', 'Zoom out'))}">${icon('minus', 12)}</button>
+                    <span class="st-zoom-val" data-st-zoom-val data-tip="${esc(tt('重置 100%', 'Reset 100%'))}">100%</span>
+                    <button type="button" class="pa" data-st-zoom-in aria-label="${esc(tt('放大', 'Zoom in'))}" data-tip="${esc(tt('放大', 'Zoom in'))}">${icon('plus', 12)}</button>
                     <button type="button" class="b quiet st-fit" data-st-zoom-fit>${tt('适配', 'Fit')}</button>
                 </div>
             </div>
@@ -821,7 +825,7 @@ async function renderTree(app, body) {
                     return true
                 }
                 if (inPlane(name, 'safety')) {
-                    toast(tt('安全门控为 L4 硬护栏平面，禁止直接挂载外部子树', 'Safety plane (L4) cannot mount imported subtrees'), { error: true })
+                    toast(tt('安全门控节点不支持挂载外部子树', 'Safety guard nodes cannot mount imported subtrees'), { error: true })
                     return true
                 }
                 if (inPlane(name, 'context_assembly') && !isPreviewInjectOnly()) {
