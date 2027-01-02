@@ -1,6 +1,6 @@
 """SSOT contract & regression tests for Ghost Bot Optimize recommendations across
 the Python engine (`harness_agent.identity.optimize`), agent host API (`GET /api/agent/optimize`),
-Desktop GUI (`packages/app/ui/static/js/optimize.js`), and Terminal TUI (`src/harness/tui/settings.py`)."""
+and Terminal TUI (`src/harness/tui/settings.py`)."""
 from __future__ import annotations
 
 import json
@@ -317,19 +317,18 @@ class TestOptimizeHostAndParityContract(unittest.TestCase):
             life.close()
 
     def test_cross_frontend_ssot_parity_contract(self):
-        """Lock that Desktop GUI, Terminal TUI, and agent host all share `/api/agent/optimize`
-        with zero client-side recommendation rule duplication."""
+        """Lock that Terminal TUI and agent host share `/api/agent/optimize`
+        with zero client-side recommendation rule duplication in desktop JS."""
         host_src = (_ROOT / "packages" / "agent" / "harness_agent" / "host.py").read_text(encoding="utf-8")
         tui_src = (_ROOT / "src" / "harness" / "tui" / "settings.py").read_text(encoding="utf-8")
-        gui_opt = (_ROOT / "packages" / "app" / "ui" / "static" / "js" / "optimize.js").read_text(encoding="utf-8")
+        gui_opt_path = _ROOT / "packages" / "app" / "ui" / "static" / "js" / "optimize.js"
         gui_logic = (_ROOT / "packages" / "app" / "ui" / "static" / "js" / "settings_logic.js").read_text(encoding="utf-8")
 
         self.assertIn('"optimize": optimize', host_src)
         self.assertIn("/api/agent/optimize", tui_src)
         self.assertIn('"_action": "optimize"', tui_src)
         self.assertIn('elif key == "o":', tui_src)
-        self.assertIn("/api/agent/optimize", gui_opt)
-        self.assertNotIn("buildOptimizeRecommendations", gui_opt)
+        self.assertFalse(gui_opt_path.exists(), "orphaned desktop optimize.js must stay removed")
         self.assertNotIn("buildOptimizeRecommendations", gui_logic)
         self.assertNotIn("pickLightweightReviewModel", gui_logic)
 

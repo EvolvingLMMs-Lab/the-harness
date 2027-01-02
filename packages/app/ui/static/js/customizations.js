@@ -53,7 +53,6 @@ export const LEGACY_TAB_TO_SETTINGS = {
     memory: 'learned',
     connectors: 'mcp',
     mcp: 'mcp',
-    packages: 'packages',
 }
 
 let selectedNode = null // node name in Behavior Tree
@@ -122,6 +121,11 @@ export function settingsTargetForTab(tab) {
 
 export async function open(app, nextTab = null, opts = {}) {
     if ((nextTab && nextTab !== 'tree') || (opts && opts.node)) clearOpModeState()
+    const normTab = String(nextTab || '').trim().toLowerCase()
+    if (normTab === 'packages' || normTab === 'modules') {
+        if (app && app.openCustomizations) return app.openCustomizations('modules', opts)
+        if (app && app.openSettings) return app.openSettings('packages', opts)
+    }
     const mapped = settingsTargetForTab(nextTab)
     if (mapped && app && app.openSettings) {
         return app.openSettings(mapped, opts)

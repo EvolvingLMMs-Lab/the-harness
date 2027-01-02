@@ -717,18 +717,14 @@ test('A5.1 static contract: CSS token cleanliness, unified partners client, SSE 
     }
     assert.ok(appSrc.includes("hasPermission('partner.create')"))
 
-    // mountNewPartner submits via partners.create & partners.putAvatar.
+    // mountNewPartner submits via partners.create & partners.putAvatar,
+    // and enforces independent source & permissions verification on clone & import.
     assert.ok(studioSrc.includes('partners.create('))
     assert.ok(studioSrc.includes('partners.putAvatar('))
-
-    // bot_wizard.js enforces independent source & permissions verification on clone & import,
-    // and routes daily new/clone/import flows into partner_studio.js unified 438px card.
-    assert.ok(wizardSrc.includes('data-verify-source-perms'))
-    assert.ok(wizardSrc.includes('partners.create(partnerPayload)'))
-    assert.equal(wizardSrc.includes("draft.startFrom === 'blank' && !initial.legacy"), false, 'daily clone & import must share the unified 438px card')
     assert.ok(studioSrc.includes('renderClone'))
     assert.ok(studioSrc.includes('renderImport'))
     assert.ok(studioSrc.includes('data-verify-source-perms'))
+    assert.equal(wizardSrc.includes('openBotWizard'), false, 'dead openBotWizard must be removed from bot_wizard.js')
 })
 
 test('mountNewPartner unifies Clone and Import into the same 438px .ps-card without 3-step bar or blank-create tab', async () => {

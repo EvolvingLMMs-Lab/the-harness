@@ -476,7 +476,7 @@ class A62CrossSurfaceSsotAndConventionsTests(unittest.TestCase):
         self.assertIn("./models.js", _read("packages/app/ui/static/js/app.js"))
         self.assertIn("./models.js", _read("packages/app/ui/static/js/settings.js"))
         self.assertIn("./models.js", _read("packages/app/ui/static/js/partner_studio.js"))
-        self.assertIn("./models.js", _read("packages/app/ui/static/js/bot_wizard.js"))
+        self.assertIn("../models.js", _read("packages/app/ui/static/js/pages/model.js"))
 
         # Clean page boundaries: Messages (Talk), Moments, and Calendar never mount
         # model pickers or work-space terminal/diff panels.

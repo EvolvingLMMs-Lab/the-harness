@@ -42,7 +42,7 @@ test('core desktop UI files stay completely generic and wire SSOT cache invalida
         assert.doesNotMatch(src, /hb-boot-overlay|boot_animation|boot_sound|boot-preview|\/static\/app\/boot\.css/, `${rel} must remain generic`)
     }
     assert.match(read('js/ui.js'), /\[data-modal-overlay\]/)
-    assert.match(read('js/pages/packages.js'), /reloadSettings/)
+    assert.match(read('js/modules_workbench.js'), /reloadSettings/)
     const appJs = read('js/app.js')
     assert.match(appJs, /settings\.invalidateCache\(\)/)
     assert.match(appJs, /composer\.invalidateSlashCommands\(\)/)

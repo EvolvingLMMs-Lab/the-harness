@@ -12,7 +12,7 @@ import { renderMarkdown } from './markdown.js'
 import { keysOf, isStarted as keysStarted } from './keys.js'
 import { REACTIONS, isWave, isSticker, pickExpression, saveImageUrlAsSticker, mergedText, forwardDialog } from './talk_extras.js'
 import { renderAttachments, isImageAttachment, attachmentUrl, openAttachmentPreview } from './attachments.js'
-import { highlightMentionsHtml, matchMentionTrigger } from './commons.js'
+import { highlightMentionsHtml, matchMentionTrigger } from './mentions.js'
 import { newTalkGroupDialog, addTalkMembersDialog } from './room_access.js'
 import { historyDialog } from './talk_history.js'
 import {

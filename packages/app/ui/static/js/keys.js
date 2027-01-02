@@ -129,11 +129,8 @@ const SCOPE_SELECTORS = [
     '.fv-body',
     '.art-view',
     '.pg-diff',
-    '.cm-file-view',
-    '.cm-sc-detail-body',
     '.tk-feed',
     '.mom-canvas',
-    '.cm-feed',
     '.pg-feed',
 ]
 
@@ -162,7 +159,7 @@ export function findSelectableScope(hintNode = null) {
         }
     }
     if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null
-    for (const sel of ['.pg-layer.open .logs', '.pg-layer.open .logtail', '.tk-feed', '.mom-canvas', '.cm-feed', '.pg-feed']) {
+    for (const sel of ['.pg-layer.open .logs', '.pg-layer.open .logtail', '.tk-feed', '.mom-canvas', '.pg-feed']) {
         const hit = document.querySelector(sel)
         if (hit && isVisibleScope(hit)) return hit
     }

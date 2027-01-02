@@ -50,7 +50,7 @@ export async function draw(ctx) {
 
     const gSkills = (snap.global_skills || []).filter((s) => s && s.name && !s.locked)
     const globalSkillNames = new Set(gSkills.map((s) => s.name))
-    const skillGranted = gSkills.filter((s) => s.on !== false && allowsAccessItem(pol, 'skills', s.name)).length
+    const skillGranted = gSkills.filter((s) => s.on !== false && !s.problem && allowsAccessItem(pol, 'skills', s.name)).length
     const learned = (snap.learned_skills || []).filter((s) => s && s.name && !s.archived)
 
     const caps = snap.capabilities || {}
@@ -78,14 +78,23 @@ export async function draw(ctx) {
 
     const skillRows = gSkills.length
         ? gSkills.map((s) => {
-            const globalOff = s.on === false || !!s.problem
-            const allowed = !globalOff && allowsAccessItem(pol, 'skills', s.name)
-            const sub = [s.package || (s.origin && s.origin.from) || (s.source === 'built-in' ? tt('内置', 'built-in') : s.path || ''), globalOff ? tt('全局已关闭', 'off globally') : ''].filter(Boolean).join(' · ')
+            const hasProblem = Boolean(s.problem)
+            const globalOff = s.on === false
+            const unavailable = hasProblem || globalOff
+            const allowed = !unavailable && allowsAccessItem(pol, 'skills', s.name)
+            const origin = s.package || (s.origin && s.origin.from) || (s.source === 'built-in' ? tt('内置', 'built-in') : s.path || '')
+            const sub = [
+                origin,
+                hasProblem ? String(s.problem) : '',
+                globalOff ? tt('全局已关闭', 'off globally') : '',
+            ].filter(Boolean).join(' · ')
+            const marks = (hasProblem ? mark(tt('异常', 'problem'), 'failed') : '')
+                + (globalOff ? mark(tt('全局关闭', 'global off'), 'off') : '')
             return row({
                 title: esc(s.name),
                 sub: esc(sub),
-                marks: globalOff ? mark(tt('全局关闭', 'global off'), 'off') : '',
-                actions: toggle(allowed, s.name, `data-acc-item="skills" data-name="${esc(s.name)}" data-label="${esc(s.name)}"${globalOff || readOnly ? ' disabled aria-disabled="true"' : ''}`),
+                marks,
+                actions: toggle(allowed, s.name, `data-acc-item="skills" data-name="${esc(s.name)}" data-label="${esc(s.name)}"${unavailable || readOnly ? ' disabled aria-disabled="true"' : ''}`),
             })
         }).join('')
         : empty(tt('暂无全局技能', 'No global skills'), '')

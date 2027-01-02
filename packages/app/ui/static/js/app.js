@@ -16,14 +16,13 @@
 // otherwise. The list, the life and the approvals are asked every 1.5 s; usage and the models
 // every 10 s. With the page closed the life goes on.
 import { mountUnifiedShell } from './unified_shell.js'
-import { isPartnerPage } from './shell_logic.js'
-import { SHELL_PAGES } from './shell_logic.js'
+import { isPartnerPage, SHELL_PAGES, resolveInitialRoute, resolvePulseIdentity } from './shell_logic.js'
 import { get, post, patch, me, search as apiSearch, eventsStream, failed, onReach, unreachable, agent, partners } from './api.js'
-import { esc, tt, when, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
+import { esc, tt, when, language, setLanguage, onLanguageChange, GLOBAL_SECTIONS, IDENTITY_SECTIONS, sectionName } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy, setNotificationMuted } from './ui.js'
 import { icon } from './icons.js'
 import * as models from './models.js'
-import { sortIdentities, slugifyIdentityId, identitySubtitle, resolveSection, isIdentityPage, isGlobalPage } from './settings_logic.js'
+import { sortIdentities, resolveSection, isIdentityPage, isGlobalPage } from './settings_logic.js'
 import { prefs, perIdentity, resolveRestoredChat } from './prefs.js'
 import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands, runUnifiedSearch } from './palette.js'
@@ -37,11 +36,10 @@ import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
 import * as settings from './settings.js'
 import * as calendar from './calendar.js'
-import * as commons from './commons.js'
 import * as customizations from './customizations.js'
 import * as onboarding from './onboarding.js'
 import { openNewPartnerDialog } from './partner_studio.js'
-import { refreshPortraitTheme, renderAvatarHtml } from './avatars.js'
+import { refreshPortraitTheme } from './avatars.js'
 import { mergePartnerRoster } from './partner_recipe.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
@@ -214,6 +212,7 @@ function frame() {
 <div class="app${prefs.get('side.hidden', false) ? ' side-hidden' : ''}" data-view="chat">
 ${titlebar.frameHtml()}
 <div class="pg-reach" hidden></div>
+<div class="pg-upd" hidden></div>
 <div class="app-body">
 ${sidebar.frameHtml()}
 ${sash.sashHtml('side')}
@@ -255,7 +254,6 @@ ${sash.sashHtml('side')}
   </section>
 </div>
 <section class="pc"></section>
-<section class="pg-commons" aria-label="${tt('公共空间', 'Commons')}"></section>
 <section class="pg-custom" aria-label="${tt('行为树', 'Behavior Tree')}"></section>
 <section class="pg-settings" aria-label="${tt('设置', 'Settings')}"><nav></nav>${sash.sashHtml('side')}<div class="pane"></div></section>
 <div class="pg-layer"></div>
@@ -752,20 +750,10 @@ function openCalendar(at = {}) {
     settings.closeSettings(app); sidebar.draw(app)
     return calendar.open(app).then(() => at.event && calendar.locate(at.event))
 }
-function openCommons(tab = null) {
-    userNavigated = true
-    const root = $('.app')
-    if (app.view === 'chat') composer.leave(app)
-    closeChatStream()
-    app.shell?.show('work')
-    app.view = 'commons'; root.dataset.view = 'commons'; root.classList.remove('side-open')
-    panel.syncNativeBrowser(app)
-    settings.closeSettings(app); sidebar.draw(app)
-    return commons.open(app, tab)
-}
 function openCustomizations(tab = null, opts = {}) {
     userNavigated = true
-    const raw = customizations.settingsTargetForTab(tab) || tab || 'tree'
+    const normTab = String(tab || '').trim().toLowerCase()
+    const raw = normTab === 'packages' ? 'modules' : (customizations.settingsTargetForTab(tab) || tab || 'tree')
     const isShellCustomTab = raw === 'appearance' || raw === 'modules' || raw === 'tree'
     if (!isShellCustomTab && !isIdentityPage(raw) && isGlobalPage(raw)) {
         return app.openSettings(resolveSection(raw), opts)
@@ -799,7 +787,6 @@ app.openSocial = (page) => {
     app.shell.show(page)
 }
 app.openCustomizations = openCustomizations
-app.openCommons = openCommons
 app.openCalendar = openCalendar
 app.openPanel = (tab) => { if (app.view !== 'chat') return openChat(app.chat).then(() => panel.open(app, tab)); panel.open(app, tab) }
 app.focusRecord = (seq, stepKey = '') => thread.focusRecord(seq, stepKey)
@@ -1075,32 +1062,6 @@ async function loadIdentity(preloaded) {
     app.refreshShell?.()
 }
 
-function idMenu(anchor) {
-    const lang = language()
-    const upd = update.menuItem(app)
-    menu(anchor, [
-        { head: tt('伙伴', 'Partners') },
-        ...app.identities.map((i) => ({ label: i.name || i.id, checked: i.id === app.identity.id,
-            avatarHtml: renderAvatarHtml(i, { size: 22 }),
-            right: i.moved ? tt('已停用', 'Retired') : '',
-            sub: identitySubtitle(i, { lang }),
-            run: () => {
-                if (i.moved) { app.openSettingsFor('profile', i.id); return }
-                if (i.id !== app.identity.id) useIdentity(i.id)
-            } })),
-    ], {
-        side: 'top',
-        label: tt('伙伴', 'Partners'),
-        filter: app.identities.length > 4 ? tt('搜索伙伴…', 'Search partners…') : '',
-        footer: [
-            upd,
-            app.identity?.id ? { label: tt('编辑当前伙伴与人设…', 'Edit partner & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') } : null,
-            (!app.me || app.hasPermission('partner.create')) ? { label: tt('新建伙伴…', 'New partner…'), icon: 'plus', run: () => newIdentity() } : null,
-            { label: tt('从 OpenClaw 或 Hermes 导入…', 'Import from OpenClaw or Hermes…'), icon: 'latest', run: () => onboarding.importDialog(app) },
-        ].filter(Boolean),
-    })
-}
-
 async function useIdentity(id, { destination, tab } = {}) {
     const r = await post('/api/agent/identity', { action: 'use', id })
     let target = (app.identities || []).find((i) => i.id === id)
@@ -1251,7 +1212,6 @@ async function list() {
     if (more && JSON.stringify(more) === JSON.stringify(sidebar.query())) sidebar.results(app, extra)
     else sidebar.draw(app)
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
-    else if (app.view === 'commons') { commons.refresh(app) }
 }
 // The host says when something changed; nothing is read again until it does. The first answer comes
 // before the first reads, so a change made meanwhile is not missed. Without an answer (the host is
@@ -1260,10 +1220,16 @@ async function follow() {
     const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
     let seen = null, started = false, slowAt = Date.now()
     for (;;) {
-        const id = app.identity.id
-        const now = id && !app.identity.moved ? await agent.pulse(id, seen?.token, { signal: identitySignal() }) : null
-        if (app.identity.id !== id) continue
-        if (!now) { seen = null; await sleep(LIST_MS); await tick(); continue }
+        const pulseId = resolvePulseIdentity(app.identity, app.identities)
+        const now = pulseId ? await agent.pulse(pulseId, seen?.token, { signal: identitySignal() }) : null
+        if (resolvePulseIdentity(app.identity, app.identities) !== pulseId) { seen = null; continue }
+        if (!now) {
+            seen = null
+            await sleep(LIST_MS)
+            if (app.identity?.id && !app.identity.moved) await tick()
+            else app.shell?.syncApprovals?.()
+            continue
+        }
         const before = seen
         seen = now
         if (!before) {
@@ -1273,8 +1239,12 @@ async function follow() {
         }
         if (before.token === now.token) continue
         app.shell?.changed(now, before)
-        if (now.chats[id] !== before.chats[id] || differs(now.life, before.life) || differs(now.approvals[id], before.approvals[id])
-            || (app.view === 'commons' && now.commons !== before.commons)) {
+        const activeId = app.identity?.id
+        if (activeId && !app.identity.moved && (
+            now.chats[activeId] !== before.chats[activeId]
+            || (pulseId === activeId && differs(now.life, before.life))
+            || differs(now.approvals[activeId], before.approvals[activeId])
+        )) {
             await tick()
             if (Date.now() - slowAt > USAGE_MS && !app.life.busy?.length) { slowAt = Date.now(); slow({ skipIdentities: true }) }
         }
@@ -1328,7 +1298,6 @@ async function slow({ skipIdentities = false } = {}) {
     sidebar.draw(app)
     app.shell?.syncModelState?.()
     if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
-    else if (app.view === 'commons') { commons.refresh(app) }
 }
 app.refresh = async () => {
     await Promise.all([refreshList(), slow()])
@@ -1370,9 +1339,8 @@ app.applied = (section, key, value) => {
     if (app.view === 'chat') statusbar.draw(app)
 }
 async function setGeneral(key, value) {
-    const r = await post('/api/app/settings', { general: { [key]: value } })
-    if (!r.ok) return said(r)
-    app.applied('general', key, value)
+    const r = await app.saveSetting('general', key, value)
+    if (!r || !r.ok) return said(r)
 }
 app.saveSetting = async (section, key, value) => {
     const spec = (app.schema && app.schema[section] && app.schema[section][key]) || {}
@@ -1440,7 +1408,6 @@ function redraw() {
     if (app.view === 'calendar') openCalendar()
     else if (app.view === 'customizations') openCustomizations(tab)
     else if (app.view === 'messages' || app.view === 'moments') app.openSocial(app.view)
-    else if (app.view === 'commons') openCommons()
     if (section) settings.open(app, section)
     update.draw(app)
 }
@@ -1607,7 +1574,34 @@ function commands() {
         { title: tt('显示或隐藏时间线', 'Show or hide the timeline'), group: act, icon: 'timeline', run: toggleTimeline },
         ...thinkingModes.map(([id, zh, en]) => ({ title: tt(`思考过程：${zh}`, `Thinking display: ${en}`), group: look, also: 'thinking reasoning 思考', run: () => setGeneral('thinking', id) })),
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
-        ...SECTIONS.map(([id]) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', run: () => settings.open(app, id) })),
+        ...GLOBAL_SECTIONS.map(([id]) => ({
+            title: `${tt('设置', 'Settings')} › ${sectionName(id)}`,
+            group: go,
+            icon: id === 'account' ? 'user' : 'settings',
+            also: id === 'account' ? 'account profile me owner 个人资料 账号' : id,
+            run: () => settings.open(app, id),
+        })),
+        {
+            title: `${tt('自定义', 'Customize')} › ${tt('形象装扮', 'Appearance')}${app.identity?.id ? ` · ${app.identity.name || app.identity.id}` : ''}`,
+            group: go,
+            icon: 'image',
+            also: 'appearance avatar studio customize 形象 装扮 头像 自定义',
+            run: () => openCustomizations('appearance'),
+        },
+        {
+            title: `${tt('自定义', 'Customize')} › ${tt('模块与扩展', 'Modules & Extensions')}`,
+            group: go,
+            icon: 'plugins',
+            also: 'modules extensions packages plugins 模块 扩展 扩展包 插件',
+            run: () => openCustomizations('modules'),
+        },
+        ...IDENTITY_SECTIONS.map(([id]) => ({
+            title: `${tt('自定义', 'Customize')} › ${sectionName(id)}${app.identity?.id ? ` · ${app.identity.name || app.identity.id}` : ''}`,
+            group: go,
+            icon: 'sliders',
+            also: `${id} customize partner 自定义 伙伴`,
+            run: () => openCustomizations(id),
+        })),
         ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),
         ...plugins.paletteCommands(),
         ...languages.map(([id, zh, en]) => ({ title: tt(`语言：${zh}`, `Language: ${en}`), group: look, also: 'language 语言', run: () => setGeneral('language', id) })),
@@ -1627,15 +1621,12 @@ function actions() {
     on('project-open-folder', () => composer.openFolder(app, { then: (place) => app.newProjectChat(place) }))
     on('project-open-ssh', () => composer.openSshProject(app, { then: (place) => app.newProjectChat(place) }))
     on('calendar', openCalendar)
-    on('commons', (n) => openCommons((n && n.dataset && n.dataset.arg) || null))
     on('tree', () => openCustomizations('tree'))
     on('customizations', (n) => openCustomizations((n && n.dataset && n.dataset.arg) || null))
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
-    commons.actions(app)
     customizations.actions(app)
     on('copy-text', (n) => copy(n.dataset.arg))
-    on('identity-menu', (n) => idMenu(n))
     on('identity-unretire', async () => {
         const id = app.identity && app.identity.id
         if (!id) return
@@ -1644,7 +1635,7 @@ function actions() {
         toast(tt('已重新启用', 'Re-enabled'))
         await app.afterUnretire(id)
     })
-    on('approvals-next', () => sidebar.openInbox(app))
+    on('approvals-next', () => app.shell?.inbox?.())
     on('approval-jump', (n) => thread.focusApproval((n && n.dataset && n.dataset.arg) || null))
     on('side-toggle', sideToggle)
     on('timeline', toggleTimeline)
@@ -1959,9 +1950,9 @@ async function main() {
     wireActions(document); tips(document); contextmenu.mount(app)
     onReach(reach)
     const query = new URLSearchParams(location.search), view = query.get('view'), chat = query.get('chat')
+    const initialRoute = resolveInitialRoute(view, chat)
     // The shell is there before any chat or partner is read: a start fills it, and never swaps it.
-    const firstPage = view === 'calendar' || view === 'moments' ? view
-        : chat || (view && view.startsWith('commons')) ? 'work' : view === 'tree' || view === 'customize' || (view && view.startsWith('customizations')) ? 'customize' : 'messages'
+    const firstPage = initialRoute.page
     if (firstPage === 'messages' || firstPage === 'moments') app.view = firstPage
     frame()
     mountUnifiedShell(app, firstPage)
@@ -1987,20 +1978,25 @@ async function main() {
     if (app.identity.id) await tick()
     if (!userNavigated) {
         if (!app.identity.id) {
-            if (view === 'calendar') openCalendar()
-            else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
-            else app.openSocial(view === 'moments' ? 'moments' : 'messages')
+            if (initialRoute.page === 'calendar') openCalendar()
+            else if (initialRoute.page === 'customize' && initialRoute.tab === 'modules') openCustomizations('modules')
+            else if (initialRoute.settings) settings.open(app, initialRoute.settings)
+            else app.openSocial(initialRoute.page === 'moments' ? 'moments' : 'messages')
         } else {
-            const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
-            if (!chat && (!view || view === 'messages' || view === 'moments')) {
+            const initialChat = initialRoute.chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
+            if (initialRoute.page === 'messages' || initialRoute.page === 'moments') {
                 app.chat = initialChat
-                app.openSocial(view || 'messages')
-            } else await openChat(initialChat)
-            if (view === 'calendar') openCalendar()
-            else if (view === 'customize') openCustomizations('appearance')
-            else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
-            else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
-            else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
+                app.openSocial(initialRoute.page)
+            } else if (initialRoute.page === 'calendar') {
+                app.chat = initialChat
+                openCalendar()
+            } else if (initialRoute.page === 'customize') {
+                app.chat = initialChat
+                openCustomizations(initialRoute.tab || 'appearance')
+            } else {
+                await openChat(initialChat)
+            }
+            if (initialRoute.settings) settings.open(app, initialRoute.settings)
         }
     }
     if (app.identity.id) await slow({ skipIdentities: true })

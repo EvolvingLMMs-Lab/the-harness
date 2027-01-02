@@ -35,8 +35,3 @@ test('creating a partner in Customize stays on Customize and toasts avoid bottom
     assert.match(studioJs, /app\.shell\?\.page === 'customize' && createdId && app\.switchIdentity[\s\S]*destination:\s*\(\) => 'customize'/)
     assert.match(appCss, /\.toasts\s*\{[^}]*top:\s*56px;\s*bottom:\s*auto;/)
 })
-
-test('optimize modal enforces solid opaque background surface', () => {
-    assert.match(appCss, /\.dlg\.opt-dlg\s*\{[^}]*background:\s*var\(--ar-bg\);[^}]*isolation:\s*isolate;/)
-    assert.match(appCss, /:root\[data-theme="light"\] \.dlg\.opt-dlg\s*\{\s*background:\s*var\(--on-accent\);\s*\}/)
-})

@@ -86,9 +86,11 @@ export function mountUnifiedShell(app, first = 'messages') {
         else feed.pause()
     }
     function drawTab({ force = false } = {}) {
-        const nextKey = (tab === 'appearance' || tab === 'modules')
-            ? `${app.identity?.id || ''}:${tab}`
-            : null
+        const nextKey = tab === 'modules'
+            ? 'global:modules'
+            : tab === 'appearance'
+                ? `${app.identity?.id || ''}:appearance`
+                : null
         const existingPanel = stage.querySelector('.cust-content')
         if (!force && nextKey && mountedKey === nextKey && existingPanel && existingPanel === mountedPanel && existingPanel.isConnected !== false) {
             return activeTabHandle
@@ -134,7 +136,7 @@ export function mountUnifiedShell(app, first = 'messages') {
         } finally { switching = false }
     }
     function sync() {
-        if (mountedKey && !mountedKey.startsWith(`${app.identity?.id || ''}:`)) {
+        if (mountedKey && mountedKey !== 'global:modules' && !mountedKey.startsWith(`${app.identity?.id || ''}:`)) {
             disposeActiveTab()
         }
         mountPicker(work, app, { onSelect: id => switchTo(id, 'work') })

@@ -137,7 +137,7 @@ const channels = await import('./pages/channels.js')
 const learned = await import('./pages/learned.js')
 const profile = await import('./pages/profile.js')
 
-test('Settings › Skills exports formatSkillDiffHtml, skillMetaText, and renders skills, sources, packages, and Open chat', async () => {
+test('Settings › Skills exports formatSkillDiffHtml, skillMetaText, and renders global skills, sources, and shared libraries without mixing partner learned skills', async () => {
     assert.equal(typeof skills.formatSkillDiffHtml, 'function')
     assert.equal(typeof skills.skillMetaText, 'function')
 
@@ -154,36 +154,33 @@ test('Settings › Skills exports formatSkillDiffHtml, skillMetaText, and render
         chat: 'main',
         isDraft: () => false,
         chatScope: () => ({ chat: 'main' }),
-        openedChats: [],
-        openChat(cid) { this.openedChats.push(cid) },
     }
     const meta = skills.skillMetaText(app, FETCH_MOCKS['/api/agent/learned'].skills[0])
     assert.match(meta, /Main conversation/)
     assert.match(meta, /92% done/)
     assert.match(meta, /instructions only/)
 
+    const requested = []
     const ctx = {
         id: 'default',
         app,
-        get: async (p) => FETCH_MOCKS[p] || null,
+        get: async (p) => { requested.push(p); return FETCH_MOCKS[p] || null },
         reload: async () => {},
     }
     const html = await skills.draw(ctx)
     assert.match(html, /data-skills-wb/)
+    assert.deepEqual(requested, ['/api/app/skills', '/api/agent/skill_sources'])
     const pane = new MockEl('div')
     skills.wire(ctx, pane)
     await new Promise((r) => setImmediate(r))
     const listEl = pane.querySelector('[data-sk-list]')
     const detailEl = pane.querySelector('[data-sk-detail]')
-    assert.match(listEl.innerHTML, /release_check/)
+    assert.doesNotMatch(listEl.innerHTML, /release_check/, 'global Settings › Skills must not mix a single partner learned skill')
     assert.match(listEl.innerHTML, /deploy/)
     assert.match(listEl.innerHTML, /github:org\/skills/)
     assert.match(listEl.innerHTML, /12 entries/)
-    assert.match(detailEl.innerHTML, /92% done/)
-    assert.match(detailEl.innerHTML, /data-sk-chat="main"/)
-
-    await pane.onclick({ target: { closest: (sel) => (sel === '[data-sk-chat]' ? { dataset: { skChat: 'main' } } : null) } })
-    assert.deepEqual(app.openedChats, ['main'])
+    assert.match(detailEl.innerHTML, /checklist/)
+    assert.match(detailEl.innerHTML, /data-sk-pkg-toggle="checklist"/)
 })
 
 test('customizations-jump routes legacy tabs to Settings and tree to Behavior Tree', async () => {
@@ -229,8 +226,8 @@ test('customizations-jump routes legacy tabs to Settings and tree to Behavior Tr
 })
 
 test('Settings › Rules, Channels, Memory & Learning, and Profile render inline without Manage bounce stubs', async () => {
-    // 1. Rules (multi-project groups + Personality shortcut on persona:SOUL.md)
-    rules.onOpen({ rule: 'persona:SOUL.md' })
+    // 1. Rules (global + multi-project groups; partner persona files stay in Customize › Profile & Persona)
+    rules.onOpen({ rule: 'global:AGENTS.md' })
     const rulesHtml = await rules.draw({
         id: 'default',
         app: { identity: { id: 'default' }, chat: 'main', isDraft: () => false, chatScope: () => ({ chat: 'main' }) },
@@ -245,7 +242,7 @@ test('Settings › Rules, Channels, Memory & Learning, and Profile render inline
     assert.match(rulesHtml, /other-repo/)
     assert.match(rulesHtml, /data-rl-sel="project:p1:AGENTS\.md"/)
     assert.match(rulesHtml, /data-rl-sel="project:p2:AGENTS\.md"/)
-    assert.match(rulesHtml, /data-rl-personality/)
+    assert.doesNotMatch(rulesHtml, /data-rl-sel="persona:/, 'global Settings › Rules must not mix a single partner persona file')
 
     // 2. Channels inline (no Manage bounce)
     const chAnswers = {

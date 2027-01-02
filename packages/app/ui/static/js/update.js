@@ -1,8 +1,8 @@
 // The app's own update (/api/app/update). The desktop shell checks and downloads in the
-// background; once an update is ready, "Restart to update to x.y.z" sits at the bottom of the left
-// column beside the identity (dismissed, it stays in the identity menu; the tray has it too) and
+// background; once an update is ready, a shell-level banner ("Restart to update to x.y.z") sits
+// above all unified pages (dismissed, it stays in the More menu; the tray has it too) and
 // Settings › About shows the version, the state and Check for updates. The click installs and
-// restarts onto the same chat; while the agent is at work it waits, or interrupts if the owner
+// restarts onto the active page; while the agent is at work it waits, or interrupts if the owner
 // says so. A pip install is updated with `harness update`.
 import { get, post } from './api.js'
 import { esc, tt } from './i18n.js'
@@ -97,7 +97,7 @@ function schedule(app) {
 }
 export function start(app) { refresh(app) }
 
-// the bottom of the left column
+// shell-level update banner visible across all unified pages
 export function draw(app) {
     const box = $('.pg-upd'); if (!box) return
     const version = readyVersion()
@@ -105,8 +105,8 @@ export function draw(app) {
     box.hidden = !show
     if (!show) { box.innerHTML = ''; return }
     box.innerHTML = `<button type="button" class="go" data-act="update-go">${icon('retry', 14)}<span>${esc(tt(`重启以更新到 ${version}`, `Restart to update to ${version}`))}</span></button>`
-        + `<button type="button" class="x" data-act="update-hide" aria-label="${tt('收起到身份菜单', 'Move it to the identity menu')}" data-tip="${tt('收起到身份菜单', 'Move it to the identity menu')}">${icon('close', 12)}</button>`
         + (windows() ? `<small>${esc(closesNote())}</small>` : '')
+        + `<button type="button" class="x" data-act="update-hide" aria-label="${tt('收起到更多菜单', 'Move to More menu')}" data-tip="${tt('收起到更多菜单', 'Move to More menu')}">${icon('close', 12)}</button>`
 }
 
 // the identity menu's item (and rail-more badge indicator: truthy only while an update is ready/available)
@@ -185,10 +185,28 @@ export function moreMenuItem(app, opts = {}) {
     }
 }
 
+export function restartTarget(app) {
+    const page = app?.shell?.page || ''
+    const inWork = page === 'work' || (!page && app?.view === 'chat')
+    const chat = inWork ? (realChat(app) || 'main') : ''
+    if (app?.section) {
+        if (page === 'customize' && app.shell?.tab) return { chat: '', view: `customize:${app.shell.tab}` }
+        return { chat, view: `settings:${app.section}` }
+    }
+    if (page === 'messages' || app?.view === 'messages') return { chat: '', view: 'messages' }
+    if (page === 'moments' || app?.view === 'moments') return { chat: '', view: 'moments' }
+    if (page === 'calendar' || app?.view === 'calendar') return { chat: '', view: 'calendar' }
+    if (page === 'customize' || app?.view === 'customizations') {
+        const tab = app?.shell?.tab || ''
+        return { chat: '', view: tab ? `customize:${tab}` : 'customize' }
+    }
+    return { chat: realChat(app) || 'main', view: '' }
+}
+
 export async function restart(app, interrupt = false) {
     closeMenu()
-    const view = app.view === 'calendar' ? 'calendar' : app.section ? `settings:${app.section}` : ''
-    const r = await post('/api/app/update', { action: 'restart', chat: realChat(app), view, interrupt })
+    const { chat, view } = restartTarget(app)
+    const r = await post('/api/app/update', { action: 'restart', chat, view, interrupt })
     if (!r.ok) return said(r, tt('没有可安装的更新', 'No update is ready'))
     st = r.data; asked = true
     if ((st.busy || []).length && !interrupt) waiting(app)
