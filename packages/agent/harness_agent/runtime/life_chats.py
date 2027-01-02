@@ -4480,3 +4480,118 @@ class _LifeChatsMixin:
             self.chats.record(chat, "action", verb=verb, object=obj, args={"text": answer})
             outcome = self.act(chat, verb, obj, {"text": answer})
             self.chats.record(chat, "outcome", verb=verb, **outcome_fields(outcome))
+
+    @staticmethod
+    def _is_readonly_quiet_action(row: dict, *, ended_silently: bool = False) -> bool:
+        """True when an `action` record is purely read-only inspection or passive status
+        (or a silent shell/python execution whose side effects are judged objectively by
+        `_workspace_snapshot`), so checking around during an idle wake and ending silently
+        does not fabricate action-ledger rows or block `_idle_settled` (H3 / 6a / 6b)."""
+        verb = str(row.get("verb") or "").strip().lower()
+        always_quiet = {
+            "end_turn_silent", "state", "recall", "history", "set_presence",
+            "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+            "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
+            "search_web", "stat", "ls", "cat", "head", "tail",
+            "browser__read", "browser__look", "browser__elements",
+        }
+        if ended_silently:
+            always_quiet.update({"python", "shell", "run", "bash", "run_command", "exec", "terminal"})
+        if verb in always_quiet:
+            return True
+        args = row.get("args") if isinstance(row.get("args"), dict) else {}
+        op = str(args.get("op") or "").strip().lower()
+        if verb == "calendar":
+            return op == "list"
+        if verb == "commons":
+            return op in ("read", "rooms", "files", "read_file", "feeds", "feed_items", "feed_article")
+        if verb == "feeds":
+            return op in ("read", "list", "read_article")
+        if verb == "showcase":
+            return op in ("list", "read")
+        if verb == "app_update":
+            return op in ("", "status")
+        if verb == "contribute":
+            return op in ("", "status", "search_issues")
+        if verb == "norm":
+            return op == "list"
+        if verb == "chat":
+            return op in ("list", "read")
+        if verb == "task":
+            return op in ("list", "get")
+        if verb == "inspect_evidence":
+            return True
+        return False
+
+    @staticmethod
+    def _is_readonly_quiet_task_step(row: dict, *, ended_silently: bool = False) -> bool:
+        """True when a `task_step(kind='skill')` record is purely read-only inspection (e.g.
+        `read`, `read_file`, `grep`, `list_dir`, `search`) or a silent shell/python execution
+        whose workspace side effects are judged objectively by `_workspace_snapshot` (6a/6b/H3)."""
+        skill = str(row.get("skill") or "").strip().lower()
+        if not skill:
+            return False
+        if row.get("ok") is False or str(row.get("status") or "").strip().lower() in ("error", "failed", "refused"):
+            return False
+        readonly_skills = {
+            "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+            "list_dir", "find_by_name", "grep", "grep_search", "glob", "search",
+            "search_web", "stat", "ls", "cat", "head", "tail",
+            "end_turn_silent", "state", "recall", "history", "set_presence", "inspect_evidence",
+            "life__state", "life__recall", "life__history", "life__set_presence", "life__inspect_evidence",
+            "browser__read", "browser__look", "browser__elements",
+        }
+        if skill in readonly_skills:
+            return True
+        if ended_silently and skill in ("run", "run_command", "shell", "bash", "exec", "terminal", "python", "cell"):
+            return True
+        return False
+
+    @staticmethod
+    def _is_nothing_answer(taken) -> bool:
+        """True when a Behavior Tree `_route()` decision absorbed an event with `nothing`."""
+        return bool(
+            isinstance(taken, dict)
+            and isinstance(taken.get("answer"), dict)
+            and "nothing" in taken["answer"]
+        )
+
+    @staticmethod
+    def _is_host_bridge_task_step_skill(skill: str) -> bool:
+        """True when a `task_step(kind='skill')` name refers to Harness's own host-bridge
+        MCP tool (`harness-host`, `end_turn_silent`, or bare `life__*`/`browser__*` with no
+        external MCP server). Host-bridge calls are judged via their structured `action` rows."""
+        text = str(skill or "").strip()
+        if not text:
+            return False
+        from harness.sdk import approval as approval_ssot
+
+        if approval_ssot.is_host_bridge_tool(text):
+            return True
+        return (
+            approval_ssot.explicit_mcp_server(text) is None
+            and text.lower().startswith(("life__", "browser__"))
+        )
+
+    @classmethod
+    def _is_non_bridge_substantive_task_step(cls, row: dict, *, ended_silently: bool = False) -> bool:
+        """True when a `task_step(kind='skill')` represents substantive non-host-bridge work."""
+        if not isinstance(row, dict) or row.get("event") != "task_step" or row.get("kind") != "skill":
+            return False
+        if cls._is_host_bridge_task_step_skill(str(row.get("skill") or "")):
+            return False
+        return not cls._is_readonly_quiet_task_step(row, ended_silently=ended_silently)
+
+    @classmethod
+    def _is_substantive_dialogue_turn(cls, user_text: str, answer_text: str, turn_rows: list[dict]) -> bool:
+        """True when a dialogue turn involved real tool/state work or substantive conversation
+        (excludes tiny 1-word acks like 'ok' / 'thanks' / '好' with zero tool work)."""
+        for r in turn_rows:
+            ev = r.get("event")
+            if ev in ("calendar", "intention", "norm", "memory", "artifact", "msg_reaction", "showcase"):
+                return True
+            if ev == "task_step" and r.get("kind") in ("skill", "cell"):
+                return True
+            if ev == "action" and not cls._is_readonly_quiet_action(r):
+                return True
+        return len(str(user_text or "").strip()) >= 20 or len(str(answer_text or "").strip()) >= 60
