@@ -217,70 +217,6 @@ test('findSelectableScope prefers tightest content container over outer feed', (
         },
     }
     assert.deepEqual(findSelectableScope(textNode), { id: 'fv' })
-
-    const cmNode = {
-        nodeType: 1,
-        closest: (sel) => (sel === '.cm-feed' ? { id: 'cm-feed' } : null),
-    }
-    assert.deepEqual(findSelectableScope(cmNode), { id: 'cm-feed' })
-})
-
-test('Commons shared preview action requires a true marker and a server message ID', () => {
-    const menu = row => ids(buildContextMenuSpec({ commonsMessage: row })).includes('cm-msg-preview')
-    const shared = { room: 'lounge', id: 'm1', has_shared_artifact: true }
-    assert.ok(menu(shared))
-    for (const flag of [undefined, false, 1, 'true']) {
-        assert.ok(!menu({ ...shared, has_shared_artifact: flag, target_ids: ['file:///private'] }))
-    }
-    for (const id of ['', 'pending:1', 'seq:1', 'file:///private']) assert.ok(!menu({ ...shared, id }))
-})
-
-test('commons room, shared file, and message context menus resolve cleanly with valid flags', () => {
-    const customRoom = buildContextMenuSpec({
-        commonsRoom: { id: 'design', title: 'Design', canDelete: true },
-    })
-    assert.deepEqual(ids(customRoom), ['cm-room-rename', 'cm-room-copy', '-', 'cm-room-delete'])
-    assert.equal(byId(customRoom, 'cm-room-delete').danger, true)
-
-    const defaultRoom = buildContextMenuSpec({
-        commonsRoom: { id: 'lounge', title: 'Lounge', canDelete: false },
-    })
-    assert.deepEqual(ids(defaultRoom), ['cm-room-rename', 'cm-room-copy'])
-
-    const textFile = buildContextMenuSpec({ commonsFile: { path: 'notes/plan.md', editable: true } })
-    assert.deepEqual(ids(textFile), ['cm-file-open', 'cm-file-edit', 'cm-file-copy-path', '-', 'cm-file-delete'])
-    assert.equal(byId(textFile, 'cm-file-delete').danger, true)
-
-    const imgFile = buildContextMenuSpec({ commonsFile: { path: 'shots/ui.png', editable: false } })
-    assert.deepEqual(ids(imgFile), ['cm-file-open', 'cm-file-copy-path', '-', 'cm-file-delete'])
-
-    const peerMsg = buildContextMenuSpec({
-        link: { href: 'https://example.com', external: true, canPreview: false },
-        selectionText: 'selected phrase',
-        codeBlock: true,
-        commonsMessage: { room: 'lounge', id: 'm1', sender: 'fable', name: 'Fable', fromOwner: false, hasText: true },
-        inSelectableArea: true,
-    })
-    const peerIds = ids(peerMsg)
-    assert.equal(peerIds.includes('open-link-preview'), false)
-    assert.ok(peerIds.includes('open-link-external'))
-    assert.ok(peerIds.includes('copy-selection'))
-    assert.ok(peerIds.includes('quote-selection'))
-    assert.ok(peerIds.includes('copy-code'))
-    assert.ok(peerIds.includes('cm-msg-reply'))
-    assert.ok(peerIds.includes('cm-msg-copy'))
-    assert.ok(peerIds.includes('cm-msg-mention'))
-    assert.ok(peerIds.includes('cm-msg-delete'))
-    assert.equal(byId(peerMsg, 'cm-msg-delete').danger, true)
-    assert.ok(peerIds.includes('select-all-scope'))
-    for (let i = 1; i < peerIds.length; i++) {
-        assert.notEqual(peerIds[i] === '-' && peerIds[i - 1] === '-', true, 'no consecutive separators')
-    }
-
-    const ownerMsg = buildContextMenuSpec({
-        commonsMessage: { room: 'lounge', id: 'm2', sender: 'owner', name: 'Owner', fromOwner: true, hasText: true },
-    })
-    assert.deepEqual(ids(ownerMsg), ['cm-msg-reply', 'cm-msg-copy', '-', 'cm-msg-delete'])
 })
 
 test('app.css enforces desktop selection hierarchy (chrome none, content text, themed ::selection)', () => {
@@ -297,9 +233,6 @@ test('every context menu item specifies a registered icon with a non-empty SVG p
     const scenarios = [
         { terminal: { alive: true, hasSelection: true } },
         { editable: { readOnly: false, disabled: false, hasSelection: true, valueLength: 10 } },
-        { commonsRoom: { id: 'design', title: 'Design', canDelete: true } },
-        { commonsFile: { path: 'notes/plan.md', editable: true } },
-        { commonsMessage: { room: 'lounge', id: 'm1', sender: 'fable', name: 'Fable', fromOwner: false, hasText: true }, inSelectableArea: true },
         { link: { href: 'https://example.com', external: true }, inSelectableArea: true },
         { link: { href: 'mailto:a@b.com', mailto: 'a@b.com' } },
         { image: { src: '/a.png', hasLightbox: true } },

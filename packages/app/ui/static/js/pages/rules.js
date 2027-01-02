@@ -1,18 +1,17 @@
 // Settings › Rules (Global): global ~/.harness/AGENTS.md, registered project AGENTS.md / CLAUDE.md,
-// active identity persona files (with Personality editor shortcut on SOUL.md), and instruction-file
-// discovery policy (instructions.*).
+// and instruction-file discovery policy (instructions.*). Per-partner persona files live in
+// Customize › Profile & Persona.
 import { esc, tt } from '../i18n.js'
 import { post, failed } from '../api.js'
 import { empty, problem, toast, said } from '../ui.js'
 import { icon } from '../icons.js'
 import { sashHtml } from '../sash.js'
 import { ruleKey, collectRuleGroups } from '../rules_logic.js'
-import { openPersonalityEditor } from '../bot_wizard.js'
 
 export const identity = false
 export const split = true
 
-let selectedRule = null // "global:AGENTS.md", "project:<place>:<name>", or "persona:<name>"
+let selectedRule = null // "global:AGENTS.md" or "project:<place>:<name>"
 let lastData = null
 
 const chatScope = (app) => (
@@ -28,11 +27,10 @@ export function onOpen(opts) {
 
 function groupedRules(got) {
     return collectRuleGroups(got, {
-        includePersona: true,
+        includePersona: false,
         labels: {
             global: tt('本机', 'Global'),
             project: tt('项目', 'Project'),
-            persona: tt('身份人设', 'Persona'),
         },
     })
 }
@@ -44,25 +42,24 @@ function findRule(flat, key) {
 
 function renderDetail(cur) {
     if (!cur) return empty(tt('暂无规则文件', 'No rule files'), '')
-    const personalityBtn = cur.scope === 'persona' && cur.name === 'SOUL.md'
-        ? `<button type="button" class="b" data-rl-personality>${tt('性格设置…', 'Personality…')}</button>`
-        : ''
     return `<div class="cu-ins-head">`
         + `<div><h3>${esc(cur.title || cur.name)}</h3><p class="cu-sub">${esc(cur.path || '')}</p></div>`
-        + `<div class="cu-ins-acts"><span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span>${personalityBtn}<button type="button" class="b" data-rl-save>${tt('保存', 'Save')}</button></div>`
+        + `<div class="cu-ins-acts"><span class="cu-dirty" data-dirty hidden>${tt('未保存', 'Unsaved')}</span><button type="button" class="b" data-rl-save>${tt('保存', 'Save')}</button></div>`
         + `</div>`
         + `<textarea class="cu-editor" data-rl-text spellcheck="false" placeholder="# ${esc(cur.name)}">${esc(cur.text || '')}</textarea>`
 }
 
 export async function draw(ctx) {
     const app = ctx.app || {}
-    const identId = (app.identity && app.identity.id) || ctx.id
-    const got = await ctx.get('/api/app/rules', { identity: identId, ...chatScope(app) })
+    const identId = (app.identity && app.identity.id) || ctx.id || ''
+    const scopeParams = identId ? chatScope(app) : {}
+    const reqParams = { ...(identId ? { identity: identId } : {}), ...scopeParams }
+    const got = await ctx.get('/api/app/rules', reqParams)
     if (!got) {
         lastData = null
         return problem(failed.get('/api/app/rules'), { title: tt('无法加载规则文件', 'Failed to load rules'), retry: 'settings' })
     }
-    lastData = { got, identId, scopeParams: chatScope(app) }
+    lastData = { got, identId, scopeParams }
     const { groups, flat } = groupedRules(got)
     const cur = findRule(flat, selectedRule) || flat[0] || null
     selectedRule = cur ? ruleKey(cur) : null
@@ -132,24 +129,6 @@ export function wire(ctx, pane) {
             redrawDetail()
             return
         }
-        const personalityBtn = e.target.closest('[data-rl-personality]')
-        if (personalityBtn) {
-            const cur = findRule(flat, selectedRule)
-            if (cur && cur.scope === 'persona' && cur.name === 'SOUL.md') {
-                if (ctx.guardUnsaved && !(await ctx.guardUnsaved())) return
-                const app = ctx.app || {}
-                openPersonalityEditor(app, {
-                    identityId: identId,
-                    identityName: (app.identity && app.identity.name) || ctx.name || identId,
-                    onSaved: async () => {
-                        if (app.reloadIdentities) await app.reloadIdentities()
-                        if (ctx.invalidateCache) ctx.invalidateCache('/api/app/rules')
-                        if (ctx.reload) await ctx.reload()
-                    },
-                })
-                return
-            }
-        }
         const save = e.target.closest('[data-rl-save]')
         if (save) {
             const cur = findRule(flat, selectedRule)
@@ -158,7 +137,7 @@ export function wire(ctx, pane) {
             if (!cur || !ta) return
             save.disabled = true
             const r = await post('/api/app/rules', {
-                identity: identId,
+                ...(identId ? { identity: identId } : {}),
                 ...scopeParams,
                 ...(cur.place ? { place: cur.place } : {}),
                 scope: cur.scope,

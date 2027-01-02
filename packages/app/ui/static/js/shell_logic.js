@@ -79,3 +79,50 @@ export function calendarScope(entries, mineOnly, meId = 'owner') {
         || (target && (e.owner_id === target || e.participant_id === target))
     )
 }
+
+// Resolve initial unified shell route from URL query params (`?view=...&chat=...`),
+// ensuring restart restoration honors explicit views (`messages`, `moments`, `calendar`,
+// `customize[:tab]`, `settings[:section]`) even when a fallback `chat` param is present.
+export function resolveInitialRoute(view, chat) {
+    const rawView = String(view || '').trim()
+    const rawChat = String(chat || '').trim()
+    if (rawView === 'messages' || rawView.startsWith('commons')) {
+        return { page: 'messages', tab: null, settings: null, chat: rawChat || null }
+    }
+    if (rawView === 'moments') {
+        return { page: 'moments', tab: null, settings: null, chat: rawChat || null }
+    }
+    if (rawView === 'calendar') {
+        return { page: 'calendar', tab: null, settings: null, chat: rawChat || null }
+    }
+    if (rawView === 'tree') {
+        return { page: 'customize', tab: 'tree', settings: null, chat: rawChat || null }
+    }
+    if (rawView === 'customize' || rawView.startsWith('customize:')) {
+        const sub = rawView.includes(':') ? rawView.slice(rawView.indexOf(':') + 1).trim() : ''
+        return { page: 'customize', tab: sub || 'appearance', settings: null, chat: rawChat || null }
+    }
+    if (rawView.startsWith('customizations')) {
+        const sub = rawView.includes(':') ? rawView.slice(rawView.indexOf(':') + 1).trim() : ''
+        return { page: 'customize', tab: sub || 'tree', settings: null, chat: rawChat || null }
+    }
+    if (rawView.startsWith('settings')) {
+        const sec = rawView.includes(':') ? rawView.slice(rawView.indexOf(':') + 1).trim() : ''
+        if (sec === 'packages') {
+            return { page: 'customize', tab: 'modules', settings: null, chat: rawChat || null }
+        }
+        return { page: rawChat ? 'work' : 'messages', tab: null, settings: sec || 'general', chat: rawChat || null }
+    }
+    if (rawChat) {
+        return { page: 'work', tab: null, settings: null, chat: rawChat }
+    }
+    return { page: 'messages', tab: null, settings: null, chat: null }
+}
+
+// Pick an active (non-retired) partner identity to anchor `/api/agent/pulse` so runtime
+// and approval updates never freeze when the active Workspace identity is null or retired.
+export function resolvePulseIdentity(identity, identities = []) {
+    if (identity && identity.id && !identity.moved) return identity.id
+    const active = (Array.isArray(identities) ? identities : []).find((i) => i && i.id && !i.moved)
+    return active ? active.id : null
+}

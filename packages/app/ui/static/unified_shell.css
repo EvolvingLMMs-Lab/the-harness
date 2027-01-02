@@ -256,12 +256,6 @@
     overflow: hidden;
 }
 .app[data-unified-page="work"] .pg-side .pg-top { margin-bottom: 7px; }
-.app[data-unified-page="work"] .pg-side .pg-top .inbox-btn,
-.app[data-unified-page="work"] .pg-side .pg-nav .cal,
-.app[data-unified-page="work"] .pg-side .pg-nav .commons,
-.app[data-unified-page="work"] .pg-side .pg-nav .cust {
-    display: none !important;
-}
 
 /* ── Shared Bottom-Docked AgentPicker Slot & Popover (.us-agent-picker / .us-agent-menu) ── */
 .ws-agent-slot,
@@ -464,7 +458,6 @@
 
 .app[data-unified-page] .pg-settings { left: var(--rail-w); }
 .app[data-unified-page] .pg-side .pg-foot { display: contents; }
-.app[data-unified-page] .pg-foot :is(.pg-me,.set) { display: none; }
 .app[data-unified-page] :is(.pc-main,.cust-stage .cu-body) {
     border: 0;
     border-radius: 0;

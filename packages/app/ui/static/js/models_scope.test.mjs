@@ -249,7 +249,7 @@ test('A2.2 static contract: model-only pickers use openModelPicker; parameter-be
         const src = readJs(rel)
         assert.match(src, /models\.openModelConfigPopover\(/, `${rel} must use unified models.openModelConfigPopover`)
     }
-    for (const rel of ['bot_wizard.js', 'partner_studio.js', 'pages/learned.js']) {
+    for (const rel of ['partner_studio.js', 'pages/learned.js']) {
         const src = readJs(rel)
         assert.match(src, /models\.openModelPicker\(/, `${rel} must use unified models.openModelPicker`)
     }

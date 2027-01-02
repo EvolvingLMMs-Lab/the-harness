@@ -31,7 +31,6 @@ import * as safety from './pages/safety.js'
 import * as rules from './pages/rules.js'
 import * as skills from './pages/skills.js'
 import * as connectors from './pages/connectors.js'
-import * as packages from './pages/packages.js'
 import * as about from './pages/about.js'
 import * as profile from './pages/profile.js'
 import * as access from './pages/access.js'
@@ -41,7 +40,7 @@ import * as budget from './pages/budget.js'
 import * as usage from './pages/usage.js'
 
 const PAGES = {
-    account, general, model, safety, rules, skills, mcp: connectors, packages, about,
+    account, general, model, safety, rules, skills, mcp: connectors, about,
     profile, access, learned, channels, budget, usage,
 }
 
@@ -438,7 +437,16 @@ export function renderUnclaimedPackageSettings(pageId, c, schemaOverride = null,
 }
 
 export async function open(app, rawId, again = false, opts = null) {
+    const rawNorm = String(rawId || '').trim().toLowerCase()
+    if ((rawNorm === 'packages' || rawNorm === 'modules') && app?.openCustomizations) {
+        if (!again && editorDirty && !(await guardSettingsUnsaved())) return
+        return app.openCustomizations('modules', opts || {})
+    }
     const id = resolveSection(rawId)
+    if (id === 'packages' && app?.openCustomizations) {
+        if (!again && editorDirty && !(await guardSettingsUnsaved())) return
+        return app.openCustomizations('modules', opts || {})
+    }
     if (target && !app.identities.some((i) => i.id === target)) target = null
     const nextWho = activeIdentity(app)
     if (dirtyPartnerId && isStalePartnerContext(dirtyPartnerId, nextWho.id)) {

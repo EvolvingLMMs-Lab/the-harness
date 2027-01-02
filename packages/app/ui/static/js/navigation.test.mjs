@@ -98,44 +98,20 @@ const doc = {
 globalThis.document = doc
 globalThis.window = globalThis.window || { addEventListener() {}, removeEventListener() {} }
 
-const commons = await import('./commons.js')
 const customizations = await import('./customizations.js')
 const palette = await import('./palette.js')
 const settings = await import('./settings.js')
 
-test('commons.js and customizations.js export unified SSOT TABS catalogs and sidebar aligns with Behavior Tree', () => {
-    assert.deepEqual(commons.TABS, [
-        ['commons', '房间', 'Rooms', 'chat'],
-        ['showcase', '作品橱窗', 'Showcase', 'model'],
-        ['feeds', '世界订阅', 'Feeds', 'browser'],
-    ])
+test('customizations.js exports Behavior Tree TABS and Workspace sidebar removes CSS-hidden legacy nav buttons', () => {
     assert.deepEqual(customizations.TABS, [
         ['tree', '行为树', 'Behavior Tree', 'branch'],
     ])
 
     const sidebarSrc = read('js/sidebar.js')
-    assert.match(sidebarSrc, /data-act="tree"[^>]*>\$\{icon\('branch',\s*15\)\}<span>\$\{tt\('行为树',\s*'Behavior Tree'\)\}<\/span>/, 'Sidebar must show Behavior Tree with branch icon')
-    assert.doesNotMatch(sidebarSrc, /data-act="customizations"/, 'Sidebar must not keep legacy Customizations button')
+    assert.doesNotMatch(sidebarSrc, /data-act="customizations"|data-act="commons"|data-act="calendar"|data-act="tree"|data-act="inbox-toggle"|data-act="identity-menu"|class="pg-me"|class="set"/, 'Workspace sidebar must not retain CSS-hidden legacy navigation chrome')
     for (const tuple of customizations.TABS) {
         assert.equal(tuple.length, 4)
         assert.ok(tuple[1] && tuple[2] && tuple[3])
-    }
-})
-
-test('Commons names the page once and keeps the rooms route in both languages', async (t) => {
-    const { setLanguage } = await import('./i18n.js')
-    const root = new MiniEl()
-    t.mock.method(doc, 'querySelector', (sel) => sel === '.pg-commons' ? root : null)
-    t.after(() => setLanguage('en'))
-    for (const [locale, title, rooms] of [['en', 'Commons', 'Rooms'], ['zh', '公共空间', '房间']]) {
-        setLanguage(locale)
-        commons.draw({ identity: { id: 'default' } }, { force: true })
-        const head = root.innerHTML.split('</header>')[0]
-        assert.ok(head.includes(`<h2>${title}</h2>`))
-        assert.equal(head.split(`>${title}<`).length - 1, 1)
-        assert.match(head, /data-act="commons-tab" data-arg="commons"/)
-        assert.ok(head.includes(`<span>${rooms}</span>`))
-        assert.doesNotMatch(head, /commons-refresh/)
     }
 })
 
@@ -176,14 +152,12 @@ test('Profile shows distinct identity IDs and file status without repeating name
     assert.match(await draw('Nova'), /<small>default<\/small>/)
 })
 
-test('App README lists the current settings page titles and Commons tabs', async () => {
+test('App README lists the current settings page titles', async () => {
     const { SECTIONS } = await import('./i18n.js')
     const readme = read('../../README.md')
-    for (const [page, entries] of [['Settings', SECTIONS], ['Commons', commons.TABS]]) {
-        const row = readme.split('\n').find((line) => line.startsWith(`| ${page} |`))
-        assert.ok(row, page)
-        for (const [, , title] of entries) assert.ok(row.includes('`' + title + '`'), title)
-    }
+    const row = readme.split('\n').find((line) => line.startsWith('| Settings |'))
+    assert.ok(row, 'Settings')
+    for (const [, , title] of SECTIONS) assert.ok(row.includes('`' + title + '`'), title)
 })
 
 test('palette.buildViewCommands covers Calendar, Behavior Tree, and Settings with zero legacy Commons entries', () => {
@@ -258,7 +232,8 @@ test('settings.renderNav wraps scrollable sections inside .nav-scroll and narrow
         identities: [{ id: 'default', name: 'Tester' }],
     }, 'model')
 
-    assert.match(html, /^<div class="nt">[\s\S]*<div class="nav-search">[\s\S]*<div class="nav-scroll">[\s\S]*data-arg="general"[\s\S]*data-arg="model" class="on"[\s\S]*data-arg="safety"[\s\S]*data-arg="rules"[\s\S]*data-arg="skills"[\s\S]*data-arg="mcp"[\s\S]*data-arg="packages"[\s\S]*data-arg="about"[\s\S]*<\/div><div class="nf">/)
+    assert.match(html, /^<div class="nt">[\s\S]*<div class="nav-search">[\s\S]*<div class="nav-scroll">[\s\S]*data-arg="account"[\s\S]*data-arg="general"[\s\S]*data-arg="model" class="on"[\s\S]*data-arg="safety"[\s\S]*data-arg="rules"[\s\S]*data-arg="skills"[\s\S]*data-arg="mcp"[\s\S]*data-arg="about"[\s\S]*<\/div><div class="nf">/)
+    assert.doesNotMatch(html, /data-arg="packages"/, 'duplicate Packages tab must not appear in Settings nav')
 
     assert.doesNotMatch(html, /data-arg="(?:profile|access|learned|channels|budget|usage)"/, 'identity-scoped pages belong to Customize')
 

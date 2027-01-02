@@ -67,13 +67,13 @@ export const tt = (zh, en) => (lang === 'zh' ? zh : lang === 'en' ? en : (catalo
 export const pauseOwnLabel = () => tt('暂停自主运行', 'Pause autonomous work')
 
 export const GLOBAL_SECTIONS = [
+    ['account', '个人资料', 'My Profile'],
     ['general', '通用', 'General'],
     ['model', '模型与代理', 'Models & Agents'],
     ['safety', '权限与安全', 'Safety & Defaults'],
     ['rules', '规则', 'Rules'],
     ['skills', '技能', 'Skills'],
     ['mcp', 'MCP 服务', 'MCP'],
-    ['packages', '扩展包', 'Packages'],
     ['about', '数据与关于', 'Data & About'],
 ]
 export const IDENTITY_SECTIONS = [
@@ -87,12 +87,17 @@ export const IDENTITY_SECTIONS = [
 export const SECTIONS = [...GLOBAL_SECTIONS, ...IDENTITY_SECTIONS]
 const ALL_SECTIONS = [
     ...SECTIONS,
+    ['me', '个人资料', 'My Profile'],
+    ['owner', '个人资料', 'My Profile'],
     ['models', '模型与代理', 'Models & Agents'],
     ['permissions', '权限与安全', 'Safety & Defaults'],
     ['computer', '权限与安全', 'Safety & Defaults'],
     ['instructions', '规则', 'Rules'],
     ['connectors', 'MCP 服务', 'MCP'],
     ['integrations', 'MCP 服务', 'MCP'],
+    ['packages', '扩展包', 'Packages'],
+    ['modules', '模块与扩展', 'Modules & Extensions'],
+    ['appearance', '形象装扮', 'Appearance'],
     ['personalization', '概览与人设', 'Profile & Persona'],
     ['data', '概览与人设', 'Profile & Persona'],
     ['memory', '记忆与学习', 'Memory & Learning'],

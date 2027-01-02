@@ -80,7 +80,7 @@ function renderChannelsHtml(ctx, ch, { retired = false } = {}) {
             marks: mark(tt('待批准', 'pending'), 'prop'), actions: readOnly ? '' : act(tt('批准', 'Approve'), 'channel-pair', p.account, { more: `data-code="${esc(p.code)}"` }) })).join('')
     if (!accounts.length && !broken.length) {
         channels = chKinds.length ? empty(tt('暂无已连接渠道', 'No channels connected'), '')
-            : empty(tt('尚未安装渠道扩展包', 'No channel packages installed'), '', readOnly ? '' : `<div class="st-acts"><button type="button" class="b" data-act="settings-jump" data-arg="packages">${tt('去扩展包…', 'Go to Packages…')}</button></div>`)
+            : empty(tt('尚未安装渠道扩展包', 'No channel packages installed'), '', readOnly ? '' : `<div class="st-acts"><button type="button" class="b" data-act="customizations" data-arg="modules">${tt('前往模块与扩展…', 'Go to Modules & Extensions…')}</button></div>`)
     }
     if (chKinds.length && !readOnly) channels += `<div class="btns"><button type="button" class="b" data-act="channel-add">${icon('plus', 14)}${tt('添加渠道…', 'Add a channel…')}</button></div>`
     return channels

@@ -20,7 +20,7 @@ let looks = 0
 
 export async function draw(ctx) {
     const [a, star] = await Promise.all([
-        ctx.get('/api/app/about', { identity: ctx.app.identity.id }),
+        ctx.get('/api/app/about'),
         fetchStarStatus(),
     ])
     if (!a) return problem(failed.get('/api/app/about'), { title: tt('无法加载关于信息', 'Failed to load page'), retry: 'settings' })

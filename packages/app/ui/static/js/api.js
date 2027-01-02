@@ -501,33 +501,6 @@ export const agent = {
     context: (identity, chat) => get('/api/agent/context', { identity, chat }),
     // Self-heal and restart the agent background service in-process; diagnose=true runs a Life-free agent turn.
     recover: (identity, diagnose = false) => post('/api/agent/recover', { identity, diagnose: !!diagnose }),
-    // Local multi-agent Moments & Commons rooms (SSOT across GUI, TUI, CLI; identity from /api/me).
-    moments: (identity, page = {}) => get('/api/app/moments', { ...page, identity }),
-    momentsAct: (op, body = {}) => post('/api/app/moments', { ...body, op, _write: true }),
-    commons: async (room = 'lounge', more = {}, onForbidden) => {
-        const data = await get('/api/agent/commons', { room, ...more }, {
-            onProblem: issue => { if (issue.code === 'forbidden') onForbidden?.() },
-        })
-        // Management rights alone do not grant a participant access to restricted conversations.
-        if (!Array.isArray(data?.rooms)) return data
-        let viewerId = data.actor_id || data.participant_id || cachedMe?.participant_id || ''
-        if (!viewerId && data.rooms.some(r => r?.membership_mode === 'explicit')) {
-            const selfInfo = await me()
-            viewerId = selfInfo?.participant_id || ''
-        }
-        const rooms = data.rooms.filter(r => r?.id && (r.can_read === undefined || r.can_read === true)
-            && (r.membership_mode === undefined || r.membership_mode === 'open_default'
-                || r.membership_mode === 'explicit' && Array.isArray(r.members) && Boolean(viewerId) && r.members.includes(viewerId)))
-        return { ...data, rooms }
-    },
     // Every partner's chats, the rooms and the calendars, by the words in them: {messages, chats, events}.
     find: (q, opts = {}) => get('/api/agent/find', { q }, opts),
-    commonsAct: (action, body = {}) => post('/api/agent/commons', { action, ...body }),
-    // Passive private Showcase works.
-    showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),
-    showcaseAct: (identity, action, body = {}) => post('/api/agent/showcase', { identity, action, ...body }),
-    // Shared world subscriptions. The list and subscribe/unsubscribe calls do not send an identity;
-    // GET asks for scope=shared, which is also the host default.
-    feeds: (id = '') => get('/api/agent/feeds', id ? { scope: 'shared', id } : { scope: 'shared' }),
-    feedsAct: (action, body = {}) => post('/api/agent/feeds', { ...body, scope: 'shared', action }),
 }
