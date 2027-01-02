@@ -423,6 +423,34 @@ export const moments = {
     },
 }
 
+// ── User sticker library & pluggable search (/api/app/stickers, /api/app/sticker_media) ──
+export const stickers = {
+    list: (opts = {}) => get('/api/app/stickers', null, opts),
+    search: (q, extra = {}, opts = {}) => get('/api/app/stickers', { q, ...extra }, opts),
+    saveRemote: (item, opts = {}) => post('/api/app/stickers', {
+        action: 'save',
+        url: item.url,
+        fallback_url: item.fallback_url || '',
+        title: item.title || '',
+        tags: Array.isArray(item.tags) ? item.tags : [],
+        source: item.source || 'remote',
+        mark_used: true,
+    }, opts),
+    upload: (payload, opts = {}) => post('/api/app/stickers', { action: 'upload', ...payload }, opts),
+    use: (id, opts = {}) => post('/api/app/stickers', { action: 'use', id }, opts),
+    pin: (id, pinned, opts = {}) => post('/api/app/stickers', {
+        action: 'pin',
+        id,
+        ...(typeof pinned === 'boolean' ? { pinned } : {}),
+    }, opts),
+    remove: (id, opts = {}) => post('/api/app/stickers', { action: 'delete', id }, opts),
+    mediaUrl: (id) => url('/api/app/sticker_media', { id, ...(token ? { token } : {}) }),
+    withToken: (rawUrl) => {
+        if (!rawUrl || !token || /[?&]token=/.test(rawUrl)) return rawUrl
+        return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+    },
+}
+
 // ── The chat's own requests, one function each, as the host's API gives them ──
 // (the agent package's /api/agent/<name>; every one takes the identity).
 export const agent = {

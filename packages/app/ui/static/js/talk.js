@@ -1,5 +1,5 @@
 // Unified Talk page (DM & Group Chat · `/api/talk/*` + `/api/app/attachments` + SSE).
-import { talk as talkApi } from './api.js'
+import { talk as talkApi, stickers as stickersApi } from './api.js'
 import { esc, tt, when } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
@@ -10,7 +10,7 @@ import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
 import { renderMarkdown } from './markdown.js'
 import { keysOf, isStarted as keysStarted } from './keys.js'
-import { REACTIONS, STICKERS, isWave, isSticker, pickExpression, mergedText, forwardDialog } from './talk_extras.js'
+import { REACTIONS, isWave, isSticker, pickExpression, saveImageUrlAsSticker, mergedText, forwardDialog } from './talk_extras.js'
 import { renderAttachments, isImageAttachment, attachmentUrl, openAttachmentPreview } from './attachments.js'
 import { highlightMentionsHtml, matchMentionTrigger } from './commons.js'
 import { newTalkGroupDialog, addTalkMembersDialog } from './room_access.js'
@@ -23,7 +23,6 @@ import {
     formatSystemMessage, collectThreadImages, resolveTaskRefTarget,
 } from './talk_logic.js'
 
-const STICKER_IDS = new Set(STICKERS.map(s => s[0]))
 const btn = (command, glyph, title, keys = '') => `<button type="button" class="tk-icon" data-tk="${command}" data-tip="${esc(title)}"${keys ? ` data-keys="${esc(keys)}"` : ''} aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
 const report = r => toast(r?.error || r?.data?.error || tt('请求失败', 'Request failed'), { error: true, fix: r?.fix })
 const tile = (row, size) => `<span class="tk-face" style="width:${size}px;height:${size}px">${renderAvatarHtml(row, { size })}</span>`
@@ -45,8 +44,8 @@ function downloadUrl(url, filename = 'file') {
 
 function stickerUrlOf(m, t) {
     if (!m || m.recalled || m.kind === 'recalled') return ''
-    if (m.kind === 'sticker' && m.sticker_id && STICKER_IDS.has(m.sticker_id)) {
-        return `/static/app/stickers/${m.sticker_id}.webp`
+    if (m.kind === 'sticker' && m.sticker_id) {
+        return stickersApi.mediaUrl(m.sticker_id)
     }
     if (isSticker(m.files?.[0]) && m.files.length === 1 && !m.text) {
         return attachmentUrl(m.files[0], { identity: t?.id, chat: t?.chat })
@@ -1271,7 +1270,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     async function sendSticker(t, id) {
-        if (!t || !id || !STICKER_IDS.has(id)) return
+        if (!t || !id) return
         await postNow(t, { kind: 'sticker', sticker_id: id, text: '' })
     }
 
@@ -1762,9 +1761,18 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 const fname = `${m.sticker_id || 'sticker'}.webp`
                 items.push(
                     { label: tt('查看大图', 'View image'), icon: 'image', run: () => openAttachmentPreview([{ name: fname, url: stickerSrc, mime: 'image/webp' }], 0) },
+                    { label: tt('添加到表情', 'Add to stickers'), icon: 'smile', run: () => saveImageUrlAsSticker(stickerSrc, fname) },
                     { label: tt('复制图片', 'Copy image'), icon: 'copy', run: () => copyImage(stickerSrc) },
                     { label: tt('另存为', 'Save as'), icon: 'download', run: () => downloadUrl(stickerSrc, fname) },
                 )
+            } else {
+                const firstImg = (m.files || []).find(f => isImageAttachment(f))
+                if (firstImg) {
+                    const imgUrl = attachmentUrl(firstImg, { identity: t?.id, chat: t?.chat })
+                    if (imgUrl) {
+                        items.push({ label: tt('添加到表情', 'Add to stickers'), icon: 'smile', run: () => saveImageUrlAsSticker(imgUrl, firstImg.name || 'sticker.png') })
+                    }
+                }
             }
             items.push({ label: tt('引用回复', 'Reply'), icon: 'reply', run: quoted })
             if (text) items.push({ label: tt('复制', 'Copy'), icon: 'copy', run: () => copy(text) })

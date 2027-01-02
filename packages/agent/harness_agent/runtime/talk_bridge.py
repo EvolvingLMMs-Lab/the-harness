@@ -239,6 +239,11 @@ class TalkReplyBridge:
                     ).fetchone()
                 text = str(mrow["text"] or "") if mrow is not None else str(payload.get("text") or "")
                 kind = str(mrow["kind"] or "text") if mrow is not None else str(payload.get("kind") or "text")
+                sticker_id = (
+                    str(mrow["sticker_id"] or "")
+                    if (mrow is not None and "sticker_id" in mrow.keys() and mrow["sticker_id"])
+                    else str(payload.get("sticker_id") or "")
+                )
                 reply_to_id = str(mrow["reply_to_id"]) if (mrow is not None and mrow["reply_to_id"]) else None
                 reply_snippet = ""
                 if reply_to_id:
@@ -297,6 +302,7 @@ class TalkReplyBridge:
             "actor_id": actor_id,
             "sender_name": sender_name,
             "kind": kind,
+            "sticker_id": sticker_id,
             "text": text,
             "reply_snippet": reply_snippet,
             "attachments": attachments,
@@ -376,7 +382,15 @@ class TalkReplyBridge:
         body = str(ctx["text"] or "").strip()
         if not body:
             if ctx["kind"] == "sticker":
-                body = "[发送了一个表情贴纸]"
+                label = ""
+                sid = str(ctx.get("sticker_id") or "").strip()
+                if sid:
+                    try:
+                        from harness_app.stickers import describe_sticker
+                        label = describe_sticker(sid)
+                    except Exception:
+                        label = ""
+                body = f"[发送了一个表情包：{label}]" if label else "[发送了一个表情贴纸]"
             elif ctx["attachments"]:
                 names = ", ".join(str(a.get("filename") or a.get("name") or "attachment") for a in ctx["attachments"][:5])
                 body = f"[发送了附件: {names}]"

@@ -32,6 +32,7 @@ from harness.sdk import git_command, hidden_window_kwargs
 
 from .shell import focus  # noqa: F401  (extensions.focus)
 from . import preview as _preview
+from . import stickers as _stickers
 from . import terminal as _terminal
 from .attachments import PDF_MIME, file_response, serve_attachment as attachments
 from .github_star import github_star
@@ -332,6 +333,82 @@ def moment_media(server, body):
         raise sdk.Problem("no such picture", "refresh Moments", code="no_moment_media")
     return (*found, [("X-Content-Type-Options", "nosniff"),
                      ("Cache-Control", "private, max-age=31536000, immutable")])
+
+
+def stickers(server, body):
+    """GET: list saved stickers or search local + online sticker providers.
+    POST {action: save | upload | use | pin | delete}: manage user's local sticker library."""
+    action = str(_one(body, "action") or "").strip().lower()
+    if action:
+        if action == "save":
+            row = _stickers.save_remote(
+                str(_one(body, "url") or ""),
+                fallback_url=str(_one(body, "fallback_url") or ""),
+                title=str(_one(body, "title") or ""),
+                tags=body.get("tags") or (),
+                source=str(_one(body, "source") or "remote"),
+                mark_used=bool(body.get("mark_used", True)),
+            )
+            return {"ok": True, "sticker": row}
+        if action == "upload":
+            row = _stickers.save_base64(
+                str(_one(body, "data") or ""),
+                filename=str(_one(body, "filename") or ""),
+                title=str(_one(body, "title") or ""),
+                tags=body.get("tags") or (),
+                source=str(_one(body, "source") or "upload"),
+                mark_used=bool(body.get("mark_used", False)),
+            )
+            return {"ok": True, "sticker": row}
+        if action == "use":
+            sid = str(_one(body, "id") or "").strip()
+            row = _stickers.mark_used(sid)
+            if row is None:
+                raise sdk.Problem("no such sticker", "refresh stickers", code="no_sticker")
+            return {"ok": True, "sticker": row}
+        if action == "pin":
+            sid = str(_one(body, "id") or "").strip()
+            pinned = body.get("pinned") if "pinned" in body and body.get("pinned") is not None else None
+            row = _stickers.set_pinned(sid, pinned=bool(pinned) if pinned is not None else None)
+            if row is None:
+                raise sdk.Problem("no such sticker", "refresh stickers", code="no_sticker")
+            return {"ok": True, "sticker": row}
+        if action == "delete":
+            sid = str(_one(body, "id") or "").strip()
+            removed = _stickers.remove_favorite(sid)
+            return {"ok": True, "removed": removed}
+        raise ValueError(f"unknown sticker action {action!r}")
+
+    q = str(_one(body, "q") or "").strip()
+    raw_limit = _one(body, "limit")
+    limit = int(raw_limit) if raw_limit not in (None, "") else 24
+    raw_online = str(_one(body, "online") if _one(body, "online") is not None else "1").strip().lower()
+    online = raw_online not in ("0", "false", "no", "off")
+    if q:
+        return _stickers.search(q, limit=limit, online=online)
+    providers = _stickers.search("", online=False)["providers"]
+    return {"stickers": _stickers.list_saved(), "providers": providers}
+
+
+def sticker_media(server, body):
+    """GET {id} for local saved stickers, or {preview, fallback?} for allowlisted remote previews."""
+    sid = str(_one(body, "id") or "").strip()
+    if sid:
+        found = _stickers.read_local_media(sid)
+        if found is None:
+            raise sdk.Problem("no such sticker", "refresh stickers", code="no_sticker_media")
+        return (*found, [("X-Content-Type-Options", "nosniff"),
+                         ("Cache-Control", "private, max-age=31536000, immutable")])
+    preview_url = str(_one(body, "preview") or "").strip()
+    if preview_url:
+        fallback_url = str(_one(body, "fallback") or "").strip()
+        try:
+            found = _stickers.read_remote_preview(preview_url, fallback_url=fallback_url)
+        except ValueError as err:
+            raise sdk.Problem(str(err), "try another sticker", code="bad_sticker_preview") from None
+        return (*found, [("X-Content-Type-Options", "nosniff"),
+                         ("Cache-Control", "private, max-age=86400")])
+    raise ValueError("id or preview is required")
 
 
 def artifact_preview(server, body):
@@ -2024,7 +2101,8 @@ def background(server):
     return _AppBackgroundService(server)
 
 
-api = {"moments": moments, "moment_media": moment_media, "artifact-preview": artifact_preview,
+api = {"moments": moments, "moment_media": moment_media, "stickers": stickers, "sticker_media": sticker_media,
+       "artifact-preview": artifact_preview,
        "iris_projection_runtime.mjs": _runtime_asset("iris_projection_runtime.mjs"),
        "embodiment_runtime.mjs": _runtime_asset("embodiment_runtime.mjs"),
        "elsewhere": elsewhere, "persona": persona, "avatar": avatar, "rules": rules, "skill": skill, "place": place,
