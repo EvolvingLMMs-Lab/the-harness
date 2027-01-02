@@ -378,8 +378,10 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .k.event { color: var(--ar-record-event); } .k.reaction { color: var(--ar-record-reaction); } .k.action { color: var(--ar-record-action); }
 .k.edit { color: var(--ar-event-edit); } .k.learned { color: var(--ar-record-learned); } .k.review { color: var(--ar-record-review); opacity: .8; }
 .k.quiet { color: var(--ar-record-quiet); } .k.failed { color: var(--ar-outcome-failed); }
-.oc { flex: none; margin-left: auto; font: 600 var(--fs-12) var(--ar-mono); padding: 1px 7px; border: 1px solid currentColor; white-space: nowrap; }
-.oc::before { margin-right: 4px; }
+.oc { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; font: 600 var(--fs-12) var(--ar-mono); padding: 1px 7px; border: 1px solid currentColor; border-radius: var(--r-sm); white-space: nowrap; }
+.oc::before { margin-right: 0; }
+.oc.has-spin::before, .oc:has(> .spin)::before { display: none; }
+.oc > .spin { margin-right: 0; vertical-align: 0; flex: none; }
 .oc.pending { color: var(--ar-outcome-pending); border-style: dashed; } .oc.pending::before { content: '●'; }
 .oc.done { color: var(--ar-outcome-done); } .oc.done::before { content: var(--ar-sym-done); }
 .oc.refused { color: var(--ar-outcome-refused); } .oc.refused::before { content: var(--ar-sym-refused); }
@@ -793,7 +795,7 @@ button.sb:hover, button.sb[aria-expanded="true"] { color: var(--ar-fg); backgrou
    State 2 (Side Panel OPEN): full-height complete Right Side Panel beside .pg-stage (.pg-ov-float hidden) */
 .pg-ov-float { position: absolute; top: 14px; right: 16px; width: var(--overview-width, 284px); max-height: calc(100% - 28px); z-index: var(--z-sticky, 5); display: flex; flex-direction: column; pointer-events: none; }
 .pg-ov-float .ov-card { pointer-events: auto; }
-.pg-panel { flex: none; width: var(--w-panel, clamp(420px, 46%, 680px)); max-width: 65vw; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--ar-surface); }
+.pg-panel { flex: none; width: var(--w-panel, clamp(320px, 44%, 640px)); max-width: min(65vw, calc(100% - 340px)); min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--ar-surface); }
 .pg-panel-head { display: flex; align-items: center; gap: 4px; padding: 0 10px 0 6px; background: var(--ar-surface); min-width: 0; }
 .pg-panel-head .grow { flex: 1; min-width: 4px; }
 .pg-panel-acts { display: inline-flex; align-items: center; gap: 2px; flex: none; }
@@ -2738,12 +2740,15 @@ details.act[open] + .task-live { display: none; }
 .ctx-pop-foot { border-top: 1px solid var(--line-soft); padding-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ctx-pop-note { font: 400 var(--fs-12) var(--ar-mono); color: var(--ar-dim); }
 
-/* ── Three-Tier Responsive Breakpoints (>= 1040px wide, 700-1039px drawer, < 700px narrow) ── */
+/* ── Responsive Breakpoints (>= 1040px wide + floating overview, 900-1039px docked side panel, <= 899px drawer, < 700px narrow) ── */
 @media (max-width: 1039px) {
 	.pg-ov-float { display: none !important; }
 	.pg-chatarea:has(> .pg-ov-float:not([hidden])) .pg-feed,
 	.pg-chatarea:has(> .pg-ov-float:not([hidden])) .pg-composer-dock { padding-right: var(--chat-pad-x); }
 	.pg-chatarea:has(> .pg-ov-float:not([hidden])) .pg-latest { left: 50%; }
+}
+
+@media (max-width: 899px) {
 	.pg-main > .sash[data-sash="panel"] { display: none !important; }
 	.pg-panel-backdrop.open { display: block; position: absolute; inset: 0; z-index: calc(var(--z-drawer, 30) - 1); background: var(--ar-scrim, rgba(9, 18, 29, 0.35)); }
 	.pg-panel.open {
