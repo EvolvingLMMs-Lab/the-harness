@@ -168,9 +168,18 @@ def python_launch(command, env=None):
 def script_python() -> str:
     """The interpreter for a script that needs the standard library alone, where a command
     can carry no variables: this one, or its base interpreter when this one is reached
-    through a link."""
+    through a link. On Windows, prefer the sibling console interpreter (`python.exe`)
+    when this process runs under `pythonw.exe`, so child stdout pipes and exit codes work
+    when the host is started without a console."""
     found = _direct(sys.executable) if sys.executable else None
-    return found[0] if found else sys.executable
+    python = found[0] if found else sys.executable
+    if sys.platform == "win32" and python:
+        folder, name = os.path.split(python)
+        if name.lower().startswith("pythonw") and _NAME.fullmatch(name):
+            candidate = os.path.join(folder, "python.exe")
+            if os.path.isfile(candidate):
+                return candidate
+    return python
 
 
 def settle() -> None:
