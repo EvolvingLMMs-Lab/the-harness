@@ -2316,9 +2316,8 @@ def _legacy_cal_entry(ev: dict) -> dict:
     start = float(ev.get("start") if ev.get("start") is not None else ev.get("start_ts") or 0.0)
     end = ev.get("end") if ev.get("end") is not None else ev.get("end_ts")
     has_end = bool(meta["has_end"]) if "has_end" in meta else (end is not None)
-    owner_id = str(ev.get("owner_id") or "")
     created_by = str(ev.get("created_by") or "")
-    if meta.get("by") == "agent" or created_by == "agent" or (owner_id and created_by == owner_id and owner_id != "owner"):
+    if meta.get("by") == "agent" or created_by == "agent":
         by = "agent"
     else:
         by = created_by or "owner"
