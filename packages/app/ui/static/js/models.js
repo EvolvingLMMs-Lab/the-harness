@@ -479,6 +479,7 @@ export function mountModelCombobox(host, {
     let popup = null
     let hiIdx = -1
     let reqId = 0
+    let filtering = false
 
     const shownRows = () => (popup ? $$('.mi:not([disabled])', popup) : [])
     const highlight = (idx) => {
@@ -510,7 +511,8 @@ export function mountModelCombobox(host, {
     }
     const renderList = () => {
         if (!popup) return
-        const q = input.value.trim()
+        const curVal = input.value.trim()
+        const q = filtering ? curVal : ''
         const { items: matched, total, exact } = filterCatalogModels(items, q, { limit: 60 })
         const parts = []
         if (loadingState && !items.length) {
@@ -522,7 +524,6 @@ export function mountModelCombobox(host, {
         } else if (!matched.length && !q) {
             parts.push(`<div class="mn">${esc(tt('暂无可用模型，可直接输入模型 ID', 'No models listed; enter a model ID'))}</div>`)
         }
-        const curVal = input.value.trim()
         for (const m of matched) {
             const label = m.name && m.name !== m.id ? m.name : modelName(m.id)
             const checked = m.id === curVal
@@ -561,6 +562,7 @@ export function mountModelCombobox(host, {
         popup.remove()
         popup = null
         hiIdx = -1
+        filtering = false
         input.setAttribute('aria-expanded', 'false')
         document.removeEventListener('mousedown', onOutside, true)
         removeEventListener('resize', onWinResize)
@@ -603,6 +605,7 @@ export function mountModelCombobox(host, {
     input.addEventListener('focus', open)
     input.addEventListener('click', open)
     input.addEventListener('input', () => {
+        filtering = true
         open()
         renderList()
         if (onChange) onChange(input.value.trim(), items.find((m) => m.id === input.value.trim()) || null)
@@ -656,6 +659,7 @@ export function mountModelCombobox(host, {
         setValue(v, { silent = false } = {}) {
             const next = String(v || '')
             input.value = next
+            filtering = false
             if (popup) renderList()
             if (!silent && onChange) onChange(next.trim(), items.find((m) => m.id === next.trim()) || null)
         },
