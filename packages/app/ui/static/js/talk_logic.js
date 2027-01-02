@@ -197,9 +197,46 @@ export function formatLastMessagePreview(lastMsg, { nameOf, isGroup = false, myI
     return core
 }
 
-// Strict 1.2 §2 summary priority:
-// (1) [草稿] + draft > (2) [有人@你] (unread mention) > (3) muted unread [N条] > (4) preview.
-export function formatThreadSummary(thread, { tt = DEFAULT_TT } = {}) {
+export function formatTypingVerb(phase, { elapsedMs = 0, bubble = false, tt = DEFAULT_TT } = {}) {
+    if (elapsedMs >= 20000) return tt('仍在处理中…', 'Still working…')
+    if (phase === 'working') return tt('正在处理…', 'Working…')
+    if (phase === 'thinking') {
+        if (bubble && elapsedMs < 4000) return ''
+        return tt('正在思考…', 'Thinking…')
+    }
+    if (bubble) {
+        if (elapsedMs < 4000) return ''
+        return tt('正在处理…', 'Working…')
+    }
+    return tt('正在输入…', 'Typing…')
+}
+
+export function formatTypingLabel(actors, { isGroup = false, nameOf = (id) => id, elapsedMs = 0, phase = '', bubble = false, tt = DEFAULT_TT } = {}) {
+    const list = Array.isArray(actors) ? actors.filter(Boolean) : []
+    if (!list.length) return ''
+    if (!isGroup) {
+        return formatTypingVerb(phase, { elapsedMs, bubble, tt })
+    }
+    const names = list.map(id => String(nameOf(id) || id))
+    const working = phase === 'working' || (elapsedMs >= 4000 && phase !== 'typing')
+    if (names.length === 1) {
+        return working
+            ? tt(`${names[0]} 正在处理…`, `${names[0]} is working…`)
+            : tt(`${names[0]} 正在输入…`, `${names[0]} is typing…`)
+    }
+    if (names.length === 2) {
+        return working
+            ? tt(`${names[0]}、${names[1]} 正在处理…`, `${names[0]} & ${names[1]} are working…`)
+            : tt(`${names[0]}、${names[1]} 正在输入…`, `${names[0]} & ${names[1]} are typing…`)
+    }
+    return working
+        ? tt(`${names[0]} 等 ${names.length} 人正在处理…`, `${names[0]} & ${names.length - 1} others are working…`)
+        : tt(`${names[0]} 等 ${names.length} 人正在输入…`, `${names[0]} & ${names.length - 1} others are typing…`)
+}
+
+// Strict summary priority:
+// (1) [草稿] + draft > (2) [有人@你] (unread mention) > (3) live typing/working > (4) [待批准] > (5) muted unread [N条] > (6) preview.
+export function formatThreadSummary(thread, { tt = DEFAULT_TT, typingText = '', hasPendingApproval = false } = {}) {
     const t = thread || {}
     const n = unread(t)
     const draftRaw = String(t.draft || '')
@@ -218,6 +255,25 @@ export function formatThreadSummary(thread, { tt = DEFAULT_TT } = {}) {
         return {
             badgeText: tt('[有人@你]', '[Mentioned]'),
             badgeHot: true,
+            countPrefix: '',
+            bodyText: preview,
+        }
+    }
+    const active = String(typingText || '').trim()
+    if (active) {
+        return {
+            badgeText: '',
+            badgeHot: false,
+            activeText: active,
+            countPrefix: '',
+            bodyText: active,
+        }
+    }
+    if (hasPendingApproval) {
+        return {
+            badgeText: tt('[待批准]', '[Approval]'),
+            badgeHot: false,
+            badgeWarn: true,
             countPrefix: '',
             bodyText: preview,
         }
