@@ -5967,6 +5967,10 @@ class Service:
         with self._lock:
             self._talk_bridge = bridge
 
+    def attach_moments_bridge(self, bridge) -> None:
+        with self._lock:
+            self._moments_bridge = bridge
+
     def close(self) -> None:
         with self._lock:
             names = list(self.lives)
@@ -5974,9 +5978,16 @@ class Service:
             self._commons = None
             bridge = getattr(self, "_talk_bridge", None)
             self._talk_bridge = None
+            moments_bridge = getattr(self, "_moments_bridge", None)
+            self._moments_bridge = None
         if bridge is not None:
             try:
                 bridge.close()
+            except Exception:
+                pass
+        if moments_bridge is not None:
+            try:
+                moments_bridge.close()
             except Exception:
                 pass
         for name in names:

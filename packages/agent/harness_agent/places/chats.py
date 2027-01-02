@@ -46,8 +46,8 @@ from harness_agent.memory.state import identifier, read, save
 
 MAIN = "main"
 MAINTENANCE = "__maintenance__"
-KINDS = ("main", "place", "new", "earlier", "maintenance", "talk")
-INTERNAL_KINDS = frozenset({"maintenance", "talk"})
+KINDS = ("main", "place", "new", "earlier", "maintenance", "talk", "moments")
+INTERNAL_KINDS = frozenset({"maintenance", "talk", "moments"})
 INTERNAL_CHATS = frozenset({MAINTENANCE})
 TITLE_SOURCES = ("default", "auto", "user")
 DEFAULT_TITLES = ("", "New chat", "New conversation", "新对话")

@@ -156,12 +156,13 @@ class LegacyChatsDbAdapter:
                 not chat_id
                 or chat_id in LEGACY_INTERNAL_CHATS
                 or chat_id.startswith("talk_")
+                or chat_id.startswith("moments_")
                 or chat_id == "place-commons"
                 or chat_id.startswith("place-commons-")
             ):
                 continue
             meta = _read_legacy_chat_meta(agent_dir, chat_id)
-            if meta.get("kind") in ("maintenance", "talk") or meta.get("place") == "commons":
+            if meta.get("kind") in ("maintenance", "talk", "moments") or meta.get("place") == "commons":
                 continue
             first_ts = float(crow["first_ts"] or 0.0) or now
             last_ts = float(crow["last_ts"] or 0.0) or first_ts
