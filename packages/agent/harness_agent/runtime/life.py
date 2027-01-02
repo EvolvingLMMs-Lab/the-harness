@@ -4227,6 +4227,8 @@ class Life(
         outcomes = [r for r in rows if r["event"] == "outcome"]
         learned = [r for r in rows if r["event"] == "learned"]
         replied = any(r["event"] in ("reply", "commentary") for r in rows)
+        done_note = next((str(r.get("note") or "").strip() for r in reversed(rows) if r["event"] == "done" and str(r.get("note") or "").strip()), None)
+        has_steps = any(r["event"] == "task_step" for r in rows)
         asleep_note = (result or {}).get("asleep")
         if job.kind == "owner":
             who, title = "owner", job.data.get("text")
@@ -4234,17 +4236,20 @@ class Life(
                 return
         else:
             who, title = "own", "; ".join(job.data.get("why") or [])
-            if not outcomes and not replied and not learned and not asleep_note:
+            if not outcomes and not replied and not learned and not asleep_note and not (done_note and has_steps):
                 return
         is_learning = bool(learned or (job.data.get("review_only") and (outcomes or replied)))
+        resolved_outcome = (
+            outcomes[-1].get("end")
+            if outcomes
+            else ("done" if ((result or {}).get("answer") or done_note) else None)
+        )
         self.calendar.log(kind="turn", who=who, title=str(title)[:160], start=started, end=self.clock(), chat=chat,
                           place=self.chats.meta(chat).get("place"),
-                          outcome=outcomes[-1].get("end") if outcomes else ("done" if (result or {}).get("answer")
-                                                                           else None),
+                          outcome=resolved_outcome,
                           refused=any(r.get("end") == "refused" for r in outcomes),
                           **({"learning": True} if is_learning else {}),
-                          note=next((r.get("note") for r in reversed(rows) if r["event"] == "done"), None)
-                          or asleep_note)
+                          note=done_note or asleep_note)
 
     def _forget(self, job) -> None:
         with self._lock:

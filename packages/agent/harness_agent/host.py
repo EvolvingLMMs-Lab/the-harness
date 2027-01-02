@@ -2184,15 +2184,41 @@ def calendar(server, body):
             raise Problem(f"no calendar action {action!r}", "the actions are add, update, move, remove, restore, "
                           "pause_own and resume_own", code="no_action")
         scope = "self" if owner_id == principal.participant_id else f"participant:{owner_id}"
+        from_raw = _one(body.get("from"))
+        to_raw = _one(body.get("to"))
+        q_raw = _one(body.get("q")) if not action else None
         listed = plat.calendar.list_events(
             principal,
             scope=scope,
-            from_raw=_one(body.get("from")),
-            to_raw=_one(body.get("to")),
-            q=_one(body.get("q")) if not action else None,
+            from_raw=from_raw,
+            to_raw=to_raw,
+            q=q_raw,
         )
-        entries = [_legacy_cal_entry(ev) for ev in listed.get("items") or ()]
-        return {"entries": entries, "done": [], **({"result": result} if result is not None else {})}
+        planned = [_legacy_cal_entry(ev) for ev in listed.get("items") or ()]
+        done_and_live = []
+        extra_state = {}
+        try:
+            service = (getattr(server, "background", None) or {}).get("agent")
+            if service is not None and owner_id in state.identities():
+                found = service.life(owner_id)
+                week = found.calendar.week(from_raw, to_raw, q=q_raw)
+                done_and_live = [
+                    row for row in (week.get("entries") or ())
+                    if not row.get("planned")
+                ]
+                for key in ("paused_own", "paused", "asleep"):
+                    if key in week:
+                        extra_state[key] = week[key]
+        except Exception:
+            done_and_live = []
+        entries = sorted(planned + done_and_live, key=lambda r: float(r.get("start") or 0.0))
+        done_rows = [row for row in done_and_live if not row.get("live")]
+        return {
+            "entries": entries,
+            "done": done_rows,
+            **extra_state,
+            **({"result": result} if result is not None else {}),
+        }
 
     found = _life(server, body)
     principal = current_principal()
