@@ -531,6 +531,13 @@ class FirstUseTests(Temporary):
 
 
 class CommandTests(Temporary):
+    def test_eval_checkout_rejects_an_unknown_benchmark(self):
+        folders = [str(ROOT / "packages" / name) for name in ("local-models", "eval")]
+        self.packages().install(folders, consent=lambda found: True, link=True, log=self.quiet)
+        code, out, err = self.run_cli("checkout", "missing-benchmark")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("no benchmark called 'missing-benchmark'", err)
+
     def run_cli(self, *argv):
         from harness.cli import main
 

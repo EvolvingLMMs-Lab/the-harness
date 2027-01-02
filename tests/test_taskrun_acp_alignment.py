@@ -382,6 +382,28 @@ class Part2ModesPermissionsAndIsolationTests(unittest.TestCase):
         finally:
             life.close()
 
+    def test_program_approval_note_reaches_the_model_once(self):
+        directory = self.root / "approval"
+        run = TaskRun(_minimal_config(directory), 0, directory, environment=NoEnvironment(),
+                      interactive=True, confirmation="always")
+        replies = iter([(True, "  "), (True, "Check the units too"), (False, "Skip this one")])
+
+        def answer(status, ready, **detail):
+            run._set_status(status)
+            with self.assertRaises(RuntimeError):
+                run.confirm(True, "stale note", request_id="stale")
+            run.confirm(*next(replies), request_id=detail["request"]["id"])
+
+        with mock.patch.object(run, "_wait", answer):
+            self.assertTrue(run._approved("print(1)"))
+            self.assertTrue(run._approved("print(6 * 7)"))
+            self.assertFalse(run._approved("print(0)"))
+        notes = [part["text"] for part in run._outcome]
+        self.assertEqual(len(notes), 2)
+        self.assertIn("Check the units too", notes[0])
+        self.assertIn("Skip this one", notes[1])
+        self.assertNotIn("stale note", str(notes))
+
     def test_taskrun_set_mode_updates_granted_and_gates_environments_and_agents(self):
         run_dir = self.root / "run-mode"
         run = TaskRun(_minimal_config(run_dir, runtime={"chat_mode": "auto", "authority": "owner"}),

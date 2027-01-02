@@ -733,6 +733,20 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BrowseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_end_scrolls_a_page_of_headers_without_selecting_one(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        rows = [str(day) for day in range(30)]
+        real, apps = views.Application, []
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()), \
+                mock.patch.object(views, "Application", side_effect=lambda *a, **k: apps.append(real(*a, **k)) or apps[-1]):
+            pipe.send_text("\x1b[F\rm")  # End, Enter, then the month shortcut
+            result = await asyncio.wait_for(views.browse("Usage", rows, headers=range(len(rows)), keys="m"), 3)
+            self.assertEqual(result, ("m", None))
+            self.assertEqual(apps[0].layout.current_control.get_cursor_position().y, len(rows) - 1)
+
     async def test_named_keys_come_back_with_the_row_and_an_empty_list_says_so(self):
         from prompt_toolkit.application import create_app_session
         from prompt_toolkit.input import create_pipe_input

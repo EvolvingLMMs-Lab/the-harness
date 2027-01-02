@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -18,6 +19,18 @@ from harness_external_agents.acp import AcpSession
 
 
 class ExternalSessionIndexTests(unittest.TestCase):
+    def test_list_configured_terminal_and_cloud_agents(self):
+        from harness.sdk import connectors
+        from harness_external_agents import cli
+
+        saved = {"terminal:demo": {"argv": ["private-command"]}, "cloud:jules": {"project": "private-project"},
+                 "acp:custom/echo": {"argv": ["echo"]}}
+        with patch.object(cli.host, "configured", return_value=saved), patch.object(connectors, "agents", return_value=[]):
+            rows = cli._rows(False)
+        self.assertEqual({row["id"] for row in rows}, {"terminal:demo", "cloud:jules"})
+        self.assertNotIn("private-", json.dumps(rows))
+        self.assertTrue(all("configured" in line for line in cli._lines(rows)))
+
     def test_external_identity_persists_after_rename_and_host_exit(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -83,6 +96,33 @@ class AcpClientTests(unittest.TestCase):
         while not condition():
             self.assertLess(time.monotonic(), deadline, "timed out waiting for the ACP peer")
             time.sleep(0.01)
+
+    def test_session_counts_answered_prompts_across_reconnects(self):
+        with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",
+                                                               return_value=Path(temporary)):
+            directory = Path(temporary)
+            args = directory / "trace", "acp:test", directory, [sys.executable, "-u", "-c", PEER]
+            session = AcpSession(*args)
+            try:
+                session.start("first", ())
+                self.wait_for(lambda: session.approval_id)
+                session.confirm(True, request_id=session.approval_id)
+                self.wait_for(lambda: session.status == "IDLE")
+                self.assertEqual((session.summary or {}).get("model_calls"), 1)
+                session.send_message("second")
+                self.wait_for(lambda: session.approval_id)
+                session.cancel()
+                self.wait_for(lambda: session.status == "IDLE")
+            finally:
+                session.close()
+            for interrupted in (False, True):
+                if interrupted:
+                    (directory / "trace" / "summary.json").unlink()
+                resumed = AcpSession(*args, restore={})
+                try:
+                    self.assertEqual(resumed.summary["model_calls"], 1)
+                finally:
+                    resumed.close()
 
     def test_cancel_invalidates_original_approval_before_replacement_turn(self):
         with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",

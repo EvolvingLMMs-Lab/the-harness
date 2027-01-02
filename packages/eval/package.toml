@@ -7,4 +7,4 @@ depends = { local-models = "^0.3" }
 
 [provides]
 host = "harness_eval.host"
-commands = { program = "harness_eval.commands:program", config = "harness_eval.commands:config", lock = "harness_eval.commands:lock", runs = "harness_eval.commands:runs", inspect = "harness_eval.commands:inspect", view = "harness_eval.commands:view", serve = "harness_eval.commands:serve", self-improve = "harness_eval.commands:self_improve" }
+commands = { program = "harness_eval.commands:program", config = "harness_eval.commands:config", lock = "harness_eval.commands:lock", runs = "harness_eval.commands:runs", inspect = "harness_eval.commands:inspect", view = "harness_eval.commands:view", serve = "harness_eval.commands:serve", checkout = "harness_eval.commands:checkout", self-improve = "harness_eval.commands:self_improve" }

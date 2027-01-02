@@ -699,11 +699,20 @@ class SettingsTests(Driven):
             self.assertEqual(Completions(chat).words("effort"), ["default", "low", "high", "max"])
             # /effort posts to /api/agent/chats preserving model and model_options
             chat.do_effort("high")
-            await self.until(lambda: any(b.get("effort") == "high" for b in host.posted("chats")))
+            await self.until(lambda: chat.model_effort == "high")
             self.assertEqual(host.posted("chats")[-1], {
                 "identity": "default", "action": "model", "chat": "main",
                 "model": "entry-a", "effort": "high", "model_options": {"thinking": "on"},
             })
+            chat.do_effort("default")
+            await self.until(lambda: chat.model_effort != "high")
+            self.assertEqual(host.posted("chats")[-1]["effort"], "default")
+            self.assertEqual(chat.model_effort, "default")
+            # Another conversation without an effort of its own does not show the one before it.
+            host.meta = {"model": "entry-a", "model_options": {"thinking": "on"}}
+            chat._switch(host, "chat-2", "Plans")
+            await self.until(lambda: chat.conversation.chat == "chat-2" and chat.conversation.model == "entry-a")
+            self.assertIsNone(chat.model_effort)
             # _use_model posts to /api/agent/chats and never mutates global providers.save()
             chat._use_model(entry_b, [entry_a, entry_b])
             await self.until(lambda: any(b.get("model") == "entry-b" for b in host.posted("chats"))

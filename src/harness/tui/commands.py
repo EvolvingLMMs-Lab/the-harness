@@ -1399,12 +1399,13 @@ class Commands:
                 generation = self.generation
 
                 def update():
-                    conversation.set_model(reasoning_effort=effort)
+                    # An empty effort inherits the identity setting. "default" uses the model’s own.
+                    conversation.set_model(reasoning_effort=level)
 
                     def applied():
                         if generation != self.generation or self.conversation is not conversation:
                             return
-                        self.model_effort = effort or None
+                        self.model_effort = level
                         self.note(f"Effort: {level}")
                         self.app.invalidate()
 

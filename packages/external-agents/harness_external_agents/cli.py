@@ -24,11 +24,19 @@ from . import hooks, host, registry
 def _rows(with_registry: bool) -> list:
     from harness.sdk import connectors
 
-    return connectors.agents(registry=with_registry)
+    rows = connectors.agents(registry=with_registry)
+    for identifier in sorted(host.configured()):
+        kind, _, name = identifier.partition(":")
+        if kind in ("terminal", "cloud") and name:
+            rows.append({"id": identifier, "name": name, "kind": kind, "state": "configured",
+                         "source": "cloud" if kind == "cloud" else "custom", "version": None,
+                         "signed_in": None, "sign_in": "", "plan": ""})
+    return rows
 
 
 def _state(row) -> str:
-    words = {"connected": "connected", "found": "found here", "available": "in the registry"}[row["state"]]
+    words = {"connected": "connected", "configured": "configured", "found": "found here",
+             "available": "in the registry"}[row["state"]]
     if row.get("signed_in") is True:
         words += " · signed in"
     elif row.get("signed_in") is False:
@@ -100,8 +108,9 @@ def main(arguments=None):
             print(json.dumps(rows, ensure_ascii=False, indent=2) if getattr(args, "json", False) else "\n".join(_lines(rows)))
         elif action == "get":
             wanted = args.id if ":" in args.id else connectors._agent_id(args.id)
-            row = next((row for row in _rows(False) if row["id"] == wanted), None) or \
-                next((row for row in _rows(True) if row["id"] == wanted), None)
+            row = next((row for row in _rows(False) if row["id"] == wanted), None)
+            if row is None and wanted.startswith("acp:"):
+                row = next((row for row in _rows(True) if row["id"] == wanted), None)
             if row is None:
                 raise problems.Problem(f"no agent called {args.id}", "the-harness agents list --registry shows them",
                                        code="no_agent")

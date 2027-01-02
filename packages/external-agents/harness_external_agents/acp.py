@@ -15,7 +15,7 @@ import threading
 import time
 import secrets
 
-from harness.sdk import ProcessTree, approval, chat_model, file_lock, hidden_window_kwargs, home, noninteractive_environment, read_records
+from harness.sdk import ProcessTree, approval, chat_model, episodes, file_lock, hidden_window_kwargs, home, noninteractive_environment, read_records
 
 from .session import Session
 from .scope import ProjectGrant
@@ -265,6 +265,16 @@ class AcpSession(Session):
         self.tools = {}
         self.cancel_timer = None
         self.restore = restore
+        self.summary = {"model_calls": 0}
+        if restore is not None:
+            saved = episodes.summary(self.directory)
+            if "model_calls" in saved:
+                self.summary = episodes.usage(saved)
+            else:
+                # A disconnected host may have left only the trace.
+                self.summary["model_calls"] = sum(
+                    row.get("event") == "external_turn_end" and row.get("stop_reason") != "cancelled"
+                    for row in read_records(self.directory))
         self.replay = None
         self.lease = None
         self.mcp_tools = ()
@@ -523,6 +533,9 @@ class AcpSession(Session):
                 self.tools.clear()
                 if self.reply_chunks:
                     self.trace.emit("agent_message", text="".join(self.reply_chunks))
+                # ACP reports one result per prompt, not the agent's internal calls.
+                if answer.get("stopReason") != "cancelled":
+                    self.summary["model_calls"] += 1
                 self.trace.emit("external_turn_end", stop_reason=answer.get("stopReason"))
                 if self.account is not None:
                     used = answer.get("usage") or {}

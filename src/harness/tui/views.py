@@ -183,7 +183,7 @@ async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", 
         return out or [("class:dim", f"  {empty}")]
 
     def move(step):
-        state["at"] = max(0, min(state["at"] + step, len(picks) - 1))
+        state["at"] = max(0, min(state["at"] + step, len(picks or rows) - 1))
 
     def chosen():
         return picks[state["at"]] if picks else None
@@ -215,7 +215,7 @@ async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", 
 
     def cursor():
         found = chosen()
-        return Point(0, found if found is not None else 0)
+        return Point(0, found if found is not None else state["at"])
 
     parts = [Window(FormattedTextControl([("class:title", title)]), height=1)]
     if top:

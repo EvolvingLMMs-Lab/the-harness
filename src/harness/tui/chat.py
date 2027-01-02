@@ -1528,6 +1528,8 @@ class Chat(Commands):
         self.pending = []
         self.starting = None
         self.conversation, self.lanes = conversation, Lanes()
+        if isinstance(conversation, life.AgentChat):
+            self.model_effort = None  # that of the conversation before; this one brings its own, if it has one
         self._asked(None)
         self.learning, self.workspace, self.parked = None, None, False
         self.live, self.queue, self.context, self.since = None, {"held": False, "running": None, "queued": []}, None, None

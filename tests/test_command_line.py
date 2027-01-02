@@ -142,6 +142,15 @@ class ConfigTests(Base):
 
 
 class LookTests(Base):
+    def test_host_status_json_with_and_without_a_host(self):
+        info = {"pid": 123, "open": 0}
+        for host, expected in ((None, None), (SimpleNamespace(info=lambda: info), info)):
+            with mock.patch("harness.host.Host.connect", return_value=host) as connect:
+                status, out, err = run("host", "status", "--json")
+                self.assertEqual((status, err), (0, ""))
+                self.assertEqual(json.loads(out), expected)
+                connect.assert_called_once_with(start=False)
+
     def test_status_says_where_things_stand_without_starting_anything(self):
         with mock.patch("harness.cli._host_now", return_value=None), \
                 mock.patch("harness.host.Host.connect", side_effect=AssertionError("nothing is started for a look")), \
