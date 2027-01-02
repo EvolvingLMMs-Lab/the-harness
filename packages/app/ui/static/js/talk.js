@@ -293,7 +293,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     host.innerHTML = `
         <aside class="msg-side">
           <div class="tk-search"><label>${icon('search', 14)}<input class="msg-search-input" type="search" aria-label="${tt('搜索会话', 'Search chats')}" placeholder="${tt('搜索', 'Search')}"><button type="button" class="tk-search-clear" data-tk="search-clear" aria-label="${tt('清空搜索', 'Clear search')}" data-tip="${tt('清空搜索', 'Clear search')}" hidden>${icon('close', 12)}</button></label>
-          ${btn('create', 'plus', tt('发起群聊', 'New group'))}</div>
+          ${btn('create', 'plus', tt('新建', 'New'))}</div>
           <div class="tk-list"></div>
         </aside>
         ${sashHtml('side')}
@@ -348,8 +348,12 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     const sendBtn = find('.tk-send'), sendHint = find('.tk-send-hint')
     const createBtn = find('[data-tk=create]')
 
+    const canCreatePartner = () => !app.me || (typeof app.hasPermission === 'function'
+        ? app.hasPermission('partner.create')
+        : Array.isArray(app.me?.permissions) ? app.me.permissions.includes('partner.create') : true)
+
     const updateCreateButton = () => {
-        const allowed = canCreateGroup(app)
+        const allowed = canCreatePartner() || canCreateGroup(app)
         if (createBtn) {
             createBtn.hidden = !allowed
             createBtn.disabled = !allowed
@@ -1563,7 +1567,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             ['image', 'image', tt('图片', 'Images')],
             ['file', 'file', tt('文件', 'Files')],
             ['link', 'link', tt('链接', 'Links')],
-            ['task_ref', 'folder', tt('工作区', 'Workspace')],
+            ['task_ref', 'plan', tt('工作卡片', 'Work cards')],
         ].map(([kind, glyph, name]) => go('history', glyph, name, '', `data-kind="${kind}"`)).join('')
 
         const inside = t.group ? t.members : []
@@ -1885,7 +1889,14 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 return
             }
             case 'new-partner': return app.newIdentity?.()
-            case 'create': return newGroup()
+            case 'create': {
+                const items = [
+                    canCreatePartner() ? { label: tt('新建伙伴', 'New partner'), icon: 'userPlus', run: () => app.newIdentity?.() } : null,
+                    canCreateGroup(app) ? { label: tt('发起群聊', 'New group'), icon: 'chat', run: () => newGroup() } : null,
+                ].filter(Boolean)
+                if (!items.length) return
+                return menu(b, items, { align: 'end', label: tt('新建', 'New') })
+            }
             case 'detail': return openDetails(drawer.hidden)
             case 'history': return searchHistory(t, b.dataset.kind || 'all')
             case 'profile': return openProfile(t.peerId || t.id)
