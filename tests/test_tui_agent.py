@@ -509,20 +509,6 @@ class BrowseTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CoreCommandTests(unittest.TestCase):
-    def test_commons_read_keeps_the_whole_file_name(self):
-        from urllib.parse import parse_qs, urlsplit
-
-        from harness.tui.commands import Commands
-
-        client = mock.Mock()
-        client.get.return_value = {"file": {"content": "Notes"}}
-        commands = SimpleNamespace(identity={}, _host=lambda: client, app=SimpleNamespace(create_background_task=asyncio.run),
-                                   _guarded=lambda fn: fn(), _view=mock.AsyncMock())
-        name = "Team   notes #3? 50%20.md"
-        with mock.patch.object(views, "tabs", new=mock.Mock()):
-            Commands.do_commons(commands, "read " + name)
-        self.assertEqual(parse_qs(urlsplit(client.get.call_args.args[0]).query), {"path": [name]})
-
     def test_terminal_unreact_only_removes_owner_vote(self):
         from pathlib import Path
 

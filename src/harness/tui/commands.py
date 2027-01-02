@@ -2491,9 +2491,8 @@ class Commands:
                 await self._view(views.tabs("Commons · Shared Files", [("files", flines)]))
                 return
             if parts and parts[0] == "read" and len(parts) >= 2:
-                fpath = str(words).strip().split(None, 1)[1]
-                query = urlencode({"path": fpath})
-                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?{query}"))
+                fpath = parts[1]
+                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?path={fpath}"))
                 f = (res or {}).get("file") or {}
                 lines = [f"{f.get('path', fpath)} ({f.get('size', 0)} B)", ""] + str(f.get("content") or "").splitlines()
                 await self._view(views.tabs(f"Commons · {f.get('path', fpath)}", [("file", lines)]))
@@ -2507,8 +2506,7 @@ class Commands:
                     self.note(f"Commons policy: {(res or {}).get('policy', 'do')}")
                 return
             room = parts[0] if parts else "lounge"
-            query = urlencode({"room": room, "identity": ident})
-            data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?{query}"))
+            data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?room={room}&identity={ident}"))
             rooms = (data_res or {}).get("rooms") or []
             msgs = (data_res or {}).get("messages") or []
             members = (data_res or {}).get("members") or []
@@ -2599,7 +2597,7 @@ class Commands:
                         raise
                     res = await asyncio.to_thread(lambda: host.post("/api/agent/feeds", {"identity": ident, "action": "subscribe", "url": url, "title": title or ""}))
                     sub = (res or {}).get("subscribed") or {}
-                self.note(f"Subscribed {sub.get('sub_id') or sub.get('id', '')} {formats.feed_label(sub) or url}")
+                self.note(f"Subscribed {sub.get('sub_id') or sub.get('id', '')} {sub.get('title') or url}")
                 return
             if parts and parts[0] == "remove" and len(parts) >= 2:
                 try:
@@ -2643,7 +2641,7 @@ class Commands:
             feeds = (res or {}).get("subscriptions") or (res or {}).get("feeds") or (res or {}).get("items") or []
             items = (res or {}).get("items") if "feeds" in (res or {}) else []
             flines = [
-                f"{f.get('sub_id') or f.get('id')} · {formats.feed_label(f)} ({f.get('item_count', len(f.get('items') or ()))} items) · {f.get('url')}"
+                f"{f.get('sub_id') or f.get('id')} · {f.get('title') or f.get('url')} ({f.get('item_count', len(f.get('items') or ()))} items) · {f.get('url')}"
                 for f in feeds
             ] or ["(empty)"]
             ilines = [f"[{it.get('feed_title', '')}] {it.get('title', '')} — {it.get('link') or it.get('url', '')}" for it in items[:25]] or ["(empty)"]

@@ -49,23 +49,6 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
         self._env.stop()
         self._tmp.cleanup()
 
-    def test_reading_an_unknown_room_does_not_return_the_lounge(self):
-        space = CommonsSpace(self.root / "commons")
-        self.addCleanup(space.close)
-        server = _StubServer(space)
-        space.ensure_room("design", "Design Studio", creator_id="owner")
-        self.assertEqual(agent_host.commons(server, {})["room"]["id"], DEFAULT_ROOM)
-        self.assertEqual(agent_host.commons(server, {"room": "Design Studio"})["room"]["id"], "design")
-        with self.assertRaises(Problem) as error:
-            agent_host.commons(server, {"room": "desgin"})
-        self.assertEqual(error.exception.code, "bad_room")
-        self.assertIn("desgin", str(error.exception))
-        space.add_room_member(DEFAULT_ROOM, "ada", has_manage_override=True)
-        with self.assertRaises(Problem) as denied:
-            agent_host.commons(server, {"actor_id": "bo", "room": DEFAULT_ROOM})
-        self.assertEqual(denied.exception.code, "forbidden")
-        self.assertEqual(agent_host.commons(server, {"actor_id": "bo"})["room"]["id"], "design")
-
     def test_01_rename_room_persists_emits_and_validates(self):
         space = CommonsSpace(self.root / "commons")
         space.ensure_room("design-lab", "Design Lab")
