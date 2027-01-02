@@ -10,6 +10,7 @@
   <a href="README.ja.md">日本語</a> &nbsp;·&nbsp;
   <a href="README.ko.md">한국어</a> &nbsp;·&nbsp;
   <strong>Español</strong> &nbsp;·&nbsp;
+  <a href="README.fr.md">Français</a> &nbsp;·&nbsp;
   <a href="https://agent.lmms-lab.com">Ghost Bot</a> &nbsp;·&nbsp;
   <a href="https://harness.lmms-lab.com/docs/getting-started/quickstart/">Inicio rápido</a> &nbsp;·&nbsp;
   <a href="https://harness.lmms-lab.com/docs/">Documentación</a> &nbsp;·&nbsp;
