@@ -149,6 +149,32 @@ class TalkReplyBridge:
         self._seen_set: set[str] = set()
         self._lane_locks: dict[tuple[str, str], threading.Lock] = {}
 
+    def bind_life(self, life_obj: Any) -> None:
+        """Bind proactive DM mirroring hook onto a `Life` instance."""
+        hooks = getattr(life_obj, "hooks", None)
+        if not isinstance(hooks, dict):
+            return
+        hooks["talk_dm_mirror"] = lambda lo, txt, **kw: self.mirror_proactive_dm(
+            lo.identity.id,
+            getattr(lo.identity, "name", lo.identity.id),
+            txt,
+            **kw,
+        )
+
+    def on_commons_ready(self, space: Any) -> None:
+        """Attach the live Commons->Talk listener to `space` and ensure existing rooms are synced."""
+        if self._closed or space is None:
+            return
+        if hasattr(space, "add_event_listener"):
+            space.add_event_listener(self._on_commons_event)
+        platform = getattr(self.server, "platform", None)
+        legacy = getattr(platform, "legacy_chats", None)
+        if legacy is not None and hasattr(legacy, "sync_legacy_threads"):
+            try:
+                legacy.sync_legacy_threads()
+            except Exception:
+                pass
+
     def start(self) -> bool:
         platform = getattr(self.server, "platform", None)
         events = getattr(platform, "events", None)
@@ -158,22 +184,26 @@ class TalkReplyBridge:
             return True
         self._closed = False
         self._unsub = events.subscribe(self._on_event)
-        if hasattr(self.service, "register_commons_listener"):
-            self.service.register_commons_listener(self._on_commons_event)
-        # Ensure default #lounge and existing Commons rooms are synced into platform.talk immediately.
-        legacy = getattr(platform, "legacy_chats", None)
-        if legacy is not None and hasattr(legacy, "sync_legacy_threads"):
-            try:
-                legacy.sync_legacy_threads()
-            except Exception:
-                pass
+        for live in (self.service.active() if hasattr(self.service, "active") else ()):
+            self.bind_life(live)
+        space = getattr(self.service, "_commons", None)
+        if space is not None:
+            self.on_commons_ready(space)
+        else:
+            legacy = getattr(platform, "legacy_chats", None)
+            if legacy is not None and hasattr(legacy, "sync_legacy_threads"):
+                try:
+                    legacy.sync_legacy_threads()
+                except Exception:
+                    pass
         return True
 
     def close(self) -> None:
         self._closed = True
-        if hasattr(self.service, "unregister_commons_listener"):
+        space = getattr(self.service, "_commons", None)
+        if space is not None and hasattr(space, "remove_event_listener"):
             try:
-                self.service.unregister_commons_listener(self._on_commons_event)
+                space.remove_event_listener(self._on_commons_event)
             except Exception:
                 pass
         unsub = self._unsub
