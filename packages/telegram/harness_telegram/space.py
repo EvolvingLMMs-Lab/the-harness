@@ -255,7 +255,9 @@ def _extract_text_and_mention(
         if etype == "mention" and target_mention:
             offset, length = entity.get("offset"), entity.get("length")
             if isinstance(offset, int) and isinstance(length, int) and offset >= 0 and length > 0:
-                if raw_text[offset:offset + length].lower() == target_mention:
+                # Telegram counts both offset and length in UTF-16 code units.
+                span = raw_text.encode("utf-16-le", "surrogatepass")[2 * offset:2 * (offset + length)]
+                if span.decode("utf-16-le", "replace").lower() == target_mention:
                     mentioned = True
         elif etype == "text_mention" and self_id:
             ent_user = entity.get("user")

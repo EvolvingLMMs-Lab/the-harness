@@ -100,7 +100,7 @@ try {
         app.hasMore.main = true
         delete app.loadingOlder.main
         loadOlderCalls = 0
-        $('.pg-feed').dataset.chat = ''
+        thread.reset()
         thread.draw(app)
         await nextFrame()
 
@@ -142,6 +142,17 @@ try {
         check(app.records.main[0].seq === 1, theme + ': oldest record after final page must be seq 1')
         check(app.hasMore.main === false, theme + ': hasMore must become false at seq 1')
         check(!$('.feed-more-btn'), theme + ': .feed-more-btn must disappear when hasMore is false')
+
+        // Another history of the same length replaces the open one: every row shows it, once and in order.
+        app.records.main = allRecords.slice(20).map((r) => ({ ...r, text: 'Restored line #' + r.seq + '.' }))
+        thread.reset()
+        thread.draw(app)
+        await nextFrame()
+        app.records.main = allRecords.map((r) => ({ ...r, text: 'Restored line #' + r.seq + '.' }))
+        thread.draw(app, { anchorPrepend: true })
+        await nextFrame()
+        const shown = $('.pg-feed').textContent.match(/(Message|Restored) line #\\d+[ .]/g) || []
+        check(shown.join() === app.records.main.map((r) => r.text).join(), theme + ': the feed must show the new history (got ' + shown.length + ' rows, first ' + shown[0] + ', last ' + shown.at(-1) + ')')
     }
 
     await verifyTheme('light')

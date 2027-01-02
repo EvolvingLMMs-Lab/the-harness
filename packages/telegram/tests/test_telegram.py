@@ -497,6 +497,13 @@ class OwnerAndPairingTests(unittest.TestCase):
 
 
 class GroupAndSendingTests(unittest.TestCase):
+    def test_mention_after_emoji_in_text_and_caption(self):
+        text = "👋 @Demo_bot hello"
+        entities = [{"type": "mention", "offset": 3, "length": 9}]
+        for message in ({"text": text, "entities": entities}, {"caption": text, "caption_entities": entities}):
+            self.assertEqual(telegram._extract_text_and_mention(message, self_id=None, username="demo_bot"), (text, True))
+            self.assertEqual(telegram._extract_text_and_mention(message, self_id=None, username="other"), (text, False))
+
     def test_groups_discovery_mention_reply_and_all_modes(self):
         async def go():
             async with World() as w:

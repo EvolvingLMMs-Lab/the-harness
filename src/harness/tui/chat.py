@@ -1174,6 +1174,13 @@ class Chat(Commands):
         kind = record.get("event")
         conversation = self.conversation
         live = not record.get("history")
+        if kind == "restored":
+            self.note("A backup of this identity was restored. The conversation as it is now:")
+            self._sync_agent_meta(record)
+            again = life.AgentChat(conversation.host, conversation.identity, conversation.chat, conversation.title)
+            again.background_activity_mode = getattr(self, "background_activity_mode", "hidden")
+            self._follow(again)
+            return
         if kind == "live_now":
             self.live = record.get("live")
             self.app.invalidate()

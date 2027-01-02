@@ -69,6 +69,34 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.env.stop()
         self.tmp.cleanup()
 
+    def test_atom_prefers_the_article_without_changing_an_entry_id(self):
+        from harness_agent.places.feeds import parse_feed_payload
+
+        def entry(links):
+            raw = f'<feed><entry><title>News</title>{links}</entry></feed>'
+            return parse_feed_payload(raw.encode(), "https://example.test/feed")[1][0]
+
+        document = '<link rel="self" href="https://example.test/news.atom"/>'
+        for rel in ('rel="alternate"', ''):
+            article = f'<link {rel} href="https://example.test/news"/>'
+            item = entry(article + document)
+            self.assertEqual(item["link"], "https://example.test/news")
+            self.assertEqual(item["id"], entry(document)["id"])
+            self.assertEqual(entry(document + article)["link"], item["link"])
+        self.assertEqual(entry('<link href="/news"/>' + document)["link"], "https://example.test/news")
+        self.assertEqual(entry('<link xml:base="/articles/" href="news"/>' + document)["link"], "https://example.test/articles/news")
+        formats = '<link type="text/plain" href="/news.txt"/><link type="text/html; charset=utf-8" href="/news"/>'
+        self.assertEqual(entry(formats + document)["link"], "https://example.test/news")
+        self.assertEqual(entry(formats + '<link type="text/plain" href="/plain"/>')["link"], "https://example.test/news")
+        xml = '<link rel="alternate" type="application/atom+xml" href="/news.xml"/>'
+        for article in ('<link href="/news"/>', '<link type="application/xhtml+xml" href="/news"/>'):
+            self.assertEqual(entry(article + xml)["link"], "https://example.test/news")
+        for kind in ("text/plain", "application/pdf"):
+            self.assertEqual(entry(f'<link type="{kind}" href="/news"/>' + xml)["link"], "https://example.test/news")
+        self.assertEqual(entry('<link href="/old"/><link href="/new"/>')["link"], "https://example.test/new")
+        self.assertEqual(entry(document)["link"], "https://example.test/news.atom")
+        self.assertEqual(entry('<link href="http://[bad"/>' + document)["link"], "https://example.test/news.atom")
+
     def test_01_commons_asp_multi_agent_broadcast_anti_echo_and_l4_isolation(self):
         from harness_agent.places.commons import CommonsSpace
         from harness_agent.runtime.life import Life
@@ -1142,6 +1170,21 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
             state["hold_fetch"].set()
             srv_http.shutdown()
             srv_http.server_close()
+
+    def test_a_page_can_return_to_a_previous_state_without_a_new_item(self):
+        from harness_agent.places.feeds import FeedWatch
+
+        page = b"<p>In stock</p>"
+        watch = FeedWatch(Path(self.tmp.name), fetcher=lambda url: (page, "text/html"), scope="shared")
+        watch.subscribe("https://example.test/shop")
+        page = b"<p>Sold out</p>"
+        self.assertEqual(len(watch.poll()), 1)
+        page = b"<p>In stock</p>"
+        self.assertEqual(watch.poll(), [])
+        current, = watch.read_items()
+        self.assertEqual(current["summary"], "In stock")
+        self.assertEqual(watch.poll(), [])
+        self.assertEqual(watch.read_items(), [current])
 
     def test_16_html_feed_replaces_single_snapshot_and_normalizes_legacy_rows(self):
         from harness_agent.places.feeds import FeedWatch

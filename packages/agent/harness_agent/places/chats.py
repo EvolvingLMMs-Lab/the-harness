@@ -718,6 +718,11 @@ class Chats:
             _OPEN_CHATS.add(self)
         self.ensure(MAIN, kind="main", title="Main conversation")
 
+    @property
+    def history(self) -> str:
+        """Which history file these records are read from. A restored backup is another file."""
+        return str(self.db_path.stat().st_ino) if self.db_path.is_file() else ""
+
     def _retry_sleep(self, attempt: int) -> None:
         base = max(0.0, float(self._lock_retry_base_sec))
         cap = max(base, float(self._lock_retry_max_sec))

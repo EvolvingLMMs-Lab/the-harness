@@ -94,6 +94,15 @@ class WordsTests(Base):
 
 
 class ConfigTests(Base):
+    def test_an_empty_identity_does_not_set_a_global_value(self):
+        key = "limits.max_steps"
+        self.assertEqual(run("config", "set", key, "80")[0], 0)
+        for value in ("", "   "):
+            with self.assertRaises(SystemExit) as refused:
+                run("config", "set", key, "90", "--identity", value)
+            self.assertEqual(refused.exception.code, 2)
+        self.assertEqual(run("config", "get", key)[1].strip(), "80")
+
     def test_settings_are_shown_got_set_and_unset_by_their_names(self):
         status, out, _ = run("config", "path")
         self.assertEqual(Path(out.strip()), Path(self.folder.name).resolve() / "config.toml")

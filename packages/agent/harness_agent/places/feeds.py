@@ -514,6 +514,16 @@ def _row_items(row: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _atom_address(url: str, href: str, *elements) -> str:
+    """The address of an Atom link, relative to the xml:base of the elements around it, or "" if it is none."""
+    try:
+        for element in elements:
+            url = urllib.parse.urljoin(url, element.get("{http://www.w3.org/XML/1998/namespace}base") or "")
+        return _validate_url(urllib.parse.urljoin(url, href.strip()))
+    except ValueError:
+        return ""
+
+
 def parse_feed_payload_with_type(
     raw_bytes: bytes,
     url: str,
@@ -603,6 +613,7 @@ def parse_feed_payload_with_type(
                         feed_title = _strip_html(child.text or "", 120)
                     elif ctag == "entry":
                         et, el, es, ep, eid = "", url, "", "", ""
+                        alternate, rank = "", 0
                         for sub in child:
                             stag = _local_tag(sub.tag)
                             if stag == "title" and not et:
@@ -610,7 +621,15 @@ def parse_feed_payload_with_type(
                             elif stag == "link":
                                 href = sub.attrib.get("href") or (sub.text or "").strip()
                                 if href:
-                                    el = href
+                                    el = href  # Keep the last link for the existing fallback id.
+                                    if (sub.get("rel") or "alternate").strip().lower() == "alternate":
+                                        kind = (sub.get("type") or "").partition(";")[0].strip().lower()
+                                        # A web page first, then a link without a type, then other documents, then feeds.
+                                        found = (4 if kind in ("text/html", "application/xhtml+xml") else 3 if not kind
+                                                 else 1 if kind.endswith(("/xml", "+xml")) else 2)
+                                        address = _atom_address(url, href, root, child, sub) if found >= rank else ""
+                                        if address:
+                                            alternate, rank = address, found
                             elif stag in ("summary", "content") and not es:
                                 es = _strip_html(sub.text or "", 400)
                             elif stag in ("updated", "published") and not ep:
@@ -623,7 +642,7 @@ def parse_feed_payload_with_type(
                             items.append({
                                 "id": eid,
                                 "title": et or es[:80],
-                                "link": el,
+                                "link": alternate or el,
                                 "summary": es,
                                 "published": ep,
                             })
@@ -1963,6 +1982,10 @@ class FeedWatch:
                     "scope": self.scope,
                     **stamped,
                 })
+        # A page can return to an earlier state. Refresh its snapshot without announcing it again.
+        if resolved_stype == "html" and parsed_items and not new_entries:
+            if not existing_items or existing_items[0].get("id") != parsed_items[0]["id"]:
+                new_entries.append({**parsed_items[0], "seen_at": now_ts})
         if new_entries:
             self._evict_article_cache_for_feed(str(row.get("id") or ""))
             if resolved_stype == "html":

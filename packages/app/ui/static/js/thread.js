@@ -547,6 +547,13 @@ const latestMessageSeq = (records) => {
     return maxSeq
 }
 
+// The next draw builds every row anew, as for a chat that was not open: a row of another history can have
+// the same key and hold something else.
+export function reset() {
+    const feed = $('.pg-feed')
+    if (feed) feed.dataset.chat = ''
+}
+
 // Draw the open chat from what the app holds of it (records, the live reply, whether a turn runs).
 export function draw(app, { anchorPrepend = false } = {}) {
     const feed = $('.pg-feed'), chat = app.chat, tl = $('.tl'), chatKey = key(app)
@@ -595,11 +602,14 @@ export function draw(app, { anchorPrepend = false } = {}) {
         handoffUrls: (app.handoff && app.handoff[chat]) || null,
     }
     let html
+    const why = !app.loaded[chat] && app.problems[chat]
+        ? problem(app.problems[chat], { title: tt('无法加载对话', 'Failed to load conversation'), retry: 'refresh' }) : null
     if (!app.loaded[chat] && !pending.length && !queued.length) {
-        html = [app.problems[chat] ? problem(app.problems[chat], { title: tt('无法加载对话', 'Failed to load conversation'), retry: 'refresh' }) : loading()]
+        html = [why || loading()]
     } else {
         const all = pending.length ? [...recs, ...pending] : recs
         html = renderFeed(all, ctx)
+        if (why) html.unshift(why)
         if (!html.length) html.push(emptyState(app))
         else if (app.hasMore && app.hasMore[chat]) {
             const loadingMore = Boolean(app.loadingOlder && app.loadingOlder[chat])

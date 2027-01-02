@@ -6,6 +6,7 @@ the routes give; harness host and harness library tree in the core command line.
 import asyncio
 import contextlib
 import io
+import json
 import os
 import tempfile
 import threading
@@ -333,6 +334,63 @@ class AgentChatTests(Base):
             self.followers.clear()
             server.shutdown()
             server.server_close()
+
+    def test_a_restored_backup_is_followed_anew_from_the_stream_and_from_polling(self):
+        def answer(history, effort, *rows):
+            return {"chat": "main", "history": history, "meta": {"title": "Main", "effort": effort}, "live": None,
+                    "records": [{"seq": seq, "event": "reply", "text": text} for seq, text in rows]}
+
+        before = answer("one", "low", (5, "kept"), (28, "replaced"))
+        after = answer("two", None, (5, "kept"), (13, "said after the restore"))
+
+        class Host:
+            def __init__(self, streams):
+                self.now, self.asked = before, []
+                if streams:
+                    self.stream = self.open
+
+            def open(self, path):
+                self.asked.append(path)
+                payload = after if len(self.asked) > 1 else {**before, "records": []}
+                self.now = payload if payload is after else self.now
+                # The stream ends when the host closes the replaced life, and the next one begins past 28.
+                return io.BytesIO(f"event: chat\ndata: {json.dumps({**payload, 'records': []})}\n\n".encode())
+
+            def get(self, path):
+                if path.startswith("/api/agent/chat?"):
+                    answered = self.now
+                    if not hasattr(self, "stream"):
+                        self.now = after
+                    return answered
+                if path.startswith("/api/agent/life?"):
+                    return {"busy": []}
+                if path.startswith("/api/agent/chats?"):
+                    return {"chats": []}
+                raise RemoteError("no such route")
+
+            def post(self, path, body):
+                return {"ok": True}
+
+        for streams in (True, False):
+            with self.subTest(streams=streams):
+                host = Host(streams)
+                following = Following(life_view.AgentChat(host, {"id": "default", "name": "default"}))
+                self.followers.append(following)
+                following.thread.join(8)
+                self.assertFalse(following.thread.is_alive())
+                last = following.records[-1]
+                self.assertEqual((last["event"], last["effort"]), ("restored", None))
+
+                chat = bare_chat(conversation=life_view.AgentChat(host, {"id": "default", "name": "default"}),
+                                 model_effort="low", background_activity_mode="collapsed", _refresh_next_model=lambda: None)
+                chat._later = lambda function, *args: function(*args)
+                chat._agent_show(last)
+                wait_for(lambda: len(chat.answers) == 2)
+                chat.stop.set()
+                self.assertEqual(chat.answers, ["kept", "said after the restore"])
+                self.assertIsNone(chat.model_effort)
+                self.assertEqual(chat.conversation.background_activity_mode, "collapsed")
+                self.assertTrue(any("backup" in note for note in chat.notes))
 
     def test_agent_chat_sse_404_falls_back_to_polling_and_transient_queue_error_keeps_controls(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

@@ -4,6 +4,7 @@ reactions are off; a backup restored into another data directory carries on, a w
 passphrase is refused; a retired identity says it moved; OpenClaw and Hermes agents come
 over with persona, memory and skills and without tokens; earlier core chats are listed."""
 import base64
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -257,6 +258,160 @@ class Take(TestCase):
         res = Agent.unretire("yu")
         self.assertTrue(res["was_retired"])
         self.assertEqual(Agent("yu").id, "yu")
+
+    def test_the_host_needs_consent_to_replace_a_card_or_backup(self):
+        from types import SimpleNamespace
+        from harness.sdk import Problem
+        from harness_agent import host
+
+        identity, _ = self.identity()
+        service = SimpleNamespace(life=lambda name: SimpleNamespace(identity=identity))
+        server = SimpleNamespace(background={"agent": service})
+        for action, name in (("card", "yu.json"), ("card", "yu.png"), ("backup", "yu.harness-backup")):
+            path = self.root / name
+            body = {"identity": "yu", "action": action, "path": str(path), "passphrase": "for the test only"}
+            key = "sent" if action == "card" else "backup"
+            self.assertEqual(host.take(server, body)[key], str(path.resolve()))
+            path.write_bytes(b"earlier")
+            path.chmod(0o600)
+            with self.assertRaises(Problem) as refused:
+                host.take(server, body | {"replace": "false"})
+            self.assertEqual(refused.exception.code, "file_exists")
+            self.assertEqual(path.read_bytes(), b"earlier")
+            host.take(server, body | {"replace": True})
+            self.assertNotEqual(path.read_bytes(), b"earlier")
+
+    def test_replace_goes_to_the_host_holding_the_identity(self):
+        from harness.sdk import Host, data, file_lock
+        from harness_agent.identity import take
+        from harness_agent.memory.state import save
+
+        identity, _ = self.identity()
+        path = self.root / "yu.harness-backup"
+        take.backup(identity, path, "for this test", with_keys=True)
+        for holder in (123, 456, None):  # the host, a terminal chat that was there first, or one that has ended
+            save(identity.directory / "life.json", {"pid": holder, "data": str(data())})
+            lock = file_lock(identity.directory / ".life.lock") if holder else contextlib.nullcontext()
+            with self.subTest(holder=holder), lock, mock.patch.object(Host, "connect") as connect:
+                host = connect.return_value
+                host.get.return_value = [{"id": "yu", "folder": str(identity.directory)}]
+                self.assertIs(take.restore(path, "for this test", replace=True), host.post.return_value)
+                host.post.assert_called_once_with("/api/agent/take", {
+                    "action": "restore", "data": base64.b64encode(path.read_bytes()).decode(),
+                    "passphrase": "for this test", "replace": True})
+                with mock.patch.dict("harness_agent.host.api_limits", take=1), \
+                        self.assertRaisesRegex(ValueError, "host stop"):
+                    take.restore(path, "for this test", replace=True)
+        with file_lock(identity.directory / ".life.lock"):
+            # The host here has it and does not answer, or a host of another data directory has it.
+            for holder, within_host in (({"pid": 123, "data": str(data())}, False),
+                                        ({"pid": 789, "data": "elsewhere"}, False), ({"pid": 789, "data": "elsewhere"}, True)):
+                save(identity.directory / "life.json", holder)
+                with self.subTest(holder=holder), mock.patch.object(Host, "connect", return_value=None), \
+                        mock.patch.object(take, "read_host_address", return_value={"pid": 123}), \
+                        self.assertRaisesRegex(ValueError, f"process {holder['pid']}"):
+                    take.restore(path, "for this test", replace=True, within_host=within_host)
+            self.assertFalse(list(identity.root.glob(".yu.before-restore-*")))
+            # The host of this data directory was started with another harness home: its "yu" is another identity.
+            save(identity.directory / "life.json", {"pid": 456, "data": str(data())})
+            with mock.patch.object(Host, "connect") as connect:
+                connect.return_value.get.return_value = [{"id": "yu", "folder": "/elsewhere/agents/yu"}]
+                take.restore(path, "for this test", replace=True)
+            connect.return_value.post.assert_not_called()
+        self.assertTrue(list(identity.root.glob(".yu.before-restore-*")))
+
+    def test_the_host_itself_replaces_the_files_that_a_terminal_chat_claimed(self):
+        from harness.sdk import Host, data, file_lock
+        from harness_agent.identity import take
+        from harness_agent.memory.state import RETIRED, save
+
+        identity, _ = self.identity()
+        path = self.root / "yu.harness-backup"
+        take.backup(identity, path, "for this test")
+        save(identity.directory / "life.json", {"pid": 456, "data": str(data())})
+        with file_lock(identity.directory / ".life.lock"), mock.patch.object(Host, "connect") as connect:
+            take.restore(path, "for this test", replace=True, within_host=True)
+            connect.assert_not_called()
+        # One retired here runs nowhere: no host is asked.
+        save(identity.directory / "life.json", {"pid": 456, "data": str(data())})
+        for name in (".life.lock", RETIRED):
+            (identity.directory / name).write_text("{}")
+        with mock.patch.object(take.time, "time", return_value=1.0), mock.patch.object(Host, "connect") as connect:
+            take.restore(path, "for this test", replace=True)
+            connect.assert_not_called()
+
+    def test_a_request_during_restore_opens_the_restored_identity(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+
+        from harness_agent import host
+        from harness_agent.identity import take
+        from harness_agent.runtime.life import Service
+
+        identity, _ = self.identity()
+        path = self.root / "short.harness-backup"
+        take.backup(identity, path, "for this test")
+        soul = identity.directory / "SOUL.md"
+        original = soul.read_bytes()
+        soul.write_bytes(b"later")
+        server = SimpleNamespace()
+        service = Service(server)
+        server.background = {"agent": service}
+        self.addCleanup(service.close)
+        service.make = lambda ident: SimpleNamespace(alive=True, start=lambda: None, close=lambda: None,
+                                                    attach_commons=lambda space: None, text=soul.read_bytes())
+        self.assertEqual(service.life(identity.id).text, b"later")
+        restore = take.restore
+        requests = []
+
+        def replacing(*args, **options):
+            # The open page asks for this identity again while its files are being replaced.
+            requests.append(pool.submit(service.life, identity.id))
+            with self.assertRaises(TimeoutError):
+                requests[0].result(timeout=0.2)
+            return restore(*args, **options)
+
+        with ThreadPoolExecutor(1) as pool, mock.patch.object(take, "restore", replacing):
+            host.take(server, {"action": "restore", "replace": True, "passphrase": "for this test",
+                               "data": base64.b64encode(path.read_bytes()).decode()})
+        self.assertEqual(requests[0].result().text, original)
+        self.assertIs(service.life(identity.id), requests[0].result())
+
+    def test_a_restore_is_another_history_and_ends_the_open_stream(self):
+        from types import SimpleNamespace
+
+        from harness_agent import host
+        from harness_agent.identity import take
+        from harness_agent.places.chats import Chats
+
+        identity, _ = self.identity()
+        path = self.root / "short.harness-backup"
+        chats = Chats(identity)
+        chats.record("main", "user", text="kept")
+        take.backup(identity, path, "for this test")
+        self.assertEqual(Chats(identity).history, chats.history)
+        life = mock.MagicMock(alive=True, chats=chats, live={}, busy=())
+        life.context_summary.return_value = life._background_status.return_value = life.queue.return_value = {}
+        life.context.return_value = {}
+        life.stopping.return_value = False
+        handler = SimpleNamespace(send_response=mock.Mock(), send_header=mock.Mock(), end_headers=mock.Mock(), wfile=mock.Mock())
+        frames = []
+
+        def write(data):
+            frames.append(data.decode())
+            life.alive = False  # closed while a page still reads
+            chats.notify()
+
+        handler.wfile.write.side_effect = write
+        with mock.patch.object(host, "_life", return_value=life):
+            host.stream(SimpleNamespace(), {"identity": identity.id, "chat": "main", "after": "0"})(handler)
+        self.assertTrue(handler.close_connection)
+        self.assertIn(f'"history": "{chats.history}"', frames[0])
+        chats.close()
+        take.restore(path, "for this test", replace=True)
+        restored = Chats(identity)
+        self.addCleanup(restored.close)
+        self.assertNotIn(f'"history": "{restored.history}"', frames[0])
 
     def test_host_take_retire_and_unretire_lifecycle(self):
         from types import SimpleNamespace

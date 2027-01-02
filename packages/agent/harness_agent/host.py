@@ -14,6 +14,8 @@ these by name, harness/extensions.py, and imports nothing of this package):
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
 import hashlib
 import json
+import os
+from pathlib import Path
 import time
 
 from harness.sdk import (
@@ -1218,6 +1220,7 @@ def chat(server, body):
     complete = after <= 0 and before is None and not has_more
     resp = {
         "chat": name,
+        "history": getattr(found.chats, "history", ""),
         "meta": found.chats.meta(name),
         "records": records,
         "live": live,
@@ -1258,8 +1261,9 @@ def stream(server, body):
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
         handler.send_header("Cache-Control", "no-cache")
-        handler.send_header("Connection", "keep-alive")
+        handler.send_header("Connection", "close")
         handler.end_headers()
+        handler.close_connection = True  # the page learns that the life has closed
         last_live = None
         last_meta = None
         last_queue = None
@@ -1270,6 +1274,7 @@ def stream(server, body):
         last_live_emit = 0.0
         pending_live_deadline = None
         first = True
+        history = getattr(found.chats, "history", "")
         seen_ver = found.chats.chat_version(name)
         try:
             while found.alive:
@@ -1359,7 +1364,7 @@ def stream(server, body):
                     last_ctx = ctx_sig
                     last_bg = bg_sig
                     first = False
-                    payload = {"chat": name, "meta": meta, "records": records, "busy": is_busy,
+                    payload = {"chat": name, "history": history, "meta": meta, "records": records, "busy": is_busy,
                                "stopping": is_stopping, "live": live, "context": last_ctx_payload, "queue": q,
                                **({"background": bg} if isinstance(bg, dict) else {})}
                     handler.wfile.write(f"event: chat\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8"))
@@ -2904,10 +2909,15 @@ def take(server, body):
         if body.get("preview"):
             return taking.preview_of(identity.id, taking.collect(identity, with_memory=bool(body.get("with_memory"))))
         return taking.share(identity, body["to"], with_memory=bool(body.get("with_memory")), confirm=lambda *_: True)
-    if action == "card":
-        return taking.share_card(identity, body["path"], confirm=lambda *_: True)
-    if action == "backup":
-        return taking.backup(identity, body["path"], body["passphrase"], with_keys=bool(body.get("with_keys")))
+    if action in ("card", "backup"):
+        path = Path(body["path"])
+        if path.is_dir():
+            raise Problem("the destination is a folder", "give a file name", code="no_path")
+        if os.path.lexists(path) and body.get("replace") is not True:
+            raise Problem(f"{path} already exists", "choose another name or overwrite it", code="file_exists")
+        if action == "card":
+            return taking.share_card(identity, path, confirm=lambda *_: True)
+        return taking.backup(identity, path, body["passphrase"], with_keys=bool(body.get("with_keys")))
     raise Problem(f"no action {action!r} for taking an identity along", "the actions are share, card, backup, "
                   "restore, adopt, retire and unretire", code="no_action")
 
@@ -2918,8 +2928,8 @@ def _restore(server, body, taking):
     passphrase, a file that is no backup, and an identity of that id here without `replace`."""
     import base64
     import binascii
+    from contextlib import nullcontext
     import tempfile
-    from pathlib import Path
 
     from harness_agent.memory.state import IdentityError
 
@@ -2938,9 +2948,13 @@ def _restore(server, body, taking):
         try:
             # Checked before anything here is touched: a wrong passphrase leaves the life it would replace.
             taking.decrypt(blob, str(body.get("passphrase") or ""))
-            if body.get("replace"):
-                _close_life(server, name)   # the one that lives here gives way to the one restored
-            result = taking.restore(path, str(body.get("passphrase") or ""), replace=bool(body.get("replace")))
+            replace = bool(body.get("replace"))
+            # Keep page requests from reopening the old chats between close and restore.
+            with service._lock_for(name) if replace and hasattr(service, "_lock_for") else nullcontext():
+                if replace:
+                    _close_life(server, name)
+                result = taking.restore(path, str(body.get("passphrase") or ""), replace=replace,
+                                        within_host=True)
         except (IdentityError, ValueError) as error:
             raise taking.refusal(error) from None
     if service is not None:

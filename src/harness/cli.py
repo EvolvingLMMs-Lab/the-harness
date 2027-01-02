@@ -51,6 +51,12 @@ class UsageError(ValueError):
     """Arguments that cannot go together: exit status 2, like argparse's own errors."""
 
 
+def identity_option(name):
+    if not name.strip():
+        raise argparse.ArgumentTypeError("give an identity ID or leave out --identity")
+    return name
+
+
 def output(value):
     print(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
 
@@ -341,7 +347,7 @@ def parser(packages: bool = True):
     root.add_argument("--effort", help="the selected model's reasoning effort ID")
     run_flags(root)
     _coding_arguments(root)
-    root.add_argument("--identity", help="the agent identity this chat runs as (default: the current one, the-harness "
+    root.add_argument("--identity", type=identity_option, help="the agent identity this chat runs as (default: the current one, the-harness "
                                          "agent use; with several and none chosen it asks)")
     root.add_argument("--managed-workspace", action="store_true", help="use an isolated managed workspace (supported Linux hosts)")
     commands = root.add_subparsers(dest="command")
@@ -2112,7 +2118,7 @@ def chat_parser():
     root.add_argument("--effort")
     run_flags(root)
     _coding_arguments(root)
-    root.add_argument("--identity")
+    root.add_argument("--identity", type=identity_option)
     root.add_argument("--managed-workspace", action="store_true")
     root.add_argument("prompt", nargs="*")
     return root
@@ -2635,7 +2641,7 @@ def _config(words) -> int:
     commands.add_parser("edit", help="open the configuration file in your editor ($VISUAL, $EDITOR)")
     commands.add_parser("path", help="print where the configuration file is")
     for command in (show, get, change, unset):
-        command.add_argument("--identity", help="an agent identity's own value (the settings an identity may have)")
+        command.add_argument("--identity", type=identity_option, help="an agent identity's own value (the settings an identity may have)")
         command.add_argument("--json", action="store_true")
     args = parser.parse_args(words or ["show"])
     store = Settings(data())
@@ -3771,8 +3777,10 @@ def _main(argv=None):
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(errors="replace")  # a console whose code page lacks ✓ or →
         return _guarded(lambda: update(words[1:]))
-    if words[:1] == ["library"] and len(words) > 1 and words[1] in AGENT_LIBRARY:
-        return _guarded(lambda: _agent_library(words[1:]))
+    if words[:1] == ["library"]:
+        command = first_word(words[1:])
+        if command is not None and words[command + 1] in AGENT_LIBRARY and not {"-h", "--help", "--"} & set(words[1:command + 1]):
+            return _guarded(lambda: _agent_library(words[1:]))
     if words[:2] == ["run", "experiment"]:
         return _guarded(lambda: _experiment(words[2:]))
     explicit_task = "--" in words

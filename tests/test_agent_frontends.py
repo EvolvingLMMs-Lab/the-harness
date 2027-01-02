@@ -87,6 +87,48 @@ class Base(TestCase):
 
 
 class FrontendTests(Base):
+    def test_feeds_say_why_a_subscription_could_not_be_read(self):
+        from harness_agent.frontends import feeds_main
+
+        url = "https://example.test/feed?key=secret"
+        feed = {"id": "f1", "title": "News", "url": url, "last_error": "feed fetch got HTTP 404"}
+        with mock.patch("harness_agent.frontends._client") as client:
+            client.return_value.post.return_value = {"subscribed": feed}
+            client.return_value.get.return_value = {"feeds": [feed]}
+            for args in (("subscribe", url), ("list",)):
+                self.assertIn("404 Not Found", run(feeds_main, *args)[1])
+            feed.update(title="News @ Home", last_error=f"Traceback\nFailed to read {url}")
+            text = run(feeds_main, "list")[1]
+            self.assertIn("News @ Home · could not read", text)
+            self.assertNotIn("secret", text)
+            self.assertNotIn("Traceback", text)
+
+    def test_options_before_a_subcommand_belong_to_it(self):
+        from harness_agent import frontends
+
+        for command, verb in (("calendar", "list"), ("channels", "list"), ("library", "tree"), ("commons", "rooms"),
+                              ("showcase", "list"), ("skills", "list"), ("feeds", "list")):
+            main = getattr(frontends, command + "_main")
+            with self.subTest(command), mock.patch.object(frontends, "_client", side_effect=ValueError("stop")) as client:
+                run(main, "--identity", verb, "--json", verb)
+                args = client.call_args.args[0]
+                self.assertEqual((args.identity, args.json), (verb, True))
+                run(main, "--identity", "first", verb, "--identity", "last")
+                self.assertEqual(client.call_args.args[0].identity, "last")
+
+    def test_library_routes_options_to_the_selected_command(self):
+        from harness import cli
+
+        with mock.patch.object(cli, "_agent_library", return_value=0) as command:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                cli.main(["library", "--help", "tree"])
+            self.assertIn("show", out.getvalue())
+            command.assert_not_called()
+            words = ["--identity", "tree", "--json", "memory"]
+            self.assertEqual(cli.main(["library", *words]), 0)
+            command.assert_called_once_with(words)
+
     def test_calendar_is_the_same_in_the_command_line_and_python(self):
         from harness_agent.frontends import calendar_main
         from harness_agent.sdk import Agent
