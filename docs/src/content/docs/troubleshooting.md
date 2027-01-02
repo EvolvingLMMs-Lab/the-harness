@@ -21,7 +21,7 @@ harness doctor** shows the same.
 |---|---|
 | `~/.harness/logs/host.log` | the session host: sessions starting and ending, workspaces, installs it started |
 | `~/.cache/harness/logs/install-<name>.log` | the install of a package's environment or a service |
-| `~/.cache/harness/logs/<service>.log` | a model service while it runs |
+| `~/.cache/harness/services/logs/<service>.log` | a model service while it runs |
 | a run's `kernel.log` | the agent's programs: their output and errors |
 | a run's `events.jsonl` | everything that happened, record by record ([Events and traces](/docs/reference/traces/)) |
 | `suite.log` in a run's output | `the-harness run`: workers, episodes, errors |

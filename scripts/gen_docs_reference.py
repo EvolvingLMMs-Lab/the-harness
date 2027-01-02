@@ -104,9 +104,10 @@ def cli_page() -> str:
     with mock.patch.object(cli, "_command_help", lambda: {}):
         every = cli.help_text()
     out = ["# CLI\n", "`harness` (or `python scripts/harness` from a checkout). With no command it is the chat; "
-           "a word that is no command is its first message. A failure goes to stderr as its reason and what "
-           "to do about it (one JSON object, `{\"error\", \"fix\", \"code\"}`, when stderr is not a terminal), "
-           "with exit status 1, or 2 for a usage error. An installed package adds its own commands to "
+           "a word that is no command is its first message. Errors on stderr may be JSON or plain text. "
+           "Usage errors exit with status 2. With a service name or deploy file, `status --json` exits with "
+           "status 1 if any service reports `\"up\": false` and still writes the status rows to stdout. "
+           "An installed package adds its own commands to "
            "`harness --help`. [Run from the CLI](/docs/use/cli/) describes the everyday commands.\n",
            "```text\n" + every + "\n```\n",
            "The commands below are the ones with options of their own.\n"]

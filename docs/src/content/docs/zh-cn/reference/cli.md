@@ -2,7 +2,7 @@
 title: "CLI"
 ---
 
-`harness`（在源码目录中也可用 `python scripts/harness`）。不带命令时是对话；不是命令的词就是对话的第一句话。失败时，原因和怎么办写到 stderr（stderr 不是终端时是一个 JSON 对象 `{"error", "fix", "code"}`），退出状态为 1，用法错误为 2。装好的扩展包会把自己的命令加进 `the-harness --help`。日常的命令见[用 CLI 运行](/docs/zh-cn/use/cli/)。
+`harness`（在源码目录中也可用 `python scripts/harness`）。不带命令时是对话；不是命令的词就是对话的第一句话。用法错误的退出码为 2。标准错误可能是 JSON 或纯文本。指定服务名或部署文件后，如果有服务返回 `"up": false`，`status --json` 的退出码为 1，状态行仍写入标准输出。装好的扩展包会把自己的命令加进 `the-harness --help`。日常的命令见[用 CLI 运行](/docs/zh-cn/use/cli/)。
 
 ```text
 usage: harness ["first message"]     the chat with the agent on this computer
@@ -55,7 +55,7 @@ In the chat, /help lists its commands and ? its keys.
 | 命令 | 作用 |
 | --- | --- |
 | [`run`](#harness-run) | 在这台电脑上完成一个任务后结束（harness run "rename the photos by date"）；harness run rpc：让另一个程序驱动 agent |
-| [`app`](#harness-app) | 打开应用：在窗口里和 agent 对话（第一次使用时安装 app 扩展包） |
+| [`app`](/docs/zh-cn/use/app/) | 打开应用：在窗口里和 agent 对话（第一次使用时安装 app 扩展包） |
 | [`sessions`](#harness-sessions) | 管理会话宿主中的 coding 会话 |
 | [`install`](#harness-install) | 安装扩展包（连同它依赖的包），或更新它们；以及包提供的服务和 bench |
 | [`list`](#harness-list) | 已安装的扩展包；--available：registry 中的扩展包（QUERY 在其中搜索）；给出一个扩展包的名字：它提供什么 |
@@ -70,12 +70,15 @@ In the chat, /help lists its commands and ? its keys.
 在这台电脑上完成一个任务后结束（harness run "rename the photos by date"）；harness run rpc：让另一个程序驱动 agent
 
 ```text
-usage: harness run [-h] [-p | --json] [--learn [MINUTES]]
+usage: harness run [-h] [--model MODEL] [--effort EFFORT] [-p | --json | --thinking]
+                   [--learn [MINUTES]] [--continue | --session SESSION]
+                   [--library LIBRARY] [--learn-while-working]
                    [--physical {never,ask_each,ask_once_app,ask_once_session,when_idle,allow}]
                    [--allow-app APP] [--deny-app APP] [--ask-app APP]
                    [--window-details {none,presence,apps,titles}]
                    [--think {off,on,on_events,periodic}] [--think-interval SECONDS]
-                   [--workspace {browser,desktop,apps,display,project}] [--vm-image IMAGE] [--agent AGENT]
+                   [--workspace KIND] [--space ADDRESS] [--vm-image IMAGE]
+                   [--agents] [--bare] [--agent AGENT]
                    [--folder FOLDER] [--isolation {folder,worktree}]
                    [--share-mcp-tool {project_info,project_diff}] [--managed-workspace]
                    task
@@ -84,11 +87,16 @@ usage: harness run [-h] [-p | --json] [--learn [MINUTES]]
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
 | `task` |  | 一个任务，或用 rpc 启动 JSON Lines 协议 |
+| `--model` |  | `~/.harness/models.json` 里已启用的模型（ID 或 provider/model） |
+| `--effort` |  | 所选模型的 reasoning effort ID |
 | `-p`, `--print` |  | 只打印 agent 的最终答案 |
-| `--continue` |  | 接着最近的 session 继续：它的消息和 facts，同一个 session id |
+| `--continue` |  | 接着你上次发过消息或恢复的 session 继续：它的消息和 facts，同一个 session id |
 | `--session` |  | 接着指定的 session 继续（它的 id，见 harness sessions ls --all） |
 | `--json` |  | 每条 trace 记录输出一行 JSON |
+| `--thinking` |  | 在文本输出中显示 provider 返回的推理内容 |
 | `--learn` |  | 花指定分钟学习这个环境，把结果记入 library |
+| `--library` |  | 指定可复用的 library：它的目录，或 `$HARNESS_HOME/libraries` 下的名字；不加 `--learn-while-working` 时只读 |
+| `--learn-while-working` |  | 工作时把学到的内容写入 `--library` |
 | `--physical` |  | 本次运行的实体输入级别 |
 | `--allow-app` |  | 允许在指定应用中使用实体输入，可重复 |
 | `--deny-app` |  | 禁止在指定应用中使用实体输入，可重复 |
@@ -97,7 +105,9 @@ usage: harness run [-h] [-p | --json] [--learn [MINUTES]]
 | `--think` |  | 为兼容旧命令行而接受；不起作用 |
 | `--think-interval` |  | 为兼容旧命令行而接受；不起作用 |
 | `--workspace` |  | 在哪里工作：none（不用环境，只对话）、project（需 `--folder`）、browser、desktop、apps 或 display。不写且没有 `--folder` 时由设置 session.environment 决定：ask（默认）在交互终端里询问，其他场合报错；last 沿用上次；写一种环境则用它 |
+| `--space` |  | 配合 `--workspace space`：在这个地址的 space 里工作（Agent Space Protocol 的 ws:// 或 http:// URL） |
 | `--agents` |  | 这个对话打开子 agent（默认关闭，除非设置 session.agents 为 on；agent 也可以请你打开） |
+| `--bare` |  | 这个对话不读取任何指令文件（`~/.harness/AGENTS.md` 和项目的 AGENTS.md） |
 | `--vm-image` |  | 独立显示的虚拟机镜像 |
 | `--agent` |  | 选择接入的 coding agent。 |
 | `--folder` |  | 绑定原生 Harness 或外部 agent 的本机项目目录。 |
@@ -114,7 +124,7 @@ harness run rpc：从 stdin 读 JSON 行（{"type": "prompt", "text"}，之后�
 
 ```text
 usage: harness sessions [-h]
-                        {ls,import,discover,observe,reconnect,show,stop,cancel,diff,merge,discard,attach,send,steer,terminal,config,approve,answer,handoff}
+                        {ls,import,discover,observe,reconnect,show,stop,resume,cancel,diff,merge,discard,attach,send,steer,terminal,config,approve,answer,handoff}
                         ...
 ```
 
@@ -211,6 +221,18 @@ usage: harness sessions show [-h] session
 
 ```text
 usage: harness sessions stop [-h] session
+```
+
+### harness sessions resume
+
+重新打开一个已结束的会话，保留原来的 ID；之后用 `harness sessions attach ID` 进入。
+
+| 参数 | 默认值 | 含义 |
+| --- | --- | --- |
+| `session` |  | 会话 ID，见 `harness sessions ls --all`。 |
+
+```text
+usage: harness sessions resume [-h] session
 ```
 
 ### harness sessions cancel

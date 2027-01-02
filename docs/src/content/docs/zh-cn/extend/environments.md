@@ -15,12 +15,11 @@ worker 并说明它是哪种环境；agent 的 skill 无需修改就能在上面
 | **embodiment** | 它是哪种环境（`desktop`、`browser`、`game`、`robot`）以及它的基本信息：屏幕尺寸、控制方式、控制频率、限制 | `embodiments/<name>/embodiment.toml` |
 | **bench** | 它的任务、一次运行如何启动它的 worker、一次运行如何计分 | `benches/<name>/bench.toml` |
 
-种类决定 agent 得到哪些 skill：`game` 得到截图、按键和鼠标以及通道；`desktop` 得到窗口、无障碍接口和输入；`robot`
-得到运动、运动学和控制器。选择与你的环境最接近的种类，agent 针对该种类的 prompt 和 skill 就会适用。
+种类决定 agent 得到哪些 skill。选已有的种类可以沿用它的 prompt 和 skill，也可以像下文的 `game` 一样在包里注册新种类。
 
 ## 1. worker
 
-worker 是一个对象，具有 `reset(task, seed)` 以及它所属种类的调用。每个 worker 都响应以下调用：
+worker 有 `name`、`reset(task, seed)`、`tools()` 和 `close()`，在 `methods` 中列出它实现的调用。完整的 worker 要响应以下调用：
 
 | 调用 | 返回 |
 |---|---|
@@ -36,6 +35,9 @@ worker 是一个对象，具有 `reset(task, seed)` 以及它所属种类的调�
 ```python
 # mygame/worker.py
 class MyGame:
+    name = "mygame"
+    methods = ("profile",)                   # add the other calls as you implement them
+
     def reset(self, task="play", seed=0):
         ...                                  # start the level; return the first observation
 
@@ -46,6 +48,12 @@ class MyGame:
         return {"kind": "game", "name": "mygame", "control_hz": 20,
                 "screen": {"width": 1280, "height": 720}}
 
+    def tools(self):
+        return []
+
+    def close(self):
+        ...                                  # stop the game
+
     # state, tick, observe, claim_outcome, outcome ...
 
 
@@ -53,12 +61,12 @@ def create_environment(**options):
     return MyGame(**options)
 ```
 
-`fakegame` bench 是一个用 numpy 绘制的虚构游戏，是一个完整的小型 worker，可以阅读和照抄。
-
 ## 2. 提供服务
 
+装好 `eval` 包后，在包含 `mygame/` 的目录里运行以下命令，就可以试用 worker 的 `profile` 调用：
+
 ```bash
-the-harness serve --factory mygame.worker:create_environment --port 8765
+PYTHONPATH=. the-harness serve --factory mygame.worker:create_environment --port 8765
 ```
 
 worker 开始监听后会打印一行它的地址。它一次只响应一个请求，且只响应这台电脑；要把它提供给另一台电脑，设置
@@ -97,7 +105,37 @@ tasks = ["play"]
 seeds = [0, 1, 2]
 ```
 
+The Harness 从包里查找 bench、它指定的 embodiment 和新注册的 `game` 种类。在同一个目录下添加这些文件：
+
+```toml
+# package.toml
+[package]
+name = "mygame"
+version = "0.1.0"
+summary = "My game, played from its pixels"
+```
+
+```toml
+# kinds.toml
+[game]
+what = "a game played from its pixels"
+file_keys = ["name", "control_hz"]
+session = "mygame.session:GameSession"
+verifier = "Check the claim against the last frames of the game. Answer YES or NO on the first line, then give one sentence of evidence."
+state_label = "Game state"
+```
+
+```toml
+# embodiments/mygame/embodiment.toml
+name = "mygame"
+kind = "game"
+control_hz = 20
+```
+
+链接这个包，预览运行计划。要实际运行，还要补全 worker，并在 `mygame/session.py` 中实现 `GameSession`：
+
 ```bash
+the-harness install . --link --yes
 the-harness run experiment experiments/mygame.toml --dry-run
 ```
 
@@ -111,7 +149,7 @@ agent 把每个 worker 当作一个 space 进入（[Space](/docs/zh-cn/concepts/
 
 ```toml
 # spaces/mygame.toml
-kind = "mygame"                 # 它的 worker 报告的 embodiment 种类
+kind = "game"                   # 它的 worker 报告的 embodiment 种类
 line = "A made-up game"
 
 [verbs.tick]
@@ -125,7 +163,7 @@ effect = "change"
 stale = "allow"
 
 [inspector]                     # `agent-space check` 用来行动的探针
-done = { verb = "mygame.tick", args = { command = { type = "noop" } } }
+done = { verb = "game.tick", args = { command = { type = "noop" } } }
 ```
 
 由一步组成的动词可以持续到这一步启动的东西结束（`follow`，`ends` 把它结束时的状态对应到结果），

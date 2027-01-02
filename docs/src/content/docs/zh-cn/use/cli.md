@@ -51,17 +51,17 @@ the-harness run "Rename the photos in ~/Pictures/trip by the date they were take
 | `-p`, `--print` | 只打印 agent 的答案 |
 | `--json` | 把这次运行 trace 的每条记录在写出时打印为一行 JSON |
 | `--continue`、`--session ID` | 这个任务是最近一次发送消息或续接的 session（或指定的那个）的下一轮，带着它的消息和 facts（见[轮次，以及之后继续](/docs/zh-cn/use/sessions/#turns-and-going-on-later)） |
-| `--workspace none\|project\|browser\|desktop\|apps\|display` | 它在哪里工作：`none` 只对话（模型和已连接的工具，不启动任何东西）；`project` 在 `--folder` 指定的文件夹里工作。两者都没给时由设置 `session.environment` 决定：在终端里会在 stderr 上询问，并高亮你上一次的选择，回答被管道接走时也一样（`answer=$(the-harness run "task" -p)`）；没有终端或用了 `--json` 时，`ask` 会报错并指出这个参数，不会替你选 |
+| `--workspace none\|project\|browser\|desktop\|apps\|display` | 它在哪里工作：`none` 只对话（模型和已连接的工具，不启动任何东西）；`project` 在 `--folder` 指定的文件夹里工作。两者都没给时由设置 `session.environment` 决定：在终端里会在 stderr 上询问，并高亮你上一次的选择，回答被管道接走时也一样（`answer=$(the-harness run "task" -p)`）；没有终端或用了 `--json` 时，`ask` 会报错并指出这个参数，退出码为 2，不会替你选 |
 | `--folder PATH` | 项目任务的文件夹 |
 | `--space ADDRESS` | 在这个地址的 space 里工作（任何说 Agent Space Protocol 的 space 的 `ws://` 或 `http://` URL；即 `--workspace space`）：agent 通过它的词汇行动（[Space](/docs/zh-cn/concepts/spaces/)） |
 | `--agents` | 这个对话打开子 agent（默认关闭，除非 `session.agents` 为 `on`） |
 
 ```bash
-version=$(the-harness run "What is the newest stable Python release? Answer with the version only." -p)
-the-harness run "Summarize the open issues of github.com/EvolvingLMMs-Lab/the-harness." --json > events.jsonl
+answer=$(the-harness run "What is 6 times 7? Answer with the number only." --workspace none -p)
+the-harness run "Explain why a leap year has 366 days." --workspace none --json > events.jsonl
 ```
 
-每行 JSON 是一条 trace 记录，包含 `seq`、`time`、`event` 以及该类记录的字段：模型的请求和回复、每个程序及其结果、每次 skill 调用、agent 的消息、状态变化。[事件和 trace](/docs/zh-cn/reference/traces/) 列出了全部记录。这次运行和任何对话一样保存在 `~/.harness/conversations/` 下，所以 `the-harness replay` 可以再次显示它。
+每行 JSON 是一条 trace 记录，包含 `seq`、`time`、`event` 以及该类记录的字段：模型的请求和回复、每个程序及其结果、每次 skill 调用、agent 的消息、状态变化。[事件和 trace](/docs/zh-cn/reference/traces/) 列出了全部记录。这次运行和任何对话一样保存在 `~/.harness/conversations/` 下，所以 `the-harness replay RUN` 可以再次显示它。
 
 当一步要等你时（敏感步骤、你的鼠标和键盘，或者 `approvals.ask = "programs"` 下的每个程序），`the-harness run` 会在终端里问 `Allow it?
 [y/N]`；没有终端时它会拒绝并附上原因，agent 会读到。
@@ -71,25 +71,25 @@ the-harness run "Summarize the open issues of github.com/EvolvingLMMs-Lab/the-ha
 ## 从另一个程序进行对话：harness run rpc
 
 ```bash
-the-harness run rpc
+the-harness run rpc --workspace none
 ```
 
 `the-harness run rpc` 启动一个由标准输入上的 JSON 行驱动的新对话，并把记录作为 JSON 行写到标准输出。输入关闭或对话结束时，它就结束。RPC 不接受 `--continue` 或 `--session`；续接已有对话请使用单任务形式的 `the-harness run`。后台输出不会改变 `--continue` 选择的目标，脚本也可以用 `--session ID` 明确指定。
 
 | 输入（每行一个 JSON 对象） | |
 |---|---|
-| `{"type": "prompt", "text": "...", "files": ["..."]}` | 第一条开始对话；之后的是给它的消息（一轮的 `turn_result` 记录之后，消息开始它的下一轮）；`files`（可选）：附上的文件路径 |
-| `{"type": "message", "text": "...", "files": ["..."]}` | 发给 agent 的消息，它会立即收到 |
-| `{"type": "pause"}`, `{"type": "continue"}` | 在下一步停下、继续 |
-| `{"type": "approve", "remember": "app"}` | 批准它在等待的东西；用你的鼠标键盘时，`remember`（可选）记住这个回答：`once`、`app`、`session` 或 `always` |
-| `{"type": "reject", "reason": "..."}` | 拒绝，并说明原因（可选） |
-| `{"type": "confirm", "accept": true, "reason": "", "remember": "app"}` | 批准或拒绝，同上 |
+| `{"type": "prompt", "text": "...", "files": ["..."]}` | 第一条开始对话；之后的是给它的消息（两轮之间发消息会开始下一轮）；`files`（可选）：附上的文件路径 |
+| `{"type": "message", "text": "...", "files": ["..."]}` | 发给 agent 的消息。外部 ACP agent 在一轮进行中会拒绝这条消息 |
+| `{"type": "pause"}`, `{"type": "continue"}` | 在下一步停下、继续。对外部 ACP agent，`pause` 取消这一轮，等它停下后发新消息继续 |
+| `{"type": "approve", "request_id": "..."}` | 批准它在等待的东西；用你的鼠标键盘时，`remember`（可选）记住这个回答：`once`、`app`、`session` 或 `always` |
+| `{"type": "reject", "request_id": "...", "reason": "..."}` | 拒绝，并说明原因（可选） |
+| `{"type": "confirm", "accept": true, "request_id": "..."}` | 批准或拒绝，同上 |
 | `{"type": "end"}`, `{"type": "stop"}` | 结束对话 |
 
 这些就是终端对话的命令（`/pause`、`/continue`、`/approve [app | session | always]`、
 `/reject [why]`、`/end`），效果相同。
 
-子 agent 的等待消息包含 `agent` 和 `request_id`。回复 `approve`、`reject` 或 `confirm` 时原样带回这两个字段。主 agent 的确认也可带上对应的 `request_id`。
+子 agent 的等待消息包含 `agent` 和 `request_id`。回复 `approve`、`reject` 或 `confirm` 时原样带回这两个字段。回复主 agent 时，把等待状态里的 `record.request.id` 填入 `request_id`。敏感步骤和外部 ACP 请求必须带上匹配的 ID。ACP 批准只对这一次有效。
 
 | 输出 | |
 |---|---|
@@ -98,24 +98,32 @@ the-harness run rpc
 | `{"type": "record", "record": {...}}` | 它的 trace 中的一条记录 |
 | `{"type": "error", "message": "..."}` | 它无法接受的一行 |
 
-一个用 Python 写的小驱动程序：
+内置 agent 用 `turn_result` 报告本轮结果，外部 ACP agent 用 `external_turn_end`。这个驱动会打印结束原因，遇到错误或需要用户输入时就退出。
 
 ```python
 import json
 import subprocess
 
-agent = subprocess.Popen(["harness", "run", "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-agent.stdin.write(json.dumps({"type": "prompt", "text": "Find the opening hours of the city library."}) + "\n")
-agent.stdin.flush()
-for line in agent.stdout:
-    message = json.loads(line)
-    record = message.get("record", {})
-    if record.get("event") == "agent_message":
-        print(record["text"])
-    if record.get("event") == "turn_result":      # the turn is over; another prompt would go on
-        break
-agent.stdin.write(json.dumps({"type": "stop"}) + "\n")
-agent.stdin.close()
+cmd = ["harness", "run", "rpc", "--workspace", "none"]
+agent = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+try:
+    prompt = {"type": "prompt", "text": "What is 6 times 7?"}
+    print(json.dumps(prompt), file=agent.stdin, flush=True)
+    for line in agent.stdout:
+        msg = json.loads(line)
+        if msg["type"] in ("error", "waiting"):
+            raise SystemExit(msg.get("message") or msg.get("what"))
+        r = msg.get("record", {})
+        event = r.get("event")
+        if event == "agent_message":
+            print(r["text"])
+        elif event in ("turn_result", "external_turn_end"):
+            print(r.get("reason") or r.get("stop_reason"))
+            break
+        elif event == "error" or (event == "state" and r["status"] not in ("RUNNING", "IDLE")):
+            raise SystemExit(r.get("message") or r.get("reason") or r["status"])
+finally:
+    agent.communicate()
 ```
 
 要启动和引导多个会话，或者跟进 app 和终端启动的对话，用 [Python API](/docs/zh-cn/extend/python-api/)。

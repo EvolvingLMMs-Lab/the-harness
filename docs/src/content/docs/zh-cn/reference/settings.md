@@ -4,7 +4,7 @@ description: "~/.harness/config.toml 的键：每一节和每个键、它的取�
 ---
 
 你的设置保存在一个文件中：`~/.harness/config.toml`（设置了 `$HARNESS_DATA` 时为其中的 `config.toml`），和你的模型与密钥放在一起。`harness`
-在第一次运行时写入它；app 的 **Settings** 页面和终端界面会修改它，你也可以手动编辑。文件中只保存改过的值；其他键都取默认值。保存的值如果不再通过检查，就回到默认值。
+在第一次运行时写入它；app 的 **Settings** 页面和终端界面会修改它，你也可以手动编辑。文件中保存的是明确设置过的值；其他键都取默认值。保存的值如果不再通过检查，就回到默认值。
 
 ```toml
 [model]
@@ -109,7 +109,7 @@ app = "code"
 | `approvals.mode` | `plan`、`ask`、`auto`、`full`（默认 `auto`） | 新对话开始时的权限模式（仅作用于主人发起的对话）：`plan` 只读、只做计划；`ask` 每次编辑和运行命令前都询问；`auto` 自动执行工作区内可逆操作，越界与凭证操作询问；`full` 主人对话免审批直接执行，仍保留桌面让权、登录与非主人越权隔离等硬底线 |
 | `approvals.ask` | `sensitive`、`programs`（默认 `sensitive`） | 敏感操作（由执行它的环境识别，[权限](/docs/zh-cn/configure/permissions/#审批)列出哪些环境会检查）逐次批准。`programs` 也要求每个程序先得到批准。应用输入框旁的 **Ask before acting** 可覆盖单次对话的设置。旧的 `limits.ask_before_acting = true` 会作为 `programs` 读取 |
 | `approvals.programs` | `never`、`ask_each`、`ask_once_session`、`allow`（默认 `allow`） | 没有规则另行规定时，agent 的程序在这台电脑上、在自己文件夹之外可以做什么（运行命令、访问网络、在别处写文件）：从不、每次询问、每个对话对每一类（命令的程序、主机、文件夹）问一次、允许。读文件不询问；凭据文件和删除永远询问。跳过确认时（`physical.level allow`）不询问；`never` 仍然拒绝 |
-| `approvals.rules` | 最多 200 条规则的列表（默认无） | 每条规则 `{level, action, match}` 为一类步骤设级别：`action` 是 `command`、`network` 或 `write`，`match` 是对命令的程序、主机或文件夹的通配；优先于 `approvals.programs` |
+| `approvals.rules` | 最多 10000 条规则的列表（默认无） | 每条规则 `{level, action, match}` 为一类步骤设级别：`action` 是 `command`、`network` 或 `write`，`match` 是对命令的程序、主机或文件夹的通配；优先于 `approvals.programs` |
 | `approvals.timeout_minutes` | 0 到 10080（默认 0） | 批准请求无人回答多少分钟后取消；0 表示一直等 |
 
 ## instructions
@@ -126,8 +126,8 @@ app = "code"
 
 | 键 | 取值（默认值） | 作用 |
 |---|---|---|
-| `limits.max_steps` | 0 到 10000（默认 0） | 一个任务可用的模型调用次数；0 表示不限 |
-| `limits.max_minutes` | 0 到 10080（默认 0） | 一次对话可运行的分钟数；0 表示不限 |
+| `limits.max_steps` | 0 到 10000（默认 0） | 每轮可用的模型调用次数；0 表示不限 |
+| `limits.max_minutes` | 0 到 10080（默认 0） | 每轮可运行的分钟数；0 表示不限 |
 | `limits.agent_depth` | 0 到 16（默认 2） | agent 启动子 agent 的最大深度，子 agent 的步数和时间计入对话：0 不允许；1 对话的 agent 可以启动，它的子 agent 不可以；2 子 agent 也可以；依此类推 |
 
 ## learning
@@ -212,10 +212,10 @@ agent 何时可以使用你真实的鼠标和键盘。发送给后台窗口的�
 | `agent.autostart` | `true`、`false`（默认 `true`） | 登录时启动会话宿主；它的值就是登录项是否存在，改它就是装上或移除登录项 |
 | `agent.auto_resume` | `true`、`false`（默认 `true`） | 应用重启或开机启动后，自动从断点续跑上次被中断的工作 |
 
-在命令行里用设置的名字 `section.key` 读取和修改任何一项：
+用 `the-harness config show --all` 查看设置。读写时用 `section.key`，提供商的密钥直接用环境变量名。
 
 ```bash
-the-harness config show                    # every setting; the changed ones are marked
+the-harness config show                    # * marks explicitly saved values
 the-harness config get approvals.ask
 the-harness config set approvals.ask programs
 the-harness config unset approvals.ask     # back to its default

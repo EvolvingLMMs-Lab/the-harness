@@ -18,7 +18,7 @@ the-harness agent
 
 ## id 和名字
 
-每个身份有一个 **id** 和一个**显示名**。id 由字母、数字、`_` 和 `-` 组成，是文件夹名，创建后不能改。显示名可以用任何语言，随时可改：
+每个身份有一个 **id** 和一个**显示名**。id 长 1 到 64 个字符，只能用英文字母、数字、下划线和连字符，首字符须为字母或数字。它也是文件夹名，创建后不能改。显示名可以用任何语言，随时可改：
 
 ```sh
 the-harness agent new work --name "工作助手"
@@ -107,21 +107,34 @@ print(Agent().name, Agent.list())
 
 不带 id 的 `Agent()` 是当前身份；有多个身份又没有选定时会抛出错误。
 
-各个前端做的每件事都走同一组方法：
+下面的示例在新对话里排队发送一条消息。只有消息还在等待时才能编辑它。编辑后可以移除它，也可以改用 `send_now` 立即发送。
 
 ```python
 work = Agent("work")
-work.say("and then the photos", wait=False)       # {"queued": id, "chat": "main"}
-work.chat()["live"]                               # the reply while it is written: {text, reasoning, ...} or None
-work.queue()                                      # {held, running, queued: [{id, text, ...}]}
-work.queue_edit(id, "and then the videos"); work.send_now(id); work.queue_remove(id)
-work.stop(hold=True); work.queue_resume()         # stop the turn; the queue waits until it is resumed
-work.compact(instructions="keep the decisions"); work.context()
-work.chats(q="ferry"); work.rename_chat(chat, "Trip"); work.pin_chat(chat); work.archive_chat(chat)
-work.chat_model(chat, "openrouter/some-model", effort="high")
-work.usage("week"); work.settings(); work.set("agent.daily_budget", 3)
-work.calendar_add("Call Lin", "2026-12-01T15:00"); work.calendar_update(entry, until="2026-12-01T16:00")
-work.calendar_remove(entry); work.calendar_restore()
-Agent.channel_kinds(); work.channel_add("chat", dm="pairing"); work.channels()
-work.skill_sources(); work.skill_source_add("github:OWNER/REPO")
+chat = work.new_chat("Photos")
+message = work.say("and then the photos", chat=chat, wait=False)
+queued, chat = message["queued"], message["chat"]
+work.chat(chat)["live"]
+work.stop(chat, hold=True)
+if any(item["id"] == queued for item in work.queue(chat)["queued"]):
+    work.queue_edit(queued, "and then the videos", chat=chat)
+    work.queue_remove(queued, chat=chat)  # or work.send_now(queued, chat=chat)
+work.queue_resume(chat=chat)
+work.compact(instructions="keep the decisions")
+work.context()
+work.chats(q="ferry")
+work.rename_chat(chat, "Trip")
+work.pin_chat(chat)
+work.chat_model(chat)
+work.archive_chat(chat)
+work.usage("week")
+work.settings()
+work.set("agent.daily_budget", 3)
+entry = work.calendar_add("Call Lin", "2026-12-01T15:00")["result"]["id"]
+work.calendar_update(entry, until="2026-12-01T16:00")
+work.calendar_remove(entry); work.calendar_restore(entry)
+Agent.channel_kinds()
+work.channels()
+work.skill_sources()
+# work.skill_source_add("github:OWNER/REPO")
 ```

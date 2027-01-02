@@ -100,23 +100,25 @@ Sessions are kept on disk as they go. One that ended, because the host stopped, 
 computer restarted or you ended it, is continued in its own session id:
 
 ```bash
-the-harness --continue              # the last user message or resume, in the terminal chat
-the-harness --resume 3f9a           # that session (the-harness sessions ls --all lists them)
+the-harness sessions ls --all                      # the ids
+the-harness sessions resume 3f9a                   # open it again
+the-harness sessions attach 3f9a                   # and talk to it in the terminal
 the-harness run --continue "And on Sundays?"       # one more turn, then it ends
 the-harness run --session 3f9a "And on Sundays?"
 ```
 
-`/resume` in the chat and `the-harness sessions resume ID` do the same. The messages and the
-facts are restored and a new kernel starts. What lived in the old process (the variables
+The messages and the facts are restored and a new kernel starts. What lived in the old process (the variables
 of its programs, its rules, the programs that still ran) is gone; the agent is told so
 with your next message and sets up again what it needs.
 
 ## Side by side
 
 Each session works in a workspace of its own. `workspaces` under `[computer]` in
-`config.toml` (or **Settings → Computer**) sets how many work at once, four by default,
-and `displays` how many of them may be displays of their own, two by default. Beyond that, a new session parks the session that has waited longest for you
-(its workspace is given up, and your next message to it continues it), or waits until one ends.
+`config.toml` (or **Settings › Safety & Defaults**) sets how many browser, app, display
+and desktop workspaces work at once (default `0`, no total limit), and `displays` how many of
+them may be displays of their own, two by default. Beyond that, a new session parks the session that has waited longest for you
+(its workspace is given up, and your next message to it continues it), or waits until one ends. Project and SSH workspaces have a limit of their own:
+`workers` under `[workspace]`.
 
 Background browsers and displays of their own never use your mouse and keyboard, so
 they run side by side freely. Sessions that need the real mouse and keyboard take them
@@ -152,9 +154,9 @@ them on when a task splits into parts that can run at the same time:
   **Sub-agents** switch in the app's composer, `runtime={"agents": True}` in Python;
 - when the agent asks: it may request them, saying why, and they load once you agree.
 
-**Settings → Permissions and limits → Sub-agent levels** sets how deep they go once on:
-0 none, 1 (the default) the conversation's agent starts sub-agents and they start
-none, 2 theirs may start sub-agents too.
+**Settings › Safety & Defaults › Depth of sub-agents** sets how deep they go once on:
+0 none, 1 the conversation's agent starts sub-agents and they start none, 2 (the
+default) theirs may start sub-agents too.
 
 The agent does this from its programs:
 
@@ -174,12 +176,12 @@ The agent does this from its programs:
 
 ## Budgets
 
-A session has limits on model calls and minutes (**Settings → Permissions and limits**).
+A turn has limits on model calls and minutes (**Settings › Safety & Defaults**).
 An experiment's `[budget]` can also cap dollars (`max_cost_usd`), counted only where the
 provider reports a cost (OpenRouter). A sub-agent's budget, `{"calls", "cost",
 "seconds"}`, is at most what its parent has left, and what it spends is charged to its
-parent as it spends it, up the tree to the session. A session never spends more than its
-limits, however many agents it has.
+parent as it spends it, up the tree to the session. However many agents a session
+has, they share its limits.
 
 ## From Python
 

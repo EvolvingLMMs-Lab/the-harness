@@ -17,15 +17,13 @@ environment it is; the agent's skills then work on it unchanged.
 | **embodiment** | what kind of environment it is (`desktop`, `browser`, `game`, `robot`) and its facts: screen size, controls, control rate, limits | `embodiments/<name>/embodiment.toml` |
 | **bench** | its tasks, how to start its worker for a run, how a run is scored | `benches/<name>/bench.toml` |
 
-The kind decides which skills the agent gets: a `game` gets screenshots, keys and the
-mouse and channels; a `desktop` gets windows, accessibility and input; a
-`robot` gets motions, kinematics and controllers. Pick the kind your environment is
-closest to, and the agent's prompts and skills for that kind apply.
+The kind decides which skills the agent gets. Pick an existing kind to use its prompts
+and skills, or register a new one in your package, as we do below for `game`.
 
 ## 1. The worker
 
-A worker is an object with `reset(task, seed)` and the calls of its kind. Every worker
-answers these:
+A worker has a `name`, `reset(task, seed)`, `tools()` and `close()`. List the calls it
+implements in `methods`. A complete worker answers these:
 
 | Call | Returns |
 |---|---|
@@ -42,6 +40,9 @@ mouse motion for one control period) and returns frames as images. The
 ```python
 # mygame/worker.py
 class MyGame:
+    name = "mygame"
+    methods = ("profile",)                   # add the other calls as you implement them
+
     def reset(self, task="play", seed=0):
         ...                                  # start the level; return the first observation
 
@@ -52,6 +53,12 @@ class MyGame:
         return {"kind": "game", "name": "mygame", "control_hz": 20,
                 "screen": {"width": 1280, "height": 720}}
 
+    def tools(self):
+        return []
+
+    def close(self):
+        ...                                  # stop the game
+
     # state, tick, observe, claim_outcome, outcome ...
 
 
@@ -59,13 +66,13 @@ def create_environment(**options):
     return MyGame(**options)
 ```
 
-The `fakegame` bench, a made-up game drawn with numpy, is a complete small worker to
-read and copy.
-
 ## 2. Serve it
 
+With the `eval` package installed, run this from the folder that holds `mygame/` to
+try the worker's `profile` call:
+
 ```bash
-the-harness serve --factory mygame.worker:create_environment --port 8765
+PYTHONPATH=. the-harness serve --factory mygame.worker:create_environment --port 8765
 ```
 
 The worker prints one line with its address once it listens. It answers one request at
@@ -109,7 +116,39 @@ tasks = ["play"]
 seeds = [0, 1, 2]
 ```
 
+The Harness finds the bench, its embodiment and the new `game` kind in a package.
+Add these files in the same folder:
+
+```toml
+# package.toml
+[package]
+name = "mygame"
+version = "0.1.0"
+summary = "My game, played from its pixels"
+```
+
+```toml
+# kinds.toml
+[game]
+what = "a game played from its pixels"
+file_keys = ["name", "control_hz"]
+session = "mygame.session:GameSession"
+verifier = "Check the claim against the last frames of the game. Answer YES or NO on the first line, then give one sentence of evidence."
+state_label = "Game state"
+```
+
+```toml
+# embodiments/mygame/embodiment.toml
+name = "mygame"
+kind = "game"
+control_hz = 20
+```
+
+Link the package and preview the plan. To run it, finish the worker and implement
+`GameSession` in `mygame/session.py`:
+
 ```bash
+the-harness install . --link --yes
 the-harness run experiment experiments/mygame.toml --dry-run
 ```
 
@@ -125,7 +164,7 @@ read:
 
 ```toml
 # spaces/mygame.toml
-kind = "mygame"                 # the embodiment kind its worker reports
+kind = "game"                   # the embodiment kind its worker reports
 line = "A made-up game"
 
 [verbs.tick]
@@ -139,7 +178,7 @@ effect = "change"
 stale = "allow"
 
 [inspector]                     # the probes `agent-space check` acts with
-done = { verb = "mygame.tick", args = { command = { type = "noop" } } }
+done = { verb = "game.tick", args = { command = { type = "noop" } } }
 ```
 
 A verb made of a step may last until what the step started ends (`follow`, and `ends` maps

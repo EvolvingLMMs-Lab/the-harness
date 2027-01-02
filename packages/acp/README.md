@@ -30,7 +30,7 @@ Then open a new thread with The Harness in the agent panel. Any other ACP client
 - Each thread is one conversation of the app's agent in your session host (started when it does not run): the first message starts it, later messages go to it. It is a session like any other, so `harness sessions` and the app list it too.
 - While the agent works, the editor shows what it says, its thoughts, and a tool call for each program it runs with the program's result.
 - When the agent waits for your approval (a program under ask-before-acting, or a step that uses your real mouse and keyboard under the physical-input policy), the editor asks you: Allow once or Reject. Nothing is approved without your answer.
-- Stopping the thread in the editor closes the conversation.
+- Cancelling a turn in the editor stops that turn. The next message continues the same conversation.
 
 `harness acp --workspace NAME` picks where tasks run, as `harness run --workspace` does (default `auto`). Logs go to stderr.
 

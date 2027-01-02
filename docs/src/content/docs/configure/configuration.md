@@ -24,8 +24,8 @@ reasoning_effort = "low"
 OPENROUTER_API_KEY = "sk-or-..."
 
 [limits]
-max_steps = 60                     # steps per task
-max_minutes = 120                  # minutes per conversation
+max_steps = 60                     # model calls per turn
+max_minutes = 120                  # minutes per turn
 
 [session]
 environment = "ask"                # ask where each new conversation works
@@ -50,7 +50,7 @@ auto_install = "official"          # install the packages a task needs, from the
 | `[keys]` | the keys of your providers and connectors, by the name of their variable; the file is readable by you only |
 | `[packages]` | install on first use, the registry, the packages you installed ([Packages](/docs/configure/packages/)) |
 | `[general]` | language, theme, notifications |
-| `[limits]` | steps, minutes and dollars per conversation, sub-agent levels, asking before each step |
+| `[limits]` | model calls and minutes per turn, sub-agent levels |
 | `[session]` | where a new conversation works, and whether it has sub-agents |
 | `[environments]` | when an agent may take another environment into its conversation ([Permissions and privacy](/docs/configure/permissions/#another-environment)) |
 | `[computer]` | the computer kind highlighted first, the monitor, the screenshot size, how many conversations work at once |
@@ -103,7 +103,7 @@ project gets the same packages:
 
 ```toml
 [packages]
-computer = "^1.0"
+computer = "^0.10"
 mine = { source = "git:github.com/you/mine@v0.3", range = "^0.3" }
 ```
 

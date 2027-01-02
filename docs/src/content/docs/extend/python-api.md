@@ -14,36 +14,46 @@ points:
 
 ## Sessions
 
+This driver sends one follow-up after a successful turn (`answer` for the built-in agent or `end_turn` for an external ACP agent). It waits for `IDLE` before sending. If the turn fails, is cancelled or needs user input, the driver shows the reason and exits.
+
 ```python
 from harness.host import Host
 
-host = Host.connect()                        # starts the session host when it does not run
-conversation = host.start(
-    experiment="computer",
-    workspace="browser",
-    instruction="Find the opening hours of the city library.",
-)
-
-for record in conversation.records():        # the trace's records, as they are written
-    if record["event"] == "agent_message":
-        print("agent:", record["text"])
-    if record["event"] == "turn_result":     # the turn is over: an answer, a limit or an error
-        break
-
-conversation.send_message("And on Sundays?")   # the same conversation goes on
-conversation.close()
+host = Host.connect()
+conversation = host.task("What is 6 times 7?", workspace="none")
+follow_up = "Double that number."
+answered = False
+try:
+    for r in conversation.records():
+        event = r["event"]
+        if event == "agent_message":
+            print("agent:", r["text"])
+        elif event in ("turn_result", "external_turn_end"):
+            reason = r.get("reason") or r.get("stop_reason")
+            if reason not in ("answer", "end_turn"):
+                raise SystemExit(reason)
+            answered = True
+        elif event == "error" or (event == "state" and r["status"] not in ("RUNNING", "IDLE")):
+            raise SystemExit(r.get("message") or r.get("reason") or r["status"])
+        elif event == "state" and r["status"] == "IDLE" and answered:
+            if not follow_up:
+                break
+            conversation.send_message(follow_up)
+            follow_up, answered = None, False
+finally:
+    conversation.close()
 ```
 
-`host.start` takes `experiment`, `task`, `seed`,
+For an experiment, choose a workspace that runs its bench. `host.start` takes `experiment`, `task`, `seed`,
 `model`, `workspace`, `instruction`, `confirmation` (ask before each program), `sets`
 (`--set` items) and `title`. It returns a conversation with:
 
 | Method | |
 |---|---|
-| `send_message(text)` | a message for the agent, which gets it at once; after a turn it starts the next one |
-| `pause()`, `resume()` | stop at the next step, go on |
+| `send_message(text)` | send a message between turns to start the next one. An external ACP agent rejects messages during a turn |
+| `pause()`, `resume()` | stop at the next step, go on. An external ACP agent cancels the turn on pause and needs a new message to continue |
 | `cancel()` | end the turn that runs; the conversation waits for the next message |
-| `confirm(accept, reason="", remember=None)` | answer what it waits for: a program, or the mouse and keyboard (`remember`: `once`, `app`, `session`, `always`) |
+| `confirm(accept, reason="", remember=None, *, request_id=None)` | answer a pending request. Sensitive steps and external ACP requests require the waiting record’s `request.id`. For the built-in agent’s mouse and keyboard input, `remember` takes `once`, `app`, `session` or `always` |
 | `close()` | end the conversation |
 | `records()` | the trace's records, old ones first, then new ones as they come |
 | `describe()` | its session: status, what it waits for, its agents |

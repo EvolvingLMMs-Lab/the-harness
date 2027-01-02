@@ -23,8 +23,8 @@ earlier form `the-harness agent "TEXT"` still works for one release and tells yo
 
 ## An id and a name
 
-Every identity has an **id** and a **display name**. The id uses letters, digits, `_`
-and `-`, names its folder and never changes. The display name may be in any language
+Every identity has an **id** and a **display name**. The id names its folder and never changes.
+Use 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. The display name may be in any language
 and changes whenever you like:
 
 ```sh
@@ -145,21 +145,35 @@ print(Agent().name, Agent.list())
 
 `Agent()` with no id is the current identity; with several and none chosen it raises.
 
-Everything the frontends do goes through the same methods:
+Queue a message in a new chat. You can edit it only while it is waiting. After editing,
+remove it or use `send_now` instead to send it immediately.
 
 ```python
 work = Agent("work")
-work.say("and then the photos", wait=False)       # {"queued": id, "chat": "main"}
-work.chat()["live"]                               # the reply while it is written: {text, reasoning, ...} or None
-work.queue()                                      # {held, running, queued: [{id, text, ...}]}
-work.queue_edit(id, "and then the videos"); work.send_now(id); work.queue_remove(id)
-work.stop(hold=True); work.queue_resume()         # stop the turn; the queue waits until it is resumed
-work.compact(instructions="keep the decisions"); work.context()
-work.chats(q="ferry"); work.rename_chat(chat, "Trip"); work.pin_chat(chat); work.archive_chat(chat)
-work.chat_model(chat, "openrouter/some-model", effort="high")
-work.usage("week"); work.settings(); work.set("agent.daily_budget", 3)
-work.calendar_add("Call Lin", "2026-12-01T15:00"); work.calendar_update(entry, until="2026-12-01T16:00")
-work.calendar_remove(entry); work.calendar_restore()
-Agent.channel_kinds(); work.channel_add("chat", dm="pairing"); work.channels()
-work.skill_sources(); work.skill_source_add("github:OWNER/REPO")
+chat = work.new_chat("Photos")
+message = work.say("and then the photos", chat=chat, wait=False)
+queued, chat = message["queued"], message["chat"]
+work.chat(chat)["live"]
+work.stop(chat, hold=True)
+if any(item["id"] == queued for item in work.queue(chat)["queued"]):
+    work.queue_edit(queued, "and then the videos", chat=chat)
+    work.queue_remove(queued, chat=chat)  # or work.send_now(queued, chat=chat)
+work.queue_resume(chat=chat)
+work.compact(instructions="keep the decisions")
+work.context()
+work.chats(q="ferry")
+work.rename_chat(chat, "Trip")
+work.pin_chat(chat)
+work.chat_model(chat)
+work.archive_chat(chat)
+work.usage("week")
+work.settings()
+work.set("agent.daily_budget", 3)
+entry = work.calendar_add("Call Lin", "2026-12-01T15:00")["result"]["id"]
+work.calendar_update(entry, until="2026-12-01T16:00")
+work.calendar_remove(entry); work.calendar_restore(entry)
+Agent.channel_kinds()
+work.channels()
+work.skill_sources()
+# work.skill_source_add("github:OWNER/REPO")
 ```

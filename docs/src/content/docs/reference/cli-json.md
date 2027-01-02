@@ -9,8 +9,8 @@ given another meaning raises the version. A reader ignores fields it does not kn
 checks `schema_version` before relying on the others. These tables list every field the
 commands write; a release that changes one changes its table too.
 
-Other commands print JSON without a version ([Other JSON output](#other-json-output)), and
-every command reports an error the same way ([Errors](#errors)).
+Other commands print JSON without a version ([Other JSON output](#other-json-output)).
+See [Errors](#errors) for exit codes and output formats.
 
 A type ending in `?` may be `null`. Rows marked *optional* appear only in some cases. Times
 are ISO 8601 in UTC unless the row says otherwise; costs are US dollars.
@@ -212,7 +212,7 @@ What `the-harness run` prints at the end and writes to `OUTPUT/outcome.json`.
 | `legacy_unchecked_fields` | list | as in `suite.json` |
 | `warnings` | list | what could not be read or certified |
 | `next_steps` | object | commands to go on with |
-| `next_steps.report` | string | `harness report OUTPUT` |
+| `next_steps.report` | string | `harness report OUTPUT` (unavailable). To generate the HTML report, run `harness view --no-serve OUTPUT` |
 | `next_steps.view` | string | `the-harness view OUTPUT` |
 | `next_steps.resume` | string | `the-harness run --resume OUTPUT`; for a suite without `invocation`, how to resume it by hand |
 
@@ -242,7 +242,7 @@ What `the-harness run` prints at the end and writes to `OUTPUT/outcome.json`.
 | `gpus[].name` | string | model |
 | `gpus[].used_gb` | number | memory in use |
 | `gpus[].total_gb` | number | memory |
-| `services` | list | the services checked, as rows of `the-harness status --json` |
+| `services` | list | the services checked, as rows of `the-harness status NAME --json` |
 | `installed` | list | the services, installed or not |
 | `installed[].name` | string | name |
 | `installed[].what` | string | `service` |
@@ -314,21 +314,26 @@ shape follows the command and may change between releases.
 | `the-harness library ls --json` | one row per library, with the package it was installed from |
 | `the-harness share LIBRARY DESTINATION --json` | what was sent: `name`, `version`, `library_version`, `destination`, `entries`, `warnings`, `install` (the line that installs it), `sent`; `needs_consent` when it was not sent |
 | `the-harness library show LIBRARY --json`, `the-harness library show RUN --json` | the entries in the one memory format (`scope`, `kind`, `name`, `text`, `where`, `evidence`, `source`, `seen`, `version`, `cells`): a library's, or a run's memory followed by its library's |
-| `the-harness config --json` | the resolved agent: `agent`, `agent_version`, `identity`, `main`, `runtime`, `placement`, `lock`; for an experiment also its tasks, seeds, layouts and strictness |
-| `the-harness library show LIBRARY --json` | `{"directory", "version", "entries"}` |
 | `the-harness config --json` | the resolved agent: `agent`, `version`, `identity`, `main`, `runtime`, `placement`, `lock`; for an experiment also its tasks, seeds, layouts and strictness |
 | `the-harness services --json` | one row per service: `service`, `kind`, `protocol`, `port`, `vram_gb`, `summary` |
-| `the-harness up --json`, `the-harness status --json` | one row per service of the deploy: where it runs and whether it answers |
-| `harness report RUNS --json` | the score table over the runs' episodes |
-| `harness audit-run RUN --json` | the audit's report, as `audit.json` |
+| `the-harness status --json` | the status of The Harness, including `version`, `model` and `host` |
+| `the-harness status NAME --json`, `the-harness status --deploy FILE --json` | one row per named service, or per enabled service when given only a deploy file |
+| `the-harness up --json` | status rows for resident services, or all enabled services if none are resident |
 
 ## Errors
 
-A command that fails prints one JSON line to standard error and exits with a non-zero
-status.
+Check the exit status. Errors on stderr may be JSON or plain text. If a service reports `"up": false`,
+`status --json` with a service name or deploy file returns 1 and writes the status rows to stdout.
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `error` | string | `usage: ...` for a wrong command line (exit status 2); otherwise the error's type and message, such as `ValueError: limits.max_steps is between 1 and 1000` (exit status 1) |
+When the argument parser rejects a missing argument
+(`the-harness replay --json`) or an unknown option (`the-harness status --bad --json`),
+it prints plain text to standard error and exits with status 2.
+
+For example, `the-harness config set limits.max_steps 10001 --json` exits with status 1
+and writes this JSON to stderr.
+
+```json
+{"error": "limits.max_steps is between 0 and 10000", "code": "setting_value", "fix": "limits.max_steps: model calls a task may take (0: unlimited)"}
+```
 
 Ctrl-C ends a command with exit status 130.

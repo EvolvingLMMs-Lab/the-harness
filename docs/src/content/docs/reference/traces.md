@@ -4,7 +4,7 @@ description: "The files of a run and every kind of record in its trace."
 ---
 
 Every conversation and every episode leaves a directory: what was configured
-(`manifest.json`), everything that happened, in order (`events.jsonl`, the trace), and how
+(`manifest.json`, omitted for standalone external ACP sessions), everything that happened, in order (`events.jsonl`, the trace), and how
 it ended (`summary.json`). [`the-harness replay`](/docs/use/replay/), the app and the terminal chat read
 these files; nothing else is needed to follow a run afterwards.
 
@@ -86,7 +86,7 @@ sees, so the model's history can be rebuilt from the trace alone
 | `user_message` | user | *shown.* `text`, for the model's next call; `sender` when a parent agent sent it |
 | `agent_message` | agent | *shown.* `text`: a reply without a block: the model's answer, which ends its turn |
 | `spending_limit` | harness | the spending account the conversation is charged to allows no model call today; `reason`: which limit and what was spent. The turn ends (`spending`); programs and reactive rules that run go on |
-| `turn_result` | harness | the end of a turn. `reason`: `answer`, `budget` (the turn's model calls), `wall_time` (the turn's time), `cost` (the conversation's limit), `spending` (the day's budget or call cap of the spending account it is charged to, an agent identity's), `error`, `interrupted`, `episode_ended`, or `closed` when the conversation was ended during the turn; `turn` (its number), `session`, `model_calls` (in this turn), `cost_usd` (of the conversation so far), `seconds`, `result` (the answer), `error` |
+| `turn_result` | harness | the end of a built-in agent’s turn (an ACP prompt result is recorded as `external_turn_end`, a failed request as `error`). `reason`: `answer`, `budget` (the turn's model calls), `wall_time` (the turn's time), `cost` (the conversation's limit), `spending` (the day's budget or call cap of the spending account it is charged to, an agent identity's), `error`, `interrupted`, `episode_ended`, or `closed` when the conversation was ended during the turn; `turn` (its number), `session`, `model_calls` (in this turn), `cost_usd` (of the conversation so far), `seconds`, `result` (the answer), `error` |
 | `resumed` | harness | *shown.* the conversation goes on in a new process: `messages` restored, the `facts` restored, the `units` that died with the old process |
 | `confirmation_request` | harness | `code`: a program waits for the user's approval |
 | `confirmation` | user | *shown.* `accepted`, `reason`: the user approved or rejected the waiting program |
@@ -155,7 +155,7 @@ back at once: with the program's result when it was over within
 | `web_search` | harness | `query` and `results` (how many), or `error`: a program's `search()` |
 | `private_paths` | harness | `paths`: the worker's private files (its profile's `private_paths`, such as a game's instance); `guarded`: the roots the kernel refuses to programs from its start |
 | `file_access` | program | `operation` (`open`, `os.listdir`, ...), `path`: a program tried to open or list one of the worker's private files; it was refused |
-| `modules` | harness | `loaded`: the modules of the `skills` and `benches` packages the kernel imported, those of its start first, then the new ones after each program; `harness audit-run` reads them |
+| `modules` | harness | `loaded`: the modules of the `skills` and `benches` packages the kernel imported, those of its start first, then the new ones after each program |
 | `kernel_died` | harness | `message`: the kernel process died |
 
 ### The environment and input

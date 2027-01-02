@@ -6,7 +6,7 @@ description: "The keys of ~/.harness/config.toml: every section and key, its val
 Your settings are kept in one file, `~/.harness/config.toml` (or `config.toml` in
 `$HARNESS_DATA` when it is set), with your model and keys. `harness` writes it on its
 first run; the app's **Settings** page and the terminal interface change it, and you can
-edit it by hand. A file holds only the values that were changed; every other key has its
+edit it by hand. A file holds the values explicitly saved; every other key has its
 default. A value that no longer passes its check falls back to the default.
 
 ```toml
@@ -116,7 +116,7 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 | `approvals.mode` | `plan`, `ask`, `auto`, `full` (default `auto`) | the permission mode a new conversation starts in (applies to owner-directed turns): `plan` reads and plans only; `ask` asks before every edit and command; `auto` runs reversible workspace actions and asks for out-of-bounds or credential steps; `full` runs owner turns without approval prompts while keeping desktop yield, interactive login, autonomous, and non-owner guards |
 | `approvals.ask` | `sensitive`, `programs` (default `sensitive`) | Sensitive operations, those the environment performing them recognizes ([Permissions](/docs/configure/permissions/#approvals) lists which check), require one approval per request. `programs` also requires approval before each program. **Ask before acting** overrides the setting for one conversation. A saved `limits.ask_before_acting = true` is read as `programs` |
 | `approvals.programs` | `never`, `ask_each`, `ask_once_session`, `allow` (default `allow`) | what a program of the agent may do on this computer beyond its own folder (run a command, reach the network, write a file elsewhere), where no rule says otherwise: never, ask each time, ask once per conversation and kind (a command's program, a host, a folder), allow. Reading is not asked about; a file of credentials and deleting always are. When you skip confirmations (`physical.level allow`) it does not ask; `never` still refuses |
-| `approvals.rules` | a list of at most 200 rules (default none) | each rule `{level, action, match}` sets a level for one kind of step: `action` is `command`, `network` or `write`, `match` a glob on the command's program, the host or the folder; it wins over `approvals.programs` |
+| `approvals.rules` | a list of at most 10000 rules (default none) | each rule `{level, action, match}` sets a level for one kind of step: `action` is `command`, `network` or `write`, `match` a glob on the command's program, the host or the folder; it wins over `approvals.programs` |
 | `approvals.timeout_minutes` | 0 to 10080 (default 0) | minutes an approval request waits for an answer before it is cancelled; 0: it waits as long as it takes |
 
 ## instructions
@@ -133,8 +133,8 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 
 | Key | Values (default) | What it does |
 |---|---|---|
-| `limits.max_steps` | 0 to 10000 (default 0) | model calls one task may take; 0: no limit |
-| `limits.max_minutes` | 0 to 10080 (default 0) | minutes a conversation may run; 0: no limit |
+| `limits.max_steps` | 0 to 10000 (default 0) | model calls a turn may make; 0: no limit |
+| `limits.max_minutes` | 0 to 10080 (default 0) | minutes a turn may run; 0: no limit |
 | `limits.agent_depth` | 0 to 16 (default 2) | once sub-agents are on (`session.agents`), how deep agents may start them; their steps and minutes come out of the conversation's: 0 none; 1 the conversation's agent may and its sub-agents may not; 2 theirs may too; and so on |
 
 ## learning
@@ -226,10 +226,11 @@ may be an identity's own in the same way.
 | `agent.autostart` | `true`, `false` (default `true`) | start the session host at login; the value is whether the login item exists, and changing it installs or removes the item |
 | `agent.auto_resume` | `true`, `false` (default `true`) | automatically resume work interrupted by an app restart or reboot when the host starts |
 
-Read and change any setting from the command line by its name, `section.key`:
+Use `the-harness config show --all` to list settings. Refer to them by `section.key`
+and to provider keys by variable name.
 
 ```bash
-the-harness config show                    # every setting; the changed ones are marked
+the-harness config show                    # * marks explicitly saved values
 the-harness config get approvals.ask
 the-harness config set approvals.ask programs
 the-harness config unset approvals.ask     # back to its default

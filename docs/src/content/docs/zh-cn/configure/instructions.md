@@ -46,7 +46,7 @@ description: "AGENTS.md：你和项目要告诉每个对话的事，读取方式
 
 ## 大小
 
-你自己的和项目的各有 `instructions.max_bytes`（32768 字节）：
+你自己的和项目的各有 `instructions.max_bytes`（65536 字节）：
 
 - 超过上限的那个文件会被截断，它后面的文件不再读取。
 - 文件夹下面按需读取的文件，超过 40,000 字符的部分会被截掉。
@@ -71,7 +71,7 @@ description: "AGENTS.md：你和项目要告诉每个对话的事，读取方式
 | `instructions.load` | `all` | `all`：你自己的和项目的；`user`：只读你自己的；`off`：都不读 |
 | `instructions.files` | `AGENTS.override.md, AGENTS.md, CLAUDE.md` | 每个目录依次尝试的文件名 |
 | `instructions.root_markers` | `.git` | 用来识别项目根的标记；留空则只读文件夹本身 |
-| `instructions.max_bytes` | `32768` | 开始时读取的字节数，你自己的和项目的各算各的；`0`：都不读 |
+| `instructions.max_bytes` | `65536` | 开始时读取的字节数，你自己的和项目的各算各的；`0`：都不读 |
 | `instructions.exclude` | 无 | 永远不读的文件，用路径模式表示，例如 `*/vendor/*/AGENTS.md` |
 
 `the-harness --bare` 和 `the-harness run --bare` 在这次对话里不读任何说明文件。

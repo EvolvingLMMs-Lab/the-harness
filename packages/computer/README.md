@@ -46,20 +46,20 @@ A conversation works in a workspace of one of four kinds:
 | Apps in the background | `apps` | Windows, macOS, Linux on X11 | only where nothing else reaches the window, and as your policy allows |
 | A display of its own | `display` | Linux (a display server), Windows and macOS (a virtual machine) | never |
 
-Every new conversation asks where it works: choose it in the app beside the model, or in the terminal chat's opening choice (`/environment` picks for the next conversation). `computer.mode` is the kind highlighted before you have chosen one. For a suite, pass the workspace explicitly:
+By default, `harness run "TASK"` without `--workspace` or `--folder` asks in a terminal where the task works. The choice highlights the kind you used last, else the `computer.mode` you have set. To preview a suite, name the workspace and the task:
 
 ```bash
-harness run configs/experiments/computer.toml --workspace display --workspaces 4
+harness run computer --workspace display --workspaces 4 --seeds 0-3 --set worker.instruction="Open the calculator and multiply 23 by 17." --dry-run
 ```
 
-From Python, pass `workspace="display"` to `host.start(...)`. Where a kind cannot run (no Chrome, a Wayland session, no image for a virtual machine), the app hides it and **Settings → Computer** says what is missing.
+From Python, pass `workspace="display"` to `host.start(...)`. With this package installed, a new task does not offer apps in the background in a Wayland session, nor a display on Windows and macOS before an image for the virtual machine is set.
 
 **Apps in the background** works one window at a time without your focus. The agent reads a window's accessibility tree and acts on its elements (press a button, set a field, check a box), sends clicks and keys to the window itself, and drives a Chrome or Electron app it launched over DevTools. Apps it starts open off your screens until it or you bring them on (`use_window(..., visible=True)`). Your own windows stay out of its sight unless a rule under "your windows" lets it see one ([Permissions](https://harness.lmms-lab.com/docs/configure/permissions/)); it then chooses one with `use_window`. On Linux this needs an X11 session: Tk, Qt and Motif apps take sent clicks and keys, GTK apps give their trees but not sent events.
 
-**A display of its own** on Linux is an X display you never see: the apps the agent launches run there, and its clicks and keys use that display's own pointer and keyboard. On Windows and macOS it is a virtual machine started from an image you choose, with no window on your screen. Each machine runs over a copy-on-write layer of the image, deleted when the workspace ends, so the image never changes. Set `computer.vm_image` in Settings, or pass it to a run:
+**A display of its own** on Linux is an X display you never see: the apps the agent launches run there, and its clicks and keys use that display's own pointer and keyboard. On Windows and macOS it is a virtual machine started from an image you choose, with no window on your screen. Each machine runs over a copy-on-write layer of the image, deleted when the workspace ends, so the image never changes. Set `computer.vm_image` in Settings, or preview the plan with an image path:
 
 ```bash
-harness run configs/experiments/computer.toml --workspace display --vm-image PATH --workspaces 2
+harness run computer --workspace display --vm-image PATH --workspaces 2 --set worker.instruction="Open the calculator and multiply 23 by 17." --dry-run
 ```
 
 The image is an x86-64 desktop as qcow2, vmdk, vhdx, vdi, raw or a live ISO, a VMware folder, or on macOS a Tart VM folder. On a macOS guest, the machine's screen is the guest's screen sharing, so turn that on in the guest; the user is the `vm_user` setting and the password `$HARNESS_VM_PASSWORD` (both `admin` by default, as in Tart's images).
@@ -85,15 +85,15 @@ The image is an x86-64 desktop as qcow2, vmdk, vhdx, vdi, raw or a live ISO, a V
 
 ## Settings
 
-Set in the app under **Settings → Computer** or in the terminal chat under `/settings`.
+Set in the app under **Settings › Safety & Defaults** (**Workspace & Display defaults** and **Advanced**) or in the terminal chat under `/settings`.
 
 | Key | Default | |
 |---|---|---|
-| `mode` | `browser` | the workspace new conversations start in: `desktop`, `browser`, `apps`, `display` |
+| `mode` | `browser` | the kind the choice highlights before you have made one, once you have set it: `desktop`, `browser`, `apps`, `display` |
 | `monitor` | 1 | the monitor it starts on (1 is the primary) |
 | `max_side` | 1920 | screenshots are scaled to at most this many pixels on the long side |
 | `step_limit` | 300 | input steps a conversation may take |
-| `workspaces` | 4 | workspaces of any kind that work at once |
+| `workspaces` | 0 | browser, app, display and desktop workspaces that work at once (0: no total limit); project folders have `workspace.workers` |
 | `displays` | 2 | displays of their own that run at once |
 | `display_backend` | `auto` | `auto` (Linux: a display server; elsewhere a virtual machine), `local`, `vm` (a virtual machine on Linux too, with KVM) |
 | `vm_image` | empty | the disk image a display workspace's virtual machine starts from |
