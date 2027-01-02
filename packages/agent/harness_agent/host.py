@@ -4025,12 +4025,20 @@ def artifact_preview(server, body):
     source_kind = "moment" if moment_id else "message"
     source_id = moment_id or message_id or ""
     browser_obj = _resolve_browser_world_object(server, found)
+    plat = getattr(server, "platform", None)
     resolved_uri: str | None = None
 
     if moment_id:
-        app_obj = _resolve_app_world_object(server, found)
-        mom_store = getattr(app_obj, "moments", None) or _moments_store(server)
-        moment_row = mom_store.get_moment(moment_id, viewer=viewer)
+        moment_row = None
+        if plat is not None and getattr(plat, "moments", None) is not None:
+            try:
+                moment_row = plat.moments.get_moment(_principal_for_platform(server), moment_id)
+            except Exception:
+                moment_row = None
+        if moment_row is None:
+            app_obj = _resolve_app_world_object(server, found)
+            mom_store = getattr(app_obj, "moments", None) or _moments_store(server)
+            moment_row = mom_store.get_moment(moment_id, viewer=viewer)
         if moment_row is not None:
             src_ref = moment_row.get("source_ref")
             if isinstance(src_ref, str) and src_ref.strip():
@@ -4044,6 +4052,10 @@ def artifact_preview(server, body):
                         if u and not u.lower().startswith("data:"):
                             resolved_uri = u
                             break
+                if not resolved_uri:
+                    img_u = str(moment_row.get("image_url") or "").strip()
+                    if img_u and not img_u.lower().startswith("data:"):
+                        resolved_uri = img_u
     else:
         if not message_id:
             raise Problem("message_id is required", "pass message_id", code="bad_request")
@@ -4066,6 +4078,19 @@ def artifact_preview(server, body):
         resolved_uri = msg_uri
 
     if browser_obj is None:
+        if plat is not None and getattr(plat, "browser", None) is not None and callable(
+            getattr(plat.browser, "get_shared_preview", None)
+        ):
+            try:
+                plat_preview = plat.browser.get_shared_preview(
+                    _principal_for_platform(server),
+                    moment_id=moment_id,
+                    message_id=message_id,
+                )
+            except Exception:
+                plat_preview = None
+            if isinstance(plat_preview, dict) and plat_preview.get("ok"):
+                return plat_preview
         return {
             "ok": False,
             "available": False,

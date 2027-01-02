@@ -90,6 +90,7 @@ class AppPlatform:
             self.events,
             acl=acl,
             talk=self.talk,
+            agents_root=self.agents_root,
         )
         self.calendar = CalendarService(
             self.root,
@@ -106,6 +107,8 @@ class AppPlatform:
             moments=self.moments,
             talk=self.talk,
             workspace_resolver=self._resolve_participant_workspace,
+            root=self.root,
+            agents_root=self.agents_root,
         )
         self.terminal = TerminalExecService(
             self.root,
@@ -142,6 +145,7 @@ class AppPlatform:
             showcase=self.showcase,
             tasks=self.tasks,
             partners=self.partners,
+            browser=self.browser,
         )
         self.modules = ModulesWorkbenchService(self.db, self.events)
         self._task_policy_ctx = TaskPolicyContext(

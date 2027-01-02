@@ -388,6 +388,14 @@ class TasksBoardService:
 
             if "metadata" in body and isinstance(body["metadata"], dict):
                 effective_meta = dict(body["metadata"])
+                if isinstance(body.get("metadata_patch"), dict):
+                    effective_meta.update(body["metadata_patch"])
+                new_meta = json.dumps(effective_meta, ensure_ascii=False)
+            elif isinstance(body.get("metadata_patch"), dict):
+                effective_meta = _safe_json(row["metadata_json"], {})
+                if not isinstance(effective_meta, dict):
+                    effective_meta = {}
+                effective_meta = {**effective_meta, **body["metadata_patch"]}
                 new_meta = json.dumps(effective_meta, ensure_ascii=False)
             else:
                 effective_meta = _safe_json(row["metadata_json"], {})
