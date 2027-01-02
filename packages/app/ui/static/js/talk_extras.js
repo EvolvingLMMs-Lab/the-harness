@@ -39,8 +39,8 @@ export function pickExpression(anchor, { stickers, onEmoji, onSticker }) {
     const panel = el('div', 'menu tk-express')
     panel.setAttribute('role', 'dialog')
     panel.setAttribute('aria-label', tt('表情', 'Emoji'))
-    panel.innerHTML = `<div class="tk-emoji">${EMOJI.map(e => `<button type="button" data-emoji="${e}">${e}</button>`).join('')}</div>`
-        + (stickers ? `<div class="tk-stickers">${STICKERS.map(([id, zh, en]) =>
+    panel.innerHTML = `<div class="tk-emoji" role="group" aria-label="${esc(tt('常用表情', 'Emoji list'))}">${EMOJI.map(e => `<button type="button" data-emoji="${e}" aria-label="${esc(e)}">${e}</button>`).join('')}</div>`
+        + (stickers ? `<div class="tk-stickers" role="group" aria-label="${esc(tt('贴纸', 'Stickers'))}">${STICKERS.map(([id, zh, en]) =>
             `<button type="button" data-sticker="${id}" aria-label="${esc(tt(zh, en))}" data-tip="${esc(tt(zh, en))}"><img src="/static/app/stickers/${id}.webp" alt="" loading="lazy"></button>`).join('')}</div>` : '')
     ;(overlayHost() || document.body).append(panel)
     const at = anchor.getBoundingClientRect()

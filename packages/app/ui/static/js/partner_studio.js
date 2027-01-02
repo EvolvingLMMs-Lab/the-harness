@@ -735,7 +735,7 @@ export function mountNewPartner(app, d, {
             })}</label>
             <label class="ps-verify">
               <input type="checkbox" data-verify-source-perms${verifiedSourcePerms ? ' checked' : ''}>
-              <span>${tt('已核对来源与权限（新伙伴仅授予默认权限，不继承来源特权）', 'Verified source and permissions (new partner starts with default permissions only)')}</span>
+              <span>${tt('已核对来源与权限', 'Verified source and permissions')}</span>
             </label>
           </div>
           <div class="ps-status" role="status"></div>
@@ -834,7 +834,7 @@ export function mountNewPartner(app, d, {
             </div>
             <label class="ps-verify">
               <input type="checkbox" data-verify-source-perms${verifiedSourcePerms ? ' checked' : ''}>
-              <span>${tt('已核对来源与权限（导入伙伴仅授予默认权限，不会自动获得外部特权）', 'Verified source and permissions (imported partner starts with default permissions only)')}</span>
+              <span>${tt('已核对来源与权限', 'Verified source and permissions')}</span>
             </label>
           </div>
           <div class="ps-status" role="status"></div>

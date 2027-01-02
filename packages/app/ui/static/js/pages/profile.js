@@ -102,7 +102,7 @@ export async function draw(ctx) {
         : savedSummary
     const filesHtml = !p
         ? `<div class="lg">${tt('人设摘要', 'Persona summary')}</div>`
-            + `<div class="sr long${roCls}" data-persona-summary-row><div><b id="sr-persona-summary">${tt('人设说明', 'Persona')}</b><small>${tt('决定伙伴的语气、风格与职责。', 'Defines this partner’s tone, style, and role.')}</small></div>`
+            + `<div class="sr long${roCls}" data-persona-summary-row><div><b id="sr-persona-summary">${tt('人设说明', 'Persona')}</b></div>`
             + `<div class="ctl"><textarea rows="4" aria-labelledby="sr-persona-summary" data-persona-summary placeholder="${tt('输入伙伴人设摘要…', 'Describe this partner’s persona…')}"${roAttr}>${esc(summaryVal)}</textarea>`
             + (canWrite ? `<button type="button" class="b" data-persona-summary-save>${tt('保存', 'Save')}</button>` : '')
             + `</div></div>`

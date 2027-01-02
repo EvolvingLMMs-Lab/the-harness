@@ -23,7 +23,6 @@ import {
     scopeOfSetting,
     searchSettings,
 } from './settings_logic.js'
-import { openOptimizeModal, syncOptimizeSlot } from './optimize.js'
 import * as plugins from './plugins.js'
 import * as account from './pages/account.js'
 import * as general from './pages/general.js'
@@ -272,7 +271,6 @@ export function createSettingsContext(app, id, {
                     app.kick?.()
                 }
                 if ((name === 'agent.model' || name === 'agent.reasoning_effort' || name === 'agent.model_options') && app.reloadIdentities) app.reloadIdentities()
-                if (isIdentityPage(id) && !dialogOpen()) syncOptimizeSlot(c)
             } else {
                 const curCore = getCore() || { values: {}, schema: {} }
                 if (r.data && r.data.values) {
@@ -470,8 +468,7 @@ export async function open(app, rawId, again = false, opts = null) {
     const scopePill = page.identity && target
         ? `<span class="id-pill"><span class="id-av">${renderAvatarHtml(who, { size: 18 })}</span><span class="id-pill-name">${esc(who.name || who.id)}</span></span>`
         : ''
-    const optSlot = page.identity ? `<span class="lt-opt" data-opt-slot></span>` : ''
-    const head = () => `<div class="lt"><h2>${esc(pageHeading(id))}</h2>${scopePill}${optSlot}</div>`
+    const head = () => `<div class="lt"><h2>${esc(pageHeading(id))}</h2>${scopePill}</div>`
     const markKey = `${id}/${who.id}`
     if (!s.classList.contains('open') || pane.dataset.page !== markKey) {
         if (!navSearch.trim()) { pane.innerHTML = head() + loading(); pane.scrollTop = 0 }
@@ -530,7 +527,6 @@ export async function open(app, rawId, again = false, opts = null) {
     const more = pane.querySelector('details.adv')
     if (more) more.ontoggle = () => prefs.set(`settings.advanced.${id}`, more.open)
     if (page.wire && !pane.querySelector(':scope > .st-problem')) page.wire(ctx, pane)
-    if (page.identity && !pane.querySelector(':scope > .st-problem')) syncOptimizeSlot(ctx)
     if (sign) {
         const back = $$('[data-act], .sr[data-name] .ctl > *, [id]', pane).find((n) => (sign[0] && n.dataset.act === sign[0] && n.dataset.arg === sign[1])
             || (sign[2] && n.closest('[data-name]') && n.closest('[data-name]').dataset.name === sign[2]) || (sign[3] && n.id === sign[3]))
@@ -595,8 +591,5 @@ export function actions(app) {
         return open(app, n.dataset.arg || 'general')
     })
     on('settings-close', () => closeSettings(app))
-    on('settings-optimize', () => {
-        if (ctx) return openOptimizeModal(ctx)
-    })
     for (const page of Object.values(PAGES)) if (page.actions) page.actions(app)
 }
