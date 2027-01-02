@@ -12,7 +12,8 @@ const studioJs = readFileSync(new URL('./partner_studio.js', import.meta.url), '
 const customJs = readFileSync(new URL('./customizations.js', import.meta.url), 'utf8')
 
 test('Moments comment delete icon aligns flush right matching post actions', () => {
-    assert.match(momentsCss, /\.mom-canvas \.mom-line \[data-delete\]\s*\{\s*margin-left:\s*auto;\s*flex:\s*none;\s*\}/)
+    assert.match(momentsCss, /\.mom-canvas \.mom-line \[data-delete\]\s*\{[^}]*width:\s*24px;[^}]*margin-left:\s*auto;\s*flex:\s*none;/)
+    assert.match(momentsCss, /\.mom-canvas \.mom-reply-well button:not\(\[data-delete\]\)\s*\{[^}]*flex:\s*1 1 0;/)
 })
 
 test('Approval inbox popover sits clear above bottom composer', () => {
